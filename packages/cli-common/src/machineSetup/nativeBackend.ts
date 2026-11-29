@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { establishNativeAdministrator } from './nativeAdministrator.js';
 import { execFileWithDeadline, ExecFileTerminationError, type ExecFileWithDeadlineOptions } from '../process/execFileWithDeadline.js';
 import { MachineSetupEffectError, type MachineRecipeStepV1, type MachineSetupBackend, type MachineSetupStepObservationV1 } from './index.js';
-import { createNativeSystemBackend, readLocalAccount, type NativeRun } from './nativeSystemBackend.js';
+import { createNativeSystemBackend, defaultLocalAccountFilesReader, readLocalAccount, type LocalAccountFilesReader, type NativeRun } from './nativeSystemBackend.js';
 import { createWorkspaceAccessBackend } from './workspaceAccess.js';
 import { createNativePackageSourceBackend } from './nativePackageSourceBackend.js';
 import { observeNativeBinfmt } from './nativeBinfmt.js';
@@ -99,6 +99,8 @@ export async function runMachineSetupNativeCommand(command: MachineSetupNativeCo
 export function createMachineSetupNativeBackend(options: Readonly<{
     run?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>; signal?: AbortSignal;
     platform?: NodeJS.Platform;
+    /** Direct Linux /etc/passwd & /etc/group fast-path reader (auto-enabled on real Linux when no custom `run` override is supplied). */
+    localAccountFiles?: LocalAccountFilesReader | null;
     readNativeInit?: () => Promise<string>;
     /** Original P10 daemon identity, never the elevated interpreter uid. */
     daemonUsername?: string | null;
@@ -123,7 +125,11 @@ export function createMachineSetupNativeBackend(options: Readonly<{
         options.signal?.throwIfAborted();
         return runAsDaemonUser({ executable, args, ...(env ? { env } : {}), ...(options.signal ? { signal: options.signal } : {}) });
     } : undefined;
-    const system = createNativeSystemBackend(run, daemonRun, options.platform);
+    const effectivePlatform = options.platform ?? process.platform;
+    const localAccountFiles = options.localAccountFiles !== undefined
+        ? options.localAccountFiles
+        : (options.run === undefined && effectivePlatform === 'linux' ? defaultLocalAccountFilesReader : null);
+    const system = createNativeSystemBackend(run, daemonRun, effectivePlatform, localAccountFiles);
     const inspectCommand = async (step: Extract<MachineRecipeStepV1, { kind: 'command' }>): Promise<MachineSetupStepObservationV1> => {
         if (!('kind' in step.check)) return system.observe(step);
         switch (step.check.kind) {
@@ -136,7 +142,7 @@ export function createMachineSetupNativeBackend(options: Readonly<{
     const requireProtectedDaemon = async () => {
         if (!('daemonUsername' in options)) return;
         if (!options.daemonUsername) throw new MachineSetupEffectError('required_fact_unavailable');
-        const daemon = await readLocalAccount(run, 'passwd', options.daemonUsername);
+        const daemon = await readLocalAccount(run, 'passwd', options.daemonUsername, localAccountFiles);
         if (!daemon || Number(daemon[2]) === 0) throw new MachineSetupEffectError('required_fact_unavailable');
     };
     const recover: NativeRun = (executable, args, env, inputBytes) =>
@@ -173,7 +179,10 @@ export function createMachineSetupNativeBackend(options: Readonly<{
         }
     };
     const identity = async (step: Pick<FileStep, 'owner' | 'group'>): Promise<Identity> => {
-        const user = await readLocalAccount(run, 'passwd', step.owner), group = await readLocalAccount(run, 'group', step.group);
+        const [user, group] = await Promise.all([
+            readLocalAccount(run, 'passwd', step.owner, localAccountFiles),
+            readLocalAccount(run, 'group', step.group, localAccountFiles),
+        ]);
         if (!user || !group) return { missingIdentity: [...(!user ? [step.owner] : []), ...(!group ? [step.group] : [])] };
         const uid = Number(user[2]), gid = Number(group[2]);
         if (!Number.isSafeInteger(uid) || uid < 0 || !Number.isSafeInteger(gid) || gid < 0) throw new MachineSetupEffectError('required_fact_unavailable');

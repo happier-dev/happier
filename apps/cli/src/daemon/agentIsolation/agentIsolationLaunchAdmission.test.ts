@@ -12,6 +12,7 @@ import { createAgentIsolationSessionContext } from './agentIsolationSessionConte
 import { logger } from '@/ui/logger';
 import { deriveAgentIsolationMemberIdentity } from './provisioning';
 import { readAgentLaunchFrame } from './agentLaunchFrame';
+import { createIsolatedWorkerWorkspaceAccessReconciler } from './reconcileIsolatedWorkerWorkspaceAccess';
 
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof filesystem>();
@@ -393,4 +394,173 @@ it.skipIf(process.platform !== 'linux')('skips member-proven deleted historical 
     });
     expect(admitted?.cwd).toBe(activeCwd);
     expect(realpathSpy.mock.calls.filter(([p]) => String(p) === deletedRoot)).toEqual([]);
+});
+
+it.skipIf(process.platform !== 'linux')('skips resolve_cwd for reconciled 0o700+ACL worker copy and falls back fail-closed on ctime change, foreign member, symlink escape, or reconciler disposal', async () => {
+    await withTempDir('member-acl-worker-copy-', async baseDir => {
+        const parentDir = join(baseDir, 'daemon-private-parent');
+        const copyRoot = join(parentDir, 'worker-copy');
+        const subDir = join(copyRoot, 'packages');
+        const outsideDir = join(baseDir, 'outside');
+        const escapeLink = join(copyRoot, 'escape-link');
+        await filesystem.chmod(baseDir, 0o755);
+        await filesystem.mkdir(parentDir, { mode: 0o700 });
+        await filesystem.mkdir(copyRoot, { mode: 0o700 });
+        await filesystem.mkdir(subDir, { mode: 0o700 });
+        await filesystem.mkdir(outsideDir, { mode: 0o755 });
+        await filesystem.symlink(outsideDir, escapeLink);
+
+        const ownUid = process.getuid?.() ?? 1000;
+        const memberUid = ownUid + 101;
+        const otherMemberUid = ownUid + 102;
+        const memberIdentity = {
+            ...deriveAgentIsolationMemberIdentity({ ...requester, homeServerIdentityId: 'home' }),
+            agentUid: memberUid,
+            agentGid: memberUid,
+        };
+        const otherMemberIdentity = {
+            ...memberIdentity,
+            agentUid: otherMemberUid,
+            agentGid: otherMemberUid,
+        };
+        const canonicalSubDir = await filesystem.realpath(subDir);
+        const execSpy = vi.mocked(nativeProcess.execFileWithDeadline).mockImplementation(async () => ({
+            stdout: JSON.stringify({ status: 'resolved', cwd: canonicalSubDir, workspaceRoots: [] }),
+            stderr: '',
+        }));
+        const reconciler = createIsolatedWorkerWorkspaceAccessReconciler({
+            platform: 'linux',
+            ownUid,
+            // Synthetic setfacl boundary: confirms the reconciler records post-grant ctimeNs for both ancestors and subdirs.
+            runSetfacl: async () => undefined,
+        });
+        try {
+            await reconciler.reconcile({
+                rootPath: copyRoot,
+                snapshot: { enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'effective' } },
+                isCustodianRequester: true,
+                resolveOwnerMemberUid: async () => memberUid,
+            });
+            execSpy.mockClear();
+
+            // 1. Reconciled 0o700 ancestor + 0o700 copyRoot + 0o700 subDir admits with ZERO resolve_cwd spawns!
+            const admitted = await admitAgentIsolationLaunchForHost({
+                cwd: subDir,
+                requestedCwd: subDir,
+                requesterIdentity: requester,
+                agentLaunchKind: 'workspaceExec',
+                context: {
+                    requesterIdentity: requester,
+                    read: () => ({
+                        ...snapshot(copyRoot),
+                        memberIdentity,
+                        launch: { ...snapshot(copyRoot).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op-acl-1') },
+                    }),
+                },
+            });
+            expect(admitted?.cwd).toBe(canonicalSubDir);
+            expect(execSpy).not.toHaveBeenCalled();
+
+            // 2. Symlink escape inside the reconciled 0o700 copy STILL fails closed with root_escape and 0 spawns.
+            await expect(admitAgentIsolationLaunchForHost({
+                cwd: escapeLink,
+                requestedCwd: escapeLink,
+                requesterIdentity: requester,
+                agentLaunchKind: 'workspaceExec',
+                context: {
+                    requesterIdentity: requester,
+                    read: () => ({
+                        ...snapshot(copyRoot),
+                        memberIdentity,
+                        launch: { ...snapshot(copyRoot).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op-acl-escape') },
+                    }),
+                },
+            })).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'workspace_not_ready' } });
+            expect(execSpy).not.toHaveBeenCalled();
+
+            // 3. A different member UID cannot borrow memberUid's ACL proof -> falls back to resolve_cwd.
+            execSpy.mockClear();
+            await admitAgentIsolationLaunchForHost({
+                cwd: subDir,
+                requestedCwd: subDir,
+                requesterIdentity: requester,
+                agentLaunchKind: 'workspaceExec',
+                context: {
+                    requesterIdentity: requester,
+                    read: () => ({
+                        ...snapshot(copyRoot),
+                        memberIdentity: otherMemberIdentity,
+                        launch: { ...snapshot(copyRoot).launch!, runtimeHome: join(otherMemberIdentity.home, 'runtime/operations/op-acl-foreign') },
+                    }),
+                },
+            });
+            expect(execSpy).toHaveBeenCalledTimes(1);
+
+            // 4. Changing permissions on the ancestor bumps ctimeNs -> invalidates ACL proof -> falls back to resolve_cwd.
+            execSpy.mockClear();
+            await new Promise<void>(resolveTimer => setTimeout(resolveTimer, 20));
+            await filesystem.chmod(parentDir, 0o710);
+            await filesystem.chmod(parentDir, 0o700);
+            await admitAgentIsolationLaunchForHost({
+                cwd: subDir,
+                requestedCwd: subDir,
+                requesterIdentity: requester,
+                agentLaunchKind: 'workspaceExec',
+                context: {
+                    requesterIdentity: requester,
+                    read: () => ({
+                        ...snapshot(copyRoot),
+                        memberIdentity,
+                        launch: { ...snapshot(copyRoot).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op-acl-ctime') },
+                    }),
+                },
+            });
+            expect(execSpy).toHaveBeenCalledTimes(1);
+            // 5. A reconciled 0o600 directory (owner lacks execute/traverse bit) NEVER enters the traverse ACL proof map
+            //    and falls back fail-closed to RunAs resolve_cwd.
+            const noExecDir = join(copyRoot, 'no-exec-dir');
+            await filesystem.mkdir(noExecDir, { mode: 0o600 });
+            try {
+                await reconciler.reconcile({
+                    rootPath: copyRoot,
+                    snapshot: { enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'effective' } },
+                    isCustodianRequester: true,
+                    resolveOwnerMemberUid: async () => memberUid,
+                });
+                const noExecStat = await filesystem.stat(noExecDir, { bigint: true });
+                const { hasVerifiedIsolatedWorkerDirectoryTraverseAcl } = await import('./reconcileIsolatedWorkerWorkspaceAccess');
+                expect(hasVerifiedIsolatedWorkerDirectoryTraverseAcl({
+                    uid: memberUid,
+                    dev: noExecStat.dev,
+                    ino: noExecStat.ino,
+                    ctimeNs: noExecStat.ctimeNs,
+                })).toBe(false);
+                execSpy.mockClear();
+                const canonicalNoExecDir = await filesystem.realpath(noExecDir);
+                execSpy.mockImplementationOnce(async () => ({
+                    stdout: JSON.stringify({ status: 'resolved', cwd: canonicalNoExecDir, workspaceRoots: [] }),
+                    stderr: '',
+                }));
+                await admitAgentIsolationLaunchForHost({
+                    cwd: noExecDir,
+                    requestedCwd: noExecDir,
+                    requesterIdentity: requester,
+                    agentLaunchKind: 'workspaceExec',
+                    context: {
+                        requesterIdentity: requester,
+                        read: () => ({
+                            ...snapshot(copyRoot),
+                            memberIdentity,
+                            launch: { ...snapshot(copyRoot).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op-acl-no-exec') },
+                        }),
+                    },
+                });
+                expect(execSpy).toHaveBeenCalledTimes(1);
+            } finally {
+                await filesystem.chmod(noExecDir, 0o700).catch(() => undefined);
+            }
+        } finally {
+            reconciler.dispose();
+        }
+    });
 });

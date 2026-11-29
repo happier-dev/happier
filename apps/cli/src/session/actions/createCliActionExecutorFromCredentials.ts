@@ -1036,6 +1036,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     | CliServerFeaturesSnapshot
     | undefined
     | Promise<CliServerFeaturesSnapshot | undefined>;
+  /**
+   * Explicit opt-in for one-shot CLI commands to share a scoped account
+   * encryption mode cache across sequential calls on this executor. Long-lived
+   * hosts (daemons, MCP servers, agent runners) keep per-invocation scopes.
+   */
+  shareAccountEncryptionModeCache?: boolean;
 }> & CliActionFixedServerTarget): ReturnType<typeof createCliActionExecutor> & Readonly<{
   bindInvocation(signal: AbortSignal, approvalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime']): ReturnType<typeof createCliActionExecutor>;
   resolveSessionTarget(idOrPrefix: string): Promise<CliActionSessionTarget>;
@@ -1073,8 +1079,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       || params.pluginActionExecutionOwner === 'current_process'),
     hasClientPort: Boolean(params.clientActionExecute || getDaemonClientActionExecutor(approvalServerId)) });
   const resolveActionServerApiUrl = (): string => fixedServerApiUrl ?? resolveServerHttpBaseUrl();
+  // One-shot CLI commands explicitly opt in to share one scoped identity cache across calls
+  // (admitCliReportedAccountMode still runs on every hit and fresh-authority paths always hit
+  // the network). Daemons, MCP servers, and agent runners keep per-invocation scopes by default.
+  const executorEncryptionModeCache = params.shareAccountEncryptionModeCache === true && !configuration.isDaemonProcess
+    ? createScopedAccountEncryptionModeCache()
+    : null;
   const runWithActionServer = <T>(run: () => T): T => runWithScopedAccountEncryptionModeCache(
-    createScopedAccountEncryptionModeCache(),
+    executorEncryptionModeCache ?? createScopedAccountEncryptionModeCache(),
     () => (fixedServerApiUrl ? runWithServerHttpBaseUrl(fixedServerApiUrl, run) : run()),
   );
   const { resolveServerFeaturesSnapshotForCredentials, enrichApprovalRoutingContext, resolveInvocationRoutingContext } =
@@ -2504,12 +2516,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   ...(originalContext.authority ? { authority: originalContext.authority } : {}),
                   ...(requestSignal ? { signal: requestSignal } : {}) });
                 // Deferred proposals return immediately and are consumed below;
-                // read-only non-blocking actions without live-only custody cannot hold HTTP open for an Ask.
+                // only action.invoke (dynamic plugin custody/child ops), live-only custody, or explicit blocking flow
+                // can hold the initial HTTP invocation open for a live Ask.
                 const canHoldForLiveApproval = parsedActionId.data === ACTION_INVOKE_ACTION_ID_V1
                   || spec.approvalInputCustody === 'live_only'
                   || spec.approvalResultCustody === 'live_only'
-                  || (spec.approval?.flow !== 'deferred'
-                    && (spec.sideEffectClass !== 'read' || spec.approval?.flow === 'blocking'));
+                  || spec.approval?.flow === 'blocking';
                 const requester = params.onApprovalRequested && accountId && context.serverIdentityId && canHoldForLiveApproval
                   ? await executeOriginalAccountCliApprovalRequest({ actionId: parsedActionId.data, input: admittedInput, requestId,
                     target: requesterTarget, accountId, homeId: context.serverIdentityId,

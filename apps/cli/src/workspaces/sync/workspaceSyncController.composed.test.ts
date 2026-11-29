@@ -346,6 +346,73 @@ describe('WorkspaceSyncController', () => {
     }
   });
 
+  it('skips recoverConflictResolutionForRelationship on healthy warm one-way worker_clean_copy flushes while keeping recovery for conflicted or paused relationships', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-oneway-recovery-skip-'));
+    const sourceRoot = join(fixture, 'source');
+    await mkdir(sourceRoot);
+    const workerCopyDef = {
+      ...definition,
+      mode: 'keep_synced' as const,
+      provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: 'a', targetWorkspaceRefId: 'b' },
+    };
+    let observedStatus: typeof status = { ...status, mode: 'keep_synced', conflictCount: 0 };
+    const ensureSpy = vi.fn(async () => observedStatus);
+    const flushSpy = vi.fn(async () => observedStatus);
+    const pauseSpy = vi.fn(async () => ({ ...observedStatus, state: 'paused' as const }));
+    const recoverSpy = vi.fn(async () => ({ status: 'settled' as const }));
+    const controller = new WorkspaceSyncController({
+      adapter: completeAdapter({ ensure: ensureSpy, flush: flushSpy, pause: pauseSpy }),
+      lifecycle: lifecycle(),
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
+      localMachineId: 'm1',
+      localServerId: 'home',
+      resolveWorkspaceRef: id => ({ serverId: 'home', machineId: id === 'a' ? 'm1' : 'm2', rootPath: id === 'a' ? sourceRoot : '/b' }),
+      resolveRelationshipDefinition: () => workerCopyDef,
+      prepareRelationshipTarget: async () => undefined,
+      recoverConflictResolutionAtTarget: recoverSpy,
+    });
+    const expected = {
+      relationship: workerCopyDef,
+      workspaceRefs: [
+        { id: 'a', serverId: 'home', machineId: 'm1', rootPath: sourceRoot, createdAtMs: 0 },
+        { id: 'b', serverId: 'home', machineId: 'm2', rootPath: '/b', createdAtMs: 0 },
+      ],
+    };
+    try {
+      await controller.ensure(workerCopyDef);
+      expect(recoverSpy).toHaveBeenCalledTimes(2);
+      recoverSpy.mockClear();
+
+      // Warm healthy one-way worker_clean_copy flush with conflictCount === 0 keeps local alpha recovery (0 remote RPCs)
+      // and skips only remote beta recovery.
+      await expect(controller.flush('r1', undefined, expected)).resolves.toEqual(observedStatus);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+      expect(recoverSpy).toHaveBeenCalledTimes(1);
+      expect(recoverSpy).toHaveBeenCalledWith(expect.objectContaining({
+        relationshipId: 'r1',
+        targetMachineId: 'm1',
+        targetWorkspaceRefId: 'a',
+      }));
+
+      // Paused worker_clean_copy relationship is not healthy-warm -> runs recovery on both alpha and beta.
+      recoverSpy.mockClear();
+      await controller.pause('r1');
+      await expect(controller.flush('r1', undefined, expected)).resolves.toEqual(observedStatus);
+      expect(recoverSpy).toHaveBeenCalledTimes(2);
+
+      // Conflicted worker_clean_copy relationship (conflictCount > 0) -> runs recovery again.
+      recoverSpy.mockClear();
+      observedStatus = { ...status, mode: 'keep_synced', conflictCount: 1 };
+      await controller.ensure(workerCopyDef);
+      recoverSpy.mockClear();
+      await expect(controller.flush('r1', undefined, expected)).resolves.toEqual(observedStatus);
+      expect(recoverSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      await controller.shutdown();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { warm: false, change: 'definition' }, { warm: false, change: 'endpoint' },
     { warm: true, change: 'definition' }, { warm: true, change: 'endpoint' },

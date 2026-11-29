@@ -558,6 +558,7 @@ export async function runCompiledActionCliCommand(params: Readonly<{
     };
     const executorOptions = {
       credentials,
+      shareAccountEncryptionModeCache: true,
       onApprovalRequested: createCliActionApprovalPresenter({
         actionId: command.actionId,
         json,

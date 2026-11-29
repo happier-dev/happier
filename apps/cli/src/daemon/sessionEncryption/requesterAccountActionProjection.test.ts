@@ -124,7 +124,7 @@ it.each(['plain', 'e2ee'] as const)('carries exact native incumbent custody thro
   } finally { await prepared.dispose(); }
 });
 beforeEach(async () => { channel = await createRequesterCurrentnessSocketHarness(); });
-afterEach(async () => { await channel.close(); vi.restoreAllMocks(); });
+afterEach(async () => { requesterAccountOwner.resetVerifiedRequesterAccountSettingsCacheForTests(); await channel.close(); vi.restoreAllMocks(); });
 
 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-invocation', binding: {
   accountId: 'bob', principalId: 'bob', credentialId: 'pat', custodianAccountId: 'alice',
@@ -354,9 +354,12 @@ describe('admitted requester Action projection', () => {
       expect(admitted.every(context => context !== null)).toBe(true);
       expect(admitted.map(context => context?.accountEncryptionCurrentness.settingsVersion)).toEqual([1, 2, 3]);
       expect(modeReads).toBe(admitted.length);
+      const settingsReadsBeforeCurrentChecks = get.mock.calls.filter(([url]) => String(url).endsWith('/v2/account/settings')).length;
+      expect(settingsReadsBeforeCurrentChecks).toBeGreaterThanOrEqual(1);
+      expect(settingsReadsBeforeCurrentChecks).toBeLessThanOrEqual(admitted.length);
       for (const context of admitted) for (let read = 0; read < 5; read++) expect(await context!.isCurrent()).toBe(true);
       expect(modeReads).toBe(admitted.length);
-      expect(get.mock.calls.filter(([url]) => String(url).endsWith('/v2/account/settings'))).toHaveLength(admitted.length);
+      expect(get.mock.calls.filter(([url]) => String(url).endsWith('/v2/account/settings'))).toHaveLength(settingsReadsBeforeCurrentChecks);
     } finally { await Promise.all(admitted.map(context => context?.dispose())); }
   });
 
@@ -1385,16 +1388,17 @@ describe('admitted requester Action projection', () => {
         receivingMachineAdmission: { actorAccountId: 'bob', custodianAccountId: 'controller-owner', machineId: 'controller',
           installationId: installation.installationId, role: 'manage', encryptionMode: 'plain' } }) : { v: 1, ok: false } };
     });
+    let settingsVersion = 1;
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
-        mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        mode: 'plain', version: 1, settingsVersion, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
       if (url.endsWith('/v2/account/settings')) {
         const change = afterSettings;
         afterSettings = undefined;
         change?.();
-        return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+        return { status: 200, data: { content: { t: 'plain', v: {} }, version: settingsVersion } };
       }
       throw new Error(`Unexpected SOURCE preparation read: ${new URL(url).pathname}`);
     });
@@ -1420,7 +1424,7 @@ describe('admitted requester Action projection', () => {
       if (revokeAtSettingsRefresh) {
         current = false;
         const before = proofs;
-        await channel.pushSettings('bob', {}, 2);
+        await channel.pushSettings('bob', {}, settingsVersion + 1);
         expect(await custody.refreshAccountSettings()).toBe(true);
         expect(proofs).toBe(before);
         expect(custody.savedSecretOperationContext.readSnapshot()).not.toBeNull();
@@ -1448,6 +1452,7 @@ describe('admitted requester Action projection', () => {
     expect(proofs).toBe(2);
     expect(effects).toBe(2);
 
+    settingsVersion = 2;
     afterSettings = () => { current = false; };
     expect(await invoke()).toEqual({ prepared: true });
     expect(proofs).toBe(3);
@@ -2816,5 +2821,167 @@ describe('admitted requester Action projection', () => {
     const e2eeProof = { ...authorization, binding: { ...authorization.binding, accountEncryptionMode: 'e2ee' as const } };
     expect(await projectRequesterAccountActionAuthorization({ authorization: e2eeProof,
       serverIdentityId: 'stable-home', bootstrap: bootstrap({ token: 'bob', encryption: null }) })).toBeNull();
+  });
+
+  it('reuses verified AccountSettingsContext on warm same-settingsVersion hits without fabricating defaults and invalidates when settingsVersion advances', async () => {
+    const reads: string[] = [];
+    let currentSettingsVersion = 4;
+    let outputReadDisabled = true;
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      reads.push(path);
+      if (path === '/v1/account/profile') return { status: 200, data: { id: 'bob' } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, settingsVersion: currentSettingsVersion,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (path === '/v2/account/settings') {
+        return {
+          status: 200,
+          data: {
+            content: {
+              t: 'plain',
+              v: {
+                actionsSettingsV1: {
+                  v: 1,
+                  actions: {
+                    'projects.execution.output.read': { enabled: !outputReadDisabled },
+                  },
+                },
+              },
+            },
+            version: currentSettingsVersion,
+          },
+        };
+      }
+      throw new Error(`Unexpected HTTP read ${path}`);
+    });
+    const observationAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1,
+      token: 'obs-projects.execution.output.read',
+      binding: {
+        accountId: 'bob',
+        custodianAccountId: 'alice',
+        authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'plain',
+        serverIdentityId: 'stable-home',
+        machineId: 'machine',
+        installationId: 'installation',
+        actionId: 'projects.execution.output.read',
+        requestId: 'req-projects.execution.output.read-1',
+        requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: 'machine' },
+      },
+    });
+    const credentials: StoredCredentials = { token: 'bob-verified-settings-cache', encryption: null };
+
+    // 1. Cold admission fetches real /v2/account/settings (never fabricates empty defaults) and enforces disabled actionsSettingsV1.
+    const cold = await requesterAccountOwner.admitRequesterAccountActionContext({
+      authorization: observationAuth,
+      credentials,
+      serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
+      purpose: { kind: 'external_action' },
+      isCurrent: async () => true,
+    });
+    expect(cold).not.toBeNull();
+    try {
+      expect(reads.filter(p => p === '/v2/account/settings')).toHaveLength(1);
+      expect(cold!.accountSettingsContext.source).toBe('network');
+      expect(cold!.accountSettingsContext.settingsVersion).toBe(4);
+      expect(cold!.accountSettingsContext.settings.actionsSettingsV1?.actions['projects.execution.output.read']?.enabled).toBe(false);
+    } finally {
+      await cold?.dispose();
+    }
+
+    // 2. Warm same-settingsVersion admission (even on a different action) skips /v2/account/settings while preserving real actionsSettingsV1.
+    reads.length = 0;
+    const warm = await requesterAccountOwner.admitRequesterAccountActionContext({
+      authorization: { ...observationAuth, binding: { ...observationAuth.binding, requestId: 'req-projects.execution.output.read-2' } },
+      credentials,
+      serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
+      purpose: { kind: 'external_action' },
+      isCurrent: async () => true,
+    });
+    expect(warm).not.toBeNull();
+    try {
+      expect(reads).toEqual(['/v1/account/profile', '/v1/account/encryption/currentness']);
+      expect(warm!.accountSettingsContext.source).toBe('network');
+      expect(warm!.accountSettingsContext.settingsVersion).toBe(4);
+      expect(warm!.accountSettingsContext.settings.actionsSettingsV1?.actions['projects.execution.output.read']?.enabled).toBe(false);
+    } finally {
+      await warm?.dispose();
+    }
+
+    // 3. Advancing currentness.settingsVersion invalidates the cache and fetches fresh /v2/account/settings.
+    reads.length = 0;
+    currentSettingsVersion = 5;
+    outputReadDisabled = false;
+    const refreshed = await requesterAccountOwner.admitRequesterAccountActionContext({
+      authorization: { ...observationAuth, binding: { ...observationAuth.binding, requestId: 'req-projects.execution.output.read-3' } },
+      credentials,
+      serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
+      purpose: { kind: 'external_action' },
+      isCurrent: async () => true,
+    });
+    expect(refreshed).not.toBeNull();
+    try {
+      expect(reads.filter(p => p === '/v2/account/settings')).toHaveLength(1);
+      expect(refreshed!.accountSettingsContext.source).toBe('network');
+      expect(refreshed!.accountSettingsContext.settingsVersion).toBe(5);
+      expect(refreshed!.accountSettingsContext.settings.actionsSettingsV1?.actions['projects.execution.output.read']?.enabled).toBe(true);
+    } finally {
+      await refreshed?.dispose();
+    }
+
+    // 4. Mode mismatch still fails closed even with a warm cache entry.
+    await expect(requesterAccountOwner.admitRequesterAccountActionContext({
+      authorization: { ...observationAuth, binding: { ...observationAuth.binding, accountEncryptionMode: 'e2ee' } },
+      credentials: { token: 'bob-verified-settings-cache', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
+      serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
+      purpose: { kind: 'external_action' },
+      isCurrent: async () => true,
+    })).resolves.toBeNull();
+  });
+
+  it('parallelizes encryption_currentness and accountSettings after profile admission and re-fetches settings only if version lags behind currentness', async () => {
+    let releaseCurrentness!: () => void;
+    const currentnessHeld = new Promise<void>(resolve => { releaseCurrentness = resolve; });
+    let currentnessResolved = false;
+    let settingsStartedBeforeCurrentnessResolved = false;
+    let settingsCalls = 0;
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: 'bob' } };
+      if (path === '/v1/account/encryption/currentness') {
+        await currentnessHeld;
+        currentnessResolved = true;
+        return { status: 200, data: {
+          mode: 'plain', version: 1, settingsVersion: 5,
+          signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+      }
+      if (path === '/v2/account/settings') {
+        settingsCalls += 1;
+        if (!currentnessResolved && settingsCalls === 1) settingsStartedBeforeCurrentnessResolved = true;
+        // First parallel read returns stale version 4 (< 5), proving the authoritative version-floor re-read triggers.
+        return { status: 200, data: { content: { t: 'plain', v: {} }, version: settingsCalls === 1 ? 4 : 5 } };
+      }
+      throw new Error(`Unexpected HTTP read ${path}`);
+    });
+    const pending = requesterAccountOwner.admitRequesterAccountActionContext({
+      authorization: { ...authorization, binding: { ...authorization.binding, accountEncryptionMode: 'plain' } },
+      credentials: { token: 'bob-parallel-settings', encryption: null },
+      serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
+      isCurrent: async () => true,
+    });
+    await vi.waitFor(() => expect(settingsStartedBeforeCurrentnessResolved).toBe(true));
+    releaseCurrentness();
+    const admitted = await pending;
+    try {
+      expect(admitted?.accountSettingsContext.settingsVersion).toBe(5);
+      expect(settingsCalls).toBe(2);
+    } finally {
+      await admitted?.dispose();
+    }
   });
 });

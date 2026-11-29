@@ -405,6 +405,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   private readonly sharedHubParticipations = new Map<string, SharedWorkspaceSyncHubParticipation>();
   private readonly participantHubKeys = new Map<string, Set<string>>();
   private readonly ownershipLost = new Set<string>();
+  /** Relationships with an initiated conflict resolution that have not yet completed a clean recovery pass. */
+  private readonly conflictRecoveryPending = new Set<string>();
   private readonly activeIngress = new Map<string, Set<ActiveWorkspaceSyncIngress>>();
   private readonly sourceSeedAuthorizations = new Map<string, Readonly<{
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1;
@@ -1272,12 +1274,21 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   private async recoverConflictResolutionForRelationship(
     definition: WorkspaceSyncRelationshipV1,
     signal?: AbortSignal,
+    options?: Readonly<{ skipRemoteBeta?: boolean }>,
   ): Promise<void> {
     return await timeWebLatencyPhase('workspaceSync.controller.recovery', async () => {
       if (!this.recoverConflictResolutionAtTarget) return;
-      for (const workspaceRefId of [definition.alphaWorkspaceRefId, definition.betaWorkspaceRefId]) {
+      let skippedRemoteBeta = false;
+      for (const [role, workspaceRefId] of [
+        ['alpha', definition.alphaWorkspaceRefId],
+        ['beta', definition.betaWorkspaceRefId],
+      ] as const) {
         const ref = await this.resolveWorkspaceRef(workspaceRefId, definition.relationshipId);
         if (!ref) throw Object.assign(new Error('Workspace conflict recovery endpoint is unavailable'), { code: 'peer_unavailable' });
+        if (role === 'beta' && options?.skipRemoteBeta && executionMachineId(ref) !== this.localMachineId) {
+          skippedRemoteBeta = true;
+          continue;
+        }
         const result = await this.recoverConflictResolutionAtTarget({
           relationshipId: definition.relationshipId,
           targetMachineId: executionMachineId(ref),
@@ -1289,6 +1300,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             code: 'workspace_sync_recovery_needed', recoveryPath: result.recoveryPath,
           });
         }
+      }
+      if (!skippedRemoteBeta) {
+        this.conflictRecoveryPending.delete(definition.relationshipId);
       }
     });
   }
@@ -1512,7 +1526,18 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       if (definition && !definition.enabled) {
         throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
       }
-      if (definition && !ensured) await this.recoverConflictResolutionForRelationship(definition, signal);
+      const skipHealthyOneWayRemoteBetaRecovery = healthyWarmRelationship
+        && definition !== undefined
+        && definition.provenance?.kind === 'worker_clean_copy'
+        && (definition.mode === 'keep_synced' || definition.mode === 'mirror_exactly')
+        && !this.conflictRecoveryPending.has(id);
+      if (definition && !ensured) {
+        await this.recoverConflictResolutionForRelationship(
+          definition,
+          signal,
+          skipHealthyOneWayRemoteBetaRecovery ? { skipRemoteBeta: true } : undefined,
+        );
+      }
       await this.lifecycle.start();
       await this.assertRelationshipOwnershipCurrent(id);
       return this.publish(await this.adapter.flush(id, signal));
@@ -1557,6 +1582,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       this.preparedEndpoints.delete(id);
       this.statuses.delete(id);
     }
+    this.conflictRecoveryPending.delete(id);
     if (previousStatus) this.publish({ ...previousStatus, state: 'stopped' });
   }); }
   async listConflicts(request: WorkspaceSyncConflictPageRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncConflictPageV1> { abortIfRequested(signal); await this.lifecycle.start(); return await this.adapter.listConflicts(request, signal); }
@@ -1996,6 +2022,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       return finish();
     }
     const recover = this.recoverConflictResolutionAtTarget;
+    for (const relationship of set.relationships) {
+      this.conflictRecoveryPending.add(relationship.relationshipId);
+    }
     if (recover) {
       try {
         const result = await recover({

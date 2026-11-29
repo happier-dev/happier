@@ -844,6 +844,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         const review = (
             sourceReview?: Awaited<ReturnType<typeof reviewSourcePlacement>>,
             preloadedTargetDefinition?: Readonly<{ effectiveDefinition: NonNullable<typeof initialSourceDefinition['effectiveDefinition']>; acceptedSetup?: ProjectSetupReadV1 }>,
+            preloadedAcceptedSetup?: ProjectSetupReadV1,
         ) => stage('project.command.review', async (): Promise<Review> => {
             const definition = sourceReview?.sourceDefinition ?? initialSourceDefinition;
             if (!admittedTeardown) ({ secretEnvironment, environmentBindings } = await (admittedSecretInputs ??= stage('project.secret_environment.resolve', () => resolveProjectRequesterSecretInputs(runtime, {
@@ -856,8 +857,10 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             const targetDefinition = preloadedTargetDefinition ?? await readProjectEffectiveDefinition({ root: association.workspace.rootPath,
                 account: projectRuntimeAccountRowsInput(runtime), serverHttpBaseUrl: runtime.serverHttpBaseUrl,
                 project: association.project, signal: nativeExecutionSignal(),
-                // A primary dequeue uses the same Project snapshot as its SOURCE placement.
-                acceptedSetup: admittedTeardown?.acceptedSetup ?? setupForTarget(sourceReview?.localAcceptedSetup) });
+                // A primary dequeue uses the same Project snapshot as its SOURCE placement;
+                // post-authorization review reuses the already-fetched acceptedSetup for the same Project
+                // while still re-reading the on-disk manifest fresh.
+                acceptedSetup: admittedTeardown?.acceptedSetup ?? preloadedAcceptedSetup ?? setupForTarget(sourceReview?.localAcceptedSetup) });
             if (admittedTeardown) environmentBindings = selectProjectRequesterSecretBindings(admittedTeardown.organization?.value.environmentBindings,
                 targetDefinition.effectiveDefinition.effectiveManifest?.environmentVariables ?? []);
             if (!runtimeEnvironments.has(association.workspace.rootPath)) {
@@ -1277,7 +1280,12 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         try {
                             await assertNotCancelled();
                             association = await resolveAccepted();
-                            const final = await review();
+                            const reusableAcceptedSetup = afterSetup.invocation.acceptedSetup
+                                && afterSetup.invocation.plan.workspace.serverId === association.workspace.serverId
+                                && projectWorkspaceRefV1(afterSetup.invocation.plan.workspace).projectKey === association.project.projectId
+                                ? afterSetup.invocation.acceptedSetup
+                                : undefined;
+                            const final = await review(undefined, undefined, reusableAcceptedSetup);
                             if (final.kind === 'failed') return finish(final.result);
                             if (!unchanged(final.invocation)) return finish(failure('project_script_effect_changed', {
                                 kind: 'pendingApproval', code: 'project_script_effect_changed', reviewedEffectDigest: final.invocation.reviewedEffectDigest, reviewedEffect: final.invocation.reviewedEffect,

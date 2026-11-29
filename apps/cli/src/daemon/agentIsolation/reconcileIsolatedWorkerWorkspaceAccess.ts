@@ -74,6 +74,7 @@ export type IsolatedWorkerWorkspaceAccessReconciler = Readonly<{
 
 type TrackedRootState = {
   key: string;
+  exactUid: number | null;
   canonicalRoot: string;
   rootDev: bigint;
   rootIno: bigint;
@@ -85,7 +86,32 @@ type TrackedRootState = {
   fullScanNeeded: boolean;
   dirtyPaths: Set<string>;
   grantedInodes: Map<string, bigint>;
+  grantedTraverseDirInodes: Map<string, bigint>;
+  grantedAncestorInodes: Map<string, bigint>;
 };
+
+type VerifiedDirectoryTraverseAclChecker = (uid: number, inodeKey: string, ctimeNs: bigint) => boolean;
+const activeExactUidTraverseCheckers = new Set<VerifiedDirectoryTraverseAclChecker>();
+
+/**
+ * Kernel-`ctimeNs`-pinned lookup against live daemon-owned isolated worker reconcilers.
+ * Returns `true` ONLY when an active reconciler granted `u:<uid>:--x` or `rwx` to this exact
+ * `(dev, ino)` AND its inode `ctimeNs` has not changed since `setfacl` succeeded (any `chmod`
+ * or `setfacl` mutation advances `ctimeNs` atomically in the kernel, failing closed).
+ */
+export function hasVerifiedIsolatedWorkerDirectoryTraverseAcl(input: Readonly<{
+  uid: number;
+  dev: bigint;
+  ino: bigint;
+  ctimeNs: bigint;
+}>): boolean {
+  if (activeExactUidTraverseCheckers.size === 0) return false;
+  const inodeKey = `${input.dev}:${input.ino}`;
+  for (const check of activeExactUidTraverseCheckers) {
+    if (check(input.uid, inodeKey, input.ctimeNs)) return true;
+  }
+  return false;
+}
 
 type PendingAclItem = Readonly<{
   handle: FileHandle;
@@ -94,6 +120,7 @@ type PendingAclItem = Readonly<{
 
 type PendingAclBatch = {
   isDir: boolean;
+  grantsTraverse: boolean;
   aclSpec: string;
   items: PendingAclItem[];
 };
@@ -256,6 +283,14 @@ function recordGrantedInode(state: TrackedRootState, inodeKey: string, ctimeNs: 
     if (oldest !== undefined) state.grantedInodes.delete(oldest);
   }
   state.grantedInodes.set(inodeKey, ctimeNs);
+}
+
+function recordGrantedTraverseDirInode(state: TrackedRootState, inodeKey: string, ctimeNs: bigint): void {
+  if (state.grantedTraverseDirInodes.size >= MAX_GRANTED_INODES && !state.grantedTraverseDirInodes.has(inodeKey)) {
+    const oldest = state.grantedTraverseDirInodes.keys().next().value;
+    if (oldest !== undefined) state.grantedTraverseDirInodes.delete(oldest);
+  }
+  state.grantedTraverseDirInodes.set(inodeKey, ctimeNs);
 }
 
 function closeTrackedRootWatcher(state: TrackedRootState): void {
@@ -459,6 +494,7 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
       if (!state) {
         state = {
           key,
+          exactUid: target.kind === 'exact_uid' ? target.uid : null,
           canonicalRoot,
           rootDev: rootStat.dev,
           rootIno: rootStat.ino,
@@ -470,6 +506,8 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
           fullScanNeeded: true,
           dirtyPaths: new Set<string>(),
           grantedInodes: new Map<string, bigint>(),
+          grantedTraverseDirInodes: new Map<string, bigint>(),
+          grantedAncestorInodes: new Map<string, bigint>(),
         };
         touchLru(state);
       } else {
@@ -555,6 +593,11 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
               try {
                 const after = await item.handle.stat({ bigint: true });
                 recordGrantedInode(activeState, item.inodeKey, after.ctimeNs);
+                if (batch.grantsTraverse) {
+                  recordGrantedTraverseDirInode(activeState, item.inodeKey, after.ctimeNs);
+                } else {
+                  activeState.grantedTraverseDirInodes.delete(item.inodeKey);
+                }
               } catch (error) {
                 if (!isBenignFsRaceError(error)) throw error;
               }
@@ -652,9 +695,20 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
               '--',
               ...handles.map(handle => descriptorPath(handle)),
             ];
+            const recordAncestorGrant = async (handle: FileHandle): Promise<void> => {
+              try {
+                const after = await handle.stat({ bigint: true });
+                activeState.grantedAncestorInodes.set(`${after.dev}:${after.ino}`, after.ctimeNs);
+              } catch (error) {
+                if (!isBenignFsRaceError(error)) throw error;
+              }
+            };
             try {
               aclCommandsExecuted += 1;
               await runSetfacl(buildAncestorArgs(needsTraversal), input.signal);
+              for (const handle of needsTraversal) {
+                await recordAncestorGrant(handle);
+              }
             } catch (batchError) {
               if (input.signal?.aborted) throw batchError;
               if (needsTraversal.length === 1) {
@@ -665,6 +719,7 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
                   try {
                     aclCommandsExecuted += 1;
                     await runSetfacl(buildAncestorArgs([handle]), input.signal);
+                    await recordAncestorGrant(handle);
                   } catch (itemError) {
                     if (input.signal?.aborted) throw itemError;
                     if (!isBenignSetfaclEntryError(itemError)) throw itemError;
@@ -746,6 +801,7 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
         }
 
         const ownerBits = (effectiveMode >> 6) & 7;
+        const grantsTraverse = isDir && (ownerBits & 1) !== 0;
         const aclSpec = buildExactUidAclSpec(ownerBits, ownUid, target.uid, isDir);
         const batchKey = `${isDir ? 'd' : 'f'}:${aclSpec}`;
 
@@ -757,7 +813,7 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
           : await open(descriptorPath(handle), O_PATH);
         let batch = pendingBatches.get(batchKey);
         if (!batch) {
-          batch = { isDir, aclSpec, items: [] };
+          batch = { isDir, grantsTraverse, aclSpec, items: [] };
           pendingBatches.set(batchKey, batch);
         }
         batch.items.push({ handle: batchHandle, inodeKey });
@@ -976,6 +1032,20 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
     });
   }
 
+  const verifyDirectoryTraverseAcl: VerifiedDirectoryTraverseAclChecker = (uid, inodeKey, ctimeNs) => {
+    if (disposed || platform !== 'linux') return false;
+    for (const state of trackedRoots.values()) {
+      if (state.exactUid !== uid) continue;
+      if (state.grantedTraverseDirInodes.get(inodeKey) === ctimeNs || state.grantedAncestorInodes.get(inodeKey) === ctimeNs) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (platform === 'linux') {
+    activeExactUidTraverseCheckers.add(verifyDirectoryTraverseAcl);
+  }
+
   return {
     async reconcile(input): Promise<IsolatedWorkerWorkspaceAccessReconcileStats> {
       if (disposed || platform !== 'linux') return NOOP_STATS;
@@ -1012,6 +1082,7 @@ export function createIsolatedWorkerWorkspaceAccessReconciler(
 
     dispose(): void {
       disposed = true;
+      activeExactUidTraverseCheckers.delete(verifyDirectoryTraverseAcl);
       for (const state of trackedRoots.values()) {
         closeTrackedRootWatcher(state);
       }

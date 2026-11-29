@@ -1096,16 +1096,17 @@ describe('authenticated finite Project Action owner', () => {
             expect(ProjectCommandActionOutputV1Schema.parse(result)).toMatchObject({ operation: { actionId: 'projects.script.run' } });
             await h.firstSpawn;
             // Early primary admission shares placement and setup reads. The
-            // post-native launch decision reads the Workspace, policy and definition again.
+            // post-native launch decision reads the Workspace, policy and disk manifest again
+            // while reusing the already-fetched acceptedSetup row for the same Project.
             expect.soft(requests.filter(path => path.endsWith('/read'))).toHaveLength(2);
             const projectReads = h.post.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/project-rows/read'));
-            expect.soft(projectReads).toHaveLength(4);
-            expect.soft(h.post.mock.calls).toHaveLength(4);
+            expect.soft(projectReads).toHaveLength(3);
+            expect.soft(h.post.mock.calls).toHaveLength(3);
             // Project row snapshot reads borrow the held Account observation (085cab5b331).
             expect.soft(h.get.mock.calls.slice(getCallsAtStart)).toEqual([]);
             expect.soft(phaseReads['project.placement.review']).toEqual([{ config: 1, project: 1 }]);
             expect.soft(phaseReads['project.primary.review']).toEqual([{ config: 0, project: 0 }]);
-            expect.soft(phaseReads['project.command.review']).toEqual([{ config: 0, project: 0 }, { config: 1, project: 1 }]);
+            expect.soft(phaseReads['project.command.review']).toEqual([{ config: 0, project: 0 }, { config: 1, project: 0 }]);
             expect.soft(phaseReads['project.sync.prepare']).toEqual([{ config: 0, project: 0 }]);
             expect(requests.filter(path => path === '/v1/account/encryption')).toHaveLength(2);
             const stages = diagnostics.mock.calls.filter(([event]) => event === '[external-action-stage]')
@@ -3918,7 +3919,7 @@ describe('authenticated finite Project Action owner', () => {
         // both Workspace identities and the target Project definition after native authorization.
         expect(sourceInspectCount).toBe(1);
         expect(policyReadCount).toBe(2);
-        expect(projectRowReadCount() - startRowReads).toBeLessThanOrEqual(5);
+        expect(projectRowReadCount() - startRowReads).toBeLessThanOrEqual(4);
 
         // Now enqueue a second job while the first holds the single slot (runAtMost=1).
         // Change SOURCE manifest while queued so post-dequeue revalidation must run and fail closed.

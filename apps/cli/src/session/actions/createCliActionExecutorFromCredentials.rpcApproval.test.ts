@@ -131,7 +131,7 @@ it('reads an Account approval through an external CLI client without a daemon, a
 it('skips approval probes on ordinary read-only actions, keeps live_only reads on live approval, and scopes encryption mode cache per invocation', async () => {
   const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
   const { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema,
-    bindExternalActionExecutionAuthorizationHttpPathV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+    bindExternalActionExecutionAuthorizationHttpPathV1, deriveWorkspaceSyncRelationshipId } = await import('@happier-dev/protocol/actions/externalActionApi');
   const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
   const nacl = (await import('tweetnacl')).default;
   const socket = await createRequesterCurrentnessSocketHarness();
@@ -139,6 +139,7 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
     await withApprovalHome('cli-cost-contract-', async ({ home, serverId, serverIdentityId, alice, artifactId, features }) => {
       let accountMode: 'plain' | 'e2ee' = 'plain';
       let encryptionModeGets = 0;
+      let currentnessGets = 0;
       let artifact404Probes = 0;
       let socketConnections = 0;
       let notifyLiveOnlyProbe: (() => void) | undefined;
@@ -160,6 +161,11 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
           encryptionModeGets += 1;
           return { status: 200, data: { mode: accountMode, updatedAt: encryptionModeGets } };
         }
+        if (path === '/v1/account/encryption/currentness') {
+          currentnessGets += 1;
+          return { status: 200, data: { mode: accountMode, version: currentnessGets,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: currentnessGets } };
+        }
         if (path === '/v1/features' || path === '/v1/features/authenticated') return { status: 200, data: features };
         if (path === `/v1/machines/${machine.id}`) return { status: 200, data: { machine } };
         if (path === '/v1/machines') return { status: 200, data: [machine] };
@@ -173,7 +179,7 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
       const prevPost = vi.mocked(axios.post).getMockImplementation()!;
       vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
         const path = new URL(String(url)).pathname;
-        for (const actionId of ['projects.worker.status', 'usage.sources.get'] as const) {
+        for (const actionId of ['projects.worker.status', 'usage.sources.get', 'projects.compute.exec'] as const) {
           if (path === bindExternalActionExecutionAuthorizationHttpPathV1(actionId)) {
             const req = body as { envelope: unknown; machineId: string };
             const env = ExternalActionRequestEnvelopeSchema.parse(req.envelope);
@@ -184,6 +190,21 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
                 accountEncryptionMode: accountMode, actionId, requestId: env.requestId,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(env),
                 target: env.target,
+                ...(env.idempotencyKey ? { idempotencyKey: env.idempotencyKey } : {}),
+                ...(actionId === 'projects.compute.exec' ? {
+                  workspaceSyncAdmission: {
+                    relationshipId: deriveWorkspaceSyncRelationshipId(env.requestId),
+                    sourceWorkspaceRefId: 'ws-1',
+                    source: {
+                      actorAccountId: 'alice',
+                      custodianAccountId: 'alice',
+                      machineId: machine.id,
+                      installationId: machine.installationId,
+                      role: 'manage' as const,
+                      encryptionMode: accountMode,
+                    },
+                  },
+                } : {}),
               },
             }) };
           }
@@ -210,6 +231,13 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
           return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({
             v: 1, actionId: 'usage.sources.get', requestId: req.envelope.requestId,
             execution: { ok: true, result: { sources: [] } },
+          }) };
+        }
+        if (path === '/v1/actions/projects.compute.exec') {
+          const req = body as { envelope: { requestId: string } };
+          return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId: 'projects.compute.exec', requestId: req.envelope.requestId,
+            execution: { ok: true, result: { kind: 'approval_request_created', artifactId, actionId: 'projects.compute.exec' } },
           }) };
         }
         return await prevPost(url, body, config);
@@ -242,22 +270,59 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
       expect(liveOnlyRead, JSON.stringify(liveOnlyRead)).toMatchObject({ ok: true, result: { sources: [] } });
       expect(artifact404Probes + socketConnections).toBeGreaterThan(0);
 
-      // 3. Within one invocation, identity encryption mode reads coalesce to <= 1 GET /v1/account/encryption.
-      encryptionModeGets = 0;
-      expect(await executor.execute('approval.request.get', { artifactId }, { ...ctx, actionRequestId: 'req-get-1' }))
-        .toMatchObject({ ok: true, result: { artifactId } });
-      expect(encryptionModeGets).toBeLessThanOrEqual(1);
+      // 3. Deferred-approval actions (e.g. projects.compute.exec) do NOT open a wasted WS #1 or 404 probe
+      //    during the initial POST before consumeDeferredCliApprovalResult runs.
+      socketConnections = 0;
+      artifact404Probes = 0;
+      const computeDeferred = await executor.execute('projects.compute.exec', {
+        workspace: { serverId: serverIdentityId, workspaceId: 'ws-1', machineId: machine.id, rootPath: '/repo' },
+        executable: '/bin/echo',
+        argv: ['ok'],
+        cwd: '/repo',
+        choice: { kind: 'primary' },
+      }, { ...ctx, actionRequestId: 'req-compute-deferred-1' });
+      expect(computeDeferred, JSON.stringify(computeDeferred)).toMatchObject({
+        ok: true,
+        result: { kind: 'approval_request_created', artifactId, actionId: 'projects.compute.exec' },
+      });
+      // No wasted WS #1 or 404 artifact probe during deferred-approval POST handoff.
+      expect(socketConnections).toBe(0);
+      expect(artifact404Probes).toBe(0);
 
-      // 4. Across separate invocations on the SAME long-lived executor, a plain -> e2ee upgrade is
-      //    immediately observed (never cached across invocations, and sealing paths fail closed without E2EE keys).
+      // 4. Default executor (shareAccountEncryptionModeCache omitted/false) does NOT share encryption mode across separate execute() calls
+      //    (protecting long-lived MCP servers and agent runners against stale 'plain').
+      encryptionModeGets = 0;
+      expect(await executor.execute('approval.request.get', { artifactId }, { ...ctx, actionRequestId: 'req-get-default-1' }))
+        .toMatchObject({ ok: true, result: { artifactId } });
+      expect(await executor.execute('approval.request.get', { artifactId }, { ...ctx, actionRequestId: 'req-get-default-2' }))
+        .toMatchObject({ ok: true, result: { artifactId } });
+      expect(encryptionModeGets).toBe(2);
+
+      // 5. Explicit shareAccountEncryptionModeCache: true (one-shot CLI commands) shares scoped mode cache across calls (1 GET across 2 calls).
+      const oneShotCliExecutor = createCliActionExecutorFromCredentials({
+        credentials: alice, serverId, serverApiUrl: home, serverIdentityId,
+        readCredentials: async () => alice, externalActionClient: true,
+        shareAccountEncryptionModeCache: true,
+        onApprovalRequested: () => undefined,
+        resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+      });
+      encryptionModeGets = 0;
+      expect(await oneShotCliExecutor.execute('approval.request.get', { artifactId }, { ...ctx, actionRequestId: 'req-get-1' }))
+        .toMatchObject({ ok: true, result: { artifactId } });
+      expect(await oneShotCliExecutor.execute('approval.request.get', { artifactId }, { ...ctx, actionRequestId: 'req-get-2' }))
+        .toMatchObject({ ok: true, result: { artifactId } });
+      expect(encryptionModeGets).toBe(1);
+
+      // 6. Fresh-authority sealing paths STILL hit the network even on shareAccountEncryptionModeCache: true
+      //    and immediately observe a plain -> e2ee upgrade (failing closed without E2EE keys).
       accountMode = 'e2ee';
-      const getsBeforeUpgrade = encryptionModeGets;
-      const afterUpgrade = await executor.execute('projects.worker.status', {
+      const freshReadsBeforeUpgrade = encryptionModeGets + currentnessGets;
+      const afterUpgrade = await oneShotCliExecutor.execute('projects.worker.status', {
         workspace: { serverId: serverIdentityId, refId: 'ws-1' },
         destination: { kind: 'machine', machineId: machine.id },
         purpose: 'finite',
       }, { ...ctx, actionRequestId: 'req-status-read-after-e2ee-upgrade' });
-      expect(encryptionModeGets).toBeGreaterThan(getsBeforeUpgrade);
+      expect(encryptionModeGets + currentnessGets).toBeGreaterThan(freshReadsBeforeUpgrade);
       expect(afterUpgrade).toMatchObject({ ok: false });
     });
   } finally {

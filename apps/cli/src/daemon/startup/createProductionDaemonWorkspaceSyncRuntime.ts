@@ -4,6 +4,7 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import { assertWorkspaceSyncSeedExportSucceeded, prepareSignedWorkspaceSyncSeed, type CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { finished } from 'node:stream/promises';
 import { readAgentIsolationMemberDirectories } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { resolveAgentIsolationMemberNativeAgent } from '@/daemon/agentIsolation/memberCliRuntime';
@@ -745,6 +746,19 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       && isHostRequesterUnrestrictedOwner(identity);
   };
   const isolatedWorkerAccessReconciler = createIsolatedWorkerWorkspaceAccessReconciler();
+  let cachedCustodianOwnerMemberUid: Readonly<{ key: string; etcFingerprint: string; agentUid: number }> | null = null;
+  const readEtcAccountFilesFingerprint = async (): Promise<string | null> => {
+    if (process.platform !== 'linux') return null;
+    try {
+      const [passwdStat, groupStat] = await Promise.all([
+        stat('/etc/passwd', { bigint: true }),
+        stat('/etc/group', { bigint: true }),
+      ]);
+      return `${passwdStat.dev}:${passwdStat.ino}:${passwdStat.size}:${passwdStat.mtimeNs}:${passwdStat.ctimeNs}|${groupStat.dev}:${groupStat.ino}:${groupStat.size}:${groupStat.mtimeNs}:${groupStat.ctimeNs}`;
+    } catch {
+      return null;
+    }
+  };
   const isCustodianIsolatedWorkerRequester = (context?: RpcHandlerContext): boolean => {
     if (!installedAccountId) return false;
     if (!context) return true;
@@ -2395,6 +2409,24 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
                 isCustodianRequester: true,
                 resolveOwnerMemberUid: async () => {
                   if (!input.agentIsolation?.readMember || !installedAccountId || !installation) return null;
+                  const memberIdentity = isolationSnapshot.memberIdentity;
+                  if (
+                    memberIdentity
+                    && memberIdentity.agentUid > 0
+                    && memberIdentity.requester?.accountId === installedAccountId
+                    && (memberIdentity.homeServerIdentityId === undefined || memberIdentity.homeServerIdentityId === semanticServerId)
+                    && (memberIdentity.requester.machineId === undefined || memberIdentity.requester.machineId === input.localMachineId)
+                    && (memberIdentity.requester.installationId === undefined || memberIdentity.requester.installationId === installation.installationId)
+                  ) {
+                    return memberIdentity.agentUid;
+                  }
+                  const cacheKey = `${semanticServerId}\0${installedAccountId}\0${input.localMachineId}\0${installation.installationId}`;
+                  const etcFingerprint = await readEtcAccountFilesFingerprint();
+                  if (etcFingerprint !== null
+                    && cachedCustodianOwnerMemberUid?.key === cacheKey
+                    && cachedCustodianOwnerMemberUid.etcFingerprint === etcFingerprint) {
+                    return cachedCustodianOwnerMemberUid.agentUid;
+                  }
                   try {
                     const member = await input.agentIsolation.readMember({
                       requesterIdentity: {
@@ -2411,6 +2443,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
                       ...(context ? { rpcContext: context } : {}),
                       ...(signal ? { signal } : {}),
                     });
+                    if (etcFingerprint !== null && member.identity.agentUid > 0) {
+                      cachedCustodianOwnerMemberUid = {
+                        key: cacheKey,
+                        etcFingerprint,
+                        agentUid: member.identity.agentUid,
+                      };
+                    }
                     return member.identity.agentUid;
                   } catch (error) {
                     if (signal?.aborted) throw error;

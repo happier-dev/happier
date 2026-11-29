@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { MachineSetupEffectError, type MachineRecipeStepV1, type MachineSetupBackend, type MachineSetupStepObservationV1 } from './index.js';
 import type { MachineSetupNativeCommandResult } from './nativeBackend.js';
 import { createNativePackageBackend } from './nativePackageBackend.js';
@@ -6,6 +7,12 @@ import { evaluateInputPredicate } from '@happier-dev/protocol/inputs';
 export { inspectAptLocks, mutateApt } from './nativePackageBackend.js';
 
 export type NativeRun = (executable: string, args: readonly string[], env?: Readonly<Record<string, string>>, inputBytes?: Uint8Array, discardOutput?: boolean) => Promise<MachineSetupNativeCommandResult>;
+export type LocalAccountFilesReader = Readonly<{
+    readFile(path: '/etc/passwd' | '/etc/group' | '/etc/nsswitch.conf'): Promise<string>;
+}>;
+export const defaultLocalAccountFilesReader: LocalAccountFilesReader = {
+    readFile: path => readFile(path, 'utf8'),
+};
 type SystemStep = Exclude<MachineRecipeStepV1, { kind: 'file' | 'directory' | 'packageSource' | 'workspaceAccess' | 'pathTraversal' }>;
 type Facts = MachineSetupStepObservationV1['facts'];
 const locale = { LC_ALL: 'C' };
@@ -14,8 +21,95 @@ const observation = (step: MachineRecipeStepV1, status: MachineSetupStepObservat
 });
 const unavailable = (step: MachineRecipeStepV1, facts: Facts = {}) => observation(step, 'unavailable', facts, 'required_fact_unavailable');
 
+const LOCAL_ONLY_GROUP_NSS_SERVICES = new Set(['files']);
+const MAX_POSIX_UINT32_ID = 0xffff_ffff;
+
+function isValidPosixUint32Decimal(value: string | undefined): boolean {
+    if (!value || !/^\d+$/.test(value)) return false;
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= MAX_POSIX_UINT32_ID;
+}
+
+function parseNsswitchServices(rawValue: string): readonly string[] {
+    return rawValue
+        .replace(/\[[^\]]*\]/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+}
+
+function parseExactLocalAccountRecord(content: string, database: 'passwd' | 'group', name: string): readonly string[] | null {
+    if (!name || /[\0\r\n:]/.test(name)) return null;
+    const expectedFieldCount = database === 'passwd' ? 7 : 4;
+    for (const rawLine of content.split(/\r?\n/)) {
+        if (!rawLine || rawLine.startsWith('#') || rawLine.trimStart().startsWith('#')) continue;
+        // NIS compat (+/-) entries delegate to NSS; fall back to getent.
+        if (rawLine.startsWith('+') || rawLine.startsWith('-')) return null;
+        const fields = rawLine.split(':');
+        if (fields.length !== expectedFieldCount || fields[0] !== name) continue;
+        if (!isValidPosixUint32Decimal(fields[2])) return null;
+        if (database === 'passwd' && !isValidPosixUint32Decimal(fields[3])) return null;
+        return fields;
+    }
+    return null;
+}
+
+function isLocalOnlyGroupNsswitch(nsswitch: Readonly<{ content: string | null; missing: boolean }>): boolean {
+    if (nsswitch.content === null) return nsswitch.missing;
+    for (const rawLine of nsswitch.content.split(/\r?\n/)) {
+        const line = rawLine.replace(/#.*$/, '').trim();
+        if (!line) continue;
+        const match = /^(initgroups|group|passwd)\s*:\s*(.*)$/.exec(line);
+        if (!match) continue;
+        const database = match[1]!;
+        const services = parseNsswitchServices(match[2]!);
+        if (database === 'passwd') {
+            if (services[0] !== 'files') return false;
+            continue;
+        }
+        if (services.length === 0 || !services.every(service => LOCAL_ONLY_GROUP_NSS_SERVICES.has(service))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function readLocalUserGroupIdsFromEtcGroup(groupContent: string, username: string, primaryGid: string): readonly string[] | null {
+    if (!username || /[\0\r\n:,]/.test(username) || !isValidPosixUint32Decimal(primaryGid)) return null;
+    const gids = new Set<string>([primaryGid]);
+    for (const rawLine of groupContent.split(/\r?\n/)) {
+        if (!rawLine || rawLine.startsWith('#') || rawLine.trimStart().startsWith('#')) continue;
+        if (rawLine.startsWith('+') || rawLine.startsWith('-')) return null;
+        const fields = rawLine.split(':');
+        if (fields.length !== 4 || !isValidPosixUint32Decimal(fields[2])) return null;
+        const members = fields[3]!.split(',');
+        if (members.includes(username)) gids.add(fields[2]!);
+    }
+    return [...gids];
+}
+
 /** Exact local database lookup: getent's exit 2 is a known missing key, not a failed inspector. */
-export async function readLocalAccount(run: NativeRun, database: 'passwd' | 'group', name: string): Promise<readonly string[] | null> {
+export async function readLocalAccount(
+    run: NativeRun,
+    database: 'passwd' | 'group',
+    name: string,
+    localAccountFiles?: LocalAccountFilesReader | null,
+    preloadedContent?: string | null,
+): Promise<readonly string[] | null> {
+    if (preloadedContent !== undefined) {
+        if (preloadedContent !== null) {
+            const matched = parseExactLocalAccountRecord(preloadedContent, database, name);
+            if (matched) return matched;
+        }
+    } else if (localAccountFiles) {
+        try {
+            const content = await localAccountFiles.readFile(database === 'passwd' ? '/etc/passwd' : '/etc/group');
+            const matched = parseExactLocalAccountRecord(content, database, name);
+            if (matched) return matched;
+        } catch {
+            // Unreadable local database falls back cleanly to getent.
+        }
+    }
     const result = await run('getent', ['--service=files', database, name], locale);
     if (result.code === 2 && !result.stdout.trim()) return null;
     const fields = result.stdout.trim().split(':');
@@ -25,7 +119,13 @@ export async function readLocalAccount(run: NativeRun, database: 'passwd' | 'gro
 }
 
 
-export function createNativeSystemBackend(run: NativeRun, runAsDaemonUser?: NativeRun, platform: NodeJS.Platform = process.platform): Pick<MachineSetupBackend, 'observe' | 'apply'> {
+export function createNativeSystemBackend(
+    run: NativeRun,
+    runAsDaemonUser?: NativeRun,
+    platform: NodeJS.Platform = process.platform,
+    localAccountFiles?: LocalAccountFilesReader | null,
+): Pick<MachineSetupBackend, 'observe' | 'apply'> {
+    const etcFiles = platform === 'linux' ? (localAccountFiles ?? null) : null;
     const packages = createNativePackageBackend(run, runAsDaemonUser);
     const effect = async (executable: string, args: readonly string[], inputBytes?: Uint8Array, discardOutput?: boolean) => {
         if ((await run(executable, args, locale, inputBytes, discardOutput)).code !== 0) throw new MachineSetupEffectError('native_effect_failed');
@@ -34,7 +134,30 @@ export function createNativeSystemBackend(run: NativeRun, runAsDaemonUser?: Nati
         observation(step, result.code === 0 ? 'satisfied' : result.code !== null && unsatisfiedExitCodes.includes(result.code) ? 'drifted' : 'unavailable',
             { exitCode: result.code }, result.code !== 0 && (result.code === null || !unsatisfiedExitCodes.includes(result.code)) ? 'required_fact_unavailable' : undefined);
     const inspectUser = async (step: Extract<SystemStep, { kind: 'user' }>): Promise<MachineSetupStepObservationV1> => {
-        const row = await readLocalAccount(run, 'passwd', step.username);
+        const needsGroupFile = etcFiles !== null && (step.ownershipMarker !== undefined || step.supplementaryGroups !== undefined);
+        const needsNsswitch = etcFiles !== null && step.supplementaryGroups !== undefined;
+        let passwdContent: string | null | undefined;
+        let groupContent: string | null | undefined;
+        let nsswitch: Readonly<{ content: string | null; missing: boolean }> | undefined;
+        if (etcFiles) {
+            const [passwdRead, groupRead, nsswitchRead] = await Promise.all([
+                etcFiles.readFile('/etc/passwd').catch(() => null),
+                needsGroupFile ? etcFiles.readFile('/etc/group').catch(() => null) : Promise.resolve(undefined),
+                needsNsswitch
+                    ? etcFiles.readFile('/etc/nsswitch.conf').then(
+                        content => ({ content, missing: false }),
+                        (error: unknown) => ({ content: null, missing: (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' }),
+                    )
+                    : Promise.resolve(undefined),
+            ]);
+            passwdContent = passwdRead;
+            groupContent = groupRead;
+            nsswitch = nsswitchRead;
+        }
+        const localPasswdRow = passwdContent !== undefined && passwdContent !== null
+            ? parseExactLocalAccountRecord(passwdContent, 'passwd', step.username)
+            : null;
+        const row = localPasswdRow ?? await readLocalAccount(run, 'passwd', step.username, null);
         if (!row) {
             if (step.uid !== undefined && step.state !== 'absent') {
                 // Numeric lookup checks the retained UID, not a name or an NSS
@@ -58,19 +181,29 @@ export function createNativeSystemBackend(run: NativeRun, runAsDaemonUser?: Nati
         if (step.ownershipMarker !== undefined) {
             // Owned accounts are created with --user-group. A later primary
             // group change must not silently grant sudo/Docker/admin access.
-            const primary = await readLocalAccount(run, 'group', step.username);
+            const primary = await readLocalAccount(run, 'group', step.username, null, groupContent);
             if (!primary || primary[2] !== row[3]) return observation(step, 'unavailable', facts, 'foreign_effect_conflict');
         }
         if (step.state === 'absent') return step.ownershipMarker
             ? observation(step, 'drifted', facts) : observation(step, 'unavailable', facts, 'foreign_effect_conflict');
         let groupsMatch = true;
         if (step.supplementaryGroups !== undefined) {
-            const groups = await run('id', ['-G', '--', step.username], locale);
-            const ids = groups.stdout.trim().split(/\s+/);
-            if (groups.code !== 0 || !ids.every(id => /^\d+$/.test(id))) return unavailable(step);
+            const directGroupIds = localPasswdRow !== null && groupContent !== undefined && groupContent !== null
+                && nsswitch !== undefined && isLocalOnlyGroupNsswitch(nsswitch)
+                ? readLocalUserGroupIdsFromEtcGroup(groupContent, step.username, row[3]!)
+                : null;
+            let ids: readonly string[];
+            if (directGroupIds !== null) {
+                ids = directGroupIds;
+            } else {
+                const groups = await run('id', ['-G', '--', step.username], locale);
+                const parsedIds = groups.stdout.trim().split(/\s+/);
+                if (groups.code !== 0 || !parsedIds.every(id => /^\d+$/.test(id))) return unavailable(step);
+                ids = parsedIds;
+            }
             const expected: string[] = [];
             for (const name of step.supplementaryGroups) {
-                const group = await readLocalAccount(run, 'group', name);
+                const group = await readLocalAccount(run, 'group', name, null, groupContent);
                 if (!group) return unavailable(step, { ...facts, missingIdentity: [name] });
                 if (group[2] !== row[3]) expected.push(group[2]!);
             }

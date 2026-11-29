@@ -15,7 +15,7 @@ import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protoco
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { requesterAccountEncryptionMode, requesterActionContext, rebindRequesterAccountActionContext, createAdmittedRequesterAccountActionContext, createRequesterAccountContextRetiredError, createRequesterEncryptionResolver, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema,
   deploymentPreparationOperationForActionV1,
@@ -30,7 +30,11 @@ import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } fr
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
 import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
-import { bootstrapAccountSettingsContext } from "@/settings/accountSettings/bootstrapAccountSettingsContext";
+import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
+import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
+import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { bootstrapAccountSettingsContext, type AccountSettingsContext } from "@/settings/accountSettings/bootstrapAccountSettingsContext";
 import { resolvePublishedMachineEncryptionContext } from '@/api/machine/machineDataEncryptionKey';
 import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterial,
   type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -524,6 +528,101 @@ type RequesterAccountActionAdmissionInput = Readonly<{
   signal?: AbortSignal;
 }>;
 
+const MAX_VERIFIED_REQUESTER_ACCOUNT_SETTINGS_CACHE_ENTRIES = 64;
+
+type VerifiedRequesterAccountSettingsCacheEntry = Readonly<{
+  baseKey: string;
+  settingsVersion: number;
+  context: AccountSettingsContext;
+}>;
+
+const verifiedRequesterAccountSettingsCache = new Map<string, VerifiedRequesterAccountSettingsCacheEntry>();
+
+function computeSettingsSecretsReadKeysFingerprint(keys: readonly Uint8Array[]): string {
+  const hash = createHash('sha256');
+  hash.update(String(keys.length), 'utf8');
+  for (const key of keys) {
+    hash.update(':', 'utf8');
+    hash.update(String(key.byteLength), 'utf8');
+    hash.update(':', 'utf8');
+    hash.update(key);
+  }
+  return hash.digest('hex');
+}
+
+function buildVerifiedRequesterAccountSettingsBaseKey(input: Readonly<{
+  scopeKey: string;
+  serverHttpBaseUrl: string;
+  token: string;
+  mode: 'plain' | 'e2ee';
+  settingsSecretsReadKeys: readonly Uint8Array[];
+}>): string {
+  const tokenFingerprint = createHash('sha256').update(input.token, 'utf8').digest('hex');
+  const keysFingerprint = computeSettingsSecretsReadKeysFingerprint(input.settingsSecretsReadKeys);
+  return JSON.stringify([
+    input.scopeKey,
+    normalizeServerHttpBaseUrl(input.serverHttpBaseUrl),
+    tokenFingerprint,
+    input.mode,
+    keysFingerprint,
+  ]);
+}
+
+function buildVerifiedRequesterAccountSettingsCacheKey(baseKey: string, settingsVersion: number): string {
+  return `${baseKey}\0${settingsVersion}`;
+}
+
+function isValidAttestedSettingsVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function hasWarmVerifiedRequesterAccountSettings(baseKey: string): boolean {
+  for (const entry of verifiedRequesterAccountSettingsCache.values()) {
+    if (entry.baseKey === baseKey) return true;
+  }
+  return false;
+}
+
+function readVerifiedRequesterAccountSettings(baseKey: string, settingsVersion: number): AccountSettingsContext | null {
+  const cacheKey = buildVerifiedRequesterAccountSettingsCacheKey(baseKey, settingsVersion);
+  const entry = verifiedRequesterAccountSettingsCache.get(cacheKey);
+  if (
+    !entry
+    || entry.settingsVersion !== settingsVersion
+    || entry.context.settingsVersion !== settingsVersion
+    || entry.context.source !== 'network'
+  ) {
+    return null;
+  }
+  verifiedRequesterAccountSettingsCache.delete(cacheKey);
+  verifiedRequesterAccountSettingsCache.set(cacheKey, entry);
+  return entry.context;
+}
+
+function writeVerifiedRequesterAccountSettings(baseKey: string, context: AccountSettingsContext): void {
+  if (context.source !== 'network' || !isValidAttestedSettingsVersion(context.settingsVersion)) return;
+  const cacheKey = buildVerifiedRequesterAccountSettingsCacheKey(baseKey, context.settingsVersion);
+  for (const [existingKey, existingEntry] of verifiedRequesterAccountSettingsCache.entries()) {
+    if (existingEntry.baseKey === baseKey) {
+      verifiedRequesterAccountSettingsCache.delete(existingKey);
+    }
+  }
+  while (verifiedRequesterAccountSettingsCache.size >= MAX_VERIFIED_REQUESTER_ACCOUNT_SETTINGS_CACHE_ENTRIES) {
+    const oldestKey = verifiedRequesterAccountSettingsCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    verifiedRequesterAccountSettingsCache.delete(oldestKey);
+  }
+  verifiedRequesterAccountSettingsCache.set(cacheKey, Object.freeze({
+    baseKey,
+    settingsVersion: context.settingsVersion,
+    context: Object.freeze({ ...context, whenRefreshed: null }),
+  }));
+}
+
+export function resetVerifiedRequesterAccountSettingsCacheForTests(): void {
+  verifiedRequesterAccountSettingsCache.clear();
+}
+
 export async function admitRequesterAccountActionContext(input: RequesterAccountActionAdmissionInput): Promise<RequesterAccountActionContext | null> {
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
   const refuseAdmission = (phase: string, refusalBranch: string, error?: unknown, observedAccountEncryptionMode?: 'plain' | 'e2ee') => {
@@ -566,9 +665,64 @@ export async function admitRequesterAccountActionContext(input: RequesterAccount
     if (profile.id !== parsed.data.binding.accountId) return refused('profile_identity');
     if (input.signal?.aborted) return refused('cancelled');
     phase = 'requester_encryption_currentness';
+    bindRequesterSessionCredentialScope(input.credentials, { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl });
     observation = acquireRequesterAccountEncryptionCurrentness({ accountId: parsed.data.binding.accountId,
       token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl });
-    const currentness = await trace('requester.encryption_currentness', () => observation!.readWitness(input.signal, { refresh: true }));
+    const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(input.credentials);
+    const settingsScopeKey = runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => createAccountSettingsScopeKey({
+      cachePath: resolveAccountSettingsCachePath(input.credentials),
+      token: input.credentials.token,
+    }));
+    const expectedMode = parsed.data.binding.accountEncryptionMode;
+    const expectedSettingsBaseKey = expectedMode !== undefined
+      ? buildVerifiedRequesterAccountSettingsBaseKey({
+        scopeKey: settingsScopeKey,
+        serverHttpBaseUrl: input.serverHttpBaseUrl,
+        token: input.credentials.token,
+        mode: expectedMode,
+        settingsSecretsReadKeys,
+      })
+      : null;
+    const hasWarmSettingsCandidate = expectedSettingsBaseKey !== null
+      && hasWarmVerifiedRequesterAccountSettings(expectedSettingsBaseKey);
+    const canPrefetchSettingsInParallel = !hasWarmSettingsCandidate
+      && expectedMode !== undefined
+      && (expectedMode === 'plain' ? input.credentials.encryption === null : input.credentials.encryption !== null);
+    const readAccountSettings = (mode: 'plain' | 'e2ee', minSettingsVersion?: number | null, signal = input.signal) =>
+      trace('requester.settings', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
+        credentials: input.credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
+        caller: 'requester_action_admission',
+        allowCacheFallback: false,
+        ...(signal ? { signal } : {}),
+        expectedAccountEncryptionMode: mode, honorAccountSettingsModeEnv: false,
+        ...(typeof minSettingsVersion === 'number' ? { minSettingsVersion } : {}),
+        shouldCommit: () => live && !input.signal?.aborted,
+      })));
+    let currentnessOutcome: PromiseSettledResult<Awaited<ReturnType<NonNullable<typeof observation>['readWitness']>>>;
+    let prefetchedSettingsOutcome: PromiseSettledResult<AccountSettingsContext | undefined>;
+    if (canPrefetchSettingsInParallel) {
+      const prefetchAbort = new AbortController();
+      const onInputAbort = () => prefetchAbort.abort(input.signal?.reason);
+      if (input.signal?.aborted) prefetchAbort.abort(input.signal.reason);
+      else input.signal?.addEventListener('abort', onInputAbort, { once: true });
+      const currentnessPromise = trace('requester.encryption_currentness', () => observation!.readWitness(input.signal, { refresh: true }));
+      void currentnessPromise.catch(() => { prefetchAbort.abort(); });
+      try {
+        [currentnessOutcome, prefetchedSettingsOutcome] = await Promise.allSettled([
+          currentnessPromise,
+          readAccountSettings(expectedMode, undefined, prefetchAbort.signal),
+        ]);
+      } finally {
+        input.signal?.removeEventListener('abort', onInputAbort);
+      }
+    } else {
+      [currentnessOutcome, prefetchedSettingsOutcome] = await Promise.allSettled([
+        trace('requester.encryption_currentness', () => observation!.readWitness(input.signal, { refresh: true })),
+        Promise.resolve(undefined),
+      ]);
+    }
+    if (currentnessOutcome.status === 'rejected') throw currentnessOutcome.reason;
+    const currentness = currentnessOutcome.value;
     phase = 'requester_account_mode';
     if (parsed.data.binding.accountEncryptionMode !== currentness.mode) return refused('mode', currentness.mode);
     if (currentness.mode === 'plain' ? input.credentials.encryption !== null : input.credentials.encryption === null) return refused('mode_material', currentness.mode);
@@ -579,18 +733,47 @@ export async function admitRequesterAccountActionContext(input: RequesterAccount
       const key = resolveAccountContentSecretKey(encryption);
       if (computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(key).publicKey) !== currentness.contentKeyFingerprint) return refused();
     }
-    bindRequesterSessionCredentialScope(input.credentials, { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl });
     phase = 'requester_settings';
     if (!observation.isCurrent(currentness)) return refused('settings_identity');
-    const accountSettingsContext = await trace('requester.settings', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
-      credentials: input.credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
-      caller: 'requester_action_admission',
-      allowCacheFallback: false,
-      ...(input.signal ? { signal: input.signal } : {}),
-      expectedAccountEncryptionMode: currentness.mode, honorAccountSettingsModeEnv: false,
-      minSettingsVersion: currentness.settingsVersion, shouldCommit: () => live && !input.signal?.aborted,
-    })));
-    if (accountSettingsContext.source !== 'network') return refused('settings_source');
+    const verifiedSettingsBaseKey = buildVerifiedRequesterAccountSettingsBaseKey({
+      scopeKey: settingsScopeKey,
+      serverHttpBaseUrl: input.serverHttpBaseUrl,
+      token: input.credentials.token,
+      mode: currentness.mode,
+      settingsSecretsReadKeys,
+    });
+    const attestedSettingsVersion = isValidAttestedSettingsVersion(currentness.settingsVersion)
+      ? currentness.settingsVersion
+      : null;
+    const cachedAccountSettings = attestedSettingsVersion !== null
+      ? readVerifiedRequesterAccountSettings(verifiedSettingsBaseKey, attestedSettingsVersion)
+      : null;
+    let accountSettingsContext: AccountSettingsContext;
+    if (cachedAccountSettings) {
+      assertAccountEncryptionModeAllowedByEffectiveClientRequirement(currentness.mode, cachedAccountSettings.settings);
+      accountSettingsContext = cachedAccountSettings;
+    } else if (canPrefetchSettingsInParallel) {
+      if (prefetchedSettingsOutcome.status === 'rejected') throw prefetchedSettingsOutcome.reason;
+      const prefetched = prefetchedSettingsOutcome.value!;
+      // If a concurrent Settings write advanced currentness.settingsVersion past our parallel read,
+      // re-read once with the authoritative version floor.
+      accountSettingsContext = attestedSettingsVersion !== null
+        && prefetched.settingsVersion < attestedSettingsVersion
+        ? await readAccountSettings(currentness.mode, attestedSettingsVersion)
+        : prefetched;
+      if (accountSettingsContext.source !== 'network') return refused('settings_source');
+      assertAccountEncryptionModeAllowedByEffectiveClientRequirement(currentness.mode, accountSettingsContext.settings);
+      if (attestedSettingsVersion !== null) {
+        writeVerifiedRequesterAccountSettings(verifiedSettingsBaseKey, accountSettingsContext);
+      }
+    } else {
+      accountSettingsContext = await readAccountSettings(currentness.mode, currentness.settingsVersion);
+      if (accountSettingsContext.source !== 'network') return refused('settings_source');
+      assertAccountEncryptionModeAllowedByEffectiveClientRequirement(currentness.mode, accountSettingsContext.settings);
+      if (attestedSettingsVersion !== null) {
+        writeVerifiedRequesterAccountSettings(verifiedSettingsBaseKey, accountSettingsContext);
+      }
+    }
     if (!await isCurrent()) return refused('custody');
     const { requesterAccountContext: _sealed, managedFiniteWake, ...root } = parsed.data;
     const wakeFacts = managedFiniteWake ? (() => {

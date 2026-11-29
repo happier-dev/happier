@@ -501,4 +501,215 @@ describe('machine setup native typed effects', () => {
         expect((await apply([step], run)).status).toBe('failed');
         expect(effects).toEqual(['enable', 'start']);
     });
+
+    it('reads local Linux /etc/passwd and /etc/group directly without spawning getent or id while matching exact records only', async () => {
+        const spawned: MachineSetupNativeCommand[] = [];
+        const passwdContent = [
+            '# hpm-member:x:9999:9999:commented:/tmp/fake:/bin/sh',
+            'hpm-member-extra:x:2502:2502:happier-member-other:/var/lib/other:/usr/sbin/nologin',
+            'hpm-member:x:2501:2501:happier-member-marker:/var/lib/hpm-member:/usr/sbin/nologin',
+            '',
+        ].join('\n');
+        const groupContent = [
+            '# hpm-member:x:9999:hpm-member',
+            'hpm-member-extra:x:2502:',
+            'hpm-member:x:2501:',
+            'docker:x:998:other,hpm-member-extra',
+            'happier-workspace:x:997:alice,hpm-member,bob',
+            '',
+        ].join('\n');
+        const nsswitchContent = 'passwd: files\ngroup: files\n';
+        const readFile = async (path: '/etc/passwd' | '/etc/group' | '/etc/nsswitch.conf'): Promise<string> => {
+            if (path === '/etc/passwd') return passwdContent;
+            if (path === '/etc/group') return groupContent;
+            return nsswitchContent;
+        };
+        const backend = createMachineSetupNativeBackend({
+            platform: 'linux',
+            localAccountFiles: { readFile },
+            run: async command => {
+                spawned.push(command);
+                throw new Error(`Unexpected OS spawn ${command.executable} ${command.args.join(' ')}`);
+            },
+        });
+        const satisfied = await backend.observe({
+            id: 'member',
+            kind: 'user',
+            username: 'hpm-member',
+            home: '/var/lib/hpm-member',
+            shell: '/usr/sbin/nologin',
+            ownershipMarker: 'happier-member-marker',
+            supplementaryGroups: ['happier-workspace'],
+            system: true,
+        });
+        expect(satisfied).toEqual({
+            stepId: 'member',
+            status: 'satisfied',
+            facts: {
+                present: true,
+                username: 'hpm-member',
+                uid: 2501,
+                gid: 2501,
+                home: '/var/lib/hpm-member',
+                shell: '/usr/sbin/nologin',
+                supplementaryGroupIds: ['997'],
+                desiredSupplementaryGroupIds: ['997'],
+            },
+        });
+        expect(spawned).toEqual([]);
+
+        // Verify drifted supplementaryGroups detection (expects empty, user is in 997) with 0 OS spawns.
+        const drifted = await backend.observe({
+            id: 'member-no-supp',
+            kind: 'user',
+            username: 'hpm-member',
+            home: '/var/lib/hpm-member',
+            shell: '/usr/sbin/nologin',
+            ownershipMarker: 'happier-member-marker',
+            supplementaryGroups: [],
+            system: true,
+        });
+        expect(drifted).toMatchObject({
+            stepId: 'member-no-supp',
+            status: 'drifted',
+            facts: { supplementaryGroupIds: ['997'], desiredSupplementaryGroupIds: [] },
+        });
+        expect(spawned).toEqual([]);
+    });
+
+    it('falls back cleanly to getent and id -G when user/group is absent from /etc/passwd or /etc/group or NSS uses external sources', async () => {
+        const spawned: string[] = [];
+        const localFiles = {
+            passwd: 'local-only:x:2501:2501:happier-member-marker:/var/lib/local-only:/usr/sbin/nologin\n',
+            group: 'local-only:x:2501:\n',
+            nsswitch: 'passwd: files sss\ngroup: files sss\n',
+        };
+        const backend = createMachineSetupNativeBackend({
+            platform: 'linux',
+            localAccountFiles: {
+                readFile: async path => path === '/etc/passwd'
+                    ? localFiles.passwd
+                    : path === '/etc/group' ? localFiles.group : localFiles.nsswitch,
+            },
+            run: async command => {
+                spawned.push(`${command.executable}:${command.args.join(' ')}`);
+                if (command.executable === 'getent' && command.args.includes('passwd')) {
+                    return ok('nss-member:x:2601:2601:happier-member-marker:/var/lib/nss-member:/usr/sbin/nologin\n');
+                }
+                if (command.executable === 'getent' && command.args.includes('group')) {
+                    return ok('nss-member:x:2601:\n');
+                }
+                if (command.executable === 'id') {
+                    return ok(command.args.at(-1) === 'local-only' ? '2501\n' : '2601\n');
+                }
+                throw new Error(`Unexpected OS command ${command.executable}`);
+            },
+        });
+
+        // 1. User absent from /etc/passwd falls back to getent passwd, getent group, and id -G.
+        const nssResult = await backend.observe({
+            id: 'nss-member',
+            kind: 'user',
+            username: 'nss-member',
+            home: '/var/lib/nss-member',
+            shell: '/usr/sbin/nologin',
+            ownershipMarker: 'happier-member-marker',
+            supplementaryGroups: [],
+            system: true,
+        });
+        expect(nssResult).toMatchObject({
+            status: 'satisfied',
+            facts: { uid: 2601, gid: 2601, supplementaryGroupIds: [] },
+        });
+        expect(spawned).toEqual([
+            'getent:--service=files passwd nss-member',
+            'getent:--service=files group nss-member',
+            'id:-G -- nss-member',
+        ]);
+
+        // 2. Local user on an SSSD-enabled host reads passwd/group directly but falls back to id -G for supplementary groups.
+        spawned.length = 0;
+        const localWithSss = await backend.observe({
+            id: 'local-with-sss',
+            kind: 'user',
+            username: 'local-only',
+            home: '/var/lib/local-only',
+            shell: '/usr/sbin/nologin',
+            ownershipMarker: 'happier-member-marker',
+            supplementaryGroups: [],
+            system: true,
+        });
+        expect(localWithSss).toMatchObject({
+            status: 'satisfied',
+            facts: { uid: 2501, gid: 2501, supplementaryGroupIds: [] },
+        });
+        expect(spawned).toEqual(['id:-G -- local-only']);
+
+        // 3. initgroups: files sss falls back to id -G even when passwd: files and group: files.
+        spawned.length = 0;
+        localFiles.nsswitch = 'passwd: files\ngroup: files\ninitgroups: files sss\n';
+        const localWithInitgroupsSss = await backend.observe({
+            id: 'local-with-initgroups-sss',
+            kind: 'user',
+            username: 'local-only',
+            home: '/var/lib/local-only',
+            shell: '/usr/sbin/nologin',
+            ownershipMarker: 'happier-member-marker',
+            supplementaryGroups: [],
+            system: true,
+        });
+        expect(localWithInitgroupsSss).toMatchObject({ status: 'satisfied', facts: { supplementaryGroupIds: [] } });
+        expect(spawned).toEqual(['id:-G -- local-only']);
+
+        // 4. group: files systemd falls back to id -G (systemd can inject supplementary groups via userdb).
+        spawned.length = 0;
+        localFiles.nsswitch = 'passwd: files\ngroup: files systemd\n';
+        const localWithGroupSystemd = await backend.observe({
+            id: 'local-with-group-systemd',
+            kind: 'user',
+            username: 'local-only',
+            home: '/var/lib/local-only',
+            shell: '/usr/sbin/nologin',
+            ownershipMarker: 'happier-member-marker',
+            supplementaryGroups: [],
+            system: true,
+        });
+        expect(localWithGroupSystemd).toMatchObject({ status: 'satisfied', facts: { supplementaryGroupIds: [] } });
+        expect(spawned).toEqual(['id:-G -- local-only']);
+
+        // 5. Overflowing 32-bit unsigned UID/GID (4294967296) in /etc/passwd or /etc/group falls back to getent / id -G.
+        spawned.length = 0;
+        localFiles.nsswitch = 'passwd: files\ngroup: files\n';
+        localFiles.passwd = 'local-only:x:4294967296:2501:happier-member-marker:/var/lib/local-only:/usr/sbin/nologin\n';
+        localFiles.group = 'local-only:x:4294967296:\n';
+        const overflowFallback = await backend.observe({
+            id: 'overflow-uid',
+            kind: 'user',
+            username: 'local-only',
+            home: '/var/lib/local-only',
+            shell: '/usr/sbin/nologin',
+            ownershipMarker: 'happier-member-marker',
+            supplementaryGroups: [],
+            system: true,
+        });
+        expect(overflowFallback.status).toBe('unavailable');
+        expect(spawned).toEqual(['getent:--service=files passwd local-only']);
+
+        // Overflowing GID in /etc/group falls back to id -G for supplementary group resolution.
+        spawned.length = 0;
+        localFiles.passwd = 'local-only:x:2501:2501:happier-member-marker:/var/lib/local-only:/usr/sbin/nologin\n';
+        localFiles.group = 'local-only:x:2501:\nextra:x:4294967296:local-only\n';
+        const overflowGroupFallback = await backend.observe({
+            id: 'overflow-gid',
+            kind: 'user',
+            username: 'local-only',
+            home: '/var/lib/local-only',
+            shell: '/usr/sbin/nologin',
+            ownershipMarker: 'happier-member-marker',
+            supplementaryGroups: [],
+            system: true,
+        });
+        expect(overflowGroupFallback).toMatchObject({ status: 'satisfied', facts: { supplementaryGroupIds: [] } });
+        expect(spawned).toEqual(['id:-G -- local-only']);
+    });
 });

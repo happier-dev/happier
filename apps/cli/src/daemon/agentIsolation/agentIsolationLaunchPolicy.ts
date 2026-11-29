@@ -22,6 +22,7 @@ import type { AgentIsolationMemberNativeIdentity } from './agentIsolationNativeI
 import type { AgentLaunchMaterialization } from './agentLaunchMaterials';
 import type { AgentIsolationDaemonObservation, AgentIsolationMemberRequester } from './provisioning';
 import { resolveUnixAgentLaunchCwd } from './unixAgentIdentityAdapter';
+import { hasVerifiedIsolatedWorkerDirectoryTraverseAcl } from './reconcileIsolatedWorkerWorkspaceAccess';
 
 /** Captured only by authenticated private root ingress; never an Action/RPC DTO. */
 export type AuthenticatedLocalRootCustody = NonNullable<ActionExecutorContext['authenticatedLocalRootCustody']>;
@@ -554,15 +555,31 @@ function memberCanTraverseStat(
     return (entry.mode & 0o001) !== 0;
 }
 
-/** Verify every directory ancestor up to `/` grants member traverse bits (stat bits only; ACLs fall back to RunAs). */
+/**
+ * Verify every directory ancestor up to `/` grants member traverse bits via POSIX mode bits
+ * OR a kernel-`ctimeNs`-verified POSIX ACL grant recorded by the live isolated-worker reconciler.
+ * Any unreconciled or mutated directory returns `false` and falls back fail-closed to RunAs `resolve_cwd`.
+ */
 async function canMemberTraverseDirectoryChain(
     directoryPath: string,
     member: Pick<AgentIsolationMemberNativeIdentity, 'agentUid' | 'agentGid'>,
 ): Promise<boolean> {
     let current = directoryPath;
     while (true) {
-        const entry = await stat(current);
-        if (!memberCanTraverseStat(entry, member)) return false;
+        const entry = await stat(current, { bigint: true });
+        if (!entry.isDirectory()) return false;
+        const modeAllows = memberCanTraverseStat(
+            { uid: Number(entry.uid), gid: Number(entry.gid), mode: Number(entry.mode), isDirectory: () => true },
+            member,
+        );
+        if (!modeAllows && !hasVerifiedIsolatedWorkerDirectoryTraverseAcl({
+            uid: member.agentUid,
+            dev: entry.dev,
+            ino: entry.ino,
+            ctimeNs: entry.ctimeNs,
+        })) {
+            return false;
+        }
         const parent = dirname(current);
         if (parent === current) return true;
         current = parent;
