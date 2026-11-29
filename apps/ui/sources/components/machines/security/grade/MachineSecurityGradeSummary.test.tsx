@@ -53,14 +53,15 @@ async function render(
   canFix = true,
 ) {
   const onFix = vi.fn();
+  const onRecover = vi.fn();
   const screen = await renderScreen(
     <MachineSecurityGradeSummary
       view={view}
       machineName="shop-prod"
-      fix={{ onFix, busy: false, canFix }}
+      fix={{ onFix, onRecover, busy: false, canFix, canRecheck: true }}
     />,
   );
-  return { screen, onFix };
+  return { screen, onFix, onRecover };
 }
 
 describe('Machine Security grade summary', () => {
@@ -141,6 +142,43 @@ describe('Machine Security grade summary', () => {
         (node) => node.props?.testID === 'machine-security-grade-fix-osUpdates',
       ),
     ).toHaveLength(0);
+  });
+
+  it('names each Not checked row by its check, says its own evidence gap and offers its recovery Action', async () => {
+    const result: MachineSecurityInspectResultV1 = {
+      ...failing(),
+      rows: [
+        { check: 'firewall', state: 'unread', reason: 'firewall_unobserved',
+          recovery: { actionId: 'machines.security.inspect', target: { machineId: 'shop-prod' } } },
+        { check: 'sshPassword', state: 'unread', reason: 'needs_admin_to_check',
+          recovery: { actionId: 'machines.setup.adminAccess.set', target: { machineId: 'shop-prod' } } },
+        { check: 'rebootRequired', state: 'unread', reason: 'reboot_status_unreported' },
+      ],
+    };
+    const { screen, onRecover } = await render({ kind: 'ready', result });
+    const text = screen.getTextContent();
+    expect(text).toContain(t('machineDetailPage.security.grade.checks.firewall.unread'));
+    expect(text).toContain(t('machineDetailPage.security.grade.reasons.firewallUnobserved'));
+    expect(text).toContain(t('machineDetailPage.security.reasons.needsAdminToCheck'));
+    expect(text).toContain(t('machineDetailPage.security.grade.reasons.rebootStatusUnreported'));
+    expect(text).not.toContain(t('machineDetailPage.security.grade.notCheckedReason'));
+    // A row without a recovery has nothing to press.
+    expect(screen.findAll((node) => node.props?.testID === 'machine-security-grade-recover-rebootRequired')).toHaveLength(0);
+    const press = async (check: string) => {
+      const control = screen.findAll((node) => node.props?.testID === `machine-security-grade-recover-${check}`
+        && typeof node.props?.onPress === 'function')[0]!;
+      await act(async () => { control.props.onPress(); });
+    };
+    await press('firewall');
+    await press('sshPassword');
+    expect(onRecover.mock.calls.map(([recovery]) => recovery.actionId)).toEqual([
+      'machines.security.inspect', 'machines.setup.adminAccess.set',
+    ]);
+    await screen.unmount();
+    // Without Manage the online Machine can still be read again; the Administrator power review stays Manage-only.
+    const reader = await render({ kind: 'ready', result }, false);
+    expect([...new Set(reader.screen.findAll((node) => String(node.props?.testID ?? '').startsWith('machine-security-grade-recover-'))
+      .map((node) => node.props.testID))]).toEqual(['machine-security-grade-recover-firewall']);
   });
 
   it('grades nothing while the Machine is offline and keeps a failed read distinct with its Retry', async () => {

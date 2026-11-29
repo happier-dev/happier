@@ -9692,6 +9692,17 @@ const machineDetailPageTranslations = { ja: translated({
                     gradeUnknownLabel: '評価なし',
                     notCheckedReason: 'Happier はまだ読み取れていません',
                     reviewUpdates: 'アップデートを確認…',
+                    recoverAdminAccess: '管理者アクセスを設定…',
+                    reasons: {
+                        sshReachabilityUnobserved: 'Happier はまだ SSH のサインインの受け付け方を読み取っていません。',
+                        privateRoutesUnobserved: 'Happier はまだ外部から応答するサービスを読み取っていません。',
+                        firewallUnobserved: 'Happier はまだファイアウォールのルールを読み取っていません。',
+                        isolationUnobserved: 'Happier はまだエージェントの分離方法を読み取っていません。',
+                        updatesUnsupported: 'Happier はこのパッケージマネージャーを読み取れません。',
+                        updatesObservationUnavailable: 'パッケージマネージャーが Happier に応答しませんでした。',
+                        securityUpdatesUnclassified: 'パッケージマネージャーはどのアップデートがセキュリティ用か示していません。',
+                        rebootStatusUnreported: 'このマシンは再起動が必要かどうかを報告していません。',
+                    },
                     checks: {
                         sshRootCredential: { fail: 'root が SSH でサインインできます', pass: 'root は SSH でサインインできません', unread: 'root のサインインは未確認' },
                         sshPassword: { fail: 'SSH がパスワードを受け付けます', pass: 'SSH はパスワードを受け付けません', unread: 'SSH パスワードは未確認' },

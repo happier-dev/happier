@@ -9754,6 +9754,17 @@ const machineDetailPageTranslations = { fr: translated({
                     gradeUnknownLabel: 'Pas de note',
                     notCheckedReason: 'Happier n’a pas encore pu le lire',
                     reviewUpdates: 'Vérifier les mises à jour…',
+                    recoverAdminAccess: 'Choisir l’accès administrateur…',
+                    reasons: {
+                        sshReachabilityUnobserved: 'Happier n’a pas encore lu comment SSH accepte les connexions ici.',
+                        privateRoutesUnobserved: 'Happier n’a pas encore lu quels services répondent de l’extérieur.',
+                        firewallUnobserved: 'Happier n’a pas encore lu les règles du pare-feu.',
+                        isolationUnobserved: 'Happier n’a pas encore lu comment les agents sont séparés ici.',
+                        updatesUnsupported: 'Happier ne sait pas lire ce gestionnaire de paquets.',
+                        updatesObservationUnavailable: 'Le gestionnaire de paquets n’a pas répondu à Happier.',
+                        securityUpdatesUnclassified: 'Le gestionnaire de paquets n’indique pas quelles mises à jour concernent la sécurité.',
+                        rebootStatusUnreported: 'Cette machine n’indique pas si elle doit redémarrer.',
+                    },
                     checks: {
                         sshRootCredential: { fail: 'Root peut se connecter en SSH', pass: 'Root ne peut pas se connecter en SSH', unread: 'Connexion root non vérifiée' },
                         sshPassword: { fail: 'SSH accepte les mots de passe', pass: 'SSH n’accepte pas les mots de passe', unread: 'Mots de passe SSH non vérifiés' },

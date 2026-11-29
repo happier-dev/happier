@@ -34628,6 +34628,9 @@ export type ActionDtoShape_b83f4435e21b2b1c = [
 export type ActionDtoShape_b861aba2668077a7 = [
     ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_8e2dfe6719b5e0a0 | ActionDtoShape_c85c89a63a9bf288
 ][0];
+export type ActionDtoShape_b8634ca7a1b41c3c = [
+    undefined | ActionDtoShape_fcfaffe6967ce458
+][0];
 export type ActionDtoShape_b865f587fa2518c3 = [
     {
         kind: 'preview';
@@ -47216,6 +47219,13 @@ export type ActionDtoShape_fce75389bf134d17 = [
         sessionDurations?: ActionDtoShape_7bd68bbed4e9afcc;
         dayNightActivity?: ActionDtoShape_5006bf75bd65dc8f;
         agentTimeMs?: number | undefined;
+    }
+][0];
+export type ActionDtoShape_fcfaffe6967ce458 = [
+    {
+        pendingAll?: number | undefined;
+        pendingSecurity?: number | undefined;
+        rebootNeeded?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_fcfbbb7b77bc3e54 = [

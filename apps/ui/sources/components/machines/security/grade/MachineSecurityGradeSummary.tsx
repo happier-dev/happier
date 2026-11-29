@@ -2,9 +2,11 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
+import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 
 import type { MachineSecurityRepairControls } from '@/components/machines/security/MachineSecuritySection';
-import { describeMachineSetupReason } from '@/components/machines/setup/machineSetupReasonText';
+import { describeMachineSetupReason, type MachineSetupObservationReason } from '@/components/machines/setup/machineSetupReasonText';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
@@ -19,6 +21,9 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 
 type Result = MachineSecurityInspectResultV1;
 type Row = Result['rows'][number];
+type UnreadRow = Extract<Row, { state: 'unread' }>;
+/** Reasons only the Security projection gives; the rest are Setup's own typed reasons and keep Setup's words. */
+type ProjectionReason = Exclude<UnreadRow['reason'], MachineSetupObservationReason>;
 type Band = Extract<Result['grade'], { kind: 'graded' }>['band'];
 
 /** What the Security read has settled to; every grade, state and repair comes from the Machine's projection. */
@@ -319,6 +324,8 @@ function CheckRow(
   const { row, fix } = props;
   const copy = describeCheck(row);
   const repair = row.state === 'fail' ? row.repair : undefined;
+  // A Not checked row's one action is the projection's recovery: the explicit reread or the Administrator power review.
+  const recovery = row.state === 'unread' ? row.recovery : undefined;
   const glyph =
     row.state === 'fail' ? (
       <StatusDot
@@ -353,12 +360,25 @@ function CheckRow(
             size="small"
             display="secondary"
             title={t(
-              repair.actionId === 'machines.setup.plan'
+              repair.actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1
                 ? 'machineDetailPage.security.grade.reviewUpdates'
                 : 'machineDetailPage.security.restart',
             )}
             disabled={fix.busy}
             onPress={() => fix.onFix(repair)}
+          />
+        ) : recovery && (recovery.actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1 ? fix.canRecheck : fix.canFix) ? (
+          <RoundButton
+            testID={`machine-security-grade-recover-${row.check}`}
+            size="small"
+            display="secondary"
+            title={t(
+              recovery.actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1
+                ? 'machineDetailPage.security.checkAgain'
+                : 'machineDetailPage.security.grade.recoverAdminAccess',
+            )}
+            disabled={fix.busy}
+            onPress={() => fix.onRecover(recovery)}
           />
         ) : undefined
       }
@@ -377,17 +397,31 @@ const CHECK_KEYS = {
   rebootRequired: 'machineDetailPage.security.grade.checks.rebootRequired',
 } as const;
 
-/** Words for one row from its check, state and evidence; an unread row says why with Setup's own reason copy. */
+const PROJECTION_REASON_KEYS = {
+  ssh_reachability_unobserved: 'machineDetailPage.security.grade.reasons.sshReachabilityUnobserved',
+  private_routes_unobserved: 'machineDetailPage.security.grade.reasons.privateRoutesUnobserved',
+  firewall_unobserved: 'machineDetailPage.security.grade.reasons.firewallUnobserved',
+  isolation_unobserved: 'machineDetailPage.security.grade.reasons.isolationUnobserved',
+  updates_unsupported: 'machineDetailPage.security.grade.reasons.updatesUnsupported',
+  updates_observation_unavailable: 'machineDetailPage.security.grade.reasons.updatesObservationUnavailable',
+  security_updates_unclassified: 'machineDetailPage.security.grade.reasons.securityUpdatesUnclassified',
+  reboot_status_unreported: 'machineDetailPage.security.grade.reasons.rebootStatusUnreported',
+} as const satisfies Record<ProjectionReason, string>;
+
+function describeUnreadReason(reason: UnreadRow['reason']): string {
+  return Object.hasOwn(PROJECTION_REASON_KEYS, reason)
+    ? t(PROJECTION_REASON_KEYS[reason as ProjectionReason])
+    : describeMachineSetupReason(reason as MachineSetupObservationReason);
+}
+
+/** Words for one row from its check, state and evidence. A Not checked row is named by its check (the section says
+ * it was not checked) and says its own evidence gap from the projection's typed reason. */
 export function describeCheck(
   row: Row,
 ): Readonly<{ title: string; detail: string | null }> {
   const key = CHECK_KEYS[row.check];
-  const reason = row.reason ? describeMachineSetupReason(row.reason) : null;
   if (row.state === 'unread')
-    return {
-      title: t(`${key}.unread`),
-      detail: reason ?? t('machineDetailPage.security.grade.notCheckedReason'),
-    };
+    return { title: t(`${key}.unread`), detail: describeUnreadReason(row.reason) };
   if (row.check === 'osUpdates' && row.state === 'fail') {
     const security = row.evidence?.pendingSecurity ?? 0;
     const all = row.evidence?.pendingAll ?? null;

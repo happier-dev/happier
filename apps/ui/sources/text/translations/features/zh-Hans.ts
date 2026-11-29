@@ -9632,6 +9632,17 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     gradeUnknownLabel: '无评级',
                     notCheckedReason: 'Happier 还无法读取',
                     reviewUpdates: '查看更新…',
+                    recoverAdminAccess: '设置管理员访问…',
+                    reasons: {
+                        sshReachabilityUnobserved: 'Happier 尚未读取此处 SSH 如何接受登录。',
+                        privateRoutesUnobserved: 'Happier 尚未读取哪些服务可从外部访问。',
+                        firewallUnobserved: 'Happier 尚未读取防火墙规则。',
+                        isolationUnobserved: 'Happier 尚未读取此处智能体如何隔离。',
+                        updatesUnsupported: 'Happier 无法读取此软件包管理器。',
+                        updatesObservationUnavailable: '软件包管理器没有回应 Happier。',
+                        securityUpdatesUnclassified: '软件包管理器没有说明哪些更新是安全更新。',
+                        rebootStatusUnreported: '这台机器没有报告是否需要重启。',
+                    },
                     checks: {
                         sshRootCredential: { fail: 'root 可以通过 SSH 登录', pass: 'root 不能通过 SSH 登录', unread: 'root 登录未检查' },
                         sshPassword: { fail: 'SSH 接受密码', pass: 'SSH 不接受密码', unread: 'SSH 密码未检查' },

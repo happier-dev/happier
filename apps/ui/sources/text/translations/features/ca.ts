@@ -9738,6 +9738,17 @@ const machineDetailPageTranslations = { ca: translated({
                     gradeUnknownLabel: 'Sense nota',
                     notCheckedReason: 'Happier encara no ho ha pogut llegir',
                     reviewUpdates: 'Revisa les actualitzacions…',
+                    recoverAdminAccess: 'Tria l’accés d’administrador…',
+                    reasons: {
+                        sshReachabilityUnobserved: 'Happier encara no ha llegit com SSH accepta els inicis de sessió aquí.',
+                        privateRoutesUnobserved: 'Happier encara no ha llegit quins serveis responen des de fora.',
+                        firewallUnobserved: 'Happier encara no ha llegit les regles del tallafoc.',
+                        isolationUnobserved: 'Happier encara no ha llegit com se separen els agents aquí.',
+                        updatesUnsupported: 'Happier no pot llegir aquest gestor de paquets.',
+                        updatesObservationUnavailable: 'El gestor de paquets no ha respost a Happier.',
+                        securityUpdatesUnclassified: 'El gestor de paquets no indica quines actualitzacions són de seguretat.',
+                        rebootStatusUnreported: 'Aquesta màquina no indica si s’ha de reiniciar.',
+                    },
                     checks: {
                         sshRootCredential: { fail: 'Root pot iniciar sessió per SSH', pass: 'Root no pot iniciar sessió per SSH', unread: 'Inici de sessió de root sense comprovar' },
                         sshPassword: { fail: 'SSH accepta contrasenyes', pass: 'SSH no accepta contrasenyes', unread: 'Contrasenyes SSH sense comprovar' },

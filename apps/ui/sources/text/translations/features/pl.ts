@@ -9772,6 +9772,17 @@ const machineDetailPageTranslations = { pl: translated({
                     gradeUnknownLabel: 'Brak oceny',
                     notCheckedReason: 'Happier nie mógł jeszcze tego odczytać',
                     reviewUpdates: 'Przejrzyj aktualizacje…',
+                    recoverAdminAccess: 'Ustaw dostęp administratora…',
+                    reasons: {
+                        sshReachabilityUnobserved: 'Happier nie odczytał jeszcze, jak SSH przyjmuje logowania.',
+                        privateRoutesUnobserved: 'Happier nie odczytał jeszcze, które usługi odpowiadają z zewnątrz.',
+                        firewallUnobserved: 'Happier nie odczytał jeszcze reguł zapory.',
+                        isolationUnobserved: 'Happier nie odczytał jeszcze, jak agenci są tu rozdzieleni.',
+                        updatesUnsupported: 'Happier nie potrafi odczytać tego menedżera pakietów.',
+                        updatesObservationUnavailable: 'Menedżer pakietów nie odpowiedział Happier.',
+                        securityUpdatesUnclassified: 'Menedżer pakietów nie podaje, które aktualizacje dotyczą bezpieczeństwa.',
+                        rebootStatusUnreported: 'Ta maszyna nie zgłasza, czy wymaga restartu.',
+                    },
                     checks: {
                         sshRootCredential: { fail: 'Root może logować się przez SSH', pass: 'Root nie może logować się przez SSH', unread: 'Logowanie roota niesprawdzone' },
                         sshPassword: { fail: 'SSH przyjmuje hasła', pass: 'SSH nie przyjmuje haseł', unread: 'Hasła SSH niesprawdzone' },

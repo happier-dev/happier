@@ -9749,6 +9749,17 @@ const machineDetailPageTranslations = { de: translated({
                     gradeUnknownLabel: 'Keine Note',
                     notCheckedReason: 'Happier konnte das noch nicht lesen',
                     reviewUpdates: 'Updates prüfen…',
+                    recoverAdminAccess: 'Administratorzugriff festlegen…',
+                    reasons: {
+                        sshReachabilityUnobserved: 'Happier hat noch nicht gelesen, wie SSH hier Anmeldungen annimmt.',
+                        privateRoutesUnobserved: 'Happier hat noch nicht gelesen, welche Dienste von außen antworten.',
+                        firewallUnobserved: 'Happier hat die Firewall-Regeln noch nicht gelesen.',
+                        isolationUnobserved: 'Happier hat noch nicht gelesen, wie Agents hier getrennt werden.',
+                        updatesUnsupported: 'Happier kann diesen Paketmanager nicht lesen.',
+                        updatesObservationUnavailable: 'Der Paketmanager hat Happier nicht geantwortet.',
+                        securityUpdatesUnclassified: 'Der Paketmanager sagt nicht, welche Updates Sicherheitsupdates sind.',
+                        rebootStatusUnreported: 'Diese Maschine meldet nicht, ob sie neu starten muss.',
+                    },
                     checks: {
                         sshRootCredential: { fail: 'Root kann sich per SSH anmelden', pass: 'Root kann sich nicht per SSH anmelden', unread: 'Root-Anmeldung nicht geprüft' },
                         sshPassword: { fail: 'SSH akzeptiert Passwörter', pass: 'SSH akzeptiert keine Passwörter', unread: 'SSH-Passwörter nicht geprüft' },

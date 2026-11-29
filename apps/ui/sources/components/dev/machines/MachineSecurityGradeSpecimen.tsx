@@ -28,8 +28,11 @@ const RESULTS = {
   incomplete: { grade: { kind: 'incomplete', lowerBand: 'C', upperBand: 'F' }, updates, rows: [
     { check: 'osUpdates', state: 'fail', evidence: { pendingSecurity: 3, pendingAll: 11 }, repair: repairUpdates },
     { check: 'rebootRequired', state: 'pass', evidence: { rebootNeeded: false } },
-    { check: 'sshPassword', state: 'unread', reason: 'needs_admin_to_check' },
-    { check: 'firewall', state: 'unread', reason: 'admin_access_unavailable' },
+    { check: 'sshPassword', state: 'unread', reason: 'needs_admin_to_check',
+      recovery: { actionId: 'machines.setup.adminAccess.set', target: { machineId: machine } } },
+    { check: 'firewall', state: 'unread', reason: 'firewall_unobserved',
+      recovery: { actionId: 'machines.security.inspect', target: { machineId: machine } } },
+    { check: 'privateExposure', state: 'unread', reason: 'private_routes_unobserved' },
     { check: 'isolation', state: 'pass' },
   ] },
   clear: { grade: { kind: 'graded', band: 'A' }, updates, rows: [
@@ -61,7 +64,7 @@ export function MachineSecurityGradeSpecimen(props: Readonly<{ state: MachineSec
     <ItemList testID="machine-security-grade-specimen">
       <PageHeader title={machine} description={t('machineDetailPage.security.description', { machine })} />
       <MachineSecurityGradeSummary view={viewFor(props.state)} machineName={machine}
-        fix={{ onFix: () => undefined, busy: false, canFix: props.state !== 'guest' }} />
+        fix={{ onFix: () => undefined, onRecover: () => undefined, busy: false, canFix: props.state !== 'guest', canRecheck: true }} />
     </ItemList>
   );
 }

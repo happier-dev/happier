@@ -318,6 +318,17 @@ export const english = {
                 gradeUnknownLabel: 'No grade',
                 notCheckedReason: 'Happier couldn\'t read this yet',
                 reviewUpdates: 'Review updates…',
+                recoverAdminAccess: 'Set administrator access…',
+                reasons: {
+                    sshReachabilityUnobserved: 'Happier hasn\'t read how SSH accepts sign-ins here yet.',
+                    privateRoutesUnobserved: 'Happier hasn\'t read which services answer from outside yet.',
+                    firewallUnobserved: 'Happier hasn\'t read the firewall\'s rules yet.',
+                    isolationUnobserved: 'Happier hasn\'t read how agents are kept apart here yet.',
+                    updatesUnsupported: 'Happier can\'t read this package manager.',
+                    updatesObservationUnavailable: 'The package manager didn\'t answer when Happier asked.',
+                    securityUpdatesUnclassified: 'The package manager doesn\'t say which updates are for security.',
+                    rebootStatusUnreported: 'This machine doesn\'t say whether it needs a restart.',
+                },
                 checks: {
                     sshRootCredential: { fail: 'Root can sign in over SSH', pass: 'Root can\'t sign in over SSH', unread: 'Root sign-in not checked' },
                     sshPassword: { fail: 'SSH accepts passwords', pass: 'SSH doesn\'t accept passwords', unread: 'SSH passwords not checked' },

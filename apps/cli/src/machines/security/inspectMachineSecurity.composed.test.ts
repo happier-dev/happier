@@ -10,6 +10,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createInstalledMachineRpcDatabaseBoundary, createInstalledMachineRpcRelay } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
+import { projectMachineSecurity } from './projectMachineSecurity';
 
 const homeDatabase = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null }));
 vi.mock('../../../../server/sources/storage/db', () => ({
@@ -67,16 +68,62 @@ describe('Machine Security inspection', () => {
     ));
     expect(readOnly.rows).toEqual(held.rows);
     expect(readOnly.updates).not.toHaveProperty('heldPackages');
+    await writeFile(join(bin, 'python3'), `#!/bin/sh
+printf '%s\\n' '{"architecture":"amd64","packages":[{"name":"hello","version":"1.0","architecture":"amd64","security":false}]}'
+`);
+    const ordinary = MachineSecurityInspectResultV1Schema.parse(await invoke());
+    expect.soft(ordinary.grade).toEqual({ kind: 'incomplete', lowerBand: 'A', upperBand: 'F' });
+    expect.soft(ordinary.rows.find(row => row.check === 'osUpdates')).toEqual({
+      check: 'osUpdates', state: 'pass', evidence: { pendingAll: 1, pendingSecurity: 0 },
+    });
+    expect.soft(ordinary.rows.filter(row => row.state === 'unread')).toEqual([
+      { check: 'sshRootCredential', state: 'unread', reason: 'ssh_reachability_unobserved' },
+      { check: 'sshPassword', state: 'unread', reason: 'ssh_reachability_unobserved' },
+      { check: 'privateExposure', state: 'unread', reason: 'private_routes_unobserved' },
+      { check: 'firewall', state: 'unread', reason: 'firewall_unobserved' },
+      { check: 'isolation', state: 'unread', reason: 'isolation_unobserved' },
+    ]);
     await writeFile(join(bin, 'python3'), '#!/bin/sh\nexit 1\n');
     expect(MachineSecurityInspectResultV1Schema.parse(await invoke())).toMatchObject({
       grade: { kind: 'incomplete', lowerBand: 'A', upperBand: 'F' },
       rows: expect.arrayContaining([{
-        check: 'osUpdates', state: 'unread', reason: 'required_fact_unavailable',
+        check: 'osUpdates', state: 'unread', reason: 'updates_observation_unavailable',
+        recovery: { actionId: 'machines.security.inspect', target: input },
       }]),
     });
     expect(vi.mocked(axios.get).mock.calls).toHaveLength(homeReads);
     expect(homeWrites).not.toHaveBeenCalled();
     expect(fixture.rootLaunches).toEqual([]);
+  });
+
+  it('offers the administrator review only to Manage when the native read needs access', () => {
+    const target = { machineId: 'machine' };
+    const updates = { status: 'unavailable', reason: 'needs_admin_to_check' } as const;
+    for (const check of ['osUpdates', 'rebootRequired'] as const) {
+      const manage = projectMachineSecurity({ ...target, canManage: true, updates });
+      const use = projectMachineSecurity({ ...target, canManage: false, updates });
+      expect.soft(manage.rows.find(row => row.check === check)).toEqual({
+        check, state: 'unread', reason: 'needs_admin_to_check',
+        recovery: { actionId: 'machines.setup.adminAccess.set', target },
+      });
+      expect.soft(use.rows.find(row => row.check === check)).toEqual({
+        check, state: 'unread', reason: 'needs_admin_to_check',
+      });
+    }
+  });
+
+  it('distinguishes unsupported updates from a missing classification or reboot fact', () => {
+    const target = { machineId: 'machine' };
+    const unsupported = projectMachineSecurity({ ...target, canManage: true, updates: { status: 'unsupported' } });
+    expect.soft(unsupported.rows.slice(-2)).toEqual([
+      { check: 'osUpdates', state: 'unread', reason: 'updates_unsupported' },
+      { check: 'rebootRequired', state: 'unread', reason: 'updates_unsupported' },
+    ]);
+    const partial = projectMachineSecurity({ ...target, canManage: true, updates: { status: 'drifted', pendingAll: 1 } });
+    expect.soft(partial.rows.slice(-2)).toEqual([
+      { check: 'osUpdates', state: 'unread', reason: 'security_updates_unclassified', evidence: { pendingAll: 1 } },
+      { check: 'rebootRequired', state: 'unread', reason: 'reboot_status_unreported' },
+    ]);
   });
 
   it.skipIf(process.platform !== 'linux')('admits a different Account through Home and refuses an ungranted Account before native work', async () => {

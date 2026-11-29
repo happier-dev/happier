@@ -1,9 +1,12 @@
 import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
+import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 
 type Projection = MachineSecurityInspectResultV1;
 type Row = Projection['rows'][number];
+type UnreadRow = Extract<Row, { state: 'unread' }>;
 type Observation = Readonly<{ row: Row; family: string; minimum: number; maximum: number }>;
 
 function band(penalty: number) {
@@ -38,8 +41,9 @@ function grade(observations: readonly Observation[]): Projection['grade'] {
   return lowerBand === upperBand ? { kind: 'graded', band: lowerBand } : { kind: 'incomplete', lowerBand, upperBand };
 }
 
-function unread(check: Row['check'], family: string, maximum: number, reason: NonNullable<Row['reason']>): Observation {
-  return { row: { check, state: 'unread', reason }, family, minimum: 0, maximum };
+function unread(check: Row['check'], family: string, maximum: number, reason: UnreadRow['reason'],
+  details?: Pick<UnreadRow, 'evidence' | 'recovery'>): Observation {
+  return { row: { check, state: 'unread', reason, ...details }, family, minimum: 0, maximum };
 }
 
 export function projectMachineSecurity(params: Readonly<{
@@ -49,7 +53,6 @@ export function projectMachineSecurity(params: Readonly<{
 }>): Projection {
   const { updates, machineId, canManage } = params;
   const target = { machineId };
-  const reason = updates.reason ?? 'required_fact_unavailable';
   const fresh = updates.status === 'satisfied' || updates.status === 'drifted';
   const pendingAll = fresh ? updates.pendingAll : undefined;
   const pendingSecurity = fresh ? updates.pendingSecurity : undefined;
@@ -58,37 +61,46 @@ export function projectMachineSecurity(params: Readonly<{
     ...(pendingAll === undefined ? {} : { pendingAll }),
     ...(pendingSecurity === undefined ? {} : { pendingSecurity }),
   };
-  const maintenance = (check: Row['check'], minimum: number, maximum: number, evidence: Row['evidence'],
+  const maintenance = (check: Row['check'], penalty: number, evidence: Row['evidence'],
     repair?: Row['repair']): Observation => ({
-    family: check, minimum, maximum,
-    row: { check, state: minimum > 0 ? 'fail' : maximum > 0 ? 'unread' : 'pass', evidence,
-      ...(minimum === 0 && maximum > 0 ? { reason } : {}), ...(repair && canManage ? { repair } : {}) },
+    family: check, minimum: penalty, maximum: penalty,
+    row: { check, state: penalty > 0 ? 'fail' : 'pass', evidence, ...(repair && canManage ? { repair } : {}) },
   });
+  const missingUpdateFact = (check: 'osUpdates' | 'rebootRequired', maximum: number): Observation => {
+    const reason = fresh
+      ? check === 'osUpdates' ? 'security_updates_unclassified' : 'reboot_status_unreported'
+      : updates.status === 'unsupported' ? 'updates_unsupported'
+        : updates.reason && updates.reason !== 'required_fact_unavailable' ? updates.reason : 'updates_observation_unavailable';
+    const needsAdmin = reason === 'needs_admin_to_check' || reason === 'admin_access_unavailable';
+    const retryable = reason === 'package_manager_busy' || reason === 'updates_observation_unavailable';
+    const actionId = needsAdmin && canManage ? MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1
+      : retryable ? MACHINE_SECURITY_INSPECT_ACTION_ID_V1 : undefined;
+    return unread(check, check, maximum, reason, {
+      ...(check === 'osUpdates' && pendingAll !== undefined ? { evidence: packageCounts } : {}),
+      ...(actionId ? { recovery: { actionId, target } } : {}),
+    });
+  };
   let update: Observation;
   if (pendingSecurity !== undefined && pendingSecurity > 0) {
-    update = maintenance('osUpdates', 2, 2, packageCounts, {
+    update = maintenance('osUpdates', 2, packageCounts, {
       actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, target, inputHints: { scope: 'security' },
     });
-  } else if (pendingAll === undefined) {
-    update = unread('osUpdates', 'osUpdates', pendingSecurity === 0 ? 1 : 2, reason);
-  } else if (pendingAll > 0) {
-    update = maintenance('osUpdates', 1, pendingSecurity === undefined ? 2 : 1, packageCounts, {
-      actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, target, inputHints: { scope: 'all' },
-    });
+  } else if (pendingSecurity === 0 || pendingAll === 0) {
+    update = maintenance('osUpdates', 0, packageCounts);
   } else {
-    update = maintenance('osUpdates', 0, 0, packageCounts);
+    update = missingUpdateFact('osUpdates', 2);
   }
-  const reboot = rebootNeeded === undefined ? unread('rebootRequired', 'rebootRequired', 1, reason)
-    : maintenance('rebootRequired', Number(rebootNeeded), Number(rebootNeeded), { rebootNeeded },
+  const reboot = rebootNeeded === undefined ? missingUpdateFact('rebootRequired', 1)
+    : maintenance('rebootRequired', Number(rebootNeeded), { rebootNeeded },
       rebootNeeded ? { actionId: MACHINE_REBOOT_ACTION_IDS[0], target } : undefined);
   // U4 replaces these gaps with the local owners' settled observations.
   // A deferred control's applicability is still unknown on the enrolled Machine.
   const observations = [
-    unread('sshRootCredential', 'ssh', 4, 'required_fact_unavailable'),
-    unread('sshPassword', 'ssh', 2, 'required_fact_unavailable'),
-    unread('privateExposure', 'privateExposure', 4, 'required_fact_unavailable'),
-    unread('firewall', 'firewall', 2, 'required_fact_unavailable'),
-    unread('isolation', 'isolation', 2, 'required_fact_unavailable'),
+    unread('sshRootCredential', 'ssh', 4, 'ssh_reachability_unobserved'),
+    unread('sshPassword', 'ssh', 2, 'ssh_reachability_unobserved'),
+    unread('privateExposure', 'privateExposure', 4, 'private_routes_unobserved'),
+    unread('firewall', 'firewall', 2, 'firewall_unobserved'),
+    unread('isolation', 'isolation', 2, 'isolation_unobserved'),
     update, reboot,
   ];
   return { updates, grade: grade(observations), rows: observations.map(({ row }) => row) };

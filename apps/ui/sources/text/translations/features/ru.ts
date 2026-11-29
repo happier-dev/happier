@@ -9774,6 +9774,17 @@ const machineDetailPageTranslations = { ru: translated({
                     gradeUnknownLabel: 'Без оценки',
                     notCheckedReason: 'Happier пока не смог это прочитать',
                     reviewUpdates: 'Просмотреть обновления…',
+                    recoverAdminAccess: 'Настроить доступ администратора…',
+                    reasons: {
+                        sshReachabilityUnobserved: 'Happier ещё не прочитал, как SSH принимает вход здесь.',
+                        privateRoutesUnobserved: 'Happier ещё не прочитал, какие сервисы отвечают снаружи.',
+                        firewallUnobserved: 'Happier ещё не прочитал правила брандмауэра.',
+                        isolationUnobserved: 'Happier ещё не прочитал, как здесь разделены агенты.',
+                        updatesUnsupported: 'Happier не умеет читать этот менеджер пакетов.',
+                        updatesObservationUnavailable: 'Менеджер пакетов не ответил Happier.',
+                        securityUpdatesUnclassified: 'Менеджер пакетов не сообщает, какие обновления относятся к безопасности.',
+                        rebootStatusUnreported: 'Эта машина не сообщает, нужен ли ей перезапуск.',
+                    },
                     checks: {
                         sshRootCredential: { fail: 'root может входить по SSH', pass: 'root не может входить по SSH', unread: 'Вход root не проверен' },
                         sshPassword: { fail: 'SSH принимает пароли', pass: 'SSH не принимает пароли', unread: 'Пароли SSH не проверены' },

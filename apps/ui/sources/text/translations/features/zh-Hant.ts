@@ -9632,6 +9632,17 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     gradeUnknownLabel: '無評級',
                     notCheckedReason: 'Happier 還無法讀取',
                     reviewUpdates: '檢視更新…',
+                    recoverAdminAccess: '設定管理員存取…',
+                    reasons: {
+                        sshReachabilityUnobserved: 'Happier 尚未讀取此處 SSH 如何接受登入。',
+                        privateRoutesUnobserved: 'Happier 尚未讀取哪些服務可從外部存取。',
+                        firewallUnobserved: 'Happier 尚未讀取防火牆規則。',
+                        isolationUnobserved: 'Happier 尚未讀取此處代理程式如何隔離。',
+                        updatesUnsupported: 'Happier 無法讀取此套件管理員。',
+                        updatesObservationUnavailable: '套件管理員沒有回應 Happier。',
+                        securityUpdatesUnclassified: '套件管理員沒有說明哪些更新是安全性更新。',
+                        rebootStatusUnreported: '這台機器沒有回報是否需要重新啟動。',
+                    },
                     checks: {
                         sshRootCredential: { fail: 'root 可以透過 SSH 登入', pass: 'root 無法透過 SSH 登入', unread: 'root 登入未檢查' },
                         sshPassword: { fail: 'SSH 接受密碼', pass: 'SSH 不接受密碼', unread: 'SSH 密碼未檢查' },

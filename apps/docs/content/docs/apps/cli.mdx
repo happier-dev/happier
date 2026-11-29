@@ -317,8 +317,10 @@ hdev machines security inspect --machine-id <machine-id> --json
 The selected machine reads its security evidence and returns the grade and
 check results. **Incomplete** includes the two possible grade bounds when
 unread checks could change the grade. In the initial development cut, OS
-updates and restart status are checked locally. Held packages are excluded
-from the update counts. A repair hint leads to the existing reviewed Updates
+updates and restart status are checked locally. Pending security updates affect
+the grade. Ordinary updates appear as counts, and held packages are excluded
+from those counts. An unread check reports a reason and, when available, a way
+to recover the evidence. A repair hint leads to the existing reviewed Updates
 or Restart action. The inspection itself only reads evidence.
 
 ### Inspect processes (development only)

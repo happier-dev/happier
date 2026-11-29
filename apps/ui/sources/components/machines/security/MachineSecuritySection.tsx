@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { MachineSetupPackageHoldV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describeMachineSetupReason } from '@/components/machines/setup/machineSetupReasonText';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -19,6 +20,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useSettingReveal } from '@/components/settings/shell/SettingRow';
 import { t } from '@/text';
 import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import {
@@ -46,10 +48,17 @@ import {
 
 export type MachineUpdatesModel = Omit<ReturnType<typeof useMachineUpdates>, 'projection'>;
 
+type MachineSecurityRecovery = NonNullable<Extract<MachineSecurityInspectResultV1['rows'][number], { state: 'unread' }>['recovery']>;
+
 export type MachineSecurityRepairControls = Readonly<{
   onFix: (repair: NonNullable<MachineSecurityInspectResultV1['rows'][number]['repair']>) => void;
+  /** A Not checked row's recovery: the explicit Security reread, or the Administrator power review brought into view. */
+  onRecover: (recovery: MachineSecurityRecovery) => void;
   busy: boolean;
+  /** Repairs and the Administrator power review need Manage on an online Machine (10-31). */
   canFix: boolean;
+  /** Reading the Machine again only needs it online: a Use grantee reads its grade too. */
+  canRecheck: boolean;
 }>;
 
 export type MachineSecurityControls = Readonly<{
@@ -139,10 +148,19 @@ export function MachineSecuritySection(
     onOpenOperation: (operationId) =>
       openActionOperationDetail({ serverId: props.serverId, operationId }),
   };
+  // Each press of the admin recovery reveals Administrator power again, even when it is already the last one asked.
+  const [adminReveal, setAdminReveal] = React.useState(0);
+  const adminHost = useSettingReveal(adminReveal > 0 ? String(adminReveal) : null, 0);
   const fix: MachineSecurityRepairControls = {
     canFix: props.canManage && props.online === true,
-    busy: isMachineUpdateReviewBusy(controls.review)
+    canRecheck: props.online === true,
+    busy: isMachineUpdateReviewBusy(controls.review) || updates.refreshing
       || controls.reboot.kind === 'starting' || controls.reboot.kind === 'restarting',
+    onRecover: (recovery) => {
+      // A fresh read, never the settled one: the person asked the Machine again.
+      if (recovery.actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1) void refresh();
+      else setAdminReveal((count) => count + 1);
+    },
     onFix: (repair) => {
       if (repair.actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1) {
         controls.onPrepare(repair.inputHints.scope);
@@ -154,6 +172,7 @@ export function MachineSecuritySection(
   return (
     <>
       {props.renderGrade?.(fix)}
+      <View ref={adminHost.hostRef} nativeID="machine-security-admin-power" collapsable={false}>
       <MachineAdminPowerSection
         serverId={props.serverId}
         machineId={props.machineId}
@@ -165,6 +184,7 @@ export function MachineSecuritySection(
         shared={props.shared}
         onOpenApproval={controls.onOpenApproval}
       />
+      </View>
       {props.reach}
       <MachineSecurityView
         updates={updates}
