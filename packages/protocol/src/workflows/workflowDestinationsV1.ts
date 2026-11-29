@@ -94,10 +94,10 @@ export async function resolveWorkflowDestinationsV1(input: Parameters<typeof der
   const attempted = new Set<string>();
   let destinations = deriveWorkflowDestinationsV1({ ...input, children });
   while (destinations.unresolvedWorkflowRefs.some(ref => !attempted.has(ref))) {
-    for (const ref of destinations.unresolvedWorkflowRefs) {
-      if (attempted.has(ref)) continue;
-      attempted.add(ref);
-      const child = await read(ref);
+    const pending = [...new Set(destinations.unresolvedWorkflowRefs.filter(ref => !attempted.has(ref)))];
+    for (const ref of pending) attempted.add(ref);
+    const resolved = await Promise.all(pending.map(async (ref) => [ref, await read(ref)] as const));
+    for (const [ref, child] of resolved) {
       if (child) children[ref] = child;
     }
     destinations = deriveWorkflowDestinationsV1({ ...input, children });

@@ -5401,4 +5401,195 @@ describe('shared Account workflow run owner', () => {
     await expect(owner.execute({ actionId: 'workflow.run.cancel', input: { runId, expectedRevision: 0 }, context: {} })).rejects.toMatchObject({ code: 'account_retired' });
     expect(writes).toBe(0);
   });
+
+  it('NDP-04: memoizes observeRecovery once per causal step and runs invocations.get alongside openAccepted', async () => {
+    const parallelId = '22222222-2222-4222-8222-222222222222';
+    const causalSteps = [
+      { id: '33333333-3333-4333-8333-333333333333', ordinal: '0', seq: '2', lifecycle: 'failed' as const, blockId: 'a' },
+      { id: '44444444-4444-4444-8444-444444444444', ordinal: '1', seq: '3', lifecycle: 'cancelled' as const, blockId: 'b' },
+      { id: '55555555-5555-4555-8555-555555555555', ordinal: '2', seq: '4', lifecycle: 'needs_attention' as const, blockId: 'c' },
+    ];
+    const snapshot = runSnapshot();
+    snapshot.run.state = 'interrupted';
+    snapshot.run.revision = 4;
+    const root = storedRootInvocation(snapshot);
+    const parallelIndex = {
+      id: parallelId, runId, sequence: '1', parentRecordId: root.index.id, memberOrdinal: '0', attempt: '0', contentRevision: '0',
+      lifecycle: 'failed' as const, createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt,
+    };
+    const parallelEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: parallelId,
+        sequence: parallelIndex.sequence, parentRecordId: parallelIndex.parentRecordId, memberOrdinal: '0', attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'group', scope: [] },
+        blockKind: 'parallel', container: { kind: 'parallel', nextBranchOrdinal: '3' }, attempt: '0', logicalInvocationRecordId: parallelId,
+        reason: { code: `container_fail_stop:${parallelId}` } },
+    }));
+    const leafRows = causalSteps.map((step) => {
+      const index = {
+        id: step.id, runId, sequence: step.seq, parentRecordId: parallelId, memberOrdinal: step.ordinal, attempt: '0', contentRevision: '0',
+        lifecycle: step.lifecycle, createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt,
+      };
+      const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: step.id,
+          sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: '0' },
+        progress: {
+          kind: 'happier.workflow-progress.v1', invocationPath: { blockId: step.blockId, scope: [{ kind: 'branch', blockId: 'group', branchId: `br-${step.blockId}` }] },
+          blockKind: 'step', attempt: '0', logicalInvocationRecordId: step.id,
+          execution: { kind: 'session', sessionId: `sess-${step.blockId}`, localInputId: `input-${step.blockId}` },
+          recovery: { conversation: 'same_conversation', input: { kind: 'replacement', value: { document: { text: 'retry', references: [], attachments: [] }, input: [] } } },
+          ...(step.lifecycle === 'needs_attention' ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}),
+          ...(step.lifecycle === 'cancelled' ? { reason: { code: `container_fail_stop:${parallelId}` } } : {}),
+        },
+      }));
+      return { index, contentEnvelope };
+    });
+    const rows = [root, { index: parallelIndex, contentEnvelope: parallelEnvelope }, ...leafRows];
+    const startedOps: string[] = [];
+    const settledOps: string[] = [];
+    let getCalls = 0;
+    const observeCalls = new Map<string, number>();
+    let releaseGet!: () => void;
+    const getGate = new Promise<void>(resolve => { releaseGet = resolve; });
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async (operation) => {
+        startedOps.push(operation.operation);
+        if (operation.operation === 'get') {
+          getCalls += 1;
+          await getGate;
+          settledOps.push('get');
+          return snapshot;
+        }
+        if (operation.operation === 'invocations.get') {
+          settledOps.push('invocations.get');
+          return { invocation: { ...rows.find(row => row.index.id === operation.invocationId)!, parentRevision: 4 } };
+        }
+        if (operation.operation === 'invocations.list') {
+          settledOps.push('invocations.list');
+          return {
+            invocations: rows.map(row => row.index), parentRevision: 4, keyCensus: snapshot.keyCensus,
+            ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId: Object.fromEntries(rows.map(row => [row.index.id, row.contentEnvelope])) } : {}),
+          };
+        }
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      } }),
+      observeRecovery: async ({ index }) => {
+        observeCalls.set(index.id, (observeCalls.get(index.id) ?? 0) + 1);
+        return { activity: 'not_active', canReattach: false, canContinueConversation: true };
+      },
+    });
+    const pending = owner.execute({
+      actionId: 'workflow.run.invocations.get',
+      input: { runId, invocationId: leafRows[0]!.index.id },
+      context: { externalActionTarget: { kind: 'machine', machineId: 'machine-a' } },
+    });
+    await vi.waitFor(() => expect(startedOps).toContain('get'));
+    await Promise.resolve();
+    const concurrentBeforeGet = startedOps.includes('invocations.get');
+    releaseGet();
+    const result = await pending;
+    expect(result).toMatchObject({
+      invocation: {
+        recoveryAvailability: {
+          retry: { kind: 'available', causalInvocationIds: expect.arrayContaining(causalSteps.map(s => s.id)) },
+          continueSameConversation: { kind: 'available' },
+        },
+      },
+    });
+    expect(getCalls).toBe(1);
+    expect(concurrentBeforeGet).toBe(true);
+    for (const step of causalSteps) {
+      expect(observeCalls.get(step.id)).toBe(1);
+    }
+    expect([...observeCalls.values()].reduce((sum, n) => sum + n, 0)).toBe(causalSteps.length);
+  });
+
+  it('NDP-05: workflow.run.wait uses progressEnvelopes list, one openAccepted, and skips terminal/unchanged post-wait re-scan', async () => {
+    const stepCount = 10;
+    const childDefinition = validateWorkflowDefinition({
+      version: 1,
+      defaults: {
+        conversation: { kind: 'existing_session', sessionId: 'other-session', machineId: 'machine-a' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+      },
+      blocks: ['work'],
+    }).normalizedDefinition!;
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: childDefinition,
+      context: {
+        source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct', originSessionId: 'origin-1' }, authorization: { principal: { kind: 'host' } },
+      },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!accepted.ok) throw new Error('expected_accepted');
+    const base = runSnapshot();
+    const snapshot = {
+      ...base,
+      run: { ...base.run, state: 'running' as const, revision: 3 },
+      acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        acceptedSnapshot: accepted.snapshot,
+      })),
+    };
+    const invocations = Array.from({ length: stepCount }, (_, i) => {
+      const id = `99999999-9999-4999-8999-${String(i + 1).padStart(12, '0')}`;
+      const index = {
+        id, runId, sequence: String(i + 1), parentRecordId: '00000000-0000-4000-8000-000000000001',
+        memberOrdinal: String(i), attempt: '0', contentRevision: '0', lifecycle: 'running' as const,
+        createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt,
+      };
+      const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+          recordId: id, sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: '0' },
+        progress: {
+          kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'work', scope: [] },
+          blockKind: 'step', attempt: '0', logicalInvocationRecordId: id,
+          execution: { kind: 'session', sessionId: 'other-session', localInputId: `in-${i}` },
+        },
+      }));
+      return { index, contentEnvelope };
+    });
+    const counts = { get: 0, list: 0, listWithEnvelopes: 0, invGet: 0, wait: 0 };
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({
+        execute: async (operation) => {
+          if (operation.operation === 'get') {
+            counts.get += 1;
+            return snapshot;
+          }
+          if (operation.operation === 'invocations.list') {
+            counts.list += 1;
+            if (operation.progressEnvelopes) counts.listWithEnvelopes += 1;
+            return {
+              invocations: invocations.map(r => r.index), parentRevision: 3, keyCensus: snapshot.keyCensus,
+              ...(operation.progressEnvelopes ? {
+                progressEnvelopesByInvocationId: Object.fromEntries(invocations.map(r => [r.index.id, r.contentEnvelope])),
+              } : {}),
+            };
+          }
+          if (operation.operation === 'invocations.get') {
+            counts.invGet += 1;
+            const found = invocations.find(r => r.index.id === operation.invocationId)!;
+            return { invocation: { ...found, parentRevision: 3 } };
+          }
+          if (operation.operation === 'wait') {
+            counts.wait += 1;
+            return { observation: 'terminal', matchedCondition: 'terminal', run: { ...snapshot.run, state: 'succeeded', revision: 4, workflowCustodyState: 'settled' } };
+          }
+          throw new Error(`unexpected_storage_operation:${operation.operation}`);
+        },
+      }),
+      doesImmediateEligibleStepTargetSession: ({ materializedLeaves, inputs, sessionId }) => {
+        const conversation = resolveWorkflowAcceptedStepSelectionV1(materializedLeaves[0]!, undefined, inputs).selection.conversation;
+        return conversation?.kind === 'existing_session' && conversation.sessionId === sessionId;
+      },
+    });
+    await expect(owner.execute({
+      actionId: 'workflow.run.wait',
+      input: { runId, conditions: ['terminal'], timeoutSeconds: 120 },
+      context: { surface: 'agent', defaultSessionId: 'caller-session', callerPermissionMode: 'yolo' },
+    })).resolves.toMatchObject({ observation: 'terminal' });
+    expect(counts).toEqual({ get: 1, list: 1, listWithEnvelopes: 1, invGet: 0, wait: 1 });
+  });
 });

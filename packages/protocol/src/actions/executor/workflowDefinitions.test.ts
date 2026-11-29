@@ -709,4 +709,26 @@ describe('shared workflow definition create', () => {
     const actions = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => 'cursor', assertDefinitionWriteAllowed: () => {} });
     await expect(actions.get({ definitionId })).rejects.toMatchObject({ code: kind === 'blob reference' ? 'content_unavailable' : 'history_not_readable' });
   });
+
+  it('NDP-07f: returns created definition receipt directly without a post-create self-re-read', async () => {
+    let artifact: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>> = null;
+    let reads = 0;
+    const store: WorkflowDefinitionArtifactOperations = {
+      read: async () => { reads += 1; return artifact; },
+      create: async ({ savedBy, ...input }) => {
+        artifact = {
+          ...input, ...(savedBy ? { provenance: { savedBy } } : {}),
+          ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+        };
+      },
+      update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }),
+      list: async () => ({ items: [] }),
+      delete: async () => ({ ok: true }),
+    };
+    const actions = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => 'cursor', assertDefinitionWriteAllowed: () => {} });
+    const created = await actions.create({ definitionId, definition, metadata: { title: 'Fast create' } }, undefined, { surface: 'ui' });
+    expect(created).toMatchObject({ definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Fast create' } });
+    // Exactly 1 pre-create existence check, 0 post-create self-re-reads.
+    expect(reads).toBe(1);
+  });
 });

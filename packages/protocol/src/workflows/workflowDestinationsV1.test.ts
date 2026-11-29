@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
-import { deriveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
+import { deriveWorkflowDestinationsV1, resolveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
 import { listWorkflowBlockOrdinalsV1 } from './workflowStepLabel.js';
 import type { WorkflowStep, WorkflowDefinitionV1 } from './workflowV1.js';
 
@@ -78,5 +78,43 @@ describe('workflow destination presentation', () => {
       authoredWorkspace: { kind: 'inherit' as const }, executionTarget: { kind: 'session' as const },
     })) });
     expect(accepted).toEqual(authored);
+  });
+
+  it('NDP-07f: resolves sibling unresolved child workflow references concurrently', async () => {
+    const childIds = ['child-a', 'child-b', 'child-c'];
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: {},
+      blocks: childIds.map(id => ({ kind: 'workflow', id: `call-${id}`, workflowRef: `plugin:happier.acme/${id}`, input: {} })),
+    });
+    const leaf = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      defaults: { conversation: { kind: 'existing_session', sessionId: 'sess-1', machineId: 'machine-1' } },
+      blocks: [{ kind: 'step', id: 'work', document: { text: 'Do work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    let scheduledDrain = false;
+    const scheduleDrain = () => {
+      if (scheduledDrain) return;
+      scheduledDrain = true;
+      queueMicrotask(() => {
+        scheduledDrain = false;
+        for (const resolve of resolvers.splice(0)) resolve();
+      });
+    };
+    const read = async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>(resolve => {
+        resolvers.push(resolve);
+        scheduleDrain();
+      });
+      inFlight -= 1;
+      return leaf;
+    };
+    const result = await resolveWorkflowDestinationsV1({ definition }, read);
+    expect(result.unresolvedWorkflowRefs).toEqual([]);
+    expect(maxInFlight).toBe(childIds.length);
   });
 });

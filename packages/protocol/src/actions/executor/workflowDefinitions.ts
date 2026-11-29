@@ -467,10 +467,19 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         throw Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
       }
       const initialRevision = { headerVersion: 1, bodyVersion: 1 };
+      const actor = savedBy(caller);
       try {
         await params.artifactStore.create({ artifactId: input.definitionId,
           header: header(input.definitionId, initialRevision, input.metadata, definition),
-          body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: savedBy(caller) });
+          body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: actor });
+        return receipt({
+          definitionId: input.definitionId,
+          revision: initialRevision,
+          definition,
+          metadata: input.metadata,
+          access: 'owner',
+          ...(actor ? { savedBy: actor } : {}),
+        });
       } catch (error) {
         // A lost response or same-id race may have committed the Artifact.
         // Rejoin only its exact normalized semantic content; an absent row
@@ -482,13 +491,13 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           }
           throw error;
         }
+        const accepted = await read({ definitionId: input.definitionId });
+        if (!sameWorkflowDefinitionAuthoringContentV1(accepted.definition, definition)
+          || !sameStrictJsonValue(accepted.metadata, input.metadata)) {
+          throw Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
+        }
+        return receipt(accepted);
       }
-      const accepted = await read({ definitionId: input.definitionId });
-      if (!sameWorkflowDefinitionAuthoringContentV1(accepted.definition, definition)
-        || !sameStrictJsonValue(accepted.metadata, input.metadata)) {
-        throw Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
-      }
-      return receipt(accepted);
     },
     update: async (input: UpdateInput, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
       const definition = await normalizeForSave(input, context);
