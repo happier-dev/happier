@@ -210,13 +210,13 @@ function missingScopedPathListDiagnostic(): DeepSecScopedPathListDiagnostic {
 
 export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<DeepSecReviewRunResult> {
   try {
-    const selectedFiles = params.mode === 'selected_files' || params.mode === 'current_diff'
-      ? selectedFilesForNativeList(params.selectedFiles)
-      : undefined;
     const warning = buildDeepSecCostWarning({ mode: params.mode, confirmedCostWarning: params.confirmedCostWarning });
     if (warning.status === 'requires_confirmation') {
       return { status: 'requires_confirmation', warning };
     }
+    const selectedFiles = params.mode === 'selected_files' || params.mode === 'current_diff'
+      ? selectedFilesForNativeList(params.selectedFiles)
+      : undefined;
 
     const grant = await resolveDeepSecExecutable({
       systemTools: params.exec.systemTools,

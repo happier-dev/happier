@@ -29,6 +29,7 @@ import { createDeepSecTempFiles } from './tempFiles.js';
 import { prepareDeepSecModelAccess, DeepSecProviderHarnessMismatchError } from './modelAccess.js';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { preflightDeepSecReviewScope } from './scopePreflight.js';
+import { buildDeepSecCostWarning, type DeepSecCostWarningResult } from './costWarning.js';
 
 type NormalizedDeepSecStart = Readonly<{
   mode: DeepSecReviewMode;
@@ -171,8 +172,7 @@ async function resolveSelectedScopePaths(params: Readonly<{
   }
   if (scope.selectedPaths.length === 0) return selectedScopeUnavailable();
 
-  const paths: string[] = [];
-  for (const selectedPath of scope.selectedPaths) {
+  const selected = await Promise.all(scope.selectedPaths.map(async (selectedPath): Promise<SelectedScopeResolution> => {
     if (params.signal.aborted) throw params.signal.reason;
     const relativePath = relative(cwd, resolve(worktreeRoot, selectedPath));
     // DeepSec treats every backslash as a separator. On POSIX it can instead
@@ -193,10 +193,11 @@ async function resolveSelectedScopePaths(params: Readonly<{
       // plugin-owned filesystem policy.
       return selectedScopeUnavailable(selectedPath);
     }
-    paths.push(normalizedPath);
-  }
-
-  return { status: 'ready', paths: Object.freeze(paths) };
+    return { status: 'ready', paths: [normalizedPath] };
+  }));
+  const failed = selected.find(result => result.status === 'failed');
+  if (failed) return failed;
+  return { status: 'ready', paths: Object.freeze(selected.flatMap(result => result.status === 'ready' ? result.paths : [])) };
 }
 
 function createOutput(params: Readonly<{
@@ -358,16 +359,40 @@ function createRuntime(
         profileId: `${request.profile.pluginId}/${request.profile.localId}`,
         agentId: context.agent.id,
       });
-      const mode = await preflightDeepSecReviewScope({ cwd: request.cwd, mode: startInput.mode,
-        scope: startInput.scmScope, actions: context.services.actions, signal });
-      const selectedScope = mode === 'selected_files' || mode === 'current_diff'
-        ? await resolveSelectedScopePaths({
+      const requireConfirmation = (warning: DeepSecCostWarningResult) => {
+        emit({
+          kind: 'output-delta',
+          channel: 'assistant',
+          text: JSON.stringify({
+            runRef: { runId: request.runId, callId: `deepsec:${request.runId}`, backendId: 'deepsec' },
+            status: 'failed',
+            error: { code: 'deepsec_confirmation_required' },
+            summary: 'DeepSec review requires confirmation.',
+            overviewMarkdown: 'DeepSec review requires confirmation before launch.',
+            findings: [],
+            questions: [],
+            assumptions: [],
+            generatedAtMs: Date.now(),
+            warning,
+          }),
+        });
+        return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const } };
+      };
+      const warning = buildDeepSecCostWarning({ mode: startInput.mode, confirmedCostWarning: startInput.confirmedCostWarning });
+      if (warning.status === 'requires_confirmation') return requireConfirmation(warning);
+      const [mode, selectedScope] = await Promise.all([
+        preflightDeepSecReviewScope({ cwd: request.cwd, mode: startInput.mode,
+          scope: startInput.scmScope, actions: context.services.actions, signal }),
+        startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
+          || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
+        ? resolveSelectedScopePaths({
           context,
           cwd: request.cwd,
           scope: startInput.scmScope,
           signal,
         })
-        : null;
+        : null,
+      ]);
       if (selectedScope?.status === 'failed') {
         const runResult: DeepSecReviewRunResult = {
           status: 'selected_scope_failed',
@@ -416,25 +441,7 @@ function createRuntime(
       if (signal.aborted) {
         return { status: 'cancelled' };
       }
-      if (runResult.status === 'requires_confirmation') {
-        emit({
-          kind: 'output-delta',
-          channel: 'assistant',
-          text: JSON.stringify({
-            runRef: { runId: request.runId, callId: `deepsec:${request.runId}`, backendId: 'deepsec' },
-            status: 'failed',
-            error: { code: 'deepsec_confirmation_required' },
-            summary: 'DeepSec review requires confirmation.',
-            overviewMarkdown: 'DeepSec review requires confirmation before launch.',
-            findings: [],
-            questions: [],
-            assumptions: [],
-            generatedAtMs: Date.now(),
-            warning: runResult.warning,
-          }),
-        });
-        return { status: 'failed', diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' } };
-      }
+      if (runResult.status === 'requires_confirmation') return requireConfirmation(runResult.warning);
 
       const findings = normalizeDeepSecFindings('exportedEntries' in runResult && runResult.exportedEntries
         ? runResult.exportedEntries : parseDeepSecCommentOutMarkdown(runResult.commentOutMarkdown));

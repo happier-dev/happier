@@ -42,6 +42,13 @@ function createTempFiles(overrides?: Partial<DeepSecTempFiles>): DeepSecTempFile
 }
 
 describe('runDeepSecReview', () => {
+  it('returns paid-start consent before selected-file preparation or executable discovery', async () => {
+    const resolve = vi.fn(async () => resolvedTool);
+    const result = await runDeepSecReview({ cwd: '/repo', mode: 'selected_files', confirmedCostWarning: false,
+      exec: { systemTools: { resolve }, run: async () => processResult() }, tempFiles: createTempFiles() });
+    expect(result).toMatchObject({ status: 'requires_confirmation', warning: { reason: 'paid_review' } });
+    expect(resolve).not.toHaveBeenCalled();
+  });
   it('preserves the host process diagnostic beside exported audit results', async () => {
     const diagnostic = { code: 'permission_denied', severity: 'error' as const,
       message: 'The selected Role does not permit this process.', details: { requestId: 'audit-process-request' } };

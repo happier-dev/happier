@@ -120,17 +120,19 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
       common.unshift('--config', configPath);
     }
     if (!succeeded(await invoke(['map', ...provider]))) throw new Error('Native slice mapping failed');
-    const names: string[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await input.fs.list(statePath('features'), { cursor, signal: input.signal });
-      names.push(...page.items.filter(item => item.kind === 'file' && item.name.endsWith('.json')).map(item => item.name));
-      cursor = page.nextCursor;
-    } while (cursor !== undefined);
-    names.sort();
-    const activeIds = (await Promise.all(names.map(async name => readSliceSelection(JSON.parse(
-      await readState(`features/${name}`)))))).filter(item => item.status !== 'skipped').map(item => item.featureId);
-    const featureIds = input.featureIds ?? activeIds;
+    let featureIds = input.featureIds;
+    if (featureIds === undefined) {
+      const names: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await input.fs.list(statePath('features'), { cursor, signal: input.signal });
+        names.push(...page.items.filter(item => item.kind === 'file' && item.name.endsWith('.json')).map(item => item.name));
+        cursor = page.nextCursor;
+      } while (cursor !== undefined);
+      names.sort();
+      featureIds = (await Promise.all(names.map(async name => readSliceSelection(JSON.parse(
+        await readState(`features/${name}`)))))).filter(item => item.status !== 'skipped').map(item => item.featureId);
+    }
     if (featureIds.length === 0) return { status: 'completed', nativeRunId: null, findings: [], findingEvidence: [], errors: [] };
     const selectionPath = join(selection.path, 'slices.txt');
     await writeFile(selectionPath, featureIds.join('\n') + '\n');

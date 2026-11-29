@@ -260,6 +260,49 @@ function readStructuredOutput(events: readonly AgentExecutionRunEvent[]) {
 }
 
 describe('activate', () => {
+  it('overlaps captured checkout facts with selected-file reads and preserves native selection order', async () => {
+    const paths = Array.from({ length: 33 }, (_, index) => `src/file-${index}.ts`);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let active = 0;
+    let maximumActive = 0;
+    let nativeFiles = '';
+    const fixture = createRuntimeContext({
+      scmSnapshot: async () => { await pending; return liveCheckoutSnapshot(); },
+      stat: async () => {
+        active++;
+        maximumActive = Math.max(maximumActive, active);
+        await pending;
+        active--;
+        return { kind: 'file', size: 0, modifiedAtMs: 0 };
+      },
+      run: async request => {
+        const index = request.args?.indexOf('--files-from') ?? -1;
+        nativeFiles = await readFile(request.args![index + 1]!, 'utf8');
+        return processResult();
+      },
+    });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const opened = await runtime.executionRuns?.open(createOpenRequest({ paths,
+      scmReviewScope: ReviewScmScopeV1Schema.parse({ ...createSupportedScmReviewScope(paths),
+        comparison: { id: 'captured-live', source: { kind: 'workingTree', area: 'both' },
+          endpoints: { before: liveHead, after: 'captured-worktree-tree' } },
+      }),
+    }), fixture.context);
+    if (!opened) throw new Error('Expected DeepSec execution');
+    try {
+      try {
+        await vi.waitFor(() => expect(fixture.stat).toHaveBeenCalledTimes(paths.length));
+        expect(fixture.scm).toHaveBeenCalledOnce();
+        expect(fixture.checkReadiness).not.toHaveBeenCalled();
+      } finally { release(); }
+      expect((await watchToTerminal(opened)).at(-1)?.kind).toBe('run-complete');
+      expect(maximumActive).toBe(paths.length);
+      expect(fixture.stat).toHaveBeenCalledTimes(paths.length);
+      expect(nativeFiles).toBe(paths.join('\n') + '\n');
+    } finally { await opened.dispose(); }
+  });
+
   it('honors the qualified reviewer cost consent delivered by public review.start', async () => {
     // Shape captured from replay73-deepsec-codex-consented, after dispatch binds one reviewer.
     const engineId = 'agent:happier.review.deepsec/deepsec';
@@ -672,6 +715,8 @@ describe('activate', () => {
       error: { code: 'deepsec_confirmation_required' },
       warning: { status: 'requires_confirmation' },
     });
+    expect(fixture.checkReadiness).not.toHaveBeenCalled();
+    expect(fixture.stat).not.toHaveBeenCalled();
     expect(fixture.resolve).not.toHaveBeenCalled();
     expect(fixture.run).not.toHaveBeenCalled();
 

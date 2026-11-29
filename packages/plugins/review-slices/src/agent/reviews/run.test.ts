@@ -11,6 +11,21 @@ import { ReviewFindingsV2Schema } from '@happier-dev/plugin-sdk/reviews';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 describe('native clawpatch review', () => {
+  it.each([{ featureIds: undefined }, { featureIds: ['slice-b'] }, { featureIds: [] }])('discovers native features only when selection is absent ($featureIds)', async ({ featureIds }) => {
+    const f = await fixture();
+    const list = vi.fn(f.fs.list);
+    let featureReads = 0;
+    const result = await runClawpatchReview({ exec: f.exec, fs: { ...f.fs, list,
+      readFile: async (path, options) => {
+        if (path.relativePath.includes('/features/')) featureReads++;
+        return f.fs.readFile(path, options);
+      } }, cwd: f.directory, stateRelativePath: 'repository-a', featureIds, signal: f.controller.signal });
+    expect(result.status).toBe('completed');
+    expect(list).toHaveBeenCalledTimes(featureIds ? 0 : 3);
+    expect(featureReads).toBe(featureIds ? 0 : 3);
+    expect(f.selected()).toEqual(featureIds ?? ['slice-a', 'slice-b']);
+    expect(result.findings).toHaveLength(featureIds?.length === 0 ? 0 : 2);
+  });
   it('preserves the host filesystem refusal when retained native state cannot be read', async () => {
     const f = await fixture();
     const failure = new PluginError({ code: 'plugin_path_unavailable', message: 'State is unavailable.' });
