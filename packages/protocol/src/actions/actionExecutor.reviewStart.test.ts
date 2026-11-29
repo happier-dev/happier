@@ -628,10 +628,11 @@ describe('createActionExecutor (review.start)', () => {
     expect(review?.sourceSessionId).toBe(caller === 'detached workflow' ? undefined : 's1');
     if (caller !== 'direct') expect(childRunId).not.toBe('visible-run');
   });
-  it('publishes the composed Workflow identity only after its start commits', async () => {
+  it.each([false, true])('preserves the committed Workflow start when link failure is %s', async linkFails => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');
     let committedRunId: string | undefined;
+    if (linkFails) vi.spyOn(records, 'linkWorkflowRun').mockRejectedValue(new Error('link_failed'));
     const executor = createActionExecutor({ reviewRecords: () => records,
       workflowAction: async invocation => {
         const request = WorkflowRunStartRequestV1Schema.parse(invocation.input);
@@ -655,7 +656,7 @@ describe('createActionExecutor (review.start)', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     const admission = starts.mock.calls[0]?.[0];
     if (!admission || !committedRunId) throw new Error('Expected committed Workflow');
-    expect(records.readMetadata(admission.reviewId)?.workflowRunId).toBe(committedRunId);
+    expect(records.readMetadata(admission.reviewId)?.workflowRunId).toBe(linkFails ? undefined : committedRunId);
     expect((await records.read(admission.reviewId))?.rounds).toHaveLength(1);
   });
   it('admits an ordered mixed engine roster once through the canonical Workflow start', async () => {

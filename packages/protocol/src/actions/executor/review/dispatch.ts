@@ -534,8 +534,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             }
             return started;
           }
-          if (!creatingWorkflowRunId) await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
-            workflowRunId: composedRunId, startedAt, signal: ctx.signal });
+          if (!creatingWorkflowRunId) {
+            try {
+              await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
+                workflowRunId: composedRunId, startedAt, signal: ctx.signal });
+            } catch { /* The committed Workflow and Review binding remain the result if linkage fails. */ }
+          }
           return { ok: true, result: { ...readRecord(started.result), ...privateTarget, reviewRound } };
         }
         if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
