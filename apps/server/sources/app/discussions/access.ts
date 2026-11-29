@@ -108,7 +108,9 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
             throw new TransactionReplayRequiredError('transaction-account-audience-changed');
         }
     };
-    await validateCapturedAudience();
+    // Quoted Artifacts extend locking before the Discussion parent. Without
+    // that intermediate lock, the post-parent check protects the same cohort.
+    if (artifactIds.length > 0) await validateCapturedAudience();
     for (const artifactId of artifactIds) {
         await acquireArtifactPublicationLocksInTx(tx, artifactId, audience.accountIds, { intent: 'content' });
     }

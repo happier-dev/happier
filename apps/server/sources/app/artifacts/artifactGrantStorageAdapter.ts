@@ -1,18 +1,42 @@
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { resourceGrantAccessSqlPredicate, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
+import { resourceGrantAccessSqlPredicate, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
+import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
 import { withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 
 export function artifactAccessFactsSelect(actorAccountId?: string) {
-    const grants = resourceGrantRelationsSelect(actorAccountId);
-    return {
-        id: true, kind: true, accountId: true, account: { select: { encryptionMode: true } },
-        ...grants,
-    } as const;
+    return { ...artifactAudienceFactsSelect(actorAccountId), account: { select: { encryptionMode: true } } } as const;
+}
+
+function artifactAudienceFactsSelect(actorAccountId?: string) {
+    return { id: true, kind: true, accountId: true, ...resourceGrantRelationsSelect(actorAccountId) } as const;
+}
+
+export type StoredArtifactAudienceFacts = Omit<StoredArtifactAccessFacts, 'account'> & Partial<Pick<StoredArtifactAccessFacts, 'account'>>;
+type PrivateArtifactAudience = Readonly<Pick<StoredArtifactAudienceFacts, 'accountId' | 'kind'>>;
+
+export async function readArtifactAudienceForPublicationInTx(tx: Tx, artifactId: string): Promise<Readonly<{
+    accountIds: readonly string[];
+    ownerAccountId?: string;
+    privateAudience?: PrivateArtifactAudience;
+}>> {
+    const row = await tx.artifact.findUnique({ where: { id: artifactId, ...artifactVisibleWhere }, select: artifactAudienceFactsSelect() });
+    if (!row) return { accountIds: [] };
+    if (row.grants.length === 0 && !isProjectSourceContentStoredKind(row.kind)) {
+        return { accountIds: [row.accountId], ownerAccountId: row.accountId,
+            privateAudience: { accountId: row.accountId, kind: row.kind } };
+    }
+    const [facts] = await withArtifactSourceReadersInTx(tx, [row]);
+    return { accountIds: resolveResourceGrantAudienceFromFacts(artifactGrantFacts(facts!)), ownerAccountId: row.accountId };
+}
+
+export async function matchesPrivateArtifactAudienceInTx(tx: Tx, artifactId: string, audience: PrivateArtifactAudience): Promise<boolean> {
+    return await tx.artifact.findFirst({ where: { id: artifactId, ...artifactVisibleWhere, ...audience,
+        grants: { none: {} } }, select: { id: true } }) !== null;
 }
 
 async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly string[], actorAccountId?: string) {
@@ -22,10 +46,10 @@ async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly st
 export type StoredArtifactAccessFacts = Awaited<ReturnType<typeof readArtifactAccessFactsBatchInTx>>[number];
 export type ArtifactAccessFacts = StoredArtifactAccessFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[] }>;
 
-export function artifactGrantFacts(row: ArtifactAccessFacts): ResourceGrantAccessFacts {
-    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
+export function artifactGrantFacts(row: StoredArtifactAudienceFacts & Pick<ArtifactAccessFacts, 'sourceReaderAccounts'>): ResourceGrantAccessFacts {
+    const mode = row.account ? resolveEffectiveAccountEncryptionModeFromAccountRow(row.account) : null;
     const grants = projectResourceGrantRows(row.grants);
-    return { ownerAccountId: row.accountId, encryptionMode: mode.status === 'ready' ? mode.mode : null,
+    return { ownerAccountId: row.accountId, encryptionMode: mode?.status === 'ready' ? mode.mode : null,
         accountGrants: [...grants.accountGrants, ...row.sourceReaderAccounts.map(reader => ({ ...reader, accessLevel: 'view' as const }))],
         teamGrants: grants.teamGrants, groupGrants: grants.groupGrants };
 }

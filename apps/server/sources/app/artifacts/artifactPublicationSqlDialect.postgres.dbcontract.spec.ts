@@ -19,6 +19,36 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Artifact public
     });
     afterAll(async () => { await shutdownDbClient(); vi.unstubAllEnvs(); });
 
+    it('reads the private Artifact audience once and verifies the grant structure under the parent lock', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = randomUUID();
+        expect(await createArtifact({ actorUserId: account.id, artifactId,
+            header: decodeBase64(encodePlainArtifactStoredContent({ title: 'Private publication' })),
+            body: decodeBase64(encodePlainArtifactStoredContent({ body: 'Artifact content' })),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) })).toMatchObject({ ok: true });
+
+        const reads: Array<{ loadsAudience: boolean; loadsAccountMode: boolean }> = [];
+        await inTx(async tx => {
+            const observed = new Proxy(tx, { get(inner, property, receiver) {
+                if (property !== 'artifact') return Reflect.get(inner, property, receiver);
+                return new Proxy(inner.artifact, { get(delegate, method, delegateReceiver) {
+                    const query = Reflect.get(delegate, method, delegateReceiver);
+                    if (method !== 'findUnique' && method !== 'findFirst' && method !== 'findMany') return query;
+                    return (args: Parameters<typeof tx.artifact.findFirst>[0]) => {
+                        reads.push({ loadsAudience: Boolean(args?.select?.grants), loadsAccountMode: Boolean(args?.select?.account) });
+                        return Reflect.apply(query, delegate, [args]);
+                    };
+                } });
+            } });
+            await acquireArtifactPublicationLocksInTx(observed, artifactId);
+        });
+        expect(reads).toEqual([
+            { loadsAudience: true, loadsAccountMode: false },
+            { loadsAudience: false, loadsAccountMode: false },
+            { loadsAudience: false, loadsAccountMode: false },
+        ]);
+    });
+
     it.each(['postgres', 'pglite'])('holds the Artifact parent publication lock for %s', async backend => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const artifactId = randomUUID();

@@ -10,8 +10,9 @@ import { observeLazyPrismaQuery } from '@/app/changes/accountPublicationContenti
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
-import type { Tx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { kvMutate } from '@/app/kv/kvMutate';
+import { acquireDiscussionMutationAccountsInTx } from './access';
 import { createDiscussion } from './mutations';
 import { archiveDiscussion } from './mutations';
 import { renameDiscussion } from './mutations';
@@ -63,6 +64,35 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion arch
             await db.account.delete({ where: { id: owner.id } });
         } };
     }
+
+    it('reads the Discussion audience only at discovery and after locking for an ordinary post', async () => {
+        const current = await fixture();
+        const phases: string[] = [];
+        try {
+            await inTx(async tx => {
+                const observed = new Proxy(tx, { get(inner, property, receiver) {
+                    if (property === 'discussion') return new Proxy(inner.discussion, { get(delegate, method, delegateReceiver) {
+                        const query = Reflect.get(delegate, method, delegateReceiver);
+                        if (method !== 'findUnique') return query;
+                        return (args: Parameters<typeof tx.discussion.findUnique>[0]) => {
+                            if (args.where.id === current.discussionId && args.select?.ownerAccountId) phases.push('audience');
+                            return Reflect.apply(query, delegate, [args]);
+                        };
+                    } });
+                    if (property !== '$queryRawUnsafe') return Reflect.get(inner, property, receiver);
+                    return (sql: string, ...args: unknown[]) => {
+                        if (/FROM "Discussion".*FOR NO KEY UPDATE/.test(sql)) phases.push('discussion-lock');
+                        return inner.$queryRawUnsafe(sql, ...args);
+                    };
+                } });
+                await acquireDiscussionMutationAccountsInTx(observed, { discussionId: current.discussionId,
+                    actorAccountId: current.owner.id, includeParticipantSessions: true, append: {} });
+            });
+            expect(phases).toEqual(['audience', 'discussion-lock', 'audience']);
+        } finally {
+            await current.close();
+        }
+    });
 
     it('appends after a same-Account publisher commits between discovery and Account admission without conflict retries', async () => {
         const current = await fixture();

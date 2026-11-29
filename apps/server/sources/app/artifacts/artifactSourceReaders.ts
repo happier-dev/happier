@@ -9,7 +9,7 @@ import { isProjectSourceContentStoredKind, projectSourceContentTeamCustodyLevels
     mayPublishProjectSourceSetupArtifact } from '@/app/projects/sources/projectSourceContentReferences';
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { resolveResourceGrantAccessFromFacts } from '@/app/teams/resourceGrantAccess';
-import { artifactGrantFacts, type StoredArtifactAccessFacts } from './artifactGrantStorageAdapter';
+import { artifactGrantFacts, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
 import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 
@@ -45,7 +45,7 @@ export function projectArtifactSourceReadersFromFacts<T extends Readonly<{ accou
 }
 
 /** Source supplies read access only to its actual, privately held deployment content. */
-export async function withArtifactSourceReadersInTx<T extends ArtifactIdentity>(tx: Tx, rows: readonly T[], actorAccountId?: string,
+export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudienceFacts>(tx: Tx, rows: readonly T[], actorAccountId?: string,
     projectSourceId?: string,
 ) {
     // Source audience adds only view access. A caller who already holds direct

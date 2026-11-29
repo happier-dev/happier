@@ -35,7 +35,8 @@ import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, getArtifactGrantInspectionPolicyV
 import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
+import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter,
+    matchesPrivateArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { withArtifactSourceReadersInTx, readArtifactSourcePublicationReadersInTx } from './artifactSourceReaders';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1,
@@ -214,11 +215,14 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
     // Account locks as publication, including the single-owner Artifact case.
     if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") return;
     const readAudience = async () => {
-        const audience = await resolveArtifactAudienceInTx(tx, artifactId);
+        const stored = await readArtifactAudienceForPublicationInTx(tx, artifactId);
+        const audience = [...stored.accountIds];
         if (options.additionalGrantPrincipal) {
-            const owner = await tx.artifact.findUnique({ where: { id: artifactId }, select: { accountId: true } });
+            const owner = stored.ownerAccountId ?? (await tx.artifact.findUnique({
+                where: { id: artifactId }, select: { accountId: true },
+            }))?.accountId;
             if (owner) audience.push(...await readResourceGrantPrincipalAudienceInTx(tx, {
-                ownerAccountId: owner.accountId, principal: options.additionalGrantPrincipal,
+                ownerAccountId: owner, principal: options.additionalGrantPrincipal,
             }));
         }
         if (options.publicationGrants) {
@@ -228,9 +232,13 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
                 }));
             }
         }
-        return [...new Set([...audience, ...additionalAccountIds])];
+        return {
+            accountIds: [...new Set([...audience, ...additionalAccountIds])],
+            privateAudience: options.additionalGrantPrincipal || options.publicationGrants?.principals.length
+                ? undefined : stored.privateAudience,
+        };
     };
-    const accountIds = await readAudience();
+    const { accountIds, privateAudience } = await readAudience();
     await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
         includeSingleAccount: true,
         // Grant/envelope writers also hold the Artifact before terminal Account
@@ -247,13 +255,16 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
         await tx.$queryRawUnsafe('SELECT `id` FROM `Artifact` WHERE `id` = ? FOR UPDATE', artifactId);
     }
     const captured = new Set(accountIds);
-    // ReadCommitted may observe a newly granted recipient while acquiring the
-    // locks. Replay instead of extending an already ordered lock set in place.
-    if ((await readAudience()).some(accountId => !captured.has(accountId))) {
+    const currentAudience = async () => privateAudience && await matchesPrivateArtifactAudienceInTx(tx, artifactId, privateAudience)
+        ? accountIds : (await readAudience()).accountIds;
+    // A grant can race the parent lock. Membership and Project Source custody
+    // can also change while it is held, and this transaction can change kind or
+    // grants. Reuse the owner's audience only while the narrow predicate holds.
+    if ((await currentAudience()).some(accountId => !captured.has(accountId))) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }
     beforeAccountChangePublication(tx, accountIds, async () => {
-        assertAccountChangePublicationAudienceInTx(tx, await readAudience());
+        assertAccountChangePublicationAudienceInTx(tx, await currentAudience());
     });
 }
 
