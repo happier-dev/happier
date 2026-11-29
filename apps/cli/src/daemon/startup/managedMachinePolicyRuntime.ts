@@ -73,10 +73,10 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         retentionRequestId?: string }>();
     let stopped = false;
     let changed = false;
-    let schedulingRequested = false;
+    let currentnessRequested = false;
     let observationRefreshRequested = true;
     let nativeInvalidations: Set<string> | null = new Set();
-    let censusInvalidations: Set<string> | null = null;
+    let schedulingInvalidations: Set<string> | null = new Set();
     // Enrollment is unique. Keep both directions so guest changes select the
     // owning row and missing/replaced rows withdraw the old guest mapping.
     const managedIdByEnrolledMachineId = new Map<string, string>();
@@ -89,7 +89,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         try { logger.warnLocalFile('[managed-policy.abort]', { managedId, reasonCode }); } catch { /* Diagnostic only. */ }
         cancel.abort(reasonCode === 'retention_satisfied' ? MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT : reason);
     };
-    const reconcile = async (census: ManagedMachinePolicyCensus, scheduleNew: boolean,
+    const reconcile = async (census: ManagedMachinePolicyCensus, schedulingIds: ReadonlySet<string> | null,
         nativeManagedIds: ReadonlySet<string> | null, managedIds: ReadonlySet<string> | null, refreshObservations: boolean) => {
         const retentionContinuations = new Map(census.retentionContinuations?.map(item => [item.managedId, item.requestId]));
         const firstWakeTargets = new Map<string, ManagedMachinePolicyCensus['targets'][number]>();
@@ -115,13 +115,13 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             managedIdByEnrolledMachineId.set(machine.enrolledMachineId, machine.id);
         }
         const current = new Set<string>();
-        for (let machine of census.machines) {
+        async function reconcileRow(machine: ManagedMachineV1) {
             const canceledCleanup = isManagedCreationCleanupV1(machine);
             const opaque = isManagedOpaquePresetMachineV1(machine);
             const bound = machine.allocation === 'bound' && (opaque || machine.resource !== undefined);
             if (machine.archivedAt !== undefined || !(bound || canceledCleanup
-                && (opaque || machine.allocation === 'may-exist' && machine.nativeOperationRef))) continue;
-            if (machine.creationState !== 'active' && !canceledCleanup) continue;
+                && (opaque || machine.allocation === 'may-exist' && machine.nativeOperationRef))) return;
+            if (machine.creationState !== 'active' && !canceledCleanup) return;
             // A controller may have missed host/native power changes while down.
             // Inspect once at this connection boundary, never on our own report push.
             if (refreshObservations && machine.controller && machine.creationState === 'active' && bound
@@ -133,6 +133,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                     params.onUnavailable?.(error);
                 }
             }
+            const scheduleNew = schedulingIds === null || schedulingIds.has(machine.id);
             if (scheduleNew && machine.creationState === 'active' && machine.resource
                 && (nativeManagedIds === null || nativeManagedIds.has(machine.id))) {
                 try {
@@ -148,11 +149,11 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 ? { kind: 'accepted-input-start', target }
                 : machine.retention.kind !== 'until-delete' || await params.supportsNativeLifetimeRenewal?.(machine, lifetime.signal)
                     ? { kind: 'retention' } : null;
-            if (!purpose) continue;
+            if (!purpose) return;
             const localGuestPolicy = !machine.controller && machine.enrolledMachineId === params.executorMachineId;
             // Account daemons may observe a resource for accepted input. Its
             // unassigned retention still belongs to the enrolled guest.
-            if (purpose.kind === 'retention' && !machine.controller && !localGuestPolicy) continue;
+            if (purpose.kind === 'retention' && !machine.controller && !localGuestPolicy) return;
             current.add(machine.id);
             // Intent revisions created by this same driver do not cancel its
             // native completion. A replaced native resource or enrollment does
@@ -173,7 +174,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 && prior?.retentionRequestId === continuationRequestId;
             if (purpose.kind === 'retention' && !machine.submittedNativeEffect && !canPrepareRetention && !continuesIncumbentRetention) {
                 if (prior) abortPolicy(machine.id, prior.cancel, 'policy_replaced');
-                continue;
+                return;
             }
             // Native Stop, or Suspend where that is how the provider parks, satisfies a Stop policy until compute runs again.
             // Manual retirement above retains its cancellation outcome even
@@ -182,25 +183,25 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 && machine.retention.effect === 'stop' && !machine.submittedNativeEffect
                 && machine.observation?.availability === 'present' && (machine.observation.power === 'stopped' || machine.observation.power === 'suspended')) {
                 if (prior) abortPolicy(machine.id, prior.cancel, 'retention_satisfied');
-                continue;
+                return;
             }
             // Observed satisfaction and manual retirement precede reuse of an
             // outstanding driver lifetime with unchanged scheduling inputs.
-            if (prior && isDeepStrictEqual(prior.signature, signature) && !prior.cancel.signal.aborted) continue;
+            if (prior && isDeepStrictEqual(prior.signature, signature) && !prior.cancel.signal.aborted) return;
             if (prior) abortPolicy(machine.id, prior.cancel, 'policy_replaced');
             // Controller publications only recheck an incumbent's currentness.
             // They cannot admit new work, including after that work has failed.
-            if (!scheduleNew) continue;
+            if (!scheduleNew) return;
             const continuesRetention = hasSubmittedManagedRetentionEffect(machine, continuationRequestId);
             // Manual Stop/Suspend/Delete owns its entire intent, including the
             // admission-to-submission gap. Incumbent native completion stays
             // above; only Home-admitted retention custody may resume below.
-            if (purpose.kind === 'retention' && !canPrepareRetention) continue;
+            if (purpose.kind === 'retention' && !canPrepareRetention) return;
             // Ordinary unused retention needs positive guest evidence. An ended bound Session
             // authorizes Delete through Home, and a submitted policy effect already owns its continuation.
             if (purpose.kind === 'retention' && machine.retention.kind === 'unused' && !continuesRetention
                 && !hasEndedBoundSessionDeletion(machine)) {
-                if (!machine.enrolledMachineId) continue;
+                if (!machine.enrolledMachineId) return;
                 // A requester guest has no custodian-readable private Machine
                 // state. Its exact registered RPC supplies readiness/activity;
                 // registration and activity changes wake the existing row feed.
@@ -211,14 +212,14 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                     } catch (error) {
                         lifetime.signal.throwIfAborted();
                         params.onUnavailable?.(error);
-                        continue;
+                        return;
                     }
                     lifetime.signal.throwIfAborted();
                     // ApiMachine publishes running only after core RPC registration.
                     // Presence alone (or retained running state while offline) is insufficient.
                     if (!guest || guest.id !== machine.enrolledMachineId || guest.active !== true
                         || guest.revokedAt != null || guest.replacedByMachineId
-                        || guest.daemonState?.status !== 'running') continue;
+                        || guest.daemonState?.status !== 'running') return;
                 }
             }
             const cancel = new AbortController();
@@ -245,6 +246,11 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             })();
             active.set(machine.id, entry);
         }
+        // Rows can dispatch independently. Join even failed reconciliations before
+        // the pump applies another census or withdraws any missing policies.
+        const results = await Promise.allSettled(census.machines.map(reconcileRow));
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
         for (const id of managedIds ?? active.keys()) {
             const entry = active.get(id);
             if (entry && !current.has(id)) abortPolicy(id, entry.cancel, 'policy_target_missing');
@@ -255,22 +261,26 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         pump = (async () => {
             while (changed && !stopped) {
                 changed = false;
-                const scheduleNew = schedulingRequested;
-                schedulingRequested = false;
+                const schedulingIds = schedulingInvalidations;
+                schedulingInvalidations = new Set();
+                // Coalesced publications can recheck more incumbents without
+                // widening which rows the scheduling notification can admit.
+                const managedIds = currentnessRequested && schedulingIds !== null
+                    ? new Set([...schedulingIds, ...active.keys()]) : schedulingIds;
+                currentnessRequested = false;
                 const refreshObservations = observationRefreshRequested;
                 observationRefreshRequested = false;
                 const nativeManagedIds = nativeInvalidations;
                 nativeInvalidations = new Set();
-                const managedIds = censusInvalidations;
-                censusInvalidations = new Set();
                 try {
                     if (params.isAvailable?.() === false) {
                         for (const [id, entry] of active) abortPolicy(id, entry.cancel, 'controller_unavailable');
                         continue;
                     }
+                    if (managedIds?.size === 0) continue;
                     const census = await params.readCensus(lifetime.signal, managedIds ? [...managedIds] : undefined);
                     lifetime.signal.throwIfAborted();
-                    await reconcile(census, scheduleNew, nativeManagedIds, managedIds, refreshObservations);
+                    await reconcile(census, schedulingIds, nativeManagedIds, managedIds, refreshObservations);
                 } catch (error) {
                     // A failed read does not withdraw an admitted origin.
                     // Keep its held Ask/native owner; a successful census or
@@ -289,10 +299,10 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         if (stopped) return;
         if (currentnessOnly && active.size === 0) return;
         changed = true;
-        if (currentnessOnly || !managedIds?.length) censusInvalidations = null;
-        else for (const id of managedIds) censusInvalidations?.add(id);
-        if (!currentnessOnly) {
-            schedulingRequested = true;
+        if (currentnessOnly) currentnessRequested = true;
+        else {
+            if (observationRefreshRequested || !managedIds?.length) schedulingInvalidations = null;
+            else for (const id of managedIds) schedulingInvalidations?.add(id);
             if (refreshNativeCredentials) {
                 if (!managedIds) nativeInvalidations = null;
                 else for (const id of managedIds) nativeInvalidations?.add(id);

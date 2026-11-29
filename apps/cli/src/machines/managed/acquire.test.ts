@@ -32,6 +32,7 @@ import { createManagedMachineAcquisitionDriver, createManagedMachineControllerCl
 import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { ManagedMachineControllerError } from './acquire';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from '@/daemon/startup/managedMachinePolicyRuntime';
+import { ManagedPolicyCensusInputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 import { readManagedMachine } from './readManagedMachine';
 import { createManagedNativeInvocation } from './reconcile';
@@ -254,6 +255,90 @@ function plainOpaqueSetupReplayFixture(projectFiles?: { kind: 'sync'; mode: 'kee
     };
 }
 describe('creation environment stage', () => {
+    it('reads only held policies on controller currentness and admits new work on a scheduling event', async () => {
+        const fixture = plainOpaqueSetupReplayFixture();
+        if (!('presetContent' in fixture.admission)) throw new Error('Expected an opaque retained preset');
+        const { machine: opaque, presetContent } = fixture.admission;
+        const active = ManagedMachineV1Schema.parse({ ...machine, id: 'active-policy', allocation: 'bound',
+            resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} },
+            retention: { kind: 'deadline', at: 3_600_000, effect: 'stop' } });
+        let rows = [active, opaque];
+        const censusKeys: Array<readonly string[] | undefined> = [];
+        const contextKeys: string[] = [];
+        const privateKey = tweetnacl.sign.keyPair().secretKey;
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: opaque.custodianAccountId })).toString('base64url')}.signature`;
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/policies')) {
+                const { managedIds } = ManagedPolicyCensusInputV1Schema.parse(body);
+                censusKeys.push(managedIds);
+                return { status: 200, data: { machines: rows.filter(row => !managedIds || managedIds.includes(row.id)), targets: [] } };
+            }
+            if (path.endsWith('/context')) {
+                const { managedId } = body as { managedId: string };
+                contextKeys.push(managedId);
+                return { status: 200, data: { machine: opaque, presetContent, requestId: 'retained-request' } };
+            }
+            throw new Error(`Unexpected Home POST ${path}`);
+        });
+        const native = nativeFixture({ credentialPurposes: [] });
+        let nativeRoleReads = 0;
+        const contributes = { ...native.runtimeRegistry.contributes, get machineProvisioners() {
+            nativeRoleReads += 1;
+            return native.runtimeRegistry.contributes.machineProvisioners;
+        } };
+        const driver = createManagedMachineAcquisitionDriver({ ...accountInputs, token, credentials: { token, encryption: null }, serverUrl: 'https://home.example',
+            homeId: 'home', controller, runtimeRegistry: { ...native.runtimeRegistry, contributes },
+            externalActionMachineRequestPrivateKey: privateKey });
+        const executions = new Map<string, AbortSignal>();
+        const unavailable = vi.fn();
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: (signal, managedIds) => readManagedMachinePolicyCensus({ homeId: 'home', controller,
+                custodianAccountId: 'owner', privateKey, token, serverUrl: 'https://home.example', signal, managedIds }),
+            supportsNativeLifetimeRenewal: (row, signal) => driver.supportsNativeLifetimeRenewal(row, { signal }),
+            executePolicy: async ({ machine: row, signal }) => {
+                if (!signal) throw new Error('Policy work requires a lifetime');
+                executions.set(row.id, signal);
+                await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            },
+            onUnavailable: unavailable,
+        });
+        try {
+            await runtime.notifyChanged();
+            expect(unavailable).not.toHaveBeenCalled();
+            expect(censusKeys).toEqual([undefined]);
+            expect(contextKeys).toEqual([opaque.id]);
+            expect(nativeRoleReads).toBe(1);
+            expect([...executions.keys()]).toEqual([active.id]);
+            const incumbent = executions.get(active.id);
+
+            await runtime.notifyChanged(true);
+            expect.soft(censusKeys).toEqual([undefined, [active.id]]);
+            expect.soft(contextKeys.slice(1)).toEqual([]);
+            expect.soft(nativeRoleReads - 1).toBe(0);
+            expect(executions.get(active.id)).toBe(incumbent);
+            expect(incumbent?.aborted).toBe(false);
+
+            rows = [active, ManagedMachineV1Schema.parse({ ...opaque, retention: active.retention })];
+            await runtime.notifyChanged(false, [opaque.id]);
+            expect(censusKeys.at(-1)).toEqual([opaque.id]);
+            expect([...executions.keys()]).toEqual([active.id, opaque.id]);
+            expect(unavailable).not.toHaveBeenCalled();
+
+            // Queue both kinds of notification behind a census already in flight.
+            const refresh = runtime.notifyChanged(true);
+            rows[0] = ManagedMachineV1Schema.parse({ ...active, retention: { kind: 'deadline', at: 7_200_000, effect: 'stop' } });
+            void runtime.notifyChanged(true);
+            void runtime.notifyChanged(false, [opaque.id]);
+            await refresh;
+            expect(censusKeys).toHaveLength(5);
+            expect(new Set(censusKeys.at(-1))).toEqual(new Set([active.id, opaque.id]));
+            expect(incumbent?.aborted).toBe(true);
+            expect(executions.get(active.id)).toBe(incumbent);
+        } finally { await runtime.stop(); }
+    });
+
     it('refreshes stopped native power after controller startup and reconnect without changing desired power', async () => {
         let retained = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound',
             resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} },

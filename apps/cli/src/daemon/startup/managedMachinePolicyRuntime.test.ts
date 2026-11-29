@@ -15,9 +15,70 @@ import { UpdateBodySchema } from '@happier-dev/protocol';
 import type { Update } from '@/api/types';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ApiMachineClient, type ManagedMachinePolicyInvalidation } from '@/api/apiMachine';
+import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 
 afterEach(() => vi.restoreAllMocks());
 describe('daemon managed policy census transport', () => {
+    it('completes an admitted wake during a sibling reconnect Inspect and sequences each row’s prerequisites', async () => {
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const background = ManagedMachineV1Schema.parse({ id: 'background', homeId: 'home', custodianAccountId: 'owner',
+            controller, allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const waking = ManagedMachineV1Schema.parse({ ...background, id: 'waking', enrolledMachineId: 'guest',
+            desired: 'stop', wakeOnAcceptedMessage: true });
+        const target = ManagedWakeTargetV1Schema.parse({ homeId: 'home', managedId: waking.id, enrolledMachineId: 'guest',
+            expectedIntentRevision: 0, controller, reason: 'admitted-work',
+            origin: { kind: 'session-input', session: { homeId: 'home', sessionId: 'session' }, pendingRequestId: 'pending', requestedAt: 1 } });
+        const inspect = Promise.withResolvers<void>();
+        const steps = new Map([[background.id, [] as string[]], [waking.id, [] as string[]]]);
+        const record = (id: string, step: string) => steps.get(id)!.push(step);
+        let onConnection!: (state: ManagedConnectionState) => void;
+        let reconnected = false;
+        const readCensus = vi.fn(async () => reconnected ? { machines: [background, waking], targets: [target] }
+            : { machines: [], targets: [] });
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            apiMachine: { onUpdate: () => () => {}, onManagedMachinePolicyInvalidated: () => () => {},
+                onConnectionStateChange: listener => { onConnection = listener; return () => {}; } },
+            readCensus,
+            reconcileObservation: async row => {
+                record(row.id, 'inspect started');
+                if (row.id === background.id) await inspect.promise;
+                record(row.id, 'inspect completed');
+                return row;
+            },
+            reconcileNativeCredentials: async row => { record(row.id, 'credentials reconciled'); },
+            supportsNativeLifetimeRenewal: async row => { record(row.id, 'renewal classified'); return false; },
+            executePolicy: async ({ machine, purpose }) => {
+                record(machine.id, purpose.kind);
+                return { ok: true, result: null };
+            },
+            onSettled: () => { record(waking.id, 'wake settled'); },
+        });
+        try {
+            await runtime.notifyChanged();
+            reconnected = true;
+            onConnection({ phase: 'online', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
+                lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
+            // Drain ready work while the native Inspect remains explicitly held.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(steps.get(background.id)).toEqual(['inspect started']);
+            expect(steps.get(waking.id)).toEqual([
+                'inspect started', 'inspect completed', 'credentials reconciled', 'accepted-input-start', 'wake settled',
+            ]);
+            inspect.resolve();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(steps.get(background.id)).toEqual([
+                'inspect started', 'inspect completed', 'credentials reconciled', 'renewal classified',
+            ]);
+            expect(readCensus).toHaveBeenCalledTimes(2);
+        } finally {
+            inspect.resolve();
+            await runtime.stop();
+        }
+    });
+
     it('does not read the census for a currentness-only notification when no work is held', async () => {
         const readCensus = vi.fn(async () => ({ machines: [], targets: [] }));
         const runtime = createDaemonManagedMachinePolicyRuntime({ readCensus,
