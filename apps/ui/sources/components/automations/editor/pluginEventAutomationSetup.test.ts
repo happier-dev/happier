@@ -452,7 +452,7 @@ describe('Plugin Event Automation setup orchestration', () => {
         if (!declaration) throw new Error('Missing canonical GitHub repository setup Action');
         onTestFinished(installBundledPluginUiDeclarationsForTests([{
             pluginId, pluginVersion: manifest.version, packageName: '@happier-dev/plugins-scm-github',
-            displayName: manifest.displayName, normalizedManifest: manifest, artifactGraphs: [], entriesById: {},
+            displayName: 'GitHub', normalizedManifest: manifest, artifactGraphs: [], entriesById: {},
         }]));
         const fixture = eligibleEvent();
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
