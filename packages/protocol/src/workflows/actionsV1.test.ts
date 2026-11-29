@@ -107,13 +107,19 @@ describe('workflow Action contracts', () => {
     expect(schema?.safeParse({ sourceArtifactIds: ['definition-1', 'definition-1'], recent: 3 }).success).toBe(false);
     expect(schema?.safeParse({ sourceArtifactIds: ['definition-1'], recent: 0 }).success).toBe(false);
   });
-  it('selects latest Automation statuses exclusively without changing saved-source summaries', () => {
+  it('selects latest Automation statuses individually or combined without loosening malformed mixes', () => {
     const input = WorkflowActionInputSchemasV1['workflow.run.summaries'];
+    const output = WorkflowActionOutputSchemasV1['workflow.run.summaries'];
     expect(input.parse({ automationIds: ['habit-a', 'habit-b'] })).toEqual({ automationIds: ['habit-a', 'habit-b'] });
+    const combinedInput = { sourceArtifactIds: ['definition-a'], recent: 1, automationIds: ['habit-a'] };
+    expect(input.parse(combinedInput)).toEqual(combinedInput);
     for (const invalid of [
       { automationIds: ['habit-a', 'habit-a'] },
       { automationIds: ['habit-a'], recent: 1 },
-      { automationIds: ['habit-a'], sourceArtifactIds: ['definition-a'], recent: 1 },
+      { sourceArtifactIds: ['definition-a'] },
+      { automationIds: ['habit-a'], sourceArtifactIds: ['definition-a'] },
+      { automationIds: ['habit-a', 'habit-a'], sourceArtifactIds: ['definition-a'], recent: 1 },
+      { automationIds: ['habit-a'], sourceArtifactIds: ['definition-a', 'definition-a'], recent: 1 },
     ]) expect(input.safeParse(invalid).success).toBe(false);
     const result = { automationSummaries: [{ automationId: 'habit-a', lastRun: {
       id: 'run-a', state: 'succeeded', workflowCustodyState: 'settled', attentionRequired: false,
@@ -121,8 +127,15 @@ describe('workflow Action contracts', () => {
       createdAt: '2026-10-21T00:00:00.000Z',
       startedAt: '2026-10-21T00:01:00.000Z',
     } }, { automationId: 'habit-b', lastRun: null }], remainingAutomationIds: [] };
-    expect(WorkflowActionOutputSchemasV1['workflow.run.summaries'].parse(result)).toEqual(result);
-    expect(WorkflowActionOutputSchemasV1['workflow.run.summaries'].safeParse({ ...result, remainingSourceArtifactIds: [] }).success).toBe(false);
+    expect(output.parse(result)).toEqual(result);
+    expect(output.safeParse({ ...result, remainingSourceArtifactIds: [] }).success).toBe(false);
+    const combinedResult = {
+      summaries: [{ sourceArtifactId: 'definition-a', lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null }],
+      remainingSourceArtifactIds: [],
+      ...result,
+    };
+    expect(output.parse(combinedResult)).toEqual(combinedResult);
+    expect(output.safeParse({ summaries: combinedResult.summaries, remainingSourceArtifactIds: [], automationSummaries: combinedResult.automationSummaries }).success).toBe(false);
   });
   it('preserves canonical opaque Automation identity at the summary request and result boundary', () => {
     const automationIds = ['a'.repeat(256), 'e\u0301'];

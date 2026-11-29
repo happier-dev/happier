@@ -5,7 +5,8 @@ import type { WorkflowRunSourceSummariesResultV1, WorkflowRunAutomationSummaries
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { summarizeWorkflowRuns, summarizeWorkflowAutomationRuns } from '@/sync/domains/workflows/workflowRunListActions';
+import { summarizeWorkflowRuns, summarizeWorkflowAutomationRuns, summarizeWorkflowCombinedRuns } from '@/sync/domains/workflows/workflowRunListActions';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -30,6 +31,11 @@ const AUTOMATION_SELECTION: SummarySelection<WorkflowAutomationRunSummary> = {
 };
 const subscribeInactive = (_listener: () => void) => () => {};
 
+function isCombinedSummaryValidationRefusal(error: unknown): boolean {
+    return error instanceof WorkflowActionError
+        && (error.failure?.failureCause.httpStatus === 400 || error.rawCode === 'invalid_input');
+}
+
 /** One scoped request owner for library rows, Board cards and chrome. It holds summaries, never
  * Runs; the existing Run store remains authoritative for Run records. */
 function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
@@ -39,6 +45,7 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
     const demands = new Map<string, number>();
     const pending = new Set<string>();
     const inFlight = new Map<string, AbortController>();
+    let supportsCombined = true;
     let queued = false;
     let unsubscribeWake: (() => void) | null = null;
     const publish = () => { for (const listener of listeners) listener(); };
@@ -50,8 +57,15 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
             queued = false;
             if (!lifetime.isCurrent()) return;
             const keys = [...pending].filter(key => !inFlight.has(key));
-            for (const kind of ['source', 'automation'] as const) {
-                const selected = keys.filter(key => key.startsWith(`${kind}:`));
+            const sourceKeys = keys.filter(key => key.startsWith('source:'));
+            const automationKeys = keys.filter(key => key.startsWith('automation:'));
+            if (supportsCombined && sourceKeys.length > 0 && automationKeys.length > 0) {
+                const controller = new AbortController();
+                for (const key of [...sourceKeys, ...automationKeys]) { pending.delete(key); inFlight.set(key, controller); }
+                void readCombined(sourceKeys, automationKeys, controller);
+                return;
+            }
+            for (const [kind, selected] of [['source', sourceKeys], ['automation', automationKeys]] as const) {
                 if (selected.length === 0) continue;
                 const controller = new AbortController();
                 for (const key of selected) { pending.delete(key); inFlight.set(key, controller); }
@@ -60,47 +74,107 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
         });
     }
 
+    async function collectSingleKind(
+        kind: SummaryKind,
+        initialIds: readonly string[],
+        controller: AbortController,
+        collected: Map<string, Summary>,
+    ): Promise<void> {
+        let remaining = [...initialIds];
+        while (remaining.length > 0) {
+            const page = kind === 'source'
+                ? await summarizeWorkflowRuns({ sourceArtifactIds: remaining, recent: WORKFLOW_RUN_STRIP_LENGTH, signal: controller.signal, accountLifetime: lifetime })
+                : await summarizeWorkflowAutomationRuns({ automationIds: remaining, signal: controller.signal, accountLifetime: lifetime });
+            if (!lifetime.isCurrent() || controller.signal.aborted) return;
+            if ('summaries' in page) {
+                for (const summary of page.summaries) collected.set(`source:${summary.sourceArtifactId}`, summary);
+                if (page.summaries.length === 0) break;
+                remaining = page.remainingSourceArtifactIds;
+            } else {
+                for (const summary of page.automationSummaries) collected.set(`automation:${summary.automationId}`, summary);
+                if (page.automationSummaries.length === 0) break;
+                remaining = page.remainingAutomationIds;
+            }
+        }
+    }
+
+    function settleBatch(keys: readonly string[], collected: ReadonlyMap<string, Summary>, controller: AbortController): void {
+        if (lifetime.isCurrent() && !controller.signal.aborted) {
+            const next = new Map(summaries);
+            let changed = false;
+            for (const key of keys) {
+                const incoming = collected.get(key);
+                if (incoming) {
+                    const stored = summaries.get(key);
+                    const retained = retainDeep(stored, incoming);
+                    if (retained !== stored) { next.set(key, retained); changed = true; }
+                    if (failed.delete(key)) changed = true;
+                } else if (!failed.has(key)) {
+                    // Missing, empty and failed continuations never establish lastRun:null.
+                    failed.add(key); changed = true;
+                }
+            }
+            if (changed) { summaries = next; publish(); }
+        }
+        for (const key of keys) if (inFlight.get(key) === controller) inFlight.delete(key);
+        if (pending.size > 0) schedule();
+    }
+
     async function read(kind: SummaryKind, keys: readonly string[], controller: AbortController) {
         const collected = new Map<string, Summary>();
         try {
-            let remaining = keys.map(key => key.slice(kind.length + 1));
-            while (remaining.length > 0) {
-                const page = kind === 'source'
-                    ? await summarizeWorkflowRuns({ sourceArtifactIds: remaining, recent: WORKFLOW_RUN_STRIP_LENGTH, signal: controller.signal, accountLifetime: lifetime })
-                    : await summarizeWorkflowAutomationRuns({ automationIds: remaining, signal: controller.signal, accountLifetime: lifetime });
-                if (!lifetime.isCurrent() || controller.signal.aborted) return;
-                if ('summaries' in page) {
+            await collectSingleKind(kind, keys.map(key => key.slice(kind.length + 1)), controller, collected);
+        } catch {
+            // Retain admitted page facts and last-known answers; unanswered ids fail below.
+        } finally {
+            settleBatch(keys, collected, controller);
+        }
+    }
+
+    async function readCombined(sourceKeys: readonly string[], automationKeys: readonly string[], controller: AbortController) {
+        const allKeys = [...sourceKeys, ...automationKeys];
+        const collected = new Map<string, Summary>();
+        try {
+            let remainingSources = sourceKeys.map(key => key.slice('source:'.length));
+            let remainingAutomations = automationKeys.map(key => key.slice('automation:'.length));
+            let stalled = false;
+            try {
+                while (supportsCombined && remainingSources.length > 0 && remainingAutomations.length > 0) {
+                    const page = await summarizeWorkflowCombinedRuns({
+                        sourceArtifactIds: remainingSources,
+                        recent: WORKFLOW_RUN_STRIP_LENGTH,
+                        automationIds: remainingAutomations,
+                        signal: controller.signal,
+                        accountLifetime: lifetime,
+                    });
+                    if (!lifetime.isCurrent() || controller.signal.aborted) return;
                     for (const summary of page.summaries) collected.set(`source:${summary.sourceArtifactId}`, summary);
-                    if (page.summaries.length === 0) break;
-                    remaining = page.remainingSourceArtifactIds;
-                } else {
                     for (const summary of page.automationSummaries) collected.set(`automation:${summary.automationId}`, summary);
-                    if (page.automationSummaries.length === 0) break;
-                    remaining = page.remainingAutomationIds;
+                    if (page.summaries.length === 0 && page.automationSummaries.length === 0) {
+                        stalled = true;
+                        break;
+                    }
+                    remainingSources = page.remainingSourceArtifactIds;
+                    remainingAutomations = page.remainingAutomationIds;
                 }
+            } catch (error) {
+                if (!isCombinedSummaryValidationRefusal(error)) throw error;
+                supportsCombined = false;
+            }
+            if (!stalled && lifetime.isCurrent() && !controller.signal.aborted) {
+                const followUps: Promise<void>[] = [];
+                if (remainingSources.length > 0) {
+                    followUps.push(collectSingleKind('source', remainingSources, controller, collected).catch(() => {}));
+                }
+                if (remainingAutomations.length > 0) {
+                    followUps.push(collectSingleKind('automation', remainingAutomations, controller, collected).catch(() => {}));
+                }
+                if (followUps.length > 0) await Promise.all(followUps);
             }
         } catch {
             // Retain admitted page facts and last-known answers; unanswered ids fail below.
         } finally {
-            if (lifetime.isCurrent() && !controller.signal.aborted) {
-                const next = new Map(summaries);
-                let changed = false;
-                for (const key of keys) {
-                    const incoming = collected.get(key);
-                    if (incoming) {
-                        const stored = summaries.get(key);
-                        const retained = retainDeep(stored, incoming);
-                        if (retained !== stored) { next.set(key, retained); changed = true; }
-                        if (failed.delete(key)) changed = true;
-                    } else if (!failed.has(key)) {
-                        // Missing, empty and failed continuations never establish lastRun:null.
-                        failed.add(key); changed = true;
-                    }
-                }
-                if (changed) { summaries = next; publish(); }
-            }
-            for (const key of keys) if (inFlight.get(key) === controller) inFlight.delete(key);
-            if (pending.size > 0) schedule();
+            settleBatch(allKeys, collected, controller);
         }
     }
 

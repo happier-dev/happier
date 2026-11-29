@@ -729,6 +729,18 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             expect(source.summaries[0]?.lastRun).toMatchObject({ runId: startedId, startedAt: startedAt.toISOString() });
             expect(source.summaries[0]?.recent).toMatchObject([{ runId: unstartedId, state: "cancelled" }]);
             expect(statements.filter(event => event.query.includes('"AutomationRun"'))).toHaveLength(2);
+            statements.length = 0;
+            const combined = await summarizeWorkflowRuns({
+                accountId: ownerId, sourceArtifactIds: [sourceId], recent: 1, automationIds: [automationId], pageByteLimit: 1_000_000,
+            });
+            expect(combined).toMatchObject({
+                summaries: [{ sourceArtifactId: sourceId, lastRun: { runId: startedId, startedAt: startedAt.toISOString() }, recent: [{ runId: unstartedId, state: "cancelled" }] }],
+                remainingSourceArtifactIds: [],
+                automationSummaries: [{ automationId, lastRun: { id: startedId, startedAt: startedAt.toISOString() } }],
+                remainingAutomationIds: [],
+            });
+            expect(statements.filter(event => event.query.includes('"TeamMembership"'))).toHaveLength(1);
+            expect(statements.filter(event => event.query.includes('"AutomationRun"'))).toHaveLength(2);
         } finally {
             await db.automationRun.deleteMany({ where: { automationId } });
             await db.automation.delete({ where: { id: automationId } });

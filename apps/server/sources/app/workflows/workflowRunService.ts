@@ -10,9 +10,9 @@ import { parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunF
     type AutomationRunPreExecutionFailureV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectAutomationAccountCurrentnessWitnessV1, sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, workflowRunListRequiresAcceptedProgramV1, workflowActivityDisplayRunIdsV1,
+import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema, workflowRunListRequiresAcceptedProgramV1, workflowActivityDisplayRunIdsV1,
     type WorkflowRunListRequestV1, type WorkflowRunSummariesResultV1,
-    type WorkflowRunSourceSummariesResultV1, type WorkflowRunAutomationSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+    type WorkflowRunSourceSummariesResultV1, type WorkflowRunAutomationSummariesResultV1, type WorkflowRunCombinedSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { Prisma } from "@prisma/client";
 import { WorkflowDirectRunAdmissionIdV1Schema, WorkflowInvocationRecordIdSchema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { isWorkflowDraftPublicationLifecycleV1, type WorkflowInvocationFactResultV1Schema, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -1611,6 +1611,7 @@ async function workflowSummaryVisibilityInTx(tx: Tx, accountId: string, sourceAr
 
 type SourceSummaryReadParams = Readonly<{ accountId: string; sourceArtifactIds: readonly string[]; recent: number; pageByteLimit: number }>;
 type AutomationSummaryReadParams = Readonly<{ accountId: string; automationIds: readonly string[]; pageByteLimit: number }>;
+type CombinedSummaryReadParams = SourceSummaryReadParams & Readonly<{ automationIds: readonly string[] }>;
 export type WorkflowRunTriggerSummaryReadParams = Readonly<{
     accountId: string; triggerIds: readonly string[]; sourceArtifactIds: readonly string[]; pageByteLimit: number;
     /** Source Trigger keys may summarize several actor-owned consent Triggers. */
@@ -1620,7 +1621,20 @@ export type WorkflowRunTriggerSummariesResult = Readonly<{
     triggerSummaries: readonly Readonly<{ triggerId: string; lastRun: WorkflowRunLastStartedSummaryV1 | null }>[];
     remainingTriggerIds: readonly string[];
 }>;
-type SummaryReadParams = SourceSummaryReadParams | AutomationSummaryReadParams;
+type SummaryReadParams = SourceSummaryReadParams | AutomationSummaryReadParams | CombinedSummaryReadParams;
+type VisibilityPredicateSql = Awaited<ReturnType<typeof workflowSummaryVisibilityInTx>>;
+type SourceSummaryRow = {
+    sourceArtifactId: string; runId: string; state: WorkflowRunState;
+    workflowCustodyState: WorkflowCustodyState;
+    attentionRequired: bigint | number; failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
+    createdAt: Date | bigint | number; startedAt: Date | bigint | number | null; finishedAt: Date | bigint | number | null;
+    ordinal: bigint | number; startedOrdinal: bigint | number; needsYouCount: bigint | number; needsYouRunId: string;
+};
+type TriggerableStatusRow = {
+    selectionId: string; runId: string; state: WorkflowRunState; workflowCustodyState: WorkflowCustodyState;
+    createdAt: Date | bigint | number; startedAt: Date | bigint | number;
+    failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
+};
 
 /** Both summary selections retain the same input-order, exact response-byte continuation policy. */
 function workflowSummaryPage<Summary, Page>(params: Readonly<{
@@ -1643,80 +1657,203 @@ function workflowSummaryPage<Summary, Page>(params: Readonly<{
     return params.page(summaries, []);
 }
 
-/** One indexed summary owner; selectors do not load accepted/private content or issue per-card queries. */
-export function summarizeWorkflowRuns(params: SourceSummaryReadParams): Promise<WorkflowRunSourceSummariesResultV1>;
-export function summarizeWorkflowRuns(params: AutomationSummaryReadParams): Promise<WorkflowRunAutomationSummariesResultV1>;
-export function summarizeWorkflowRuns(params: WorkflowRunTriggerSummaryReadParams): Promise<WorkflowRunTriggerSummariesResult>;
-export function summarizeWorkflowRuns(params: SummaryReadParams): Promise<WorkflowRunSummariesResultV1>;
-export async function summarizeWorkflowRuns(params: SummaryReadParams | WorkflowRunTriggerSummaryReadParams): Promise<WorkflowRunSummariesResultV1 | WorkflowRunTriggerSummariesResult> {
-    if ("triggerIds" in params) return await summarizeLatestTriggerableRuns(params);
-    if ("automationIds" in params) return await summarizeLatestTriggerableRuns(params);
-    if (!Number.isSafeInteger(params.recent) || params.recent <= 0
-        || !Number.isSafeInteger(params.pageByteLimit) || params.pageByteLimit <= 0
-        || new Set(params.sourceArtifactIds).size !== params.sourceArtifactIds.length) throw new WorkflowRunServiceError("invalid_input");
-    if (params.sourceArtifactIds.length === 0) return { summaries: [], remainingSourceArtifactIds: [] };
+async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
+    accountId: string; sourceArtifactIds: readonly string[]; recent: number; visibility: VisibilityPredicateSql;
+}>): Promise<SourceSummaryRow[]> {
     const id = workflowRunSqlIdentifier;
-    type SummaryRow = {
-        sourceArtifactId: string; runId: string; state: WorkflowRunState;
-        workflowCustodyState: WorkflowCustodyState;
-        attentionRequired: bigint | number; failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
-        createdAt: Date | bigint | number; startedAt: Date | bigint | number | null; finishedAt: Date | bigint | number | null;
-        ordinal: bigint | number; startedOrdinal: bigint | number; needsYouCount: bigint | number; needsYouRunId: string;
-    };
-    const rows = await inTx(async (tx) => {
-        // The SQL adapter consumes the canonical source visibility decision;
-        // it does not load content or issue per-card queries.
-        const visibility = await workflowSummaryVisibilityInTx(tx, params.accountId, params.sourceArtifactIds);
-        return await tx.$queryRaw<SummaryRow[]>(prismaRuntime.sql`
-            WITH facts AS (
-                SELECT r.${id("sourceArtifactId")} AS ${id("sourceArtifactId")}, r.${id("id")} AS ${id("runId")},
-                    r.${id("state")} AS ${id("state")}, r.${id("createdAt")} AS ${id("createdAt")},
-                    r.${id("startedAt")} AS ${id("startedAt")}, r.${id("finishedAt")} AS ${id("finishedAt")},
-                    r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
-                    CASE WHEN ${workflowRunAttentionSql(params.accountId)} THEN 1 ELSE 0 END AS ${id("attentionRequired")},
-                    CASE WHEN ${workflowRunFailureUnseenSql(params.accountId)} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
-                    CASE WHEN ${workflowRunInvocationAttentionSql()} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
-                FROM ${id("AutomationRun")} r
-                WHERE ${visibility} AND r.${id("sourceArtifactId")} IN (${prismaRuntime.join([...params.sourceArtifactIds])})
-                    AND r.${id("workflowCustodyState")} IS NOT NULL
-            ), ranked AS (
-                SELECT facts.*,
-                    ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("createdAt")} DESC, ${id("runId")} DESC) AS ordinal,
-                    ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY CASE WHEN ${id("startedAt")} IS NULL THEN 1 ELSE 0 END, ${id("startedAt")} DESC, ${id("runId")} DESC) AS ${id("startedOrdinal")},
-                    SUM(${id("attentionRequired")}) OVER (PARTITION BY ${id("sourceArtifactId")}) AS ${id("needsYouCount")},
-                    FIRST_VALUE(${id("runId")}) OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("attentionRequired")} DESC, ${id("createdAt")} DESC, ${id("runId")} DESC) AS ${id("needsYouRunId")}
-                FROM facts
-            ) SELECT * FROM ranked WHERE ordinal <= ${params.recent}
-                OR (${id("startedOrdinal")} = 1 AND ${id("startedAt")} IS NOT NULL)
-                ORDER BY ${id("sourceArtifactId")}, ordinal`);
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-summarize-runs" });
-    const bySource = new Map<string, SummaryRow[]>();
+    return await tx.$queryRaw<SourceSummaryRow[]>(prismaRuntime.sql`
+        WITH facts AS (
+            SELECT r.${id("sourceArtifactId")} AS ${id("sourceArtifactId")}, r.${id("id")} AS ${id("runId")},
+                r.${id("state")} AS ${id("state")}, r.${id("createdAt")} AS ${id("createdAt")},
+                r.${id("startedAt")} AS ${id("startedAt")}, r.${id("finishedAt")} AS ${id("finishedAt")},
+                r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
+                CASE WHEN ${workflowRunAttentionSql(params.accountId)} THEN 1 ELSE 0 END AS ${id("attentionRequired")},
+                CASE WHEN ${workflowRunFailureUnseenSql(params.accountId)} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
+                CASE WHEN ${workflowRunInvocationAttentionSql()} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
+            FROM ${id("AutomationRun")} r
+            WHERE ${params.visibility} AND r.${id("sourceArtifactId")} IN (${prismaRuntime.join([...params.sourceArtifactIds])})
+                AND r.${id("workflowCustodyState")} IS NOT NULL
+        ), ranked AS (
+            SELECT facts.*,
+                ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("createdAt")} DESC, ${id("runId")} DESC) AS ordinal,
+                ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY CASE WHEN ${id("startedAt")} IS NULL THEN 1 ELSE 0 END, ${id("startedAt")} DESC, ${id("runId")} DESC) AS ${id("startedOrdinal")},
+                SUM(${id("attentionRequired")}) OVER (PARTITION BY ${id("sourceArtifactId")}) AS ${id("needsYouCount")},
+                FIRST_VALUE(${id("runId")}) OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("attentionRequired")} DESC, ${id("createdAt")} DESC, ${id("runId")} DESC) AS ${id("needsYouRunId")}
+            FROM facts
+        ) SELECT * FROM ranked WHERE ordinal <= ${params.recent}
+            OR (${id("startedOrdinal")} = 1 AND ${id("startedAt")} IS NOT NULL)
+            ORDER BY ${id("sourceArtifactId")}, ordinal`);
+}
+
+function buildSourceSummarizer(rows: readonly SourceSummaryRow[], recentLimit: number) {
+    const bySource = new Map<string, SourceSummaryRow[]>();
     for (const row of rows) {
         const group = bySource.get(row.sourceArtifactId) ?? [];
         group.push(row);
         bySource.set(row.sourceArtifactId, group);
     }
     const timestamp = (value: Date | bigint | number) => (value instanceof Date ? value : new Date(Number(value))).toISOString();
-    const projectRecent = (row: SummaryRow) => ({ runId: row.runId, state: row.state,
+    const projectRecent = (row: SourceSummaryRow) => ({ runId: row.runId, state: row.state,
         workflowCustodyState: row.workflowCustodyState, attentionRequired: Number(row.attentionRequired) === 1,
         failureUnseen: Number(row.failureUnseen) === 1, invocationAttentionRequired: Number(row.invocationAttentionRequired) === 1 });
+    return (sourceArtifactId: string): WorkflowRunSourceSummariesResultV1["summaries"][number] => {
+        const recent = bySource.get(sourceArtifactId) ?? [];
+        const first = recent[0];
+        const lastStarted = recent.find(row => Number(row.startedOrdinal) === 1 && row.startedAt !== null);
+        const needsYouCount = Number(first?.needsYouCount ?? 0);
+        if (!Number.isSafeInteger(needsYouCount) || needsYouCount < 0) throw new WorkflowRunServiceError("content_unavailable");
+        return {
+            sourceArtifactId,
+            lastRun: lastStarted && lastStarted.startedAt !== null ? { ...projectRecent(lastStarted),
+                createdAt: timestamp(lastStarted.createdAt), startedAt: timestamp(lastStarted.startedAt),
+                finishedAt: lastStarted.finishedAt === null ? null : timestamp(lastStarted.finishedAt) } : null,
+            recent: recent.filter(row => Number(row.ordinal) <= recentLimit).map(projectRecent),
+            needsYouCount, needsYouRunId: needsYouCount > 0 && first ? first.needsYouRunId : null,
+        };
+    };
+}
+
+async function queryLatestTriggerableRowsInTx(tx: Tx, params: Readonly<{
+    accountId: string; groupingColumn: "triggerId" | "automationId"; actualIds: readonly string[]; visibility: VisibilityPredicateSql;
+}>): Promise<TriggerableStatusRow[]> {
+    const id = workflowRunSqlIdentifier;
+    const failureUnseen = workflowRunFailureUnseenSql(params.accountId);
+    const invocationAttention = workflowRunInvocationAttentionSql();
+    const rows: TriggerableStatusRow[] = [];
+    for (const chunk of portableQueryChunks({ values: params.actualIds, bindingsPerValue: 1,
+        fixedBindings: params.visibility.values.length + failureUnseen.values.length + invocationAttention.values.length + 1 })) {
+        rows.push(...await tx.$queryRaw<TriggerableStatusRow[]>(prismaRuntime.sql`
+        WITH ranked AS (
+            SELECT r.${id(params.groupingColumn)} AS ${id("selectionId")}, r.${id("id")} AS ${id("runId")},
+                ROW_NUMBER() OVER (PARTITION BY r.${id(params.groupingColumn)} ORDER BY r.${id("startedAt")} DESC, r.${id("id")} DESC) AS ordinal
+            FROM ${id("AutomationRun")} r
+            WHERE ${params.visibility} AND r.${id(params.groupingColumn)} IN (${prismaRuntime.join([...chunk])})
+                AND r.${id("originKind")} = ${"automation"}
+                AND r.${id("startedAt")} IS NOT NULL
+        ) SELECT ranked.${id("selectionId")} AS ${id("selectionId")}, r.${id("id")} AS ${id("runId")},
+            r.${id("state")} AS ${id("state")}, r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
+            r.${id("createdAt")} AS ${id("createdAt")}, r.${id("startedAt")} AS ${id("startedAt")},
+            CASE WHEN ${failureUnseen} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
+            CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
+        FROM ranked JOIN ${id("AutomationRun")} r ON r.${id("id")} = ranked.${id("runId")}
+        WHERE ranked.ordinal = 1`));
+    }
+    return rows;
+}
+
+function buildTriggerableLastRunProjector(rows: readonly TriggerableStatusRow[], actualIdsFor: (selectionId: string) => readonly string[]) {
+    const bySelection = new Map(rows.map(row => [row.selectionId, row]));
+    return (selectionId: string): WorkflowRunLastStartedSummaryV1 | null => {
+        let row: TriggerableStatusRow | undefined;
+        for (const actualId of actualIdsFor(selectionId)) {
+            const candidate = bySelection.get(actualId);
+            if (candidate && (!row || Number(candidate.startedAt) > Number(row.startedAt)
+                || Number(candidate.startedAt) === Number(row.startedAt) && candidate.runId > row.runId)) row = candidate;
+        }
+        return row ? { id: row.runId, state: row.state,
+            workflowCustodyState: row.workflowCustodyState, attentionRequired: Number(row.failureUnseen) === 1 || Number(row.invocationAttentionRequired) === 1,
+            failureUnseen: Number(row.failureUnseen) === 1, invocationAttentionRequired: Number(row.invocationAttentionRequired) === 1,
+            createdAt: (row.createdAt instanceof Date ? row.createdAt : new Date(Number(row.createdAt))).toISOString(),
+            startedAt: (row.startedAt instanceof Date ? row.startedAt : new Date(Number(row.startedAt))).toISOString() } : null;
+    };
+}
+
+/** One indexed summary owner; selectors do not load accepted/private content or issue per-card queries. */
+export function summarizeWorkflowRuns(params: SourceSummaryReadParams): Promise<WorkflowRunSourceSummariesResultV1>;
+export function summarizeWorkflowRuns(params: AutomationSummaryReadParams): Promise<WorkflowRunAutomationSummariesResultV1>;
+export function summarizeWorkflowRuns(params: CombinedSummaryReadParams): Promise<WorkflowRunCombinedSummariesResultV1>;
+export function summarizeWorkflowRuns(params: WorkflowRunTriggerSummaryReadParams): Promise<WorkflowRunTriggerSummariesResult>;
+export function summarizeWorkflowRuns(params: SummaryReadParams): Promise<WorkflowRunSummariesResultV1>;
+export async function summarizeWorkflowRuns(params: SummaryReadParams | WorkflowRunTriggerSummaryReadParams): Promise<WorkflowRunSummariesResultV1 | WorkflowRunTriggerSummariesResult> {
+    if ("triggerIds" in params) return await summarizeLatestTriggerableRuns(params);
+    if ("sourceArtifactIds" in params && "automationIds" in params) return await summarizeCombinedWorkflowRuns(params);
+    if ("automationIds" in params) return await summarizeLatestTriggerableRuns(params);
+    if (!Number.isSafeInteger(params.recent) || params.recent <= 0
+        || !Number.isSafeInteger(params.pageByteLimit) || params.pageByteLimit <= 0
+        || new Set(params.sourceArtifactIds).size !== params.sourceArtifactIds.length) throw new WorkflowRunServiceError("invalid_input");
+    if (params.sourceArtifactIds.length === 0) return { summaries: [], remainingSourceArtifactIds: [] };
+    const rows = await inTx(async (tx) => {
+        // The SQL adapter consumes the canonical source visibility decision;
+        // it does not load content or issue per-card queries.
+        const visibility = await workflowSummaryVisibilityInTx(tx, params.accountId, params.sourceArtifactIds);
+        return await querySourceSummaryRowsInTx(tx, {
+            accountId: params.accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
+        });
+    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-summarize-runs" });
+    const summarize = buildSourceSummarizer(rows, params.recent);
     return workflowSummaryPage({ ids: params.sourceArtifactIds, pageByteLimit: params.pageByteLimit,
-        summarize: (sourceArtifactId): WorkflowRunSourceSummariesResultV1["summaries"][number] => {
-            const recent = bySource.get(sourceArtifactId) ?? [];
-            const first = recent[0];
-            const lastStarted = recent.find(row => Number(row.startedOrdinal) === 1 && row.startedAt !== null);
-            const needsYouCount = Number(first?.needsYouCount ?? 0);
-            if (!Number.isSafeInteger(needsYouCount) || needsYouCount < 0) throw new WorkflowRunServiceError("content_unavailable");
-            return {
-                sourceArtifactId,
-                lastRun: lastStarted && lastStarted.startedAt !== null ? { ...projectRecent(lastStarted),
-                    createdAt: timestamp(lastStarted.createdAt), startedAt: timestamp(lastStarted.startedAt),
-                    finishedAt: lastStarted.finishedAt === null ? null : timestamp(lastStarted.finishedAt) } : null,
-                recent: recent.filter(row => Number(row.ordinal) <= params.recent).map(projectRecent),
-                needsYouCount, needsYouRunId: needsYouCount > 0 && first ? first.needsYouRunId : null,
-            };
-        }, page: (summaries, remainingSourceArtifactIds) => ({ summaries, remainingSourceArtifactIds }),
+        summarize, page: (summaries, remainingSourceArtifactIds) => ({ summaries, remainingSourceArtifactIds }),
     });
+}
+
+async function summarizeCombinedWorkflowRuns(params: CombinedSummaryReadParams): Promise<WorkflowRunCombinedSummariesResultV1> {
+    const { accountId, pageByteLimit, ...request } = params;
+    if (!WorkflowRunCombinedSummariesRequestV1Schema.safeParse(request).success
+        || !Number.isSafeInteger(pageByteLimit) || pageByteLimit <= 0) throw new WorkflowRunServiceError("invalid_input");
+    if (params.sourceArtifactIds.length === 0 && params.automationIds.length === 0) {
+        return { summaries: [], remainingSourceArtifactIds: [], automationSummaries: [], remainingAutomationIds: [] };
+    }
+    const actualAutomationIds = [...new Set(params.automationIds)];
+    return await captureReadSnapshot({
+        capture: async tx => {
+            // One visibility snapshot covers both explicit sourceArtifactIds and
+            // Automations whose Runs may belong to any visible source or none.
+            const visibility = await workflowSummaryVisibilityInTx(tx, accountId);
+            const sourceRows = params.sourceArtifactIds.length === 0
+                ? []
+                : await querySourceSummaryRowsInTx(tx, {
+                    accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
+                });
+            const automationRows = actualAutomationIds.length === 0
+                ? []
+                : await queryLatestTriggerableRowsInTx(tx, {
+                    accountId, groupingColumn: "automationId", actualIds: actualAutomationIds, visibility,
+                });
+            return { sourceRows, automationRows };
+        },
+        materialize: async captured => await timeWebLatencyPhase("workflow.summaries.materialize", () => {
+            const summarizeSource = buildSourceSummarizer(captured.sourceRows, params.recent);
+            const lastAutomationRun = buildTriggerableLastRunProjector(captured.automationRows, id => [id]);
+            const summaries: WorkflowRunSourceSummariesResultV1["summaries"][number][] = [];
+            let remainingSourceArtifactIds = [...params.sourceArtifactIds];
+            for (const [index, sourceArtifactId] of params.sourceArtifactIds.entries()) {
+                const summary = summarizeSource(sourceArtifactId);
+                const nextRemaining = params.sourceArtifactIds.slice(index + 1);
+                const candidate: WorkflowRunCombinedSummariesResultV1 = {
+                    summaries: [...summaries, summary],
+                    remainingSourceArtifactIds: nextRemaining,
+                    automationSummaries: [],
+                    remainingAutomationIds: [...params.automationIds],
+                };
+                if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(candidate) > pageByteLimit) break;
+                summaries.push(summary);
+                remainingSourceArtifactIds = nextRemaining;
+            }
+            const automationSummaries: WorkflowRunAutomationSummariesResultV1["automationSummaries"][number][] = [];
+            let remainingAutomationIds = [...params.automationIds];
+            for (const [index, automationId] of params.automationIds.entries()) {
+                const summary = { automationId, lastRun: lastAutomationRun(automationId) };
+                const nextRemaining = params.automationIds.slice(index + 1);
+                const candidate: WorkflowRunCombinedSummariesResultV1 = {
+                    summaries,
+                    remainingSourceArtifactIds,
+                    automationSummaries: [...automationSummaries, summary],
+                    remainingAutomationIds: nextRemaining,
+                };
+                if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(candidate) > pageByteLimit) break;
+                automationSummaries.push(summary);
+                remainingAutomationIds = nextRemaining;
+            }
+            const page: WorkflowRunCombinedSummariesResultV1 = {
+                summaries, remainingSourceArtifactIds, automationSummaries, remainingAutomationIds,
+            };
+            if (summaries.length + automationSummaries.length === 0
+                || measureExternalActionResultResponseEnvelopeUtf8BytesV1(page) > pageByteLimit) {
+                throw new WorkflowRunServiceError("content_unavailable");
+            }
+            return page;
+        }, "workflow-summarize-runs"),
+    }, { transactionClass: "workflow-summarize-runs" });
 }
 
 /** Latest actually started Run per selected Automation or Trigger; ids filter visibility and never grant it. */
@@ -1739,53 +1876,14 @@ async function summarizeLatestTriggerableRuns(params: AutomationSummaryReadParam
         ? params.actualTriggerIdsByTriggerId?.get(selectionId) ?? [selectionId] : [selectionId];
     const actualIds = [...new Set(selectedIds.flatMap(selectionId => [...actualIdsFor(selectionId)]))];
     const groupingColumn = byTrigger ? "triggerId" : "automationId";
-    const id = workflowRunSqlIdentifier;
-    type StatusRow = {
-        selectionId: string; runId: string; state: WorkflowRunState; workflowCustodyState: WorkflowCustodyState;
-        createdAt: Date | bigint | number; startedAt: Date | bigint | number;
-        failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
-    };
     return await captureReadSnapshot({
         capture: async tx => {
             const visibility = await workflowSummaryVisibilityInTx(tx, accountId, byTrigger ? params.sourceArtifactIds : undefined);
-            const failureUnseen = workflowRunFailureUnseenSql(accountId);
-            const invocationAttention = workflowRunInvocationAttentionSql();
-            const rows: StatusRow[] = [];
-            for (const chunk of portableQueryChunks({ values: actualIds, bindingsPerValue: 1,
-                fixedBindings: visibility.values.length + failureUnseen.values.length + invocationAttention.values.length + 1 })) {
-                rows.push(...await tx.$queryRaw<StatusRow[]>(prismaRuntime.sql`
-                WITH ranked AS (
-                    SELECT r.${id(groupingColumn)} AS ${id("selectionId")}, r.${id("id")} AS ${id("runId")},
-                        ROW_NUMBER() OVER (PARTITION BY r.${id(groupingColumn)} ORDER BY r.${id("startedAt")} DESC, r.${id("id")} DESC) AS ordinal
-                    FROM ${id("AutomationRun")} r
-                    WHERE ${visibility} AND r.${id(groupingColumn)} IN (${prismaRuntime.join([...chunk])})
-                        AND r.${id("originKind")} = ${"automation"}
-                        AND r.${id("startedAt")} IS NOT NULL
-                ) SELECT ranked.${id("selectionId")} AS ${id("selectionId")}, r.${id("id")} AS ${id("runId")},
-                    r.${id("state")} AS ${id("state")}, r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
-                    r.${id("createdAt")} AS ${id("createdAt")}, r.${id("startedAt")} AS ${id("startedAt")},
-                    CASE WHEN ${failureUnseen} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
-                    CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
-                FROM ranked JOIN ${id("AutomationRun")} r ON r.${id("id")} = ranked.${id("runId")}
-                WHERE ranked.ordinal = 1`));
-            }
+            const rows = await queryLatestTriggerableRowsInTx(tx, { accountId, groupingColumn, actualIds, visibility });
             return { rows };
         },
         materialize: async captured => await timeWebLatencyPhase("workflow.summaries.materialize", () => {
-            const bySelection = new Map(captured.rows.map(row => [row.selectionId, row]));
-            const lastRun = (selectionId: string): WorkflowRunLastStartedSummaryV1 | null => {
-                let row: StatusRow | undefined;
-                for (const actualId of actualIdsFor(selectionId)) {
-                    const candidate = bySelection.get(actualId);
-                    if (candidate && (!row || Number(candidate.startedAt) > Number(row.startedAt)
-                        || Number(candidate.startedAt) === Number(row.startedAt) && candidate.runId > row.runId)) row = candidate;
-                }
-                return row ? { id: row.runId, state: row.state,
-                    workflowCustodyState: row.workflowCustodyState, attentionRequired: Number(row.failureUnseen) === 1 || Number(row.invocationAttentionRequired) === 1,
-                    failureUnseen: Number(row.failureUnseen) === 1, invocationAttentionRequired: Number(row.invocationAttentionRequired) === 1,
-                    createdAt: (row.createdAt instanceof Date ? row.createdAt : new Date(Number(row.createdAt))).toISOString(),
-                    startedAt: (row.startedAt instanceof Date ? row.startedAt : new Date(Number(row.startedAt))).toISOString() } : null;
-            };
+            const lastRun = buildTriggerableLastRunProjector(captured.rows, actualIdsFor);
             return byTrigger
                 ? workflowSummaryPage({ ids: selectedIds, pageByteLimit,
                     summarize: triggerId => ({ triggerId, lastRun: lastRun(triggerId) }),

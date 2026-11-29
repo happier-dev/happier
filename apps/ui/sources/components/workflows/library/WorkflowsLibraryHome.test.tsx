@@ -331,24 +331,26 @@ describe('workflow library page anatomy', () => {
                 metadata: { title: `Scheduled ${id}` }, contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: next,
             })) } };
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [missed], metadataByRunId: {} } };
-            if (actionId === 'workflow.run.summaries' && input.sourceArtifactIds !== undefined) return { ok: true, result: {
-                remainingSourceArtifactIds: [],
-                summaries: cases.filter(({ definitionId }) => input.sourceArtifactIds?.includes(definitionId))
-                    .map(({ id, definitionId, runState, recentRunState = runState, hasStarted }) => {
-                        const recent = recentRunState === undefined && !hasStarted ? null : createWorkflowRunRecentSummaryFixture({
-                            runId: `run-${id}`, state: recentRunState ?? 'succeeded',
-                        });
-                        return { sourceArtifactId: definitionId, recent: recent ? [recent] : [], needsYouCount: 0, needsYouRunId: null,
-                            lastRun: hasStarted ? { ...recent, createdAt: startedAt, startedAt, finishedAt: startedAt } : null };
-                    }),
-            } };
             if (actionId === 'workflow.run.summaries') return { ok: true, result: {
-                remainingAutomationIds: [],
-                // A missed occurrence was admitted but never started. The summary endpoint only indexes starts.
-                automationSummaries: cases.filter(({ id }) => input.automationIds?.includes(id)).map(({ id, hasStarted }) => ({
-                    automationId: id, lastRun: hasStarted
-                        ? createWorkflowAutomationLastRunSummaryFixture({ id: `run-${id}`, startedAt, state: 'succeeded' }) : null,
-                })),
+                ...(input.sourceArtifactIds !== undefined ? {
+                    remainingSourceArtifactIds: [],
+                    summaries: cases.filter(({ definitionId }) => input.sourceArtifactIds?.includes(definitionId))
+                        .map(({ id, definitionId, runState, recentRunState = runState, hasStarted }) => {
+                            const recent = recentRunState === undefined && !hasStarted ? null : createWorkflowRunRecentSummaryFixture({
+                                runId: `run-${id}`, state: recentRunState ?? 'succeeded',
+                            });
+                            return { sourceArtifactId: definitionId, recent: recent ? [recent] : [], needsYouCount: 0, needsYouRunId: null,
+                                lastRun: hasStarted ? { ...recent, createdAt: startedAt, startedAt, finishedAt: startedAt } : null };
+                        }),
+                } : {}),
+                ...(input.automationIds !== undefined ? {
+                    remainingAutomationIds: [],
+                    // A missed occurrence was admitted but never started. The summary endpoint only indexes starts.
+                    automationSummaries: cases.filter(({ id }) => input.automationIds?.includes(id)).map(({ id, hasStarted }) => ({
+                        automationId: id, lastRun: hasStarted
+                            ? createWorkflowAutomationLastRunSummaryFixture({ id: `run-${id}`, startedAt, state: 'succeeded' }) : null,
+                    })),
+                } : {}),
             } };
             return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
         });

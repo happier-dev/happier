@@ -11,6 +11,8 @@ import {
     WorkflowRunAutomationSummariesRequestV1Schema,
     WorkflowRunAutomationSummariesResultV1Schema,
     type WorkflowRunAutomationSummariesResultV1,
+    WorkflowRunCombinedSummariesResultV1Schema,
+    type WorkflowRunCombinedSummariesResultV1,
     type WorkflowRunAcceptedContextV1,
     type WorkflowRunGetResultV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -207,32 +209,54 @@ export async function readWorkflowRunRolePrefill(params: Readonly<{
     return accepted.acceptedContext.roleOverrides;
 }
 
+async function executeWorkflowSummariesAction<T>(
+    input: unknown,
+    parseResult: (value: unknown) => T,
+    options: Readonly<{ signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null }>,
+): Promise<T> {
+    return await callWorkflowAction({
+        actionId: 'workflow.run.summaries',
+        input,
+        parseResult,
+        fallbackMessage: 'Workflow run summaries request failed',
+        ...(options.accountLifetime === undefined ? {} : { accountLifetime: options.accountLifetime }),
+        ...(options.signal ? { signal: options.signal } : {}),
+    });
+}
+
 /** Lean batch for the rendered saved-workflow page; no Run-detail cache or reads. */
 export async function summarizeWorkflowRuns(params: Readonly<{
     sourceArtifactIds: readonly string[]; recent: number; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<WorkflowRunSourceSummariesResultV1> {
-    return await callWorkflowAction({
-        actionId: 'workflow.run.summaries',
-        input: WorkflowRunSummariesRequestV1Schema.parse({ sourceArtifactIds: params.sourceArtifactIds, recent: params.recent }),
-        parseResult: (value) => WorkflowRunSourceSummariesResultV1Schema.parse(value),
-        fallbackMessage: 'Workflow run summaries request failed',
-        ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
+    return await executeWorkflowSummariesAction(
+        WorkflowRunSummariesRequestV1Schema.parse({ sourceArtifactIds: params.sourceArtifactIds, recent: params.recent }),
+        value => WorkflowRunSourceSummariesResultV1Schema.parse(value),
+        params,
+    );
 }
 
 /** Public latest-status facts for demanded Automations; never acquires private Run content. */
 export async function summarizeWorkflowAutomationRuns(params: Readonly<{
     automationIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<WorkflowRunAutomationSummariesResultV1> {
-    return await callWorkflowAction({
-        actionId: 'workflow.run.summaries',
-        input: WorkflowRunAutomationSummariesRequestV1Schema.parse({ automationIds: params.automationIds }),
-        parseResult: (value) => WorkflowRunAutomationSummariesResultV1Schema.parse(value),
-        fallbackMessage: 'Workflow run summaries request failed',
-        ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
+    return await executeWorkflowSummariesAction(
+        WorkflowRunAutomationSummariesRequestV1Schema.parse({ automationIds: params.automationIds }),
+        value => WorkflowRunAutomationSummariesResultV1Schema.parse(value),
+        params,
+    );
+}
+
+/** Combined library + Automation summaries in one request when both are pending. */
+export async function summarizeWorkflowCombinedRuns(params: Readonly<{
+    sourceArtifactIds: readonly string[]; recent: number; automationIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
+}>): Promise<WorkflowRunCombinedSummariesResultV1> {
+    return await executeWorkflowSummariesAction(
+        WorkflowRunSummariesRequestV1Schema.parse({
+            sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, automationIds: params.automationIds,
+        }),
+        value => WorkflowRunCombinedSummariesResultV1Schema.parse(value),
+        params,
+    );
 }
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */

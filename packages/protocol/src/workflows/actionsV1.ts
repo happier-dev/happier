@@ -391,19 +391,26 @@ export const WorkflowRunReadStateSetResultV1Schema = lazyZodSchema(() => z.stric
   runId: WorkflowRunIdV1Schema,
   attentionSeenFailureAt: z.nullable(z.string().check(z.iso.datetime())),
 }));
-export const WorkflowRunSourceSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+const sourceSummariesRequestShape = () => ({
   sourceArtifactIds: z.array(WorkflowDefinitionIdV1Schema).check(z.superRefine((ids, context) => {
     if (new Set(ids).size !== ids.length) context.addIssue({ code: "custom", message: 'Duplicate source artifacts' });
   })),
   recent: PositivePagePreferenceSchema,
-}));
-export const WorkflowRunAutomationSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+});
+const automationSummariesRequestShape = () => ({
   automationIds: z.array(asProtocolZod(AutomationIdV1Schema)).check(z.superRefine((ids, context) => {
     if (new Set(ids).size !== ids.length) context.addIssue({ code: 'custom', message: 'Duplicate Automations' });
   })),
+});
+export const WorkflowRunSourceSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject(sourceSummariesRequestShape()));
+export const WorkflowRunAutomationSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject(automationSummariesRequestShape()));
+export const WorkflowRunCombinedSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...sourceSummariesRequestShape(),
+  ...automationSummariesRequestShape(),
 }));
+export type WorkflowRunCombinedSummariesRequestV1 = z.infer<typeof WorkflowRunCombinedSummariesRequestV1Schema>;
 export const WorkflowRunSummariesRequestV1Schema = lazyZodSchema(() => z.union([
-  WorkflowRunSourceSummariesRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema,
+  WorkflowRunSourceSummariesRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema,
 ]));
 export type WorkflowRunSummariesRequestV1 = z.infer<typeof WorkflowRunSummariesRequestV1Schema>;
 const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -411,7 +418,7 @@ const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   workflowCustodyState: WorkflowRunSummaryV1Schema.shape.workflowCustodyState,
   attentionRequired: z.boolean(), failureUnseen: z.boolean(), invocationAttentionRequired: z.boolean(),
 }));
-export const WorkflowRunSourceSummariesResultV1Schema = lazyZodSchema(() => z.strictObject({
+const sourceSummariesResultShape = () => ({
   summaries: z.array(z.strictObject({
     sourceArtifactId: WorkflowDefinitionIdV1Schema,
     lastRun: z.nullable((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunRecentSummaryV1Schema, { createdAt: z.string().check(z.iso.datetime()), startedAt: z.string().check(z.iso.datetime()), finishedAt: z.nullable(z.string().check(z.iso.datetime())) }))),
@@ -420,19 +427,26 @@ export const WorkflowRunSourceSummariesResultV1Schema = lazyZodSchema(() => z.st
     needsYouRunId: zMini.nullable(WorkflowRunIdV1Schema),
   })),
   remainingSourceArtifactIds: z.array(WorkflowDefinitionIdV1Schema),
-}));
-export type WorkflowRunSourceSummariesResultV1 = z.infer<typeof WorkflowRunSourceSummariesResultV1Schema>;
-export { WorkflowRunLastStartedSummaryV1Schema, type WorkflowRunLastStartedSummaryV1 } from './workflowProgressV1.js';
-export const WorkflowRunAutomationSummariesResultV1Schema = lazyZodSchema(() => z.strictObject({
+});
+const automationSummariesResultShape = () => ({
   automationSummaries: z.array(z.strictObject({
     automationId: asProtocolZod(AutomationIdV1Schema),
     lastRun: z.nullable(WorkflowRunLastStartedSummaryV1Schema),
   })),
   remainingAutomationIds: z.array(asProtocolZod(AutomationIdV1Schema)),
-}));
+});
+export const WorkflowRunSourceSummariesResultV1Schema = lazyZodSchema(() => z.strictObject(sourceSummariesResultShape()));
+export type WorkflowRunSourceSummariesResultV1 = z.infer<typeof WorkflowRunSourceSummariesResultV1Schema>;
+export { WorkflowRunLastStartedSummaryV1Schema, type WorkflowRunLastStartedSummaryV1 } from './workflowProgressV1.js';
+export const WorkflowRunAutomationSummariesResultV1Schema = lazyZodSchema(() => z.strictObject(automationSummariesResultShape()));
 export type WorkflowRunAutomationSummariesResultV1 = z.infer<typeof WorkflowRunAutomationSummariesResultV1Schema>;
+export const WorkflowRunCombinedSummariesResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ...sourceSummariesResultShape(),
+  ...automationSummariesResultShape(),
+}));
+export type WorkflowRunCombinedSummariesResultV1 = z.infer<typeof WorkflowRunCombinedSummariesResultV1Schema>;
 export const WorkflowRunSummariesResultV1Schema = lazyZodSchema(() => z.union([
-  WorkflowRunSourceSummariesResultV1Schema, WorkflowRunAutomationSummariesResultV1Schema,
+  WorkflowRunSourceSummariesResultV1Schema, WorkflowRunAutomationSummariesResultV1Schema, WorkflowRunCombinedSummariesResultV1Schema,
 ]));
 export type WorkflowRunSummariesResultV1 = z.infer<typeof WorkflowRunSummariesResultV1Schema>;
 const WorkflowRunAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObject({

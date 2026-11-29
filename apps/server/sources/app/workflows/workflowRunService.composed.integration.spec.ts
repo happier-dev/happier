@@ -1654,9 +1654,57 @@ describe("workflowRunService (integration)", () => {
             expect(page).toEqual({ automationSummaries: result.automationSummaries.slice(0, 1), remainingAutomationIds: requested.slice(1) });
             const rest = await read(page.remainingAutomationIds);
             expect([...page.automationSummaries, ...rest.automationSummaries]).toEqual(result.automationSummaries);
-            const malformed = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers,
-                payload: { operation: "summaries", request: { automationIds: requested, sourceArtifactIds: [], recent: 1 }, pageByteLimit: byteLimit } });
-            expect(malformed.statusCode).toBe(400);
+            for (const invalidRequest of [
+                { automationIds: requested, recent: 1 },
+                { automationIds: requested, sourceArtifactIds: [] },
+            ]) {
+                const malformed = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers,
+                    payload: { operation: "summaries", request: invalidRequest, pageByteLimit: byteLimit } });
+                expect(malformed.statusCode).toBe(400);
+            }
+            const combinedFull = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers,
+                payload: { operation: "summaries", request: { sourceArtifactIds: [artifact.id], recent: 8, automationIds: requested },
+                    pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } });
+            expect(combinedFull.statusCode, combinedFull.body).toBe(200);
+            const parsedCombined = WorkflowRunSummariesResultV1Schema.parse(combinedFull.json());
+            if (!("summaries" in parsedCombined) || !("automationSummaries" in parsedCombined)) {
+                throw new Error("Expected combined Workflow and Automation summaries");
+            }
+            expect(parsedCombined.remainingSourceArtifactIds).toEqual([]);
+            expect(parsedCombined.remainingAutomationIds).toEqual([]);
+            expect(parsedCombined.automationSummaries).toEqual(result.automationSummaries);
+            expect(parsedCombined.summaries).toMatchObject([{
+                sourceArtifactId: artifact.id,
+                needsYouCount: 1,
+                needsYouRunId: latestId,
+                recent: expect.arrayContaining([expect.objectContaining({ runId: latestId }), expect.objectContaining({ runId: succeededId })]),
+            }]);
+            const combinedHalfLimit = measureExternalActionResultResponseEnvelopeUtf8BytesV1({
+                summaries: parsedCombined.summaries,
+                remainingSourceArtifactIds: [],
+                automationSummaries: parsedCombined.automationSummaries.slice(0, 1),
+                remainingAutomationIds: requested.slice(1),
+            });
+            const combinedPage = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers,
+                payload: { operation: "summaries", request: { sourceArtifactIds: [artifact.id], recent: 8, automationIds: requested },
+                    pageByteLimit: combinedHalfLimit } });
+            expect(combinedPage.statusCode, combinedPage.body).toBe(200);
+            expect(combinedPage.json()).toEqual({
+                summaries: parsedCombined.summaries,
+                remainingSourceArtifactIds: [],
+                automationSummaries: parsedCombined.automationSummaries.slice(0, 1),
+                remainingAutomationIds: requested.slice(1),
+            });
+            const emptySourceCombined = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers,
+                payload: { operation: "summaries", request: { sourceArtifactIds: [], recent: 1, automationIds: requested.slice(0, 1) },
+                    pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } });
+            expect(emptySourceCombined.statusCode, emptySourceCombined.body).toBe(200);
+            expect(emptySourceCombined.json()).toEqual({
+                summaries: [],
+                remainingSourceArtifactIds: [],
+                automationSummaries: parsedCombined.automationSummaries.slice(0, 1),
+                remainingAutomationIds: [],
+            });
         } finally { await db.artifact.delete({ where: { id: artifact.id } }); await app.close(); }
     });
 

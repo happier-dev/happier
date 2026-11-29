@@ -79,12 +79,19 @@ describe('workflow library run summaries', () => {
         const sources = [sourceArtifactId, ...Array.from({ length: 63 }, (_, i) =>
             `00000000-0000-4000-8000-${String(i + 2).padStart(12, '0')}`)];
         const automations = Array.from({ length: 48 }, (_, i) => `automation-${i}`);
-        executeMock.mockImplementation(async (_action, input) => ({ ok: true, result: input.sourceArtifactIds
-            ? { summaries: input.sourceArtifactIds.map((id: string) => ({ ...item, sourceArtifactId: id })), remainingSourceArtifactIds: [] }
-            : { automationSummaries: input.automationIds.map((automationId: string) => ({ automationId, lastRun: null })), remainingAutomationIds: [] },
-        }));
+        executeMock.mockImplementation(async (_action, input) => ({ ok: true, result: {
+            ...(input.sourceArtifactIds ? {
+                summaries: input.sourceArtifactIds.map((id: string) => ({ ...item, sourceArtifactId: id })),
+                remainingSourceArtifactIds: [],
+            } : {}),
+            ...(input.automationIds ? {
+                automationSummaries: input.automationIds.map((automationId: string) => ({ automationId, lastRun: null })),
+                remainingAutomationIds: [],
+            } : {}),
+        } }));
         const hook = await renderHook(() => [useWorkflowLibrarySummaries(sources), useWorkflowAutomationSummaries(automations)] as const);
         await waitForHomeGovernance(() => expect(hook.getCurrent().map(read => read.summaries?.size)).toEqual([64, 48]));
+        expect(home.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(1);
         executeMock.mockClear();
 
         const { applyPlannedChangeActions } = await import('@/sync/runtime/orchestration/changesApplier');
@@ -111,9 +118,15 @@ describe('workflow library run summaries', () => {
             }
         });
         await flushHookEffects({ cycles: 10 });
-        expect(executeMock.mock.calls.map(([, input]) => input.sourceArtifactIds ?? input.automationIds)).toEqual([
-            ...(sourceReads ? [sources.slice(0, sourceReads)] : []),
-            ...(automationReads ? [automationReads === 1 ? ['automation-1'] : automations] : []),
+        expect(executeMock.mock.calls.map(([, input]) => ({
+            ...(input.sourceArtifactIds ? { sourceArtifactIds: input.sourceArtifactIds } : {}),
+            ...(input.automationIds ? { automationIds: input.automationIds } : {}),
+        }))).toEqual(sourceReads > 0 && automationReads > 0 ? [{
+            sourceArtifactIds: sources.slice(0, sourceReads),
+            automationIds: automationReads === 1 ? ['automation-1'] : automations,
+        }] : [
+            ...(sourceReads ? [{ sourceArtifactIds: sources.slice(0, sourceReads) }] : []),
+            ...(automationReads ? [{ automationIds: automationReads === 1 ? ['automation-1'] : automations }] : []),
         ]);
     });
 
@@ -206,11 +219,18 @@ describe('workflow library run summaries', () => {
         expect(storage.getState().workflowRunListWindows).toEqual({});
     });
 
-    it('keeps source and Automation identities separate and equal trigger refreshes stable', async () => {
+    it('keeps source and Automation identities separate across combined fetches and equal trigger refreshes', async () => {
         const lastRun = lastRunSummary({ id: 'run-trigger', state: 'failed', attentionRequired: true, failureUnseen: true, createdAt: '2026-10-21T03:00:00.000Z' });
-        executeMock.mockImplementation(async (_actionId, input) => ({ ok: true, result: 'automationIds' in input
-            ? { automationSummaries: input.automationIds.map((automationId: string) => ({ automationId, lastRun })), remainingAutomationIds: [] }
-            : { summaries: input.sourceArtifactIds.map((id: string) => ({ ...item, sourceArtifactId: id })), remainingSourceArtifactIds: [] } }));
+        executeMock.mockImplementation(async (_actionId, input) => ({ ok: true, result: {
+            ...('sourceArtifactIds' in input ? {
+                summaries: input.sourceArtifactIds.map((id: string) => ({ ...item, sourceArtifactId: id })),
+                remainingSourceArtifactIds: [],
+            } : {}),
+            ...('automationIds' in input ? {
+                automationSummaries: input.automationIds.map((automationId: string) => ({ automationId, lastRun })),
+                remainingAutomationIds: [],
+            } : {}),
+        } }));
         const hook = await renderHook(() => ({
             source: useWorkflowLibrarySummaries([sourceArtifactId]),
             first: useWorkflowAutomationSummaries([sourceArtifactId, 'habit-b']),
@@ -218,11 +238,11 @@ describe('workflow library run summaries', () => {
         }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().first.summaries?.get('habit-b')?.lastRun).toEqual(lastRun));
         expect(hook.getCurrent().source.summaries?.get(sourceArtifactId)).toEqual(item);
-        expect(executeMock.mock.calls.map(([, input]) => input)).toHaveLength(2);
+        expect(executeMock.mock.calls.map(([, input]) => input)).toHaveLength(1);
         expect(hook.getCurrent().first.summaries?.get('habit-b')?.lastRun).toBe(hook.getCurrent().second.summaries?.get('habit-b')?.lastRun);
         const before = hook.getCurrent();
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:equal-refresh']); });
-        await waitForHomeGovernance(() => expect(executeMock.mock.calls).toHaveLength(4));
+        await waitForHomeGovernance(() => expect(executeMock.mock.calls).toHaveLength(2));
         expect(hook.getCurrent().source).toBe(before.source);
         expect(hook.getCurrent().first.summaries).toBe(before.first.summaries);
     });
@@ -536,5 +556,62 @@ describe('workflow library run summaries', () => {
         expect(changed).not.toBe(before.summaries?.get(sourceArtifactId));
         expect(changed?.recent).toBe(before.summaries?.get(sourceArtifactId)?.recent);
         expect(renders - afterWake).toBe(1);
+    });
+
+    it('falls back to two single-mode POSTs when an older Home rejects combined summaries with HTTP 400 and stays cached per lifetime', async () => {
+        const automationRun = lastRunSummary({ id: 'run-legacy-fallback', state: 'succeeded', createdAt: '2026-10-21T03:00:00.000Z' });
+        const requests: Array<Readonly<Record<string, unknown>>> = [];
+        home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: input => {
+            if (!input || typeof input !== 'object' || !('request' in input)) return { status: 400, body: { error: 'invalid-params' } };
+            const request = input.request as Readonly<Record<string, unknown>>;
+            requests.push(request);
+            if ('sourceArtifactIds' in request && 'automationIds' in request) {
+                return { status: 400, body: { error: 'invalid-params' } };
+            }
+            if ('sourceArtifactIds' in request) {
+                return { body: { summaries: [item], remainingSourceArtifactIds: [] } };
+            }
+            return { body: { automationSummaries: [{ automationId: 'habit-a', lastRun: automationRun }], remainingAutomationIds: [] } };
+        } });
+        const hook = await renderHook(() => ({
+            source: useWorkflowLibrarySummaries([sourceArtifactId]),
+            automation: useWorkflowAutomationSummaries(['habit-a']),
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().source.summaries?.get(sourceArtifactId)).toEqual(item));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().automation.summaries?.get('habit-a')?.lastRun).toEqual(automationRun));
+        expect(hook.getCurrent().source.failed).toBe(false);
+        expect(hook.getCurrent().automation.failed).toBe(false);
+        expect(requests).toHaveLength(3);
+        expect(requests[0]).toMatchObject({ sourceArtifactIds: [sourceArtifactId], automationIds: ['habit-a'] });
+
+        requests.length = 0;
+        await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:legacy-refresh']); });
+        await waitForHomeGovernance(() => expect(requests).toHaveLength(2));
+        expect(requests.some(req => 'sourceArtifactIds' in req && 'automationIds' in req)).toBe(false);
+    });
+
+    it('continues partial combined summary pages cleanly across remaining sources and Automations', async () => {
+        const secondSource = '00000000-0000-4000-8000-000000000002';
+        const autoRun = lastRunSummary({ id: 'run-combined-cont', state: 'running', createdAt: '2026-10-21T03:00:00.000Z' });
+        executeMock
+            .mockResolvedValueOnce({ ok: true, result: {
+                summaries: [item],
+                remainingSourceArtifactIds: [secondSource],
+                automationSummaries: [],
+                remainingAutomationIds: ['habit-a'],
+            } })
+            .mockResolvedValueOnce({ ok: true, result: {
+                summaries: [{ ...item, sourceArtifactId: secondSource }],
+                remainingSourceArtifactIds: [],
+                automationSummaries: [{ automationId: 'habit-a', lastRun: autoRun }],
+                remainingAutomationIds: [],
+            } });
+        const hook = await renderHook(() => ({
+            source: useWorkflowLibrarySummaries([sourceArtifactId, secondSource]),
+            automation: useWorkflowAutomationSummaries(['habit-a']),
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().automation.summaries?.get('habit-a')?.lastRun).toEqual(autoRun));
+        expect(hook.getCurrent().source.summaries?.size).toBe(2);
+        expect(executeMock).toHaveBeenCalledTimes(2);
     });
 });

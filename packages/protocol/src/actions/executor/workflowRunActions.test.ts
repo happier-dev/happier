@@ -5056,6 +5056,27 @@ describe('shared Account workflow run owner', () => {
     await expect(owner.execute({ actionId: 'workflow.run.summaries', input: { sourceArtifactIds: ['def-a'], recent: 1 }, context: {} }))
       .rejects.toMatchObject({ code: 'content_unavailable' });
   });
+  it('reads combined source and Automation summaries in one call and refuses partial summary replies', async () => {
+    const combinedResult = {
+      summaries: [{ sourceArtifactId: 'def-1', lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null }],
+      remainingSourceArtifactIds: [],
+      automationSummaries: [{ automationId: 'habit-a', lastRun: null }],
+      remainingAutomationIds: [],
+    };
+    let response: unknown = combinedResult;
+    const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
+      if (operation.operation !== 'summaries') throw new Error('unexpected_storage_boundary');
+      return response;
+    });
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute }));
+    const combinedInput = { sourceArtifactIds: ['def-1'], recent: 3, automationIds: ['habit-a'] };
+    await expect(owner.execute({ actionId: 'workflow.run.summaries', input: combinedInput, context: {} })).resolves.toEqual(combinedResult);
+    expect(execute).toHaveBeenCalledTimes(1);
+    response = { summaries: combinedResult.summaries, remainingSourceArtifactIds: [] };
+    await expect(owner.execute({ actionId: 'workflow.run.summaries', input: combinedInput, context: {} })).rejects.toMatchObject({ code: 'content_unavailable' });
+    response = { automationSummaries: combinedResult.automationSummaries, remainingAutomationIds: [] };
+    await expect(owner.execute({ actionId: 'workflow.run.summaries', input: combinedInput, context: {} })).rejects.toMatchObject({ code: 'content_unavailable' });
+  });
   it('refuses unaccepted plugin catalog sources before any run effect', async () => {
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => { throw new Error('must_not_access_run'); } }));
     await expect(owner.execute({ actionId: 'workflow.run.start', input: {
