@@ -31,9 +31,9 @@ export async function bindCallerInput(
   | { ok: true; input: unknown; inputSchema?: ActionSpec['inputSchema'] }
   | ActionExecuteFailure
 >> {
-  // Private children have no surface binding. Core admission parses their
-  // semantic input after resolving targets, just as it does for bound input.
-  if (hostInternal) return { ok: true, input };
+  // Private children have no surface binding. Reuse a semantic parse handed
+  // in by preparation, or let core admission validate after resolving targets.
+  if (hostInternal) return { ok: true, input, inputSchema: admittedSchema === spec.inputSchema ? admittedSchema : undefined };
   const schema = callerInputSchema(spec, ctx);
   const result = admittedSchema === schema
     ? { success: true as const, data: input }

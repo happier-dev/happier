@@ -1501,18 +1501,13 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             && !invocationSignal?.aborted,
         }),
       } : {}),
-      // Refuse before consent is recorded when the replay below would mint a
-      // fresh decision root this stored terminal credential can never obtain.
-      ...(hasStoredSessionCredentialProvenance(credentials) ? {
-        approvalRequestApproveRefusal: ({ request }) => {
-          if (readLiveCliApprovalOriginScope(request) !== null || readApprovalRequesterDecisionV1(request, 'approve')) return null;
-          // Every origin replay with a fresh root mints one, including a forwarded or
-          // client-placed Session Ask (a guest's Browser open): refuse it here, before consent.
-          if (resolveApprovalReplayPlacement(request).kind === 'local'
-            || readApprovalReplayDecisionAdmission(request) !== 'fresh') return null;
-          return readTerminalApprovalReviewerRefusal(credentials);
-        },
-      } satisfies Pick<ActionExecutorDeps, 'approvalRequestApproveRefusal'> : {}),
+      admitOpenApprovalDecision: ({ request }) => {
+        if (readLiveCliApprovalOriginScope(request) !== null || readApprovalRequesterDecisionV1(request, 'approve')) return null;
+        if (resolveApprovalReplayPlacement(request).kind === 'local') return { kind: 'local' };
+        // Origin replay with a fresh root requires a person credential before consent.
+        return hasStoredSessionCredentialProvenance(credentials) && readApprovalReplayDecisionAdmission(request) === 'fresh'
+          ? readTerminalApprovalReviewerRefusal(credentials) : null;
+      },
       ...(!machineAdmissionTransport && !params.machineActionDirectTargetTransport
         && params.pluginActionExecutionOwner !== 'current_process'
         && hasStoredSessionCredentialProvenance(credentials)

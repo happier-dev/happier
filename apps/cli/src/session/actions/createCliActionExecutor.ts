@@ -83,7 +83,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     executionRunHostActionApprovalReplay?: ActionExecutorDeps['executionRunHostActionApprovalReplay'];
     approvalRequestOutcomePublication?: ActionExecutorDeps['approvalRequestOutcomePublication'];
     approvalRequestApprovedReplay?: ActionExecutorDeps['approvalRequestApprovedReplay'];
-    approvalRequestApproveRefusal?: ActionExecutorDeps['approvalRequestApproveRefusal'];
+    admitOpenApprovalDecision?: ActionExecutorDeps['admitOpenApprovalDecision'];
     /** Current authority/credential/target proof for durable core Action replay. */
     isApprovalExecutionOriginCurrent?: ActionExecutorDeps['isApprovalExecutionOriginCurrent'];
     prepareApprovalExecutionOriginContext?: ActionExecutorDeps['prepareApprovalExecutionOriginContext'];
@@ -359,8 +359,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.approvalRequestApprovedReplay
         ? { approvalRequestApprovedReplay: params.approvalRequestApprovedReplay }
         : {}),
-      ...(params.approvalRequestApproveRefusal
-        ? { approvalRequestApproveRefusal: params.approvalRequestApproveRefusal }
+      ...(params.admitOpenApprovalDecision
+        ? { admitOpenApprovalDecision: params.admitOpenApprovalDecision }
         : {}),
       ...(params.isApprovalExecutionOriginCurrent
         ? { isApprovalExecutionOriginCurrent: params.isApprovalExecutionOriginCurrent }

@@ -2282,9 +2282,12 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionArchiveSet).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', archived: true, serverId: 'server-a' }));
   });
 
-  it('archives the current direct reports through child Action admission and returns partial outcomes', async () => {
+  it('archives the current direct reports through child Action admission and returns partial outcomes', async ({ onTestFinished }) => {
     const effects: string[] = [];
+    const parseArchiveInput = vi.spyOn(getActionSpec('session.archive').inputSchema, 'safeParse');
+    onTestFinished(() => { parseArchiveInput.mockRestore(); });
     const executor = createExecutor({
+      observeActionExecution: () => undefined,
       sessionArchiveSet: async ({ sessionId }) => {
         effects.push(sessionId);
         return sessionId === 'denied'
@@ -2310,6 +2313,10 @@ describe('createActionExecutor (session control)', () => {
     const result = await executor.execute('session.archive', { sessionId: 's1', alsoArchiveReports: true },
       { surface: 'cli', serverId: 'home-a' });
     expect(effects).toEqual(['s1', 'first', 'denied', 'last']);
+    const parsedSessionIds = parseArchiveInput.mock.calls.map(([input]) => (input as { sessionId?: string })?.sessionId);
+    for (const reportId of ['first', 'denied', 'last']) {
+      expect(parsedSessionIds.filter(sessionId => sessionId === reportId)).toHaveLength(1);
+    }
     expect(result).toEqual({ ok: true, result: { success: true, sessionId: 's1', archivedAt: 7, reports: [
       { sessionId: 'first', title: 'first', status: 'archived' },
       { sessionId: 'denied', title: 'denied', status: 'failed', errorCode: 'permission_denied', error: 'permission_denied' },

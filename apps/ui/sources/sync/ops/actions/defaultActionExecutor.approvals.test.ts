@@ -751,10 +751,7 @@ describe('createDefaultActionExecutor approvals', () => {
         const reached = new Promise<void>(resolve => { claimReached = resolve; });
         const release = new Promise<void>(resolve => { releaseClaim = resolve; });
         const artifacts = homes.artifacts(homeId);
-        artifacts.beforeNextUpdate(async () => {
-            // Consent commits first; hold the subsequent execution claim at the HTTP boundary.
-            artifacts.beforeNextUpdate(async () => { claimReached(); await release; });
-        });
+        artifacts.beforeNextUpdate(async () => { claimReached(); await release; });
         const pending = executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context());
         try {
             await Promise.race([reached, pending.then(result => { throw new Error(`Claim not reached: ${JSON.stringify(result)}`); })]);
@@ -2542,7 +2539,7 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
     });
 
-    it('completes an App-owned E2EE approval decision within 4 Artifact HTTP requests without recipient prep or document provenance init, and falls back on version_mismatch', async () => {
+    it('completes an App-owned E2EE approval decision within 3 Artifact HTTP requests without recipient prep or document provenance init, and falls back on version_mismatch', async () => {
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
         const { encodeBase64: uiEncodeBase64 } = await import('@/encryption/base64');
@@ -2631,8 +2628,8 @@ describe('createDefaultActionExecutor approvals', () => {
         const artifactPosts = artifactHttp.filter(req => req.path === `/v1/artifacts/${artifactId}` && req.method === 'POST');
         expect(recipientCalls).toEqual([]);
         expect(artifactGets).toHaveLength(1);
-        expect(artifactPosts).toHaveLength(3);
-        expect(artifactHttp.length).toBeLessThanOrEqual(4);
+        expect(artifactPosts).toHaveLength(2);
+        expect(artifactHttp).toHaveLength(3);
 
         const storedRow = homes.artifacts(e2eeHomeId).read(artifactId);
         expect(storedRow?.provenanceDataEncryptionKey ?? null).toBeNull();

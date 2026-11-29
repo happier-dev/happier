@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { getActionSpec, SignedRootActionIdSchema } from './actionSpecs.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
@@ -6,6 +6,33 @@ import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 
 describe('Notify me Action', () => {
+  it('reads Account policy once for a present-user Home notification', async () => {
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {} });
+    const readActionsSettings = vi.fn(() => settings);
+    const readActionApprovalProfileId = vi.fn(async () => undefined);
+    const readSessionApprovalConsents = vi.fn(async () => null);
+    const readApprovalProfile = vi.fn(async () => ({ profile: null, resolution: { status: 'missing' as const, requestedId: 'unused' } }));
+    const parse = vi.spyOn(getActionSpec('notifications.notify_me').inputSchema, 'safeParse');
+    const executor = createActionExecutor({
+      readActionsSettings, readActionApprovalProfileId, readApprovalProfile, readSessionApprovalConsents,
+      notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
+    });
+    try {
+      await expect(executor.execute('notifications.notify_me', { message: 'Finished' }, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      })).resolves.toMatchObject({ ok: true, result: { deliveredChannels: 1 } });
+      expect({
+        settings: readActionsSettings.mock.calls.length,
+        profileId: readActionApprovalProfileId.mock.calls.length,
+        consents: readSessionApprovalConsents.mock.calls.length,
+        profile: readApprovalProfile.mock.calls.length,
+        inputParses: parse.mock.calls.length,
+      }).toEqual({ settings: 1, profileId: 0, consents: 0, profile: 0, inputParses: 1 });
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('resolves Send-to choices for UI authoring and still honors the Action policy', async () => {
     const options = [{ value: 'builtin:expo_push', label: 'Push notifications' }];
     const input = { actionId: 'notifications.notify_me', fieldPath: 'channels', draftInput: {} };

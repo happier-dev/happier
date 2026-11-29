@@ -18,6 +18,7 @@ export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertA
  * the lifecycle fields and validated append-only Storage retry receipts; the lifecycle is
  *
  *   open -> approved -> executing -> executed | failed
+ *   open -> executing            (local person-approved deferred execution)
  *   open -> rejected | canceled
  *   approved -> failed            (definitive pre-execution failure)
  *
@@ -247,8 +248,13 @@ export function decideApprovalRequestTransition(
     && next.execution?.ok === false && next.execution.effectAttempted === false;
   // Only current V2 carries the executing claim. Released ApprovalRequestV1
   // has terminal execution results, but no intermediate `executing` state.
+  const isOpenExecutionClaim = existing.v === 2 && next.v === 2
+    && options?.expectedStatus === 'open' && existing.status === 'open'
+    && existing.approval?.flow === 'deferred' && !existing.requesterConfirmation && !existing.automaticChecks
+    && next.decision?.authority === 'present_user' && next.decision.narrowedInput === undefined
+    && ApprovalRequestUpdateSchema.safeParse(next).success;
   const isApprovedExecution = existing.v === 2
-    && existing.status === 'approved'
+    && (existing.status === 'approved' || isOpenExecutionClaim)
     && next.v === 2
     && next.status === 'executing'
     && isApprovalRequestExecutionApproved(next)

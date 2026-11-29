@@ -1067,8 +1067,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   const policyAllowsAction = (id: ActionId, ctx: ActionExecutorContext) =>
     deps.isActionEnabled ? deps.isActionEnabled(id, actionPolicyContext(id, ctx)) : true;
   const isActionEnabledByPolicy = (spec: ActionSpec, ctx: ActionExecutorContext) => policyAllowsAction(spec.id, ctx);
-  const readAvailabilitySettings = (actionId: string, ctx: ActionExecutorContext): ActionsSettingsV1 | null => {
-    const settings = deps.readActionsSettings?.(ctx) ?? ctx.actionsSettings;
+  const readHostActionsSettings = (ctx: ActionExecutorContext) => deps.readActionsSettings?.(ctx) ?? ctx.actionsSettings;
+  const readAvailabilitySettings = (
+    actionId: string, ctx: ActionExecutorContext, readSettings = readHostActionsSettings,
+  ): ActionsSettingsV1 | null => {
+    const settings = readSettings(ctx);
     if (!settings && !ctx.approvalProfile?.profile) return null;
     return resolveProfiledActionsSettingsV1(settings ?? { v: 1, actions: {} }, ctx.approvalProfileId, {
       actionId,
@@ -1150,7 +1153,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   };
 
   function resolveAvailabilityForContext(spec: ActionSpec | ActionDefinitionSummaryV1, ctx: ActionExecutorContext,
-    hostInternal = false, purpose?: 'catalog_search'): ActionSurfaceAvailability | null {
+    hostInternal = false, purpose?: 'catalog_search', readSettings = readHostActionsSettings): ActionSurfaceAvailability | null {
     ctx = actionPolicyContext(spec.id, ctx);
     const surface = parseActionSurfaceKey(ctx.surface);
     if (!surface) return null;
@@ -1158,7 +1161,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       actionId: spec.id,
       definition: spec,
       surface,
-      settings: readAvailabilitySettings(spec.id, ctx),
+      settings: readAvailabilitySettings(spec.id, ctx, readSettings),
       callerSurface: ctx.callerSurface,
       isActionEnabled: (id) => policyAllowsAction(id, ctx),
       // Voice can find the Action, then receive the bound Session's refusal
@@ -1795,8 +1798,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     expectedServerIdentityId?: string | null;
     ctx: ActionExecutorContext;
     observeExecution?: boolean;
-    /** Caller just read or committed `approved` in this call; server CAS on `claimExecution` remains the arbiter. */
+    /** The deciding host already read the CAS basis in this call. */
     skipInitialRead?: boolean;
+    /** The open request whose revision the local decision and effect claim share. */
+    claimFromOpen?: ApprovalRequest;
     preExecutionFailure?: ActionExecuteFailure;
     replayOutcomeUnknown?: ActionExecuteFailure;
     /**
@@ -1919,6 +1924,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       | Readonly<{ ok: true; request: ApprovalRequest; exec: ActionExecuteResult }>
       | ActionExecuteFailure
     > => {
+      // If preparation refuses before the combined claim, record the decision
+      // through its ordinary owner so consent retains its existing recovery path.
+      if (args.claimFromOpen && request.status === 'approved' && !outcomeUnknown) {
+        const approvalFailure = await writeApprovedDecision(args.artifactId, request, args.artifactServerId, args.ctx);
+        if (approvalFailure) return approvalFailure;
+      }
       // Missing execution custody leaves consent available for the origin.
       // A transport-confirmed refusal before delivery can settle it here;
       // the expected-status write still protects a concurrent execution claim.
@@ -2074,6 +2085,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           artifactId: args.artifactId,
           request: executingRequest,
           serverId: args.artifactServerId,
+          ...(args.claimFromOpen ? { expectedStatus: 'open' as const } : {}),
         });
       } catch (error) {
         claimThrew = true;
@@ -2105,6 +2117,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return await persistExecutionFailure(persisted, executionOutcomeUnknown(claimFailure), true);
             }
             return executionOutcomeUnknown();
+          }
+          if (args.claimFromOpen && persisted.status === 'open'
+            && sameStrictJsonValue(persisted, JSON.parse(JSON.stringify(args.claimFromOpen)))) {
+            // The exact original row proves the combined claim never committed.
+            // Preserve consent so the existing pre-effect recovery can retry.
+            return await persistExecutionFailure(request, claimThrew ? approvalContextUnavailable() : claimFailure);
           }
           if (persisted.status === 'approved' && isApprovalRequestExecutionApproved(persisted) && !persisted.execution
             && sameStrictJsonValue(persisted, JSON.parse(JSON.stringify(request)))) {
@@ -2564,7 +2582,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           retainedLogs: retainedLogsContext !== undefined, prepare: deps.prepareApprovalExecutionAuthorization });
       } catch (error) {
         const failure = normalizeActionExecutorThrownError(error);
-        return { ok: false, ...failure, error: redactBugReportSensitiveText(failure.error), effectAttempted: false };
+        const unavailable = { ok: false as const, ...failure, error: redactBugReportSensitiveText(failure.error) };
+        return await persistExecutionFailure(request, unavailable);
       }
     }
     const disposePrepared = async () => {
@@ -2902,7 +2921,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const actionGrantFailure = options?.sessionTargetLeaf || existingAdmission ? null : credentialScopeFailure(actionId, ctx, actionId === 'action.invoke' || hostInternal ? input : undefined,
       true, undefined, hostInternal);
     if (actionGrantFailure) return actionGrantFailure;
-    if (!existingAdmission && ctx.approvalProfileId === undefined && deps.readActionApprovalProfileId) {
+    // A direct Account press has no stamped Session or Voice binding to resolve.
+    const accountOnly = (ctx.surface === 'ui' || ctx.surface === 'cli') && isPresentUserHostInvocation(ctx)
+      && !ctx.defaultSessionId && ctx.approvalProfileId === undefined && ctx.approvalProfile === undefined;
+    let accountSettings: { settings: ReturnType<typeof readHostActionsSettings> } | undefined;
+    const readInvocationSettings = (caller: ActionExecutorContext) => accountOnly
+      ? (accountSettings ??= { settings: readHostActionsSettings(caller) }).settings
+      : readHostActionsSettings(caller);
+    if (!existingAdmission && !accountOnly && ctx.approvalProfileId === undefined && deps.readActionApprovalProfileId) {
       const reference = await deps.readActionApprovalProfileId(ctx);
       if (reference !== undefined) {
         if ('ok' in reference) return reference;
@@ -2911,7 +2937,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     if (!existingAdmission) {
       // One host lookup per admission; a read failure applies no Session rows, so the Ask returns.
-      const sessionApprovalConsents = deps.readSessionApprovalConsents
+      const sessionApprovalConsents = !accountOnly && deps.readSessionApprovalConsents
         ? await deps.readSessionApprovalConsents(ctx).catch(() => null) : null;
       if (ctx.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
       ctx = { ...ctx, sessionApprovalConsents };
@@ -2928,7 +2954,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const liveEnvironmentScope = existingAdmission?.approvalScope?.kind === 'environment' || spec.approvalScope === 'environment';
     const availability = options?.sessionTargetLeaf || existingAdmission && !liveEnvironmentScope || hostInternal
-      ? null : resolveAvailabilityForContext(spec, ctx);
+      ? null : resolveAvailabilityForContext(spec, ctx, false, undefined, readInvocationSettings);
     const isApprovalAction = isApprovalActionId(actionId);
     // A host-selected child is a semantic effect of its admitted parent, not
     // another external ingress. Keep the original context for requester and
@@ -4106,7 +4132,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         context,
         approvalReplay: options?.approvalReplay === true || !!ctx.approvedActionReplay?.artifactId,
         deciderRequirement: creatorDeciderRequirement,
-        settings: approvalSettings ?? deps.readActionsSettings?.(context) ?? context.actionsSettings,
+        settings: approvalSettings ?? readInvocationSettings(context),
         // Input-only in-flow consent answers its designed review; a newly discovered
         // mandatory consequence still needs this owner's exact carried review.
         reviewAdmitted: reviewAdmitted && !childReviewRequired
@@ -8273,16 +8299,30 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         // The replay host refuses an approve it cannot spend before consent is
         // recorded, so the Ask stays open for a reviewer instead of failing late.
-        const approveRefusal = decision === 'approve' && existing.v === 2 && existing.status === 'open'
-          && !existing.requesterConfirmation ? deps.approvalRequestApproveRefusal?.({ request: existing }) : null;
-        if (approveRefusal) return approveRefusal;
+        const admittedDecision = decision === 'approve' && existing.v === 2 && existing.status === 'open'
+          && !existing.requesterConfirmation ? deps.admitOpenApprovalDecision?.({ request: existing }) : null;
+        if (admittedDecision && 'ok' in admittedDecision) return admittedDecision;
+        // Only standalone present-person Account approvals can combine consent
+        // and the effect claim. A host with a replay port must confirm local placement.
+        const directAccountClaim = decision === 'approve' && existing.v === 2 && existing.status === 'open'
+          && existing.approval?.flow === 'deferred' && !existing.requesterConfirmation && !existing.automaticChecks
+          && !existing.executionOriginV1.externalActionExecutionAuthorization
+          && existing.executionOriginV1.caller.kind === 'host'
+          && !triggerConsent && !narrowsInput && approveAdmission?.status === 'available'
+          && (!deps.approvalRequestApprovedReplay || admittedDecision?.kind === 'local')
+          && (ctx.surface === 'ui' || ctx.surface === 'cli') && isPresentUserHostInvocation(ctx)
+          && readLiveCliApprovalOriginScope(existing) === null
+          && (() => {
+            const executor = resolveApprovalExecutor(existing);
+            return executor.kind === 'app' && executor.placement === 'account';
+          })();
         // The exact daemon can record and spend this decision after Home accepts
         // dispatch, even if the deciding app closes. Keep the Ask open until
         // that owner receives the decision, so an interrupted send is retryable.
         if (decision === 'approve' && existing.v === 2 && existing.status === 'open'
           && existing.approval?.flow === 'deferred' && !existing.requesterConfirmation
           && !isHistoricalPublishApprovalRequestV2(existing)
-          && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx) && deps.approvalRequestApprovedReplay) {
+          && !directAccountClaim && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx) && deps.approvalRequestApprovedReplay) {
           const requestId = normalizeId(ctx.actionRequestId) || existing.executionOriginV1.requestId;
           const forwarded = await deps.approvalRequestApprovedReplay({
             artifactId, request: existing, decision, requestId, context: ctx,
@@ -8511,8 +8551,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               ...(narrowsInput ? { narrowedInput: projectNativeJsonValueForTransport(approvedActionArgs) } : {}) },
           };
 
-          const approvalFailure = await writeApprovedDecision(artifactId, approvedRequest, effectiveServerId, ctx);
-          if (approvalFailure) return approvalFailure;
+          if (!directAccountClaim) {
+            const approvalFailure = await writeApprovedDecision(artifactId, approvedRequest, effectiveServerId, ctx);
+            if (approvalFailure) return approvalFailure;
+          }
         }
 
         let approvalEffectMayHaveStarted = false;
@@ -8521,6 +8563,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ? projectApprovalExecutionOutcomeUnknownV1(failure) : failure;
           const settled = await executeApprovedActionForRequest({ artifactId, request: approvedRequest,
             artifactServerId: effectiveServerId, ctx,
+            ...(directAccountClaim ? { claimFromOpen: existing, skipInitialRead: true } : {}),
             ...(outcomeUnknown ? { replayOutcomeUnknown: settledFailure } : { preExecutionFailure: settledFailure }) });
           return settled.ok ? withApprovalResultDeliveryV1(buildApprovalDecisionResult(settled.request), settled.delivery) : settled;
         };
@@ -8557,7 +8600,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // process-local waiter cannot bypass that admission merely by being
         // alive in the deciding app. App-owned effects return null here and
         // continue through the same incumbent blocking coordinator below.
-        if (deps.approvalRequestApprovedReplay && approvedRequest.v === 2 && !approvedRequest.requesterConfirmation) {
+        if (!directAccountClaim && deps.approvalRequestApprovedReplay && approvedRequest.v === 2 && !approvedRequest.requesterConfirmation) {
           const replayRequestId = normalizeId(ctx.actionRequestId)
             || (approvedRequest.v === 2 ? approvedRequest.executionOriginV1.requestId : '');
           let replayDispatched = false;
@@ -8625,6 +8668,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ctx,
           observeExecution: true,
           skipInitialRead: true,
+          ...(directAccountClaim ? { claimFromOpen: existing } : {}),
         });
         return executed.ok ? withApprovalResultDeliveryV1(buildApprovalDecisionResult(executed.request, {
           exec: executed.exec, authority: resolveHostStampedAuthority(ctx),

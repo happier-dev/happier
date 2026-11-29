@@ -14,6 +14,7 @@ import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } fr
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { createCliApprovalsArtifactStore } from './artifactStore';
+import { resolveCliApprovalDecisionPlacement } from './decisionPlacement';
 
 function createE2eeCredentials() {
   const machineKey = new Uint8Array(randomBytes(32));
@@ -53,7 +54,7 @@ async function createRealApprovalCasServer(initialRequest: ApprovalRequest, cred
     expectedBodyVersion?: number;
     decodedBody: ApprovalRequest | null;
     postNumber: number;
-  }>) => Promise<void> | void) | null = null;
+  }>) => Promise<void | 'refuse' | 'lose_ack'> | void | 'refuse' | 'lose_ack') | null = null;
 
   const home = createServer(async (req, response) => {
     response.setHeader('Content-Type', 'application/json');
@@ -80,13 +81,16 @@ async function createRealApprovalCasServer(initialRequest: ApprovalRequest, cred
           decodedBody = ApprovalRequestV2Schema.safeParse(JSON.parse(opened.body)).data ?? null;
         }
       }
-      if (beforePost) {
-        await beforePost({
-          expectedHeaderVersion: payload.expectedHeaderVersion,
-          expectedBodyVersion: payload.expectedBodyVersion,
-          decodedBody,
-          postNumber,
-        });
+      const fault = await beforePost?.({
+        expectedHeaderVersion: payload.expectedHeaderVersion,
+        expectedBodyVersion: payload.expectedBodyVersion,
+        decodedBody,
+        postNumber,
+      });
+      if (fault === 'refuse') {
+        response.statusCode = 500;
+        response.end('{}');
+        return;
       }
       if (payload.expectedHeaderVersion !== row.headerVersion || payload.expectedBodyVersion !== row.bodyVersion) {
         response.end(JSON.stringify({
@@ -104,6 +108,11 @@ async function createRealApprovalCasServer(initialRequest: ApprovalRequest, cred
         seq: row.seq + 1,
         updatedAt: row.updatedAt + 1,
       };
+      if (fault === 'lose_ack') {
+        response.statusCode = 500;
+        response.end('{}');
+        return;
+      }
       response.end(JSON.stringify({
         success: true,
         headerVersion: row.headerVersion,
@@ -483,5 +492,105 @@ it('P03 ORCH: arbitrates concurrent approved->executing claims over real HTTP CA
     });
   } finally {
     await server2.close();
+  }
+});
+
+it.each([
+  { decidingHosts: 1, originCurrent: true, claimFault: null },
+  { decidingHosts: 2, originCurrent: true, claimFault: null },
+  { decidingHosts: 1, originCurrent: false, claimFault: null },
+  { decidingHosts: 1, originCurrent: true, claimFault: 'refuse' as const },
+  { decidingHosts: 1, originCurrent: true, claimFault: 'lose_ack' as const },
+])('settles local approval with $decidingHosts deciding hosts, origin current=$originCurrent and claim fault=$claimFault', async ({
+  decidingHosts, originCurrent, claimFault,
+}) => {
+  const credentials = createE2eeCredentials();
+  const seed = createDeferredV2Approval();
+  const actionId = 'notifications.notify_me';
+  const initial = ApprovalRequestV2Schema.parse({
+    ...seed, actionId, summary: 'Notify the Account owner', actionArgs: { message: 'Finished' },
+    executionOriginV1: { ...seed.executionOriginV1, actionId, machineId: undefined, sessionId: undefined, target: undefined },
+  });
+  const server = await createRealApprovalCasServer(initial, credentials);
+  let effectCalls = 0;
+  let revisionsBeforeEffect = 0;
+  let requestsBeforeEffect: typeof server.counts | undefined;
+  let firstClaims = 0;
+  let release!: () => void;
+  const bothDecisionsArrived = new Promise<void>(resolve => { release = resolve; });
+  server.setBeforePost(async ({ decodedBody, expectedBodyVersion }) => {
+    if (decodedBody?.status === 'executing') {
+      if (claimFault === 'refuse') return claimFault;
+      if (claimFault === 'lose_ack') return expectedBodyVersion === 1 ? claimFault : 'refuse';
+    }
+    if (decidingHosts === 2 && expectedBodyVersion === 1
+      && (decodedBody?.status === 'approved' || decodedBody?.status === 'executing')) {
+      if (++firstClaims === decidingHosts) release();
+      await bothDecisionsArrived;
+    }
+  });
+  try {
+    await runWithServerHttpBaseUrl(server.baseUrl, async () => {
+      const decisions = Array.from({ length: decidingHosts }, (_, index) => {
+        const store = createCliApprovalsArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
+        const executor = createActionExecutor({
+          actionAutomations: createEmptyActionAutomationPort(),
+          approvalsGet: store.approvalsGet,
+          approvalsUpdate: store.approvalsUpdate,
+          isApprovalExecutionOriginCurrent: async () => originCurrent,
+          admitOpenApprovalDecision: ({ request }) => resolveCliApprovalDecisionPlacement({
+            request, hostsMachineExecution: false, hasClientPort: false,
+          }).kind === 'local' ? { kind: 'local' } : null,
+          approvalRequestApprovedReplay: async () => { throw new Error('Local approval reached replay transport'); },
+          notificationsNotifyMe: async () => {
+            effectCalls += 1;
+            revisionsBeforeEffect = server.getRow().bodyVersion - 1;
+            requestsBeforeEffect = { ...server.counts };
+            expect(server.readStoredRequest()).toMatchObject({ status: 'executing', decision: { kind: 'approve' } });
+            return { attemptedChannels: 1, deliveredChannels: 1 };
+          },
+        });
+        return executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, {
+          surface: index === 0 ? 'ui' : 'cli', authority: 'present_user', serverId: 'home-1',
+          serverIdentityId: 'srv-home-1', runtimeAccountId: 'owner',
+        });
+      });
+      const results = await Promise.all(decisions);
+      if (claimFault === 'refuse') {
+        expect(results[0]).toMatchObject({ ok: false, effectAttempted: false });
+        expect(effectCalls).toBe(0);
+        expect(server.readStoredRequest()).toMatchObject({ status: 'approved', decision: { kind: 'approve' } });
+        return;
+      }
+      if (claimFault === 'lose_ack') {
+        const receipt = {
+          status: 'outcome_unknown',
+          execution: { ok: false, errorCode: 'approval_execution_outcome_unknown' },
+        };
+        expect(results[0]).toMatchObject({ ok: true, result: receipt });
+        expect(effectCalls).toBe(0);
+        expect(server.readStoredRequest()).toMatchObject(receipt);
+        expect(server.readStoredRequest().execution?.effectAttempted).toBeUndefined();
+        return;
+      }
+      if (!originCurrent) {
+        expect(results[0]).toMatchObject({ ok: false, effectAttempted: false });
+        expect(effectCalls).toBe(0);
+        expect(server.readStoredRequest()).toMatchObject({ status: 'approved', decision: { kind: 'approve' } });
+        expect(server.counts).toEqual({ gets: 1, posts: 1, recipients: 0, other: 0 });
+        return;
+      }
+      expect(results.some(result => result.ok)).toBe(true);
+      expect(effectCalls).toBe(1);
+      expect(server.readStoredRequest()).toMatchObject({ status: 'executed', execution: { ok: true } });
+      if (decidingHosts === 1) {
+        expect(requestsBeforeEffect).toEqual({ gets: 1, posts: 1, recipients: 0, other: 0 });
+        expect(server.counts).toEqual({ gets: 1, posts: 2, recipients: 0, other: 0 });
+      }
+      expect(revisionsBeforeEffect).toBe(1);
+      expect(server.getRow().bodyVersion - 1).toBe(2);
+    });
+  } finally {
+    await server.close();
   }
 });

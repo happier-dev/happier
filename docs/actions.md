@@ -11599,8 +11599,11 @@ includes a failure before execution), they are replaced by the Action's own
 `projectObservationInput`, never by caller-authored arguments. One owner decides this:
 `packages/protocol/src/approvals/approvalRequestTransition.ts` (`decideApprovalRequestTransition`,
 `settleApprovalRequestActionArgs`). Both artifact writers consume it, the CLI/daemon approval store
-and the UI approval writer, and each commits with the revision it read. Only the winner of
-`approved -> executing` performs the effect.
+and the UI approval writer, and each commits with the revision it read. Only the writer that
+commits `executing` can perform the effect. In 0.3 development, the deciding UI or CLI host can
+commit the person's consent and execution claim together from `open` for a local, deferred
+Account Action. If replay preparation refuses before that claim, the host records the decision
+through the ordinary `approved` path.
 
 In 0.3 development, a producer's definitive pre-dispatch refusal can settle the
 approved request as `failed`, preserving its typed reason and

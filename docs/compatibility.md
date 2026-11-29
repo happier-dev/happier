@@ -10318,9 +10318,11 @@ existing Artifact is the durable effect-custody owner:
 open -> approved -> executing -> executed | failed | outcome_unknown
 ```
 
-The executor must win the Artifact compare-and-set from `approved` to
-`executing` before performing the effect. A duplicate caller reads the winner's
-state instead of running the Action again. Current policy, credential, Home,
+The executor must win the Artifact compare-and-set to `executing` before
+performing the effect. In 0.3 development, a direct person decision for a
+locally executed, deferred Account Action may claim from `open` in the same
+write. This uses the existing V2 decision and status fields and the private
+expected-status precondition. A duplicate caller reads the winner's state. Current policy, credential, Home,
 runtime, target, and resource authorization are revalidated against the stored
 origin. In 0.3 development, only unsigned host-CLI requests for Account-placed
 Actions with durable input custody gain app replay through the approving app's

@@ -3680,10 +3680,10 @@ describe('createActionExecutor (approvals)', () => {
     const executor = createExecutor({ sessionList, approvalsWaitForDecision,
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestSchema.parse(request); return { artifactId: 'a1' }; },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('Missing approval');
         const next = ApprovalRequestSchema.parse(request);
-        const transition = decideApprovalRequestTransition(stored, next);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
         if (!transition.ok) return transition;
         stored = next;
         return { ok: true };
@@ -3782,9 +3782,9 @@ describe('createActionExecutor (approvals)', () => {
       const executor = createExecutor({
         approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'explicit-result' }; },
         approvalsGet: async () => stored,
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('missing_approval');
-          const transition = decideApprovalRequestTransition(stored, request);
+          const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
           if (!transition.ok) return transition;
           stored = ApprovalRequestV2Schema.parse(request);
           return { ok: true };
