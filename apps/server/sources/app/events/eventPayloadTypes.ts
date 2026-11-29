@@ -438,6 +438,7 @@ export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-pub
 
 export interface UpdatePayload {
     discussionSettingsChangedIds?: UpdateContainer['discussionSettingsChangedIds'];
+    teamSharedResourcesAffect?: UpdateContainer['teamSharedResourcesAffect'];
     id: string;
     seq: number;
     body: {

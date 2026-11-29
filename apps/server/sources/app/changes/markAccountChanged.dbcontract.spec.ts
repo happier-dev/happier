@@ -59,6 +59,41 @@ describe("AccountChange coalescing database contract", () => {
         if (dbConnected) await db.$disconnect();
     });
 
+    it.each(['point', 'set'] as const)('preserves a structural count impact through repeated read-state coalescence (%s publisher)', async publisher => {
+        const owner = await db.account.create({ data: { publicKey: `${publicKeyPrefix}${randomUUID()}` } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}' } });
+        const where = { accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: session.id } };
+        const publish = (tx: Parameters<typeof markAccountChanged>[0], hint?: unknown) => publisher === 'point'
+            ? markAccountChanged(tx, { accountId: owner.id, kind: 'session', entityId: session.id, hint })
+            : markAccountProjectionChanges(tx, 'session', new Map([[session.id, [owner.id]]]), hint);
+        const read = () => db.accountChange.findUniqueOrThrow({ where });
+        const readState = { lastViewedSessionSeq: 3, teamSharedResourcesAffect: false };
+        const emitted: unknown[] = [];
+        const emitUpdate = vi.spyOn(eventRouter, 'emitUpdate');
+        try {
+            await inTx(async tx => { await publish(tx, readState); });
+            const initial = await read();
+            expect(initial.hint).toMatchObject({ ...readState, teamSharedResourcesUnchangedSinceCursor: 0 });
+            expect(emitUpdate.mock.calls.at(-1)?.[0].payload).toMatchObject({ teamSharedResourcesAffect: false });
+            await inTx(async tx => {
+                await publish(tx, { archivedAt: 1 });
+                await publish(tx, readState);
+            });
+            emitted.push(emitUpdate.mock.calls.at(-1)?.[0].payload);
+            await inTx(async tx => { await publish(tx, readState); });
+            expect(emitUpdate.mock.calls.at(-1)?.[0].payload).toMatchObject({ teamSharedResourcesAffect: false });
+            expect(emitted[0]).not.toHaveProperty('teamSharedResourcesAffect');
+            expect(await read()).toMatchObject({ cursor: initial.cursor + 3, hint: {
+                ...readState, teamSharedResourcesUnchangedSinceCursor: initial.cursor + 1,
+            } });
+            await inTx(async tx => { await publish(tx); });
+            expect((await read()).hint).not.toHaveProperty('teamSharedResourcesAffect');
+            expect((await read()).hint).not.toHaveProperty('teamSharedResourcesUnchangedSinceCursor');
+        } finally {
+            emitUpdate.mockRestore();
+        }
+    });
+
     it('carries on each Account wake exactly the rows its transaction stored, from both publishers', async () => {
         const owner = await db.account.create({ data: { publicKey: `${publicKeyPrefix}${randomUUID()}` } });
         const viewer = await db.account.create({ data: { publicKey: `${publicKeyPrefix}${randomUUID()}` } });

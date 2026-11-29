@@ -390,6 +390,8 @@ export const UpdateContainerSchema = lazyZodSchema(() => z.looseObject({
   // Advisory Account wake routing for Homes that do not consume a changes page.
   // Older readers still accept the unchanged strict Account wake body.
   discussionSettingsChangedIds: z.optional(z.array(z.string())),
+  // A private Session cursor wake carries no Team count impact over its own commit range.
+  teamSharedResourcesAffect: z.catch(z.optional(z.literal(false)), undefined),
 }));
 
 export type UpdateContainer = z.infer<typeof UpdateContainerSchema>;

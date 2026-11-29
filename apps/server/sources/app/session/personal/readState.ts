@@ -602,7 +602,7 @@ export async function applyViewerReadCursorOperationInTx(
             tx,
             sessionId,
             accountIds: [accountId],
-            hint: { lastViewedSessionSeq: nextLastViewedSessionSeq },
+            hint: { lastViewedSessionSeq: nextLastViewedSessionSeq, teamSharedResourcesAffect: false },
             ...(params.actorSocketsReceiveUpdate ? { currentViewForAccount: () => true } : {}),
         });
         return publication;

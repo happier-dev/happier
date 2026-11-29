@@ -11124,6 +11124,22 @@ starts a new floor, so a reader behind that delivery still reads it. Older Homes
 malformed hints, gaps and reconnects retain conservative recovery. The Workflow
 delivery acknowledgement and the authorization for origin reads are unchanged.
 
+## Session read-state and Team count hints (0.3 development)
+
+An actor-private Session read-state write adds `teamSharedResourcesAffect: false`
+to the open AccountChange hint. The publisher retains the last potentially
+count-affecting cursor as `teamSharedResourcesUnchangedSinceCursor`. A reader
+skips the Team count refresh only when its existing feed checkpoint covers
+that cursor. A subsequent archive, access change or unknown Session write
+withdraws the proof. Later read-state writes preserve the cursor of the last
+such write until the reader has covered it.
+
+The open socket update envelope can carry the advisory false bit when the
+whole wake's publication range proves no Team count impact. Older readers
+accept the same strict wake body and continue refreshing. Current readers
+refresh on missing or malformed facts and on gap recovery. Session detail,
+transcript and read-state consumers keep their existing wake paths.
+
 ## Follow Session projection hints (0.3 development)
 
 The 0.3 development Session AccountChange hint retains its existing open metadata

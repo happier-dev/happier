@@ -38,6 +38,7 @@ import { registerSessionReadBatchRoute } from "@/app/api/routes/session/register
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { SessionReadBatchResponseV1Schema } from "@happier-dev/protocol/sessions/read/sessionReadBatchV1";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -639,9 +640,41 @@ describe("private viewer read state (SQLite integration)", () => {
             where: { accountId_sessionId: { accountId: owner.id, sessionId: session.id } },
         });
         expect(ownerRead?.lastViewedSessionSeq).toBe(9);
-        const changes = await db.accountChange.findMany({ select: { accountId: true } });
-        expect(changes.map((change) => change.accountId)).toEqual([owner.id]);
+        const changes = await db.accountChange.findMany({ select: { accountId: true, kind: true, hint: true } });
+        expect(changes).toEqual([{
+            accountId: owner.id,
+            kind: 'session',
+            hint: expect.objectContaining({
+                lastViewedSessionSeq: 9, teamSharedResourcesAffect: false, teamSharedResourcesUnchangedSinceCursor: 0,
+            }),
+        }]);
         expect(changes.some((change) => change.accountId === collaborator.id)).toBe(false);
+    });
+
+    it("retains the archive cursor when a subsequent private read-state write coalesces onto its row", async () => {
+        const { owner, session } = await createSharedSession({ seq: 5 });
+        const archivedAt = new Date();
+        const where = { accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: session.id } };
+        await inTx(async tx => {
+            await tx.session.update({ where: { id: session.id }, data: { archivedAt } });
+            await markAccountChanged(tx, { accountId: owner.id, kind: 'session', entityId: session.id,
+                hint: { archivedAt: archivedAt.getTime() }, sessionRowWrittenInTx: true });
+        });
+        const archived = await db.accountChange.findUniqueOrThrow({ where });
+        expect(archived.hint).toMatchObject({ archivedAt: archivedAt.getTime() });
+        expect(archived.hint).not.toHaveProperty('teamSharedResourcesUnchangedSinceCursor');
+
+        for (const kind of ['mark-unread', 'mark-read'] as const) {
+            const result = await applySessionReadCursorOperation({
+                actorUserId: owner.id, sessionId: session.id, operation: { kind }, authentication,
+            });
+            expect(result).toMatchObject({ ok: true, didChange: true });
+        }
+        const rows = await db.accountChange.findMany({ where: { accountId: owner.id, kind: 'session', entityId: session.id } });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ cursor: archived.cursor + 2, hint: {
+            lastViewedSessionSeq: 5, teamSharedResourcesAffect: false, teamSharedResourcesUnchangedSinceCursor: archived.cursor,
+        } });
     });
 
     it("schedules badge refresh only for Accounts that personally track the Session", async () => {

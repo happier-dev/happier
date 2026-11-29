@@ -4,7 +4,7 @@ import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { buildAccountChangeWakeUpdate, buildAccountSettingsChangedUpdate } from "@/app/events/eventPayloadBuilders";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { ChangeKindSchema, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, type ChangeKind } from '@happier-dev/protocol/changes';
+import { ChangeKindSchema, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, sessionChangeAffectsTeamSharedResourcesV1, type ChangeKind } from '@happier-dev/protocol/changes';
 import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { AccountKvChangeHintV1Schema } from '@happier-dev/protocol/changes/accountKv';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
@@ -296,6 +296,9 @@ function scheduleAccountChangeWake(
             recipientFilter: { type: 'account-stored-content-v3' },
         });
         if (wake.changeKinds.size === 0) return;
+        const rows = wake.rows ? [...wake.rows.values()] : undefined;
+        const teamCountsUnaffected = rows?.length && rows.every(row => row.kind === 'session'
+            && !sessionChangeAffectsTeamSharedResourcesV1(row, wake.fromCursor - 1));
         if (logger.isLevelEnabled('debug')) logger.debug({
             module: 'changes',
             fromCursor: wake.fromCursor,
@@ -306,9 +309,10 @@ function scheduleAccountChangeWake(
         eventRouter.emitUpdate({
             userId: accountId,
             accountChangeFromCursor: wake.fromCursor,
-            ...(wake.rows ? { accountChangeRows: [...wake.rows.values()] } : {}),
+            ...(rows ? { accountChangeRows: rows } : {}),
             payload: buildAccountChangeWakeUpdate(wake.cursor, randomKeyNaked(12), {
                 changeKinds: [...wake.changeKinds], entityIds: [...wake.entityIds],
+                ...(teamCountsUnaffected ? { teamSharedResourcesAffect: false as const } : {}),
                 ...(wake.artifactKinds ? { artifactKinds: [...wake.artifactKinds] } : {}),
                 ...(wake.discussionSettingsChangedIds ? { discussionSettingsChangedIds: [...wake.discussionSettingsChangedIds] } : {}),
                 ...(wake.sessionSystemRecords ? { sessionSystemRecords: [...wake.sessionSystemRecords.values()] } : {}),
@@ -634,7 +638,7 @@ async function publishAccountProjectionChanges(
                 "cursor" = EXCLUDED."cursor",
                 "changedAt" = EXCLUDED."changedAt",
                 "hint" = CASE WHEN EXCLUDED."kind" = 'session' THEN
-                    ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"')}
+                    ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"', '"AccountChange"."cursor"')}
                     WHEN EXCLUDED."kind" = 'artifact' THEN
                         ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
                     WHEN EXCLUDED."kind" = 'account' AND EXCLUDED."hint" ? 'workflowRun' THEN
@@ -726,7 +730,7 @@ async function publishAccountProjectionChanges(
             } : {}),
             ...(kind === "session" || kind === "machine" ? {
                 hint: kind === 'session'
-                    ? mergeSessionCoalescedHint(retained?.hint,
+                    ? mergeSessionCoalescedHint(retained,
                         hint === undefined ? { ...sessionChangeHint(retainSessionSourceChangeHint(retained?.hint)),
                             followReceiverAvailabilityChanged: false } : hint, cursor)
                     : hint === undefined ? retained?.hint ?? undefined : hint,
@@ -899,7 +903,7 @@ async function publishAccountChanged(
                 "changedAt" = EXCLUDED."changedAt",
                 "hint" = CASE
                     WHEN EXCLUDED."kind" = 'session' THEN
-                        ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"')}
+                        ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"', '"AccountChange"."cursor"')}
                     WHEN EXCLUDED."kind" = 'artifact' THEN
                         ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
                     WHEN EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'

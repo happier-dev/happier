@@ -330,6 +330,23 @@ export const ChangeEntrySchema = lazyZodSchema(() => z.strictObject({
 
 export type ChangeEntry = z.infer<typeof ChangeEntrySchema>;
 
+/** The last potentially count-affecting Account cursor before a run of private Session read writes. */
+export function readSessionTeamSharedResourcesUnchangedSinceCursorV1(hint: unknown): number | null {
+  if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;
+  const record = hint as Record<string, unknown>;
+  const cursor = record.teamSharedResourcesUnchangedSinceCursor;
+  return record.teamSharedResourcesAffect === false && typeof cursor === 'number'
+    && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null;
+}
+
+export function sessionChangeAffectsTeamSharedResourcesV1(
+  change: Readonly<{ cursor: number; hint?: unknown }>, afterCursor: number | undefined,
+): boolean {
+  const since = readSessionTeamSharedResourcesUnchangedSinceCursorV1(change.hint);
+  return since === null || since >= change.cursor || afterCursor === undefined
+    || !Number.isSafeInteger(afterCursor) || afterCursor < since;
+}
+
 /** The existing Account cursor preceding a run of projection-only Session writes. */
 export function readSessionFollowProjectionOnlySinceCursorV1(hint: unknown): number | null {
   if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;

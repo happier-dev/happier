@@ -36,6 +36,8 @@ const sequence = z.number().check(z.int(), z.minimum(0));
 // Publication and HTTP projection enrich known row facts without changing physical records.
 const rowHintFacts = {
   pendingExecutionRunIds: z.optional(z.array(ExecutionRunIdSchema)),
+  teamSharedResourcesAffect: z.optional(z.literal(false)),
+  teamSharedResourcesUnchangedSinceCursor: z.optional(sequence),
   followSourceChanged: z.optional(z.literal(false)),
   followSourceUnchangedSinceCursor: z.optional(sequence),
   usageAccountingChanged: z.optional(z.literal(false)),

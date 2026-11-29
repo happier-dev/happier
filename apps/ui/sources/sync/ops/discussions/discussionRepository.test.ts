@@ -72,7 +72,7 @@ it.each(['focused', 'secondary'] as const)('refreshes only the mounted settings 
             });
             if (wake.body.t !== 'account-change') throw new Error('Expected an Account wake');
             publishHomeAccountChangeWake(scope.serverId, wake.body, home === 'secondary' ? 'socket' : 'catch-up-pending',
-                undefined, wake.discussionSettingsChangedIds);
+                undefined, wake);
             if (home === 'focused') {
                 publishMountedDiscussionChanges({ ...scope, afterCursor: 0, changes: [{
                     kind: 'discussion', entityId: 'discussion-a', cursor: 1, changedAt: 1,

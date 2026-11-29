@@ -3,8 +3,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TeamSharedResourcesSummaryInputV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -13,9 +15,94 @@ installHomeGovernanceBoundaries(home);
 const { useTeamSharedResourcesSummary } = await import('./useTeamSharedResourcesSummary');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
 const { publishHomeAccountChange, publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+const { planSyncActionsFromChanges, plannedChangesAffectTeamSharedResources } = await import('@/sync/runtime/orchestration/changesPlanner');
 
 beforeEach(async () => { resetTeamActionClientForTests(); await home.reset(); });
 afterEach(async () => { standardCleanup(); resetTeamActionClientForTests(); await home.reset(); });
+
+it('keeps observed Team counts current without requesting summaries for private Session cursor wakes', async () => {
+    const accountId = 'cursor-reader';
+    const serverId = await home.addHome({ name: 'Cursor Home', serverUrl: 'https://cursor-summary.example.test', accountId, teamsEnabled: true });
+    const scope = { serverId, accountId };
+    const addresses = ['team-one', 'team-two'].map(teamId => ({ serverId, teamId }));
+    const { path } = bindHomeDomainActionHttpRequestV1(
+        TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, { v: 1, teamId: addresses[0]!.teamId },
+    );
+    function answer(count: number) {
+        home.answer(serverId, path, { select: input => {
+            const { teamId } = TeamSharedResourcesSummaryInputV1Schema.parse(input);
+            return { body: { teamId, kinds: [{ kind: 'sessions', status: 'available', count }] } };
+        } });
+    }
+    answer(1);
+    const invalidations: string[] = [];
+    const renderSummary = (address: (typeof addresses)[number]) => renderHook(() => {
+        const summary = useTeamSharedResourcesSummary({ scope, address, enabled: true });
+        useLayoutEffect(() => {
+            if (!summary.isCurrent) invalidations.push(address.teamId);
+        }, [summary.isCurrent]);
+        return summary;
+    });
+    const screens = [await renderSummary(addresses[0]!), await renderSummary(addresses[1]!)];
+    const settled = (count: number) => waitForHomeGovernance(() => {
+        for (const screen of screens) expect(screen.getCurrent()).toMatchObject({
+            isCurrent: true, kinds: [{ kind: 'sessions', status: 'available', count }],
+        });
+    });
+    const requestCounts = () => {
+        const requested = home.requestsFor(path).map(({ input }) => TeamSharedResourcesSummaryInputV1Schema.parse(input).teamId);
+        return addresses.map(({ teamId }) => requested.filter(id => id === teamId).length);
+    };
+    await settled(1);
+    invalidations.length = 0;
+
+    const session = { kind: 'session', entityId: 'some-session', cursor: 14, changedAt: 0 } as const;
+    function publishWake(source: 'socket' | 'catch-up-pending', hint?: unknown) {
+        const wake = UpdateContainerSchema.parse({
+            id: 'wake', seq: 14, createdAt: 0,
+            ...(typeof hint === 'object' && hint !== null ? hint : {}),
+            body: { t: 'account-change', changeKinds: ['session'], entityIds: [session.entityId] },
+        });
+        if (wake.body.t !== 'account-change') throw new Error('Expected an Account change wake');
+        publishHomeAccountChangeWake(serverId, wake.body, source, undefined, wake);
+    }
+    function publishPage(hint: unknown, afterCursor?: number) {
+        const plan = planSyncActionsFromChanges([{ ...session, hint }], { afterCursor });
+        publishHomeAccountChange(serverId, [session.entityId], {
+            changeKinds: ['session'], feedPageConsumed: true,
+            teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(plan),
+        });
+    }
+    const quiet = { teamSharedResourcesAffect: false };
+    const coalesced = { ...quiet, lastViewedSessionSeq: 4, teamSharedResourcesUnchangedSinceCursor: 11 };
+    for (const publish of [
+        () => publishWake('socket', quiet),
+        () => publishWake('catch-up-pending', quiet),
+        () => publishPage(coalesced, 11),
+    ]) {
+        await act(async () => { publish(); });
+        await settled(1);
+    }
+    expect(requestCounts()).toEqual([1, 1]);
+    expect(invalidations).toEqual([]);
+
+    for (const [index, publish] of [
+        () => publishPage({ archivedAt: 1 }, 13),
+        () => publishPage(coalesced, 10),
+        () => publishWake('socket'),
+        () => publishWake('socket', { teamSharedResourcesAffect: 'false' }),
+        () => publishPage({ ...coalesced, teamSharedResourcesUnchangedSinceCursor: '11' }, 13),
+        () => publishPage(null, 13),
+        () => publishPage(coalesced),
+        () => publishHomeAccountChange(serverId, undefined, { source: 'catch-up-pending' }),
+    ].entries()) {
+        const count = index + 2;
+        answer(count);
+        await act(async () => { publish(); });
+        await settled(count);
+        expect(requestCounts()).toEqual([count, count]);
+    }
+});
 
 it('counts only on visible demand, existing resource pushes and reopening without loading resource pages', async () => {
     const serverId = await home.addHome({ name: 'Resource Home', serverUrl: 'https://resource-demand.example.test',

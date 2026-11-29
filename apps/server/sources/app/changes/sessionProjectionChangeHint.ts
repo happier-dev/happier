@@ -1,4 +1,4 @@
-import { readSessionFollowProjectionOnlySinceCursorV1, readSessionMemoryInputsProjectionOnlySinceCursorV1, readSessionMemoryLocalityProjectionOnlySinceCursorV1, readSessionUsageAccountingProjectionOnlySinceCursorV1, readSessionWorkflowOriginUnchangedSinceCursorV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
+import { readSessionFollowProjectionOnlySinceCursorV1, readSessionMemoryInputsProjectionOnlySinceCursorV1, readSessionMemoryLocalityProjectionOnlySinceCursorV1, readSessionTeamSharedResourcesUnchangedSinceCursorV1, readSessionUsageAccountingProjectionOnlySinceCursorV1, readSessionWorkflowOriginUnchangedSinceCursorV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
 import type { Tx } from '@/storage/inTx';
 
 function readDeletionHint(hint: unknown) {
@@ -16,25 +16,35 @@ export function sessionChangeHint(hint: unknown): Record<string, unknown> {
     delete (result as Record<string, unknown>).followReceiverAvailabilityChangedAtCursor;
     delete (result as Record<string, unknown>).transcriptRevisedAtCursor;
     delete (result as Record<string, unknown>).workflowOriginUnchangedSinceCursor;
+    delete (result as Record<string, unknown>).teamSharedResourcesUnchangedSinceCursor;
     return result;
 }
 
 /**
  * Retain each coalesced event's original Account cursor, never the later coalescing cursor:
- * receiver availability, and a transcript row revision a later append hint replaces.
+ * receiver availability, transcript revisions and the Team count impact preceding read-state writes.
  */
-export function mergeSessionCoalescedHint(current: unknown, hint: unknown, cursor: number): Record<string, unknown> {
+export function mergeSessionCoalescedHint(
+    current: { hint: unknown; cursor: number } | null | undefined, hint: unknown, cursor: number,
+): Record<string, unknown> {
     const next = sessionChangeHint(hint);
     // Physical deletion has a closed authority envelope, not an open row hint.
     if (readDeletionHint(next)) return next;
-    const previous = current && typeof current === 'object' && !Array.isArray(current) ? current as Record<string, unknown> : {};
+    const previous = current?.hint && typeof current.hint === 'object' && !Array.isArray(current.hint)
+        ? current.hint as Record<string, unknown> : {};
     const isCursor = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
     const revisedAt = typeof next.updatedMessageSeq === 'number' ? cursor
         : isCursor(previous.transcriptRevisedAtCursor) ? previous.transcriptRevisedAtCursor : undefined;
     const workflowOriginSince = readSessionWorkflowOriginUnchangedSinceCursorV1(previous);
+    const teamCountsSince = readSessionTeamSharedResourcesUnchangedSinceCursorV1(previous);
+    const previousCursor = current?.cursor ?? 0;
     const merged = {
         ...next,
         ...(revisedAt === undefined ? {} : { transcriptRevisedAtCursor: revisedAt }),
+        ...(next.teamSharedResourcesAffect === false ? {
+            teamSharedResourcesUnchangedSinceCursor: teamCountsSince !== null && teamCountsSince < previousCursor
+                ? teamCountsSince : previousCursor,
+        } : {}),
         ...(next.kind === 'workflow-run-delivery' ? {} : {
             workflowOriginUnchangedSinceCursor: workflowOriginSince !== null && workflowOriginSince < cursor
                 ? workflowOriginSince : cursor - 1,
@@ -49,7 +59,7 @@ export function mergeSessionCoalescedHint(current: unknown, hint: unknown, curso
 }
 
 /** The PostgreSQL form of `mergeSessionCoalescedHint`, over trusted publication columns/parameters, not caller text. */
-export function sessionCoalescedHintSql(existing: string, next: string, cursor: string): string {
+export function sessionCoalescedHintSql(existing: string, next: string, cursor: string, previousCursor = '0'): string {
     return `CASE WHEN ${next}->>'lifecycle' = 'deleted' THEN ${next}
         ELSE (CASE WHEN ${next}->>'followReceiverAvailabilityChanged' = 'true'
         THEN ${next} || jsonb_build_object('followReceiverAvailabilityChangedAtCursor', ${cursor})
@@ -65,7 +75,16 @@ export function sessionCoalescedHintSql(existing: string, next: string, cursor: 
         THEN '{}'::jsonb
         WHEN jsonb_typeof(${existing}->'workflowOriginUnchangedSinceCursor') = 'number'
         THEN jsonb_build_object('workflowOriginUnchangedSinceCursor', ${existing}->'workflowOriginUnchangedSinceCursor')
-        ELSE jsonb_build_object('workflowOriginUnchangedSinceCursor', (${cursor}) - 1) END) END`;
+        ELSE jsonb_build_object('workflowOriginUnchangedSinceCursor', (${cursor}) - 1) END)
+        || (CASE WHEN ${next}->'teamSharedResourcesAffect' = 'false'::jsonb THEN
+            jsonb_build_object('teamSharedResourcesUnchangedSinceCursor', CASE
+                WHEN ${existing}->'teamSharedResourcesAffect' = 'false'::jsonb
+                    AND jsonb_typeof(${existing}->'teamSharedResourcesUnchangedSinceCursor') = 'number'
+                    AND ${existing}->'teamSharedResourcesUnchangedSinceCursor' >= '0'::jsonb
+                    AND ${existing}->'teamSharedResourcesUnchangedSinceCursor' < to_jsonb(${previousCursor})
+                THEN ${existing}->'teamSharedResourcesUnchangedSinceCursor'
+                ELSE to_jsonb(${previousCursor}) END)
+        ELSE '{}'::jsonb END) END`;
 }
 
 /** A generic source invalidation must withdraw a retained projection-only fact. */
@@ -80,6 +99,8 @@ export function retainSessionSourceChangeHint(hint: unknown): unknown {
     delete retained.memoryInputsUnchangedSinceCursor;
     delete retained.memoryLocalityChanged;
     delete retained.memoryLocalityUnchangedSinceCursor;
+    delete retained.teamSharedResourcesAffect;
+    delete retained.teamSharedResourcesUnchangedSinceCursor;
     // A generic invalidation may retain display metadata, but it publishes no new Workflow delivery.
     if (retained.kind === 'workflow-run-delivery') delete retained.kind;
     return retained;
@@ -105,7 +126,7 @@ export async function coalesceSessionProjectionChangeHintInTx(
     const merge = (next: unknown) => {
         const incoming = { ...sessionChangeHint(next),
             followReceiverAvailabilityChanged: sessionChangeHint(hint).followReceiverAvailabilityChanged };
-        return cursor === undefined ? incoming : mergeSessionCoalescedHint(current?.hint, incoming, cursor);
+        return cursor === undefined ? incoming : mergeSessionCoalescedHint(current, incoming, cursor);
     };
     if (!projectionOnly) return merge(hint === undefined ? retainSessionSourceChangeHint(current?.hint) : hint);
     const next = { ...(hint as Record<string, unknown>) };

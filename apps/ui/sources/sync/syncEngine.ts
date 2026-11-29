@@ -14321,7 +14321,7 @@ class Sync {
                   // Catalogs that need current rows independently of the history
                   // cursor opt into this wake at the existing snapshot lifecycle.
                   if (shouldContinue() && sourceServerId) {
-                      publishHomeAccountChangeWake(sourceServerId, wake, 'catch-up-pending');
+                      publishHomeAccountChangeWake(sourceServerId, wake, 'catch-up-pending', undefined, parsedUpdate ?? undefined);
                   }
                   // The Account wake's envelope seq is its committed feed cursor.
                   // Advisory ids and Machine payloads cannot advance that checkpoint.

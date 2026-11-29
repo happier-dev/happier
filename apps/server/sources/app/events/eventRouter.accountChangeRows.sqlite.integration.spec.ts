@@ -123,6 +123,19 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
                 expect.objectContaining({ sessionId: teamSession.id, status: 'unavailable' }),
                 expect.objectContaining({ sessionId: ownSession.id, status: 'available' }),
             ]));
+            const previousCursor = later[1]!.page.nextCursor;
+            await inTx(tx => markAccountChanged(tx, {
+                accountId: member.id, kind: 'session', entityId: ownSession.id,
+                hint: { lastViewedSessionSeq: 0, teamSharedResourcesAffect: false },
+            }));
+            await vi.waitFor(() => clients.forEach(client => expect(received.get(client)).toHaveLength(4)));
+            expect(received.get(bare)!.at(-1)).toMatchObject({ teamSharedResourcesAffect: false });
+            expect(received.get(qualified)!.at(-1)).toMatchObject({ teamSharedResourcesAffect: false });
+            expect(pagesOf(qualified).at(-1)).toMatchObject({ after: previousCursor, page: { changes: [
+                { entityId: ownSession.id, hint: {
+                    lastViewedSessionSeq: 0, teamSharedResourcesAffect: false, teamSharedResourcesUnchangedSinceCursor: previousCursor,
+                } },
+            ] } });
         } finally {
             clients.forEach(client => client.close());
             eventRouter.clearIo();

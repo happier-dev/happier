@@ -25,6 +25,7 @@ import {
     readSessionUpdatedMessageChangeHintV1,
     readSessionFollowReceiverAvailabilityChangedV1,
     readSessionFollowSourceChangedV1,
+    sessionChangeAffectsTeamSharedResourcesV1,
     readSessionUsageAccountingChangedV1,
     artifactKindsMayIncludeKindV1,
     readArtifactKindsChangeHintV1,
@@ -261,7 +262,8 @@ export function plannedChangesAffectMachineResources(planned: PlannedChangeActio
 /** Team counts include the resource catalogs plus Session, sharing and Discussion membership. */
 export function plannedChangesAffectTeamSharedResources(planned: PlannedChangeActions): boolean {
     return plannedChangesAffectMachineResources(planned) || planned.invalidate.artifacts
-        || planned.changes.some(change => change.kind === 'session' || change.kind === 'share' || change.kind === 'discussion');
+        || planned.changes.some(change => change.kind === 'share' || change.kind === 'discussion'
+            || (change.kind === 'session' && sessionChangeAffectsTeamSharedResourcesV1(change, planned.afterCursor)));
 }
 
 export function accountChangeKindsAffectManagedMachineInventory(

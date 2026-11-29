@@ -83,7 +83,10 @@ export type AccountChangeRowsDeliveryV1 = Readonly<{
     toCursor: number;
     /** Absent when the write's rows are unknown: row-demand sockets then receive the bare wake. */
     rows?: readonly AccountChangeRowsDeliveryRowV1[];
-    payload: Readonly<{ id: string; seq: number; body: Readonly<Record<string, unknown>>; createdAt: number }>;
+    payload: Readonly<{
+        id: string; seq: number; body: Readonly<Record<string, unknown>>; createdAt: number;
+        teamSharedResourcesAffect?: false;
+    }>;
     /** The wake's `account-stored-content-v3` filter; its exclusions apply to row-demand sockets too. */
     recipientFilter: Readonly<{ type: "account-stored-content-v3" } & Record<string, string>>;
 }>;
@@ -133,6 +136,7 @@ export function parseAccountChangeRowsDelivery(value: unknown): AccountChangeRow
         ...(rows ? { rows } : {}),
         // Each socket's page is projected by the receiving node, never carried on the payload.
         payload: { id: update.id, seq: update.seq, createdAt: update.createdAt,
+            ...(update.teamSharedResourcesAffect === false ? { teamSharedResourcesAffect: false } : {}),
             body: Object.fromEntries(Object.entries(update.body as Readonly<Record<string, unknown>>).filter(([key]) => key !== "rows")) },
         recipientFilter: filter as AccountChangeRowsDeliveryV1["recipientFilter"],
     };

@@ -3,7 +3,7 @@ import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeR
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
 import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
-import type { UpdateBody } from '@happier-dev/protocol/updates';
+import type { UpdateBody, UpdateContainer } from '@happier-dev/protocol/updates';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentReceiptCompletionWakeV1, type DeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import { WorkflowDefinitionIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
@@ -479,7 +479,7 @@ export function publishHomeAccountChangeWake(
     wake: HomeAccountChangeWake,
     source: 'socket' | 'catch-up-pending',
     isSessionListMember?: (sessionId: string) => boolean,
-    discussionSettingsChangedIds?: readonly string[],
+    routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'teamSharedResourcesAffect'>>,
 ): HomeAccountChangeEvent {
     if (wake.t === 'account-change') {
         // The focused Home reads durable changes. A named secondary wake already has the address.
@@ -493,7 +493,11 @@ export function publishHomeAccountChangeWake(
         return publishHomeAccountChangeForRouting(serverId, wake.entityIds, {
             source, changeKinds: wake.changeKinds, artifactKinds: wake.artifactKinds, sessionSystemRecords: wake.sessionSystemRecords,
             deploymentReceiptCompletions: wake.changeKinds?.includes('account') ? readDeploymentReceiptCompletions(wake.entityIds) : undefined,
-            ...(source === 'socket' && discussionSettingsChangedIds ? { discussionSettingsChangedIds } : {}),
+            ...(source === 'socket' && routing?.discussionSettingsChangedIds ? {
+                discussionSettingsChangedIds: routing.discussionSettingsChangedIds,
+            } : {}),
+            ...(routing?.teamSharedResourcesAffect === false && wake.changeKinds?.length === 1
+                && wake.changeKinds[0] === 'session' ? { teamSharedResourcesAffect: false } : {}),
             ...(recordIds?.length ? { providerAccountUsageRecordIds: recordIds } : {}),
         }, isSessionListMember);
     }
