@@ -47,6 +47,97 @@ describe('Agent chart exact data targets', () => {
     } finally { chart.unmount(); }
   });
 
+  describe('Agent River inline labels', () => {
+    function drawLabels(width: number, shares: readonly (readonly [number, number, number?] | null)[], encoding: 'share' | 'amount' = 'share', totals?: readonly (number | null)[]) {
+      const weeks = shares.map((mix, index) => ({
+        start: `Week ${index}`, end: `End ${index}`, partial: false,
+        total: encoding === 'amount' ? (totals ? totals[index] ?? null : 100) : null,
+        shares: mix === null ? null : [{ agentId: 'claude', share: mix[0] }, { agentId: 'codex', share: mix[1] },
+          ...(mix[2] === undefined ? [] : [{ agentId: null, share: mix[2] }])],
+      }));
+      const chart = mount(<UsageAgentRiver {...common} width={width} model={{ width: encoding, weeks }}
+        labels={{ week: String, partialWeek: String, inline: (name, share) => `${name} ${percent(share)}`,
+          caption: '', unknownAgent: 'Unknown', values: { ...values, weekColumn: 'Week', percent } }} />);
+      try {
+        const text = [...chart.container.querySelectorAll('svg text')]
+          .map(label => ({ text: label.textContent, x: Number.parseFloat(label.getAttribute('x') ?? '') }));
+        act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
+        return {
+          labels: text.filter(label => label.text?.includes('%')),
+          axis: text.filter(label => label.text?.startsWith('Week ')),
+          exactValues: chart.container.querySelector('[role="table"]')!.textContent,
+        };
+      } finally { chart.unmount(); }
+    }
+
+    it.each([358, 720])('names both leading Agents at the same week on a %i px River', (width) => {
+      // Cut 61's visitor preview. The Week of Nov 9 had 61.54% Claude, and Nov 16 had a 50/50 mix.
+      const { labels, axis } = drawLabels(width, [
+        [0, 0], [0.6, 0.4], [8 / 13, 5 / 13], [0.5, 0.5], [0, 0],
+      ]);
+      expect(labels.map(label => label.text)).toEqual(['Claude Code 50%', 'Codex 50%']);
+      const selectedWeek = axis.find(tick => tick.text === 'Week 3')!;
+      expect(labels.map(label => label.x)).toEqual([selectedWeek.x, selectedWeek.x]);
+    });
+
+    it('chooses the latest interior week when both bands have equally good room', () => {
+      const { labels } = drawLabels(358, [[0.9, 0.1], [0.75, 0.25], [0.25, 0.75], [0.9, 0.1]]);
+      expect(labels.map(label => label.text)).toEqual(['Claude Code 25%', 'Codex 75%']);
+      expect(labels[0]!.x).toBe(labels[1]!.x);
+    });
+
+    it('names only the leader when the two bands never have room in the same week', () => {
+      const { labels } = drawLabels(358, [[0.99, 0.01], [0.99, 0.01], [0.01, 0.99], [0.99, 0.01]]);
+      expect(labels.map(label => label.text)).toEqual(['Claude Code 99%']);
+    });
+
+    it.each(['share', 'amount'] as const)('rounds a half-point pair to 100%% in %s mode and keeps its exact values', encoding => {
+      const { labels, exactValues } = drawLabels(358, [[0.99, 0.01], [0.625, 0.375], [0.99, 0.01]], encoding);
+      expect(labels.map(label => label.text)).toEqual(['Claude Code 63%', 'Codex 37%']);
+      expect(exactValues).toContain('62.5%');
+      expect(exactValues).toContain('37.5%');
+    });
+
+    it('rounds the displayed pair to its share of the week when there is another band', () => {
+      const { labels } = drawLabels(358, [[0.99, 0.01], [0.425, 0.325, 0.25], [0.99, 0.01]]);
+      expect(labels.map(label => label.text)).toEqual(['Claude Code 43%', 'Codex 32%']);
+    });
+
+    it('falls back to a single label when a private phone pair cannot fit inside its week', () => {
+      // On a 90-day chart, the 60/40 second week has enough height, but the label width would put the pair over week 3.
+      const shares = Array.from({ length: 14 }, (_, index) => index === 1 ? [0.6, 0.4] as const : [0.9, 0.1] as const);
+      const { labels } = drawLabels(358, shares, 'amount');
+      expect(labels.map(label => label.text)).toEqual(['Claude Code 90%']);
+    });
+
+    // The review's private amount fixture. Only the third week can hold a pair vertically.
+    const steepMix = Array.from({ length: 13 }, (_, index) => index === 2 ? [0.85, 0.15] as const : [0.99, 0.01] as const);
+    const steepTotals = steepMix.map((_, index) => index === 2 ? 1_000 : 1);
+
+    it('centres a pair on the tall week when its labels fit at that point', () => {
+      const { labels, axis } = drawLabels(720, steepMix, 'amount', steepTotals);
+      expect(labels.map(label => label.text)).toEqual(['Claude Code 85%', 'Codex 15%']);
+      const firstWeek = axis.find(tick => tick.text === 'Week 0')!;
+      const fourthWeek = axis.find(tick => tick.text === 'Week 3')!;
+      const selectedWeekX = firstWeek.x + (fourthWeek.x - firstWeek.x) * 2 / 3;
+      expect(labels[0]!.x).toBeCloseTo(selectedWeekX);
+      expect(labels[1]!.x).toBeCloseTo(selectedWeekX);
+    });
+
+    it('omits the pair when its centre is too close to the edge, even if it could shift inside the week', () => {
+      const { labels, exactValues } = drawLabels(358, steepMix, 'amount', steepTotals);
+      expect(labels).toEqual([]);
+      expect(exactValues).toContain('85%');
+      expect(exactValues).toContain('15%');
+    });
+
+    it('keeps shares in Values when neither label fits the isolated week marks', () => {
+      const { labels, exactValues } = drawLabels(358, [null, [0.5, 0.5], null], 'amount', [null, 100, null]);
+      expect(labels).toEqual([]);
+      expect(exactValues).toContain('Week 150%50%');
+    });
+  });
+
   it('inspects each River week through the actual sloping band shape', () => {
     const hovered: string[] = [];
     const chart = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, _testID, renderTrigger) => renderTrigger
@@ -212,7 +303,9 @@ describe('Agent chart exact data targets', () => {
     const chart = mount(<UsageAgentRiver {...common} model={{ width: 'amount',
       coverage: { short: 'Partial', long: 'Accounting history is incomplete' },
       weeks: [
+        { start: 'Earlier', end: 'Earlier end', partial: false, total: 12, shares: [{ agentId: 'claude', share: 1 }] },
         { start: 'Reported', end: 'Reported end', partial: false, total: 12, shares: [{ agentId: 'claude', share: 1 }] },
+        { start: 'Later', end: 'Later end', partial: false, total: 12, shares: [{ agentId: 'claude', share: 1 }] },
         { start: 'No mix', end: 'No mix end', partial: false, total: 38, shares: null },
       ] }} labels={{ week: String, partialWeek: String, inline: (name, share) => name + ' ' + percent(share), caption: '',
         unknownAgent: 'Unknown agent', values: { ...values, weekColumn: 'Week', totalColumn: 'Total', formatTotal: String, percent } }} />);
@@ -226,7 +319,7 @@ describe('Agent chart exact data targets', () => {
       expect(table.textContent).toContain('No mix38—');
       const marks = [...chart.container.querySelectorAll('path[fill-opacity="0.9"]')].map(path => path.getAttribute('d'));
       expect(marks).toHaveLength(1);
-      expect(marks[0]).not.toContain('716,'); // The second week has no mark at its axis tick.
+      expect(marks[0]).not.toContain('716,'); // The final week has no mark at its axis tick.
     } finally { chart.unmount(); }
   });
 

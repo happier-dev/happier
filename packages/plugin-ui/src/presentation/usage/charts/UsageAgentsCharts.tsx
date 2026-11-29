@@ -289,6 +289,18 @@ export type UsageRiverLabels = Readonly<{ week: (start: string) => string; inlin
   partialWeek: (start: string, end: string) => string;
   values: UsageChartValuesLabels & Readonly<{ weekColumn: string; totalColumn?: string; formatTotal?: (total: number) => string; percent: (share: number) => string }> }>;
 
+/** Round the combined share, then give any extra percentage point to the larger fractional part. */
+function roundRiverInlinePair(leader: number, runnerUp: number): readonly [number, number] {
+  const leadPercent = leader * 100;
+  const nextPercent = runnerUp * 100;
+  const leadWhole = Math.floor(leadPercent);
+  const nextWhole = Math.floor(nextPercent);
+  const total = Math.round(leadPercent + nextPercent);
+  const extra = total - leadWhole - nextWhole;
+  const leadRounded = leadWhole + Number(extra === 2 || (extra === 1 && leadPercent - leadWhole >= nextPercent - nextWhole));
+  return [leadRounded / 100, (total - leadRounded) / 100];
+}
+
 export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRiverModel; labels: UsageRiverLabels }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
   const unknown = formatHappierDataValue(null, undefined, props.labels.values.unknownLabel);
@@ -324,48 +336,89 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
           const high = weeks.map((week, index) => low[index]! + ((shares[index] ?? 0) * weight(week) / max) * half * 2);
           floor = high;
           const segments: string[] = [];
+          const segmentBounds: Array<{ left: number; right: number } | undefined> = [];
           let start = 0;
           for (let end = 0; end <= weeks.length; end++) {
             if (end < weeks.length && shares[end] !== null) continue;
-            if (end === start + 1) {
-              // A single witnessed week has a mark of its own instead of sloping to zero across a gap.
-              const left = r1(x(start) - inset), right = r1(x(start) + inset);
-              const top = r1(mid - high[start]!), bottom = r1(mid - low[start]!);
-              segments.push(`M${left},${top}H${right}V${bottom}H${left}Z`);
-            } else if (end > start) {
-              const top = high.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const);
-              const bottom = low.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const).reverse();
-              segments.push(`${usageSmoothPath(top)}L${r1(bottom[0]![0])},${r1(bottom[0]![1])}${usageSmoothPath(bottom).replace(/^M[^C]*/u, '')}Z`);
+            if (end > start) {
+              const isolated = end === start + 1;
+              const padding = isolated ? inset : 0;
+              const bounds = { left: r1(x(start) - padding), right: r1(x(end - 1) + padding) };
+              for (let at = start; at < end; at++) segmentBounds[at] = bounds;
+              if (isolated) {
+                // A single witnessed week has a mark of its own instead of sloping to zero across a gap.
+                const top = r1(mid - high[start]!), bottom = r1(mid - low[start]!);
+                segments.push(`M${bounds.left},${top}H${bounds.right}V${bottom}H${bounds.left}Z`);
+              } else {
+                const top = high.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const);
+                const bottom = low.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const).reverse();
+                segments.push(`${usageSmoothPath(top)}L${bounds.right},${r1(bottom[0]![1])}${usageSmoothPath(bottom).replace(/^M[^C]*/u, '')}Z`);
+              }
             }
             start = end + 1;
           }
           const d = segments.join('');
-          return { id, low, high, d, shares };
+          return { id, low, high, d, shares, segmentBounds };
         });
         const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? props.theme.colors.mutedText;
-        const leaders = order.slice(-2).reverse();
         return <><Svg width={width} height={height}>
           {bands.map((band) => <Path key={band.id ?? "unknown"} d={band.d} fill={colour(band.id)} fillOpacity={0.9} />)}
           {(() => {
-            // Each leading Agent is named where its band is thickest (never the same week twice), kept inside the plot.
-            const used = new Set<number>();
-            return leaders.map((id) => {
-              const band = bands.find((entry) => entry.id === id);
-              if (!band) return null;
-              let index = -1;
-              // Interior weeks are preferred: a label at either end of the river sits against the plot's edge.
-              const room = (at: number) => (band.high[at]! - band.low[at]!) * (weeks.length > 2 && (at === 0 || at === weeks.length - 1) ? 0.6 : 1);
-              for (let at = 0; at < weeks.length; at++) if (!used.has(at) && (index < 0 || room(at) > room(index))) index = at;
-              if (index < 0 || band.high[index]! - band.low[index]! < 16) return null;
-              const share = band.shares[index] ?? null;
-              if (share === null) return null;
-              used.add(index);
-              const text = qualify(props.labels.inline(shortName(props.agents, id, props.labels.unknownAgent), share));
-              // The label is drawn semibold in the body role; it keeps the card's inset from either edge of the river.
-              const half = (text.length * (svgText.styles.body.fontSize ?? 13) * 0.66) / 2;
-              const inset = HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx;
+            const [leader, runnerUp] = bands.slice(-2).reverse();
+            if (!leader) return null;
+            const minRoom = 16;
+            const thickness = (band: typeof leader, at: number) => band.high[at]! - band.low[at]!;
+            const label = (band: typeof leader, share: number) => ({
+              band,
+              text: qualify(props.labels.inline(shortName(props.agents, band.id, props.labels.unknownAgent), share)),
+            });
+            const place = (index: number, labels: readonly ReturnType<typeof label>[]) => {
+              // Measure each centred label against the visible part of its own band and the card inset.
+              const labelX = x(index);
+              const cardInset = HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx;
+              const fits = labels.every(({ band, text }) => {
+                const bounds = band.segmentBounds[index];
+                const halfText = text.length * (svgText.styles.body.fontSize ?? 13) * 0.33;
+                return bounds !== undefined
+                  && labelX - halfText >= Math.max(cardInset, bounds.left)
+                  && labelX + halfText <= Math.min(width - cardInset, bounds.right);
+              });
+              return fits ? { index, labelX, labels } : null;
+            };
+            let placement: ReturnType<typeof place> = null;
+            if (runnerUp) {
+              // Rank interior weeks by room in the thinner band. The later week wins a tie.
+              let bestRoom = minRoom;
+              for (let at = 1; at < weeks.length - 1; at++) {
+                const room = Math.min(thickness(leader, at), thickness(runnerUp, at));
+                const leadShare = leader.shares[at], nextShare = runnerUp.shares[at];
+                if (room < bestRoom || leadShare == null || nextShare == null) continue;
+                const [leadDisplay, nextDisplay] = roundRiverInlinePair(leadShare, nextShare);
+                const candidate = place(at, [label(leader, leadDisplay), label(runnerUp, nextDisplay)]);
+                if (!candidate) continue;
+                bestRoom = room;
+                placement = candidate;
+              }
+            }
+            if (!placement) {
+              let bestRoom = 0;
+              for (let at = 0; at < weeks.length; at++) {
+                const room = thickness(leader, at);
+                const share = leader.shares[at];
+                if (room < minRoom || share == null) continue;
+                const score = room * (weeks.length > 2 && (at === 0 || at === weeks.length - 1) ? 0.6 : 1);
+                if (score < bestRoom) continue;
+                const candidate = place(at, [label(leader, share)]);
+                if (!candidate) continue;
+                bestRoom = score;
+                placement = candidate;
+              }
+            }
+            if (!placement) return null;
+            const { index, labelX, labels } = placement;
+            return labels.map(({ band, text }) => {
               const y = mid - (band.low[index]! + band.high[index]!) / 2;
-              return <G key={`l${id ?? "unknown"}`}>{svgText.draw({ x: Math.min(width - half - inset, Math.max(half + inset, x(index))), y: y + 4, anchor: 'middle', tone: 'onMark', size: 'body', text })}</G>;
+              return <G key={`l${band.id ?? "unknown"}`}>{svgText.draw({ x: labelX, y: y + 4, anchor: 'middle', tone: 'onMark', size: 'body', text })}</G>;
             });
           })()}
           {weeks.map((week, index) => index % 3 === 0 || index === weeks.length - 1 ? svgText.draw({ x: x(index), y: height - 3,

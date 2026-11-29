@@ -61,9 +61,15 @@ describe('public Usage chart producer', () => {
       surfaceContext: createSurfaceContextFixture({ locale: 'en-GB' }), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: { executeAction: async () => null } });
     try {
-      expect(document.querySelector('[data-testid="public-river"]')).not.toBeNull();
-      expect(document.body.textContent).toContain('Codex');
-      expect(document.body.textContent).not.toContain('Unavailable');
+      const river = document.querySelector('[data-testid="public-river"]')!;
+      expect(river.textContent).toContain('Reported');
+      expect(river.textContent).not.toContain('Unavailable');
+      // A reported endpoint can have a band and exact Values without room for an inline name.
+      expect(river.querySelector('svg')?.textContent).not.toContain('Codex');
+      act(() => river.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
+      const table = river.querySelector('[role="table"]')!;
+      expect(table.textContent).toContain('Codex');
+      expect(table.textContent).toContain('100%');
     } finally { await fixture.dispose(); }
   });
 
