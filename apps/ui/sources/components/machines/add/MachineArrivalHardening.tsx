@@ -1,20 +1,24 @@
 import * as React from 'react';
 import { machineSetupSourceApplyOriginKeyV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { readBundledMachineSetupPresetChoice, type BundledMachineSetupPresetChoice } from '@/components/settings/machines/managed/machineSetupPresetChoices';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { MachineSetupReviewInPlace } from '../setup/MachineSetupReviewInPlace';
 import { MachineSetupRunProgress } from '../setup/MachineSetupRunRegion';
 import { useMachineSetup } from '../setup/useMachineSetup';
 
-const SECURE_WEB_HOST = 'happier.machine.recipes/secure-web-host-v1';
+const MACHINE_RECIPES_PLUGIN_ID = 'happier.machine.recipes';
+const SECURE_WEB_HOST_PRESET_ID = 'secure-web-host-v1';
 
 type Target = Readonly<{ testID: string; machineId: string; serverId: string; machineName: string }>;
 
@@ -29,8 +33,22 @@ export function MachineArrivalHardening(props: Target) {
 function AvailablePreset(props: Target & Readonly<{ onSkip: () => void }>) {
     const projection = useAppShellPluginUiDeclarationProjection();
     const localize = usePluginLocalizedTextResolver({ projection });
-    const entry = projection?.machineSetupPresetsById[SECURE_WEB_HOST];
-    if (!entry) return null;
+    const scope = useActiveServerAccountScope(props.serverId);
+    const reader = usePluginAccountAvailabilityReader(scope, MACHINE_RECIPES_PLUGIN_ID, { enabled: scope !== null });
+    const declaration = reader?.readCurrentAccountExecution(MACHINE_RECIPES_PLUGIN_ID);
+    const declarationPending = declaration?.kind === 'unavailable' && declaration.code === 'plugin_ui_declaration_pending';
+    React.useEffect(() => {
+        if (reader && declarationPending) {
+            fireAndForget(reader.ensureCurrentAccountExecution(MACHINE_RECIPES_PLUGIN_ID), { tag: 'MachineArrivalHardening.preset' });
+        }
+    }, [reader, declarationPending]);
+    // Setup presets are in the admitted recipe declaration, including before the new daemon publishes a contribution registry.
+    if (declaration?.kind !== 'available') return null;
+    const { manifest } = declaration;
+    const definition = manifest.contributes.machineSetupPresets?.find(preset => preset.id === SECURE_WEB_HOST_PRESET_ID);
+    if (!definition) return null;
+    const id = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id });
+    const entry = { id, pluginId: manifest.id, pluginVersion: manifest.version, definition };
     return <HardeningSetup {...props} preset={readBundledMachineSetupPresetChoice(entry, localize)} localize={localize} />;
 }
 
