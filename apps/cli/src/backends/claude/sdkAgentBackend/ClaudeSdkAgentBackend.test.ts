@@ -280,6 +280,27 @@ describe('ClaudeSdkAgentBackend', () => {
     expect(cancelPendingRequest).toHaveBeenCalledWith('toolu_permission_1', 'Claude permission request cancelled');
   });
 
+  it('denies a policy-denied tool without interrupting the Claude turn', async () => {
+    const handleToolCall = vi.fn(async () => ({ decision: 'denied' as const }));
+    const { ClaudeSdkAgentBackend } = await import('./ClaudeSdkAgentBackend');
+    const backend = new ClaudeSdkAgentBackend({
+      cwd: process.cwd(),
+      modelId: 'chat-model',
+      permissionHandler: { handleToolCall },
+    });
+    const controller = new AbortController();
+
+    await expect((backend as any).buildCanCallTool()('Bash', { command: 'rm -rf /tmp/x' }, {
+      signal: controller.signal,
+      toolUseId: 'toolu_permission_denied_1',
+    })).resolves.toEqual({
+      behavior: 'deny',
+      message: 'Tool denied by execution-run policy: Bash',
+      interrupt: false,
+    });
+    expect(handleToolCall).toHaveBeenCalledWith('toolu_permission_denied_1', 'Bash', { command: 'rm -rf /tmp/x' });
+  });
+
   it('holds provider membership until the exact typed session/task terminal and ignores tool-result inference', async () => {
     const { ClaudeSdkAgentBackend } = await import('./ClaudeSdkAgentBackend');
     const backend = new ClaudeSdkAgentBackend({
