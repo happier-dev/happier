@@ -8,7 +8,22 @@ const inline = {
   kind: 'inline',
   definition: {
     version: 1, inputs: [], defaults: {},
-    blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the result', references: [], attachments: [] } }],
+    blocks: [{
+      kind: 'wait',
+      id: 'review',
+      document: {
+        text: 'Review the result',
+        references: [],
+        attachments: [{
+          v: 1,
+          instanceId: 'review-attachment',
+          attachment: { pluginId: 'test-plugin', localId: 'review' },
+          key: 'review',
+          value: null,
+          presentation: { label: 'Discard draft', typeLabel: 'Review', icon: 'delete' },
+        }],
+      },
+    }],
   },
 } satisfies WorkflowAddTarget;
 
