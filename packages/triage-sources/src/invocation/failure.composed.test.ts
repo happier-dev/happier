@@ -46,6 +46,15 @@ describe('native source read host failures', () => {
     });
   });
 
+  it.each([
+    ['connected_service_credential_reconnect_required', 'authentication', false],
+    ['plugin_action_permission_denied', 'permission', false],
+    ['connected_service_credential_refresh_unavailable', 'transient', true],
+  ] as const)('classifies a direct host refusal %s', (code, classification, retryable) => {
+    expect(projectTriageSourceInvocationFailureV1(new PluginError({ code, retryable }), 'read-failed'))
+      .toEqual({ class: classification, code });
+  });
+
   it('preserves the originating Request ID when projecting a direct invocation failure', () => {
     const requestId = 'source-invocation-request';
     const error = new PluginError({ code: refusal.code, retryable: false, diagnostics, details: { requestId } });

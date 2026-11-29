@@ -1,8 +1,9 @@
 import { readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import { readTriageAdmittedSourceIndexV1 } from '../actions/accountDataSources.js';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
-import { isPluginError, PluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 import {
     TriageSourceLinkSessionResultV1Schema,
     TriageSourceReadSessionLinksResultV1Schema,
@@ -13,7 +14,6 @@ import {
     type TriageEntryLocatorV1,
 } from '@happier-dev/triage-protocol/v1';
 import { type TriageAdmittedSourceV1 } from '../actions/listEntries.js';
-import { TriageListInvocationErrorV1Schema } from '../actions/listEntriesProtocol.js';
 import type { TriageReadSourceSessionLinksResultV1, TriageSourceSessionLinksLaneV1 } from '../actions/sessionLinksProtocol.js';
 import type { CorpusCollectionsV1 } from '../corpus/collections/bindCorpusCollections.js';
 import type { CorpusSessionLinkRowV1, CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
@@ -40,6 +40,19 @@ export type TriageSessionRelationWriteV1 = Readonly<{
     entryRef: TriageEntryRefV1; sessionId: string; sourceInstanceId?: string;
     display?: TriageEntrySessionLinkDisplayV1; linked: boolean;
 }>;
+
+function failedRelationRead(error: unknown): TriageSourceSessionLinksLaneV1['health'] {
+    const failure = projectTriageSourceInvocationFailureV1(error, 'sessionLinksReadFailed');
+    return {
+        kind: 'failed',
+        failure,
+        ...(isPluginError(error) ? { invocationError: {
+            code: failure.code,
+            retryable: error.retryable,
+            ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
+        } } : {}),
+    };
+}
 
 function failedRelationWrite(cause: string | PluginError, retryable?: boolean): Readonly<{ status: 'failed'; failure: PluginError }> {
     return { status: 'failed', failure: typeof cause === 'string'
@@ -351,14 +364,7 @@ export function createTriageSourceSessionRelations(
                         ? { kind: 'partial', unavailableRefs: [...unavailableRefs.values()] } : { kind: 'complete' }) });
                 } catch (error) {
                     context.signal.throwIfAborted();
-                    const requestId = readPluginErrorRequestIdV1(error);
-                    const diagnostic = isPluginError(error) ? TriageListInvocationErrorV1Schema.safeParse({
-                        code: error.code, retryable: error.retryable,
-                        ...(requestId === undefined ? {} : { requestId }),
-                    }) : null;
-                    lanes.push({ ...roleLane, health: { kind: 'failed', failure: { class: 'transient', code: 'sessionLinksReadFailed' },
-                        ...(diagnostic?.success ? { invocationError: diagnostic.data } : {}),
-                    } });
+                    lanes.push({ ...roleLane, health: failedRelationRead(error) });
                 }
             }
             if (corpusKindsBySource.size > 0 || hasUnscopedSessionDemand(input)) {
@@ -415,15 +421,8 @@ export function createTriageSourceSessionRelations(
                 } catch (error) {
                     context.signal.throwIfAborted();
                     unknownCorpusCoverage = true;
-                    const requestId = readPluginErrorRequestIdV1(error);
-                    const diagnostic = isPluginError(error) ? TriageListInvocationErrorV1Schema.safeParse({
-                        code: error.code, retryable: error.retryable,
-                        ...(requestId === undefined ? {} : { requestId }),
-                    }) : null;
-                    for (const lane of corpusLanes) lanes[lanes.indexOf(lane)] = { ...lane,
-                        health: { kind: 'failed', failure: { class: 'transient', code: 'sessionLinksReadFailed' },
-                            ...(diagnostic?.success ? { invocationError: diagnostic.data } : {}),
-                        } };
+                    const health = failedRelationRead(error);
+                    for (const lane of corpusLanes) lanes[lanes.indexOf(lane)] = { ...lane, health };
                 }
             }
             for (const [index, candidates] of duplicateInstances) {

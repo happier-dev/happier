@@ -59,6 +59,7 @@ function registeredLinkHandler(localId = TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOC
             },
         },
         composerAttachments: { register: () => {} },
+        hooks: { register: () => {} },
         backgroundServices: { register: () => {} },
         resources: { registerDynamicResource: () => {} },
     } as unknown as PluginApi & PluginAccountApi;
@@ -322,7 +323,7 @@ describe('the session-link writer Action', () => {
         expect(recovered.links).toEqual([]);
         expect(recovered.lanes).toContainEqual(expect.objectContaining({ source: configured.instance.source, health: { kind: 'complete' } }));
     });
-    it.each(['empty', 'unknown-link', 'unreadable'] as const)(
+    it.each(['empty', 'unknown-link', 'unreadable', 'permission-denied'] as const)(
         'proves no-source Session absence only from the selected readable corpus: %s', async (state) => {
             const { collections: backing } = createTestkitCorpusCollections();
             if (state === 'unknown-link') await linkEntryToSession({ collections: backing,
@@ -335,6 +336,7 @@ describe('the session-link writer Action', () => {
                     corpusReads++;
                     corpusSelection = args[0];
                     if (state === 'unreadable') throw new Error('Account corpus unavailable');
+                    if (state === 'permission-denied') throw new PluginError({ code: 'plugin_action_permission_denied' });
                     return await backing.sessionLinks.query(...args);
                 },
             } };
@@ -348,6 +350,9 @@ describe('the session-link writer Action', () => {
                 TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1)({ v: 1, sessionId: 'session-a' }, context));
             const lanes = state === 'unreadable' ? [{ ...BUILTIN_LANES[0], health: {
                 kind: 'failed', failure: { class: 'transient', code: 'sessionLinksReadFailed' },
+            } }, BUILTIN_LANE] : state === 'permission-denied' ? [{ ...BUILTIN_LANES[0], health: {
+                kind: 'failed', failure: { class: 'permission', code: 'plugin_action_permission_denied' },
+                invocationError: { code: 'plugin_action_permission_denied', retryable: false },
             } }, BUILTIN_LANE] : BUILTIN_LANES;
             expect(result).toEqual({ kind: state === 'empty' ? 'complete' : 'partial', links: [], lanes });
             expect(corpusReads).toBe(1);
@@ -581,7 +586,7 @@ describe('the session-link writer Action', () => {
                     if (operation.role === 'linkSession') { roleWrites++; throw new Error('uncertain write'); }
                     roleReads++;
                     if (roleState === 'throw') throw new Error('unavailable');
-                    if (roleState === 'typedThrow') throw new PluginError({ code: 'source_transport_unavailable', retryable: false,
+                    if (roleState === 'typedThrow') throw new PluginError({ code: 'connected_service_credential_reconnect_required', retryable: false,
                         details: { requestId: 'source-read-request-1', secret: 'must-not-cross-the-wire' } });
                     if (roleState === 'denied') return read({ kind: 'failed', failure: { class: 'transient', code: 'denied' } });
                     if (roleState === 'unavailable') return read({ kind: 'unavailable' });
@@ -608,8 +613,9 @@ describe('the session-link writer Action', () => {
                 expect.objectContaining({ kindIds: kinds.slice(1), health: { kind: 'complete' } }),
             ]));
             if (roleState === 'typedThrow') expect(result.lanes?.find(lane => lane.kindIds?.includes('pull-request'))?.health)
-                .toEqual({ kind: 'failed', failure: { class: 'transient', code: 'sessionLinksReadFailed' }, invocationError: {
-                    code: 'source_transport_unavailable', retryable: false, requestId: 'source-read-request-1',
+                .toEqual({ kind: 'failed', failure: { class: 'authentication',
+                    code: 'connected_service_credential_reconnect_required', requestId: 'source-read-request-1' }, invocationError: {
+                    code: 'connected_service_credential_reconnect_required', retryable: false, requestId: 'source-read-request-1',
                 } });
             expect(configurationReads).toBe(1);
             expect(corpusReads).toBe(1);

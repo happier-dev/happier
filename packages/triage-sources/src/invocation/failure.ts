@@ -1,4 +1,5 @@
 import { readPluginErrorRequestIdV1, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { ScmRepositoryProvisioningFailureResponseSchema } from '@happier-dev/plugin-sdk/scm';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
@@ -17,8 +18,25 @@ function invocationFailure(
   // Mounted transports retain the exact host refusal in a diagnostic.
   const wrapped = error.code === 'unavailable' || error.code === 'denied' || error.code === 'stale_surface';
   const code = wrapped ? error.diagnostics?.find(diagnostic => diagnostic.severity === 'error')?.code ?? error.code : error.code;
+  let failureClass: TriageSourceFailureV1['class'];
+  switch (code) {
+    case CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired:
+    case 'not_authenticated':
+      failureClass = 'authentication';
+      break;
+    case CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialScopeMissing:
+    case 'plugin_action_permission_denied':
+    case 'permission_denied':
+      failureClass = 'permission';
+      break;
+    case CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable:
+      failureClass = 'transient';
+      break;
+    default:
+      failureClass = error.code === 'denied' ? 'permission' : error.retryable ? 'transient' : 'unsupportedContract';
+  }
   const failure = TriageSourceFailureV1Schema.safeParse({
-    class: error.code === 'denied' ? 'permission' : error.retryable ? 'transient' : 'unsupportedContract',
+    class: failureClass,
     code,
     ...(requestId === undefined ? {} : { requestId }),
   });
