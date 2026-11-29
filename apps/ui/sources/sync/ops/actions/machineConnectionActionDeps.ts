@@ -48,7 +48,7 @@ export type UiHomePairingDelivery = Pick<Parameters<typeof startPairingForHome>[
 }>;
 
 /** Local prompts and presentation details for one mounted Home connection. */
-export type UiHomeAddressDelivery = Pick<ConnectHomeAtAddressInput, 'confirmInsecureHttp' | 'confirmCanonicalUrl'> & Readonly<{
+export type UiHomeAddressDelivery = Pick<ConnectHomeAtAddressInput, 'source' | 'confirmInsecureHttp' | 'confirmCanonicalUrl'> & Readonly<{
     onResult: (result: ConnectHomeAtAddressResult) => void;
 }>;
 
@@ -161,7 +161,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
         },
         homeConnect: async (input, context) => {
             const delivery = options.homeAddressDelivery;
-            const outcome = await connectHomeAtAddress({ serverUrl: input.address, displayName: input.displayName,
+            const outcome = await connectHomeAtAddress({ serverUrl: input.address, displayName: input.displayName, source: delivery?.source,
                 signal: context.signal, confirmInsecureHttp: delivery?.confirmInsecureHttp ?? (async () => input.acceptInsecureHttp),
                 confirmCanonicalUrl: delivery?.confirmCanonicalUrl ?? (async (change) => change ? false : input.acceptCanonicalUrl),
             });

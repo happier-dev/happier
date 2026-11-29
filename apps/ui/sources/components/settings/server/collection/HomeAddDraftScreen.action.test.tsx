@@ -29,13 +29,12 @@ afterEach(async () => {
     routes.resetParams();
 });
 
-async function mountDraft(disabled: boolean) {
-    await account.restore({
+async function prepareHomeConnection(disabled: boolean) {
+    const scope = await account.restore({
         machines: [],
         currentAccount: true,
         settings: { actionsSettingsV1: { v: 1, actions: disabled ? { 'homes.connect': { disabledSurfaces: ['ui'] } } : {} } },
     });
-    routes.state.router.setParams({ address, path: 'direct' });
     const probes: string[] = [];
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
@@ -45,9 +44,14 @@ async function mountDraft(disabled: boolean) {
             status: url.pathname === '/health' || url.pathname === '/v1/features' ? 200 : 404,
         });
     });
-    const activeHome = getActiveServerId();
+    return { scope, activeHome: getActiveServerId(), probes };
+}
+
+async function mountDraft(disabled: boolean, automatic = false) {
+    const setup = await prepareHomeConnection(disabled);
+    routes.state.router.setParams({ address, path: 'direct', ...(automatic ? { auto: '1', source: 'notification' } : {}) });
     const screen = await renderScreen(<HomeAddDraftScreen />);
-    return { activeHome, probes, screen };
+    return { ...setup, screen };
 }
 
 function savedHomes() {
@@ -68,5 +72,33 @@ it.each([true, false])('applies the signed-in Account policy when Connect is pre
     } else {
         await vi.waitFor(() => expect(savedHomes()).toHaveLength(1));
     }
+    expect(getActiveServerId()).toBe(activeHome);
+});
+
+it.each([true, false])('applies the signed-in Account policy to a notification add (disabled: %s)', async (disabled) => {
+    const { activeHome, probes, screen } = await mountDraft(disabled, true);
+    if (disabled) {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.operationFailed')));
+        expect(probes).toEqual([]);
+        expect(savedHomes()).toHaveLength(0);
+    } else {
+        await vi.waitFor(() => expect(savedHomes()).toHaveLength(1));
+        expect(savedHomes()[0]?.source).toBe('notification');
+    }
+    expect(getActiveServerId()).toBe(activeHome);
+});
+
+it('saves a Home through Agent invocation under the same Account without changing focus', async () => {
+    const { scope, activeHome } = await prepareHomeConnection(true);
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const result = await createDefaultActionExecutor().execute('homes.connect', { address }, {
+        surface: 'agent',
+        authority: 'account_automation',
+        serverId: scope.serverId,
+        expectedAccountId: scope.accountId,
+    });
+    expect(result).toMatchObject({ ok: true, result: { kind: 'connected', serverUrl: address } });
+    expect(savedHomes()).toHaveLength(1);
+    expect(savedHomes()[0]?.source).toBe('manual');
     expect(getActiveServerId()).toBe(activeHome);
 });

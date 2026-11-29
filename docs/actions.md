@@ -3195,6 +3195,13 @@ than retried as a legacy write that would misleadingly report wake success.
 Agent and automation calls retain their private execution authority through
 resume; they cannot acquire present-user provenance by setting a goal.
 
+In 0.3 development source, `homes.connect` checks and saves an address without
+changing device focus. In a signed-in client, the Connect control and automatic
+address entry in the Settings Home draft both use the active Account's Action
+policy. Automatic draft entry uses the ordinary approval path. Insecure HTTP and address
+changes keep their existing local prompts. A confirmed signed-out draft uses the
+same address connection owner without Account admission.
+
 `homes.reconnect` projects the focused Home's existing single-shot connection
 recovery. It requires that Home to match the Action scope, does not change
 device focus, and refuses a canceled request or a focus change during recovery.

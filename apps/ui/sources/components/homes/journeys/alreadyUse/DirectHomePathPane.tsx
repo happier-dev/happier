@@ -5,7 +5,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { ADD_HOME_RESTORE_PATH } from '@/auth/pairing/homeQrEntryIntent';
-import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -13,8 +12,7 @@ import type { EndpointReachabilityRemediation } from '@/components/serverReachab
 import { ServerReachabilityRemediationCard } from '@/components/settings/server/sections/ServerReachabilityRemediationCard';
 import { useEndpointReachabilityRemediationController } from '@/components/settings/server/hooks/useEndpointReachabilityRemediationController';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
-import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
-import { connectHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
+import type { ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -30,6 +28,7 @@ import {
     homeConnectFailureMessage,
     resolveHomeConnectLink,
 } from '../../add/homeConnectPresentation';
+import { useHomeAddressConnection } from '../../add/useHomeAddressConnection';
 
 const LINK_LABEL_ID = 'already-use-happier-home-link-label';
 const ADDRESS_LABEL_ID = 'already-use-happier-home-address-label';
@@ -68,7 +67,7 @@ export function DirectHomePathPane(props: Readonly<{
     const [linkError, setLinkError] = React.useState<string | null>(null);
     const [address, setAddress] = React.useState(props.initialAddress ?? '');
     const [addressState, setAddressState] = React.useState<AddressState>({ kind: 'idle' });
-    const { execute, ready, requiresAction, runSignedOutDraft } = useLocalRuntimeActionExecution();
+    const { connect: connectAddress, ready } = useHomeAddressConnection();
     const attemptRef = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => attemptRef.current?.abort(), []);
 
@@ -93,31 +92,13 @@ export function DirectHomePathPane(props: Readonly<{
         setAddressState({ kind: 'connecting' });
         let result: ConnectHomeAtAddressResult;
         try {
-            const prompts = {
+            result = await connectAddress({
+                serverUrl: requestedAddress,
+                signal: controller.signal,
+                confirmed: true,
                 confirmInsecureHttp: confirmInsecureHomeHttp,
                 confirmCanonicalUrl: confirmCanonicalHomeUrl,
-            };
-            if (requiresAction) {
-                const delivery: { result?: ConnectHomeAtAddressResult } = {};
-                const receipt = await execute('homes.connect', { address: requestedAddress }, {
-                    confirmed: true,
-                    signal: controller.signal,
-                    executorOptions: { homeAddressDelivery: { ...prompts, onResult: value => { delivery.result = value; } } },
-                });
-                if (!receipt.ok && receipt.errorCode === 'invalid_parameters') {
-                    result = { kind: 'invalid_address' };
-                } else {
-                    if (receipt.ok || receipt.errorCode !== 'home_identity_mismatch') requireActionSuccess(receipt);
-                    if (!delivery.result) throw new Error('Missing Home address outcome');
-                    result = delivery.result;
-                }
-            } else {
-                result = await runSignedOutDraft(() => connectHomeAtAddress({
-                    serverUrl: requestedAddress,
-                    signal: controller.signal,
-                    ...prompts,
-                }));
-            }
+            });
             if (controller.signal.aborted) return;
             if (result.kind === 'connected') {
                 await onHomeConnected(result.profile);
@@ -146,7 +127,7 @@ export function DirectHomePathPane(props: Readonly<{
         } else {
             setAddressState({ kind: 'idle' });
         }
-    }, [address, execute, onHomeConnected, ready, requiresAction, runSignedOutDraft]);
+    }, [address, connectAddress, onHomeConnected, ready]);
 
     const submitAddress = React.useCallback(() => {
         if (isStep) {
