@@ -57,6 +57,8 @@ describe('daemon release-less declaration publication', () => {
         const events: string[] = [];
         const claims: unknown[] = [];
         const claimsByPlugin = new Map<string, number>();
+        let concurrentClaims = 0;
+        let peakConcurrentClaims = 0;
         let accountPluginEnabled = startupMode === 'normal';
         let accountReadable = journey !== 'declaration-publication';
         let accountReadErrorCode = 'ECONNREFUSED';
@@ -136,6 +138,12 @@ describe('daemon release-less declaration publication', () => {
                         // A cold Home asks for the admitted declaration body
                         // after the publisher's digest lookup misses.
                         if (!claim.manifest) return { status: 404, data: { error: 'plugin_declaration_not_found' } };
+                        concurrentClaims += 1;
+                        peakConcurrentClaims = Math.max(peakConcurrentClaims, concurrentClaims);
+                        // Keep the transport response pending through the current turn so
+                        // independent requests can join the same publication wave.
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                        concurrentClaims -= 1;
                         claimsByPlugin.set(claim.manifest.id, (claimsByPlugin.get(claim.manifest.id) ?? 0) + 1);
                         if (claim.manifest.id === manifest.id) { claims.push(claim); events.push('lima-claim'); }
                         return { status: 200, data: {} };
@@ -194,6 +202,7 @@ describe('daemon release-less declaration publication', () => {
             // so the Home refused the exact caller's credential review request.
             expect(claimsByPlugin.get('happier.voice.google')).toBe(1);
             expect(claimsByPlugin.size).toBeGreaterThan(1);
+            expect(peakConcurrentClaims).toBeGreaterThan(1);
             expect([...claimsByPlugin.values()]).toEqual(Array.from(claimsByPlugin, () => 1));
             const startupClaims = new Map(claimsByPlugin);
             // Machine-online transport recovery reports the current inventory.

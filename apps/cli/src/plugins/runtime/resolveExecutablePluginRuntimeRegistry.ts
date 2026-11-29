@@ -6918,17 +6918,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ))),
         async claimReleaseLessDeclarations(): Promise<void> {
             if (scopedActionRuntime) return;
-            const failures: PluginError[] = [];
-            for (const pluginId of releaseLessDeclarationsByPluginId.keys()) {
-                try {
-                    await claimReleaseLessDeclaration(pluginId);
-                } catch (error) {
-                    failures.push(new PluginError({
-                        code: isPluginError(error) ? error.code : 'plugin_account_declaration_publication_failed',
-                        details: { pluginId },
-                    }, { cause: error }));
-                }
-            }
+            const pluginIds = [...releaseLessDeclarationsByPluginId.keys()];
+            const claims = await Promise.allSettled(pluginIds.map(claimReleaseLessDeclaration));
+            const failures = claims.flatMap((claim, index) => {
+                if (claim.status === 'fulfilled') return [];
+                const error: unknown = claim.reason;
+                return [new PluginError({
+                    code: isPluginError(error) ? error.code : 'plugin_account_declaration_publication_failed',
+                    details: { pluginId: pluginIds[index]! },
+                }, { cause: error })];
+            });
             if (failures.length > 0) throw new AggregateError(failures, 'Plugin Account declaration publication failed');
         },
         ...(params?.resolveCurrentMachineExecutionOriginContext
