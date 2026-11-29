@@ -384,6 +384,7 @@ export function createWorkspaceSourceResolver({ workspacePackages, requireFromPr
     setup(builder) {
       builder.onResolve({ filter: /^[^./#]/ }, async (args) => {
         if (args.pluginData === resolvingExternal) return;
+        if (isAbsolute(args.path)) return;
         if (args.path.startsWith('@/')) return;
         if (args.path.startsWith('@happier-dev/') || workspacePackages.has(packageNameOfSpecifier(args.path))) {
           return { path: resolveWorkspaceSource(workspacePackages, args.path) };

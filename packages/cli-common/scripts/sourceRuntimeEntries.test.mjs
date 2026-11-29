@@ -20,6 +20,7 @@ describe('CLI source entry ownership', () => {
     const source = join(fixture, 'apps/cli/scripts');
     const output = join(fixture, 'payload/scripts');
     const content = 'module.exports = { answer: 43 };\n';
+    const bundledContent = "module.exports = require('@happier-dev/example');\n";
     async function writable(directory) {
       await chmod(directory, 0o700);
       for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -30,9 +31,16 @@ describe('CLI source entry ownership', () => {
     }
     try {
       await mkdir(source, { recursive: true });
+      const dependency = join(fixture, 'packages/example');
+      await mkdir(dependency, { recursive: true });
+      await writeFile(join(dependency, 'package.json'), JSON.stringify({
+        name: '@happier-dev/example',
+        exports: { '.': { 'happier-source': './value.cjs' } },
+      }));
+      await writeFile(join(dependency, 'value.cjs'), content);
       for (const [name] of CLI_RUNTIME_SIDECAR_ENTRIES) {
         const path = join(source, name);
-        if (name.includes('.')) await writeFile(path, content, { mode: 0o444 });
+        if (name.includes('.')) await writeFile(path, name === 'childProcessOptions.cjs' ? bundledContent : content, { mode: 0o444 });
         else {
           await mkdir(path);
           await writeFile(join(path, 'nested.cjs'), content, { mode: 0o444 });
@@ -41,11 +49,11 @@ describe('CLI source entry ownership', () => {
       }
       await chmod(source, 0o555);
       await bundleCliSourceSidecars({ repoDir: fixture, outputDir: output, build,
-        workspacePackages: new Map(), requireFromProject: createRequire(import.meta.url) });
+        workspacePackages: await readWorkspacePackages(fixture), requireFromProject: createRequire(import.meta.url) });
       const require = createRequire(import.meta.url);
       expect(require(join(output, 'childProcessOptions.cjs')).answer).toBe(43);
       expect(require(join(output, 'runtime/nested.cjs')).answer).toBe(43);
-      expect(await readFile(join(source, 'childProcessOptions.cjs'), 'utf8')).toBe(content);
+      expect(await readFile(join(source, 'childProcessOptions.cjs'), 'utf8')).toBe(bundledContent);
       if (process.platform !== 'win32') {
         expect((await stat(join(source, 'childProcessOptions.cjs'))).mode & 0o777).toBe(0o444);
         expect((await stat(join(source, 'runtime'))).mode & 0o777).toBe(0o555);

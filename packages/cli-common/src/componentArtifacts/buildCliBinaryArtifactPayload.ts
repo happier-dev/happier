@@ -9,6 +9,7 @@ import {
 import { copyFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type {
   build as EsbuildBuild,
   transform as EsbuildTransform,
@@ -603,6 +604,7 @@ export async function buildCliBinaryArtifactCodePayload({
   // Native code payloads also serve local source builds. Derive their locator,
   // manifest assets and failures together without publishing into the checkout.
   const generatorPath = join(cliDir, 'scripts/build-owned/generateBundledPluginEntries.ts');
+  const sourceRegistrationUrl = pathToFileURL(join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href;
   const derivesDaemonProjections = existsSync(generatorPath) || existsSync(join(repoRoot, 'packages/plugins'));
   await mkdir(payloadDir, { recursive: true });
   const daemonProjectionRoot = derivesDaemonProjections
@@ -615,7 +617,7 @@ export async function buildCliBinaryArtifactCodePayload({
       // payload's projections and diagnostics for runtime exclusion.
       await runCommand(process.execPath, [
         '--conditions=happier-source', '--experimental-strip-types',
-        '--import', join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'), generatorPath,
+        '--import', sourceRegistrationUrl, generatorPath,
         '--daemon-projections', '--daemon-output-root', daemonProjectionRoot,
       ], { cwd: repoRoot });
       await ensureFileExists(join(daemonProjectionRoot,
@@ -779,7 +781,7 @@ export async function buildCliBinaryArtifactCodePayload({
           [
             '--conditions=happier-source',
             '--import',
-            join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
+            sourceRegistrationUrl,
             join(repoRoot, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs'),
           ],
           {
