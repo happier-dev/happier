@@ -410,7 +410,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
     if (!terminalSessions) return machineSetupTargetUnavailable('finite_terminal');
     const custodianAccountId = readAccountIdFromToken(runtime.credentials.token);
     if (!custodianAccountId || admission && admission.custodianAccountId !== custodianAccountId) return fail('credential_unavailable');
-    const requesterAccountId = admission?.actorAccountId ?? custodianAccountId;
+    const requesterAccountId = admission?.actorAccountId ?? authorization.binding.accountId;
     const request = async (path: string, body: unknown, requestSignal?: AbortSignal, presetReview = false): Promise<unknown> => {
       return requestMachineSetupHome({ runtime, context, installation: params.installation, homeId: params.homeId,
         actionId: mode === 'remove' ? 'machines.setup.remove' : 'machines.setup.apply', path, body, presetReview,
@@ -507,16 +507,22 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         }
         const retainedByOrigin = new Map(current.policy.sources.map(source => [machineSetupSourceOriginKeyV1(source), source]));
         const exclusions = input.exclusions ?? current.policy.exclusions;
-        for (const source of sources) {
+        const setups = sources.map(source => source.setup);
+        const sourceChange = { currentSources: current.policy.sources, currentSourceFacts: current.policy.sourceFacts,
+          currentExclusions: current.policy.exclusions, sources, candidateSourceIndex: candidateScope?.index,
+          mode: candidateScope?.mode ?? (continuingScripts || input.removeItemKeys === undefined
+            ? 'recovery' as const : 'update' as const) };
+        const prepared = mode === 'remove' ? undefined
+          : prepareMachineSetupStages(setups, reviewedRecipePlans, exclusions, sourceChange);
+        for (const [index, source] of sources.entries()) {
           const retained = retainedByOrigin.get(machineSetupSourceOriginKeyV1(source));
-          if (retained && sameStrictJsonValue(retained, source)) continue;
-          if (Object.values(source.setup.secretRefs?.bindings ?? {})
-            .some(binding => parseSavedSecretRefV1(binding.ref).kind === 'personal')) {
-            // Saved-preset source custody was already verified by the one
-            // opaque Home resolve above. Direct and bundled inputs have no
-            // such owner projection and retain their existing refusal.
-            if (source.kind !== 'accountPreset' && requesterAccountId !== custodianAccountId) return fail('credential_unavailable');
-          }
+          const unchanged = retained !== undefined && sameStrictJsonValue(retained, source);
+          // A retained source still uses the installed Account's secrets when its scripts run again.
+          const runsScript = prepared?.ok === true && prepared.sources[index]?.scripts?.some(script => script.body);
+          if (requesterAccountId !== custodianAccountId && (!unchanged || runsScript)
+            && Object.values(source.setup.secretRefs?.bindings ?? {})
+              .some(binding => parseSavedSecretRefV1(binding.ref).kind === 'personal')) return fail('credential_unavailable');
+          if (unchanged) continue;
           if (source.kind === 'bundledPreset') {
             const lease = await acquireRecipes();
             const available = Object.values(buildPluginProjectionFamilyV2({ registry: lease.registry.contributes,
@@ -551,13 +557,6 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         const administrator = params.apiMachine.captureMachineAdminAccess();
         const readElevation = () => ({ ...administrator, installationId: params.installation.installationId,
           ...resolveMachineEffectCli(), verifyCurrent: isActive });
-        const setups = sources.map(source => source.setup);
-        const sourceChange = { currentSources: current.policy.sources, currentSourceFacts: current.policy.sourceFacts,
-          currentExclusions: current.policy.exclusions, sources, candidateSourceIndex: candidateScope?.index,
-          mode: candidateScope?.mode ?? (continuingScripts || input.removeItemKeys === undefined
-            ? 'recovery' as const : 'update' as const) };
-        const prepared = mode === 'remove' ? undefined
-          : prepareMachineSetupStages(setups, reviewedRecipePlans, exclusions, sourceChange);
         let credentialSelection: AccessProviderSelectionV1 | undefined;
         const planned = await prepareMachineSetupPlanV1({ readAdminAccessObservation: administrator.observe,
           installationId: params.installation.installationId,

@@ -1,5 +1,8 @@
 import { executeExternalAction } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '../../../../../../cli/src/testkit/actionTransportDeps';
+import { prepareMachineSetupSecretEnvironment } from '../../../../../../cli/src/machines/setup/secretEnvironment';
+import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { createActionExecutor, ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import { createExternalActionAuthorizedRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { prepareManagedOpaquePresetAcquireV1, prepareManagedOpaquePresetReportV1, prepareManagedMachineSetupApplyInput, projectManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
@@ -84,7 +87,8 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { cancelManagedCreation, getManagedMachine } from '@/app/machines/managed/managedRead';
 import { createMachinePreset, readMachinePresetRecipientCensus } from '@/app/machines/managed/machinePresetService';
-import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1, openManagedMachinePresetContentV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1, openManagedMachinePresetContentV1, sealManagedMachinePresetContentV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -187,6 +191,24 @@ describe('ordinary Account managed Action origination', () => {
         return { account, controller, keys, token, input, manifest, contentKey: content?.secretKey, requestId: crypto.randomUUID() };
     }
 
+    async function presetEnvelope(accountId: string, preset: Pick<Parameters<typeof createMachinePreset>[0]['input'],
+        'id' | 'owner' | 'controller' | 'controllerPoolId'>, content: ManagedMachinePresetContentV1) {
+        const { id: presetId, owner, controller, controllerPoolId } = preset;
+        const census = await readMachinePresetRecipientCensus({ accountId, authentication: { authenticationAuthority: 'present_user' },
+            input: { homeId, owner, ...(controller ? { controller } : {}), ...(controllerPoolId ? { controllerPoolId } : {}) } });
+        if (census.kind !== 'ready') throw new Error(`Preset recipient census refused: ${census.code}`);
+        const mode = census.contentEncryptionMode;
+        const sealed = mode === 'plain' ? sealManagedMachinePresetContentV1({ presetId, mode, content })
+            : sealManagedMachinePresetContentV1({ presetId, mode, content, recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
+        return { contentEncryptionMode: mode, ...sealed };
+    }
+
+    function accountPresetEnvelope(selected: Awaited<ReturnType<typeof fixture>>, id: string, name: string,
+        setup?: MachineSetupV1) {
+        return presetEnvelope(selected.account.id, { id, owner: { kind: 'account', accountId: selected.account.id } },
+            { v: 1, name, launch: selected.input.selection.launch, ...(setup === undefined ? {} : { setup }) });
+    }
+
     async function sourceFixture(selected: Readonly<{ account: Readonly<{ id: string }>;
         controller: Readonly<{ machineId: string }> }>, existingSessionId?: string) {
         const session = existingSessionId ? await db.session.findUniqueOrThrow({ where: { id: existingSessionId } })
@@ -212,7 +234,7 @@ describe('ordinary Account managed Action origination', () => {
     async function app(forwardRpc: ExternalActionForwardRpcCall, afterSessionAuthentication?: () => Promise<void>,
         source?: Readonly<{ io: Server; presence: ReturnType<typeof createSessionPublisherPresence>;
             afterResolution?: () => Promise<void> }>, onRequestError?: (error: Error) => void,
-        homeRpc?: AppFastify['forwardRpcForUser']) {
+        homeRpc?: AppFastify['forwardRpcForUser'], deliveryIo?: Server) {
         const instance = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
         instance.setValidatorCompiler(validatorCompiler);
         instance.setSerializerCompiler(serializerCompiler);
@@ -241,7 +263,7 @@ describe('ordinary Account managed Action origination', () => {
         });
         // Only the socket delivery boundary is replaced. DB, auth, schema,
         // Machine/managed admission and dispatcher remain the actual owners.
-        registerExternalActionRoutes(instance, { dispatch: createExternalActionDaemonDispatcher({ io: source?.io ?? {} as Server,
+        registerExternalActionRoutes(instance, { dispatch: createExternalActionDaemonDispatcher({ io: deliveryIo ?? source?.io ?? {} as Server,
             ...(source ? { sessionPublisherPresence: source.presence } : {}), forwardRpc }) });
         registerSessionCreateOrLoadRoute(instance);
         registerAccountProfileRoute(instance);
@@ -399,16 +421,17 @@ describe('ordinary Account managed Action origination', () => {
         const selected = await fixture(true);
         const presetId = crypto.randomUUID();
         const setup = { scripts: [{ body: 'echo admitted' }] };
+        const preset = await accountPresetEnvelope(selected, presetId, 'Portable setup', setup);
         await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: selected.account.id,
-            name: 'Portable setup', launch: selected.input.selection.launch, setup } });
+            name: '', launch: storeOpaquePresetLaunch(preset) } });
         const digest = 'a'.repeat(43);
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: selected.account.id,
             controllerMachineId: null, controllerInstallationId: null, enrolledMachineId: selected.controller.machineId,
             admittedActionRequestId: selected.requestId, admittedInput: { enrollmentAccountId: selected.account.id,
                 requestEnvelopeDigest: digest, machineSetup: { requestEnvelopeDigest: digest } },
-            launch: selected.input.selection.launch, allocation: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
+            launch: storeOpaquePresetLaunch(preset), allocation: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
                 schemaVersion: 1, value: { id: 'portable-resource' } }, presetId, presetRevision: 0,
-            machineSetup: { setup, state: 'pending' }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true } });
+            machineSetup: { state: 'pending' }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true } });
         const creation = { preset: { id: presetId, revision: 0, contentEncryptionMode: 'plain' as const }, setup };
         const plan = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0,
             sources: projectManagedOpaqueSetupSourcesV1([{ kind: 'accountPreset', presetId, presetRevision: 0,
@@ -437,7 +460,7 @@ describe('ordinary Account managed Action origination', () => {
             const pluginEnvelope = { ...envelope, pluginInvocation: mountedPluginInvocation(selected.controller.machineId) };
             const pluginChild = await post({ ...body, envelope: pluginEnvelope });
             expect(pluginChild.statusCode, pluginChild.body).toBe(403);
-            expect(pluginChild.json()).toEqual({ error: 'credential_scope_denied' });
+            expect(pluginChild.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'principal' });
             // The refusal is the child's: the same claim stays admitted on the Account's own root.
             const { managedContinuation: _child, ...ownBody } = body;
             const ownPlugin = await post({ ...ownBody, envelope: pluginEnvelope });
@@ -454,7 +477,7 @@ describe('ordinary Account managed Action origination', () => {
             expect(await auth.verifyLegacyHomeToken(legacyToken)).toMatchObject({ legacy: true, authTokenKind: 'account' });
             const legacy = await post(body, legacyToken);
             expect(legacy.statusCode, legacy.body).toBe(403);
-            expect(legacy.json()).toEqual({ error: 'credential_scope_denied' });
+            expect(legacy.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
             expect((await post({ ...body, managedContinuation: { ...body.managedContinuation, creationRequestId: 'other-acquire' } })).statusCode).not.toBe(200);
             await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: null } });
             expect((await post()).statusCode).not.toBe(200);
@@ -1568,14 +1591,16 @@ describe('ordinary Account managed Action origination', () => {
             { teamId: team.id, accountId: custodian.account.id, role: 'owner' },
             { teamId: team.id, accountId: member.account.id, role: 'member' },
         ] });
-        const preset = { id: crypto.randomUUID(), homeId, name: 'One delegated slot',
+        const preset = { id: crypto.randomUUID(), homeId,
             owner: { kind: 'team' as const, teamId: team.id }, controller: custodian.controller,
-            launch: custodian.input.selection.launch, teamAcquireDelegated: true,
+            teamAcquireDelegated: true,
             simultaneousLimit: { maximum: 1 }, retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
         expect(await createMachinePreset({ accountId: custodian.account.id,
-            authentication: { authenticationAuthority: 'present_user' }, input: preset })).toMatchObject({ kind: 'saved' });
+            authentication: { authenticationAuthority: 'present_user' }, input: { ...preset,
+                ...await presetEnvelope(custodian.account.id, preset, { v: 1, name: 'One delegated slot', launch: custodian.input.selection.launch }) },
+        })).toMatchObject({ kind: 'saved' });
         expect(await resolveMachineAccess({ actorAccountId: member.account.id, machineId: custodian.controller.machineId })).toBeNull();
-        const input = ManagedAcquireInputV1Schema.parse({ enrollmentIdentity: custodian.input.enrollmentIdentity,
+        const input = ManagedAcquireInputV1Schema.parse({
             selection: { kind: 'preset', homeId, id: preset.id, revision: 0 }, controller: custodian.controller,
             retention: preset.retention, wakeOnAcceptedMessage: false });
         const requestId = crypto.randomUUID();
@@ -1681,15 +1706,16 @@ describe('ordinary Account managed Action origination', () => {
             id: crypto.randomUUID(), accountId: controller.account.id, teamId: team.id, name: 'Team compute',
             members: { create: { machineId: controller.controller.machineId, priorityTier: 0 } },
         } }) : null;
-        const preset = { id: crypto.randomUUID(), homeId, name: 'Team guest', owner: { kind: 'team' as const, teamId: team.id },
-            launch: controller.input.selection.launch,
+        const preset = { id: crypto.randomUUID(), homeId, owner: { kind: 'team' as const, teamId: team.id },
             ...(pool ? { controllerPoolId: pool.id } : { controller: controller.controller }), teamAcquireDelegated: true,
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
         expect(await createMachinePreset({ accountId: controller.account.id,
-            authentication: { authenticationAuthority: 'present_user' }, input: preset })).toMatchObject({ kind: 'saved' });
+            authentication: { authenticationAuthority: 'present_user' }, input: { ...preset,
+                ...await presetEnvelope(controller.account.id, preset, { v: 1, name: 'Team guest', launch: controller.input.selection.launch }) },
+        })).toMatchObject({ kind: 'saved' });
         expect(await resolveMachineAccess({ actorAccountId: requester.account.id, machineId: controller.controller.machineId })).toBeNull();
         expect(resolveMachineRpcRoutePolicy('machines.managed.acquire').sharedMachineAccess).toBe('manage');
-        const input = ManagedAcquireInputV1Schema.parse({ enrollmentIdentity: controller.input.enrollmentIdentity,
+        const input = ManagedAcquireInputV1Schema.parse({
             selection: { kind: 'preset', homeId, id: preset.id, revision: 0 }, controller: controller.controller,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
         const envelope = { v: 1 as const, requestId: crypto.randomUUID(),
@@ -1789,14 +1815,14 @@ describe('ordinary Account managed Action origination', () => {
             members: { create: { machineId: controller.controller.machineId, priorityTier: 0 } },
         } }) : null;
         const presetId = crypto.randomUUID();
+        const preset = { id: presetId, homeId, owner: { kind: 'team' as const, teamId: team.id },
+            ...(pool ? { controllerPoolId: pool.id } : { controller: controller.controller }),
+            teamAcquireDelegated: true, retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
         expect(await createMachinePreset({ accountId: controller.account.id,
-            authentication: { authenticationAuthority: 'present_user' }, input: {
-                id: presetId, homeId, name: 'Delegated guest', owner: { kind: 'team', teamId: team.id },
-                launch: controller.input.selection.launch,
-                ...(pool ? { controllerPoolId: pool.id } : { controller: controller.controller }),
-                teamAcquireDelegated: true, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-            } })).toMatchObject({ kind: 'saved' });
-        const input = ManagedAcquireInputV1Schema.parse({ enrollmentIdentity: controller.input.enrollmentIdentity,
+            authentication: { authenticationAuthority: 'present_user' }, input: { ...preset,
+                ...await presetEnvelope(controller.account.id, preset, { v: 1, name: 'Delegated guest', launch: controller.input.selection.launch }) },
+        })).toMatchObject({ kind: 'saved' });
+        const input = ManagedAcquireInputV1Schema.parse({
             selection: { kind: 'preset', homeId, id: presetId, revision: 0 }, controller: controller.controller,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
         const instance = await app(async () => { throw new Error('Authorization issuance must not dispatch acquisition'); });
@@ -1964,7 +1990,7 @@ describe('ordinary Account managed Action origination', () => {
     });
 
     it.each(['same-account', 'shared-manage'] as const)(
-        'dispatches an original Session acquire to a selected foreign controller with %s provenance', async access => {
+        'enforces Home relay Account custody for an original Session acquire with %s provenance', async access => {
         const requester = await fixture(true);
         const destination = await fixture(true);
         if (access === 'same-account') {
@@ -1972,6 +1998,11 @@ describe('ordinary Account managed Action origination', () => {
             await db.pluginMachineMaterialization.updateMany({ where: { machineId: destination.controller.machineId },
                 data: { accountId: requester.account.id } });
         } else {
+            await db.machine.update({ where: { id: destination.controller.machineId }, data: {
+                operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
+                    ...capabilities, requesterExecutionIsolation: { protocolVersions: [1] },
+                }),
+            } });
             await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: destination.account.id,
                 machineId: destination.controller.machineId, principal: { kind: 'account', accountId: requester.account.id }, level: 'admin' }));
         }
@@ -2030,12 +2061,20 @@ describe('ordinary Account managed Action origination', () => {
         try {
             const executed = await post(payload);
             if (transportAssertionErrors.length > 0) throw transportAssertionErrors[0];
-            expect(executed.statusCode, executed.body).toBe(200);
-            const row = await db.managedMachine.findUniqueOrThrow({ where: { homeId_admittedActionRequestId: {
+            const expectedDeliveries = access === 'same-account' ? [payload.envelope.requestId] : [];
+            const row = await db.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: {
                 homeId, admittedActionRequestId: payload.envelope.requestId,
             } } });
-            expect(executed.json(), executed.body).toMatchObject({ execution: { ok: true, result: { managedId: row.id } } });
-            expect(deliveredRequests).toEqual([payload.envelope.requestId]);
+            if (access === 'same-account') {
+                expect(executed.statusCode, executed.body).toBe(200);
+                if (!row) throw new Error('Expected admitted same-Account creation');
+                expect(executed.json()).toMatchObject({ execution: { ok: true, result: { managedId: row.id } } });
+            } else {
+                expect(executed.statusCode, executed.body).toBe(403);
+                expect(executed.json()).toMatchObject({ error: 'credential_scope_denied' });
+                expect(row).toBeNull();
+            }
+            expect(deliveredRequests).toEqual(expectedDeliveries);
 
             const forged = makePayload(crypto.randomUUID());
             const refused = await post({ ...forged, sessionActionOrigin: { ...forged.sessionActionOrigin, sourceTurnId: 'unattested-turn' } });
@@ -2047,7 +2086,7 @@ describe('ordinary Account managed Action origination', () => {
             const stale = await post(withdrawn);
             expect(stale.statusCode, stale.body).toBe(403);
             expect(await db.managedMachine.count({ where: { homeId, admittedActionRequestId: withdrawn.envelope.requestId } })).toBe(0);
-            expect(deliveredRequests).toEqual([payload.envelope.requestId]);
+            expect(deliveredRequests).toEqual(expectedDeliveries);
         } finally { await instance.close(); }
     });
 
@@ -2308,14 +2347,15 @@ describe('ordinary Account managed Action origination', () => {
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
             const admittedInput = { computeInput: input, continuation: null,
                 machineSetup: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest } };
-            const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: selected.account.id,
-                name: 'Creation plan', launch: selected.input.selection.launch, setup: {}, revision: 1,
+            const presetId = crypto.randomUUID();
+            const launch = storeOpaquePresetLaunch(await accountPresetEnvelope(selected, presetId, 'Creation plan', {}));
+            const preset = await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: selected.account.id,
+                name: '', launch, revision: 1,
                 controllerMachineId: controller?.machineId ?? null, controllerInstallationId: controller?.installationId ?? null } });
             const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: selected.account.id,
                 controllerMachineId: controller?.machineId ?? null, controllerInstallationId: controller?.installationId ?? null,
-                admittedActionRequestId: selected.requestId, admittedInput, machineSetup: { setup: {}, state: 'pending' },
-                presetId: preset.id, presetRevision: 1,
-                launch: selected.input.selection.launch, allocation: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
+                admittedActionRequestId: selected.requestId, admittedInput, machineSetup: { state: 'pending' },
+                presetId: preset.id, presetRevision: 1, launch, allocation: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
                     schemaVersion: 1, value: { id: 'enrolled-creation-plan' } }, enrolledMachineId: guest.id,
                 retention: selected.input.selection.retention, wakeOnAcceptedMessage: false } });
             const path = bindExternalActionExecutionAuthorizationHttpPathV1('machines.setup.plan');
@@ -2440,32 +2480,45 @@ describe('ordinary Account managed Action origination', () => {
 
     it('retains a known offline controller row before forwarding and replays that exact allocation after reconnect', async () => {
         const selected = await fixture(false);
-        let forwarded = false;
-        const instance = await app(async params => {
-            forwarded = true;
-            const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(params.callParams);
-            const row = await db.managedMachine.findUniqueOrThrow({ where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: selected.requestId } } });
-            expect(row.allocation).toBe('unsubmitted');
-            expect(dispatch.executionAuthorization?.binding).toMatchObject({ accountId: selected.account.id,
-                custodianAccountId: selected.account.id, installationId: selected.controller.installationId,
-                requestId: selected.requestId, authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch } });
-            return { ok: true, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
-                v: 1, actionId: dispatch.actionId, requestId: dispatch.envelope.requestId,
-                execution: { ok: true, result: { managedId: row.id, operation: { operationId: 'actual-daemon-operation' } } },
-            })) };
-        });
+        let connected = false;
+        let delivered = false;
+        const receiver = createFakeSocket({ id: 'reconnected-acquire-controller', data: { clientType: 'machine-scoped',
+            userId: selected.account.id, machineId: selected.controller.machineId,
+            verifiedMachineInstallationId: selected.controller.installationId },
+            timeout: () => ({ emitWithAck: async (_event: string, packet: unknown) => {
+                delivered = true;
+                if (typeof packet !== 'object' || packet === null) throw new Error('Missing Socket RPC request');
+                const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(Reflect.get(packet, 'params'));
+                const row = await db.managedMachine.findUniqueOrThrow({ where: { homeId_admittedActionRequestId: {
+                    homeId, admittedActionRequestId: selected.requestId,
+                } } });
+                expect(row).toMatchObject({ allocation: 'unsubmitted', creationState: 'active' });
+                expect(dispatch.executionAuthorization?.binding).toMatchObject({ accountId: selected.account.id,
+                    custodianAccountId: selected.account.id, installationId: selected.controller.installationId,
+                    requestId: selected.requestId, authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch } });
+                return createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                    v: 1, actionId: dispatch.actionId, requestId: dispatch.envelope.requestId,
+                    execution: { ok: true, result: { managedId: row.id, operation: { operationId: 'actual-daemon-operation' } } },
+                }));
+            } }) });
+        qualifyCurrentAccountStoredContentSocket(receiver);
+        const method = `${selected.controller.machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
+        const io = createSocketRoomDiscoveryHarness(async room => connected
+            && (room === receiver.id || room === `rpc:${selected.account.id}:${method}`) ? [receiver] : []);
+        const instance = await app(params => forwardRpcCall({ ...params, io }));
         const acquire = () => instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.acquire',
             headers: { authorization: `Bearer ${selected.token}` },
             payload: { v: 1, requestId: selected.requestId, target: { kind: 'machine', machineId: selected.controller.machineId }, input: selected.input } });
         try {
             const waiting = await acquire();
-            expect(waiting.statusCode).toBe(200);
-            expect(forwarded).toBe(false);
+            expect(waiting.statusCode, waiting.body).toBe(200);
+            expect(delivered).toBe(false);
             const row = await db.managedMachine.findUniqueOrThrow({ where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: selected.requestId } } });
             expect(waiting.json()).toMatchObject({ execution: { ok: true, result: { managedId: row.id } } });
             expect(waiting.json().execution.result).not.toHaveProperty('operation');
-            await db.machine.update({ where: { id: selected.controller.machineId }, data: { active: true } });
+            connected = true;
             const resumed = await acquire();
+            expect(delivered).toBe(true);
             expect(resumed.statusCode).toBe(200);
             expect(resumed.json(), resumed.body).toMatchObject({ execution: { ok: true, result: { managedId: row.id,
                 operation: { operationId: 'actual-daemon-operation' } } } });
@@ -2521,7 +2574,8 @@ describe('ordinary Account managed Action origination', () => {
             authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch } },
             input: ManagedAcquireInputV1Schema.parse({ ...selected.input, agentStart }), material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
             randomBytes: length => new Uint8Array(length).fill(2) });
-        const instance = await app(async () => { throw new Error('Offline admission must not deliver to a daemon'); });
+        const instance = await app(forwardRpcCall, undefined, undefined, undefined, undefined,
+            createSocketRoomDiscoveryHarness(async () => []));
         try {
             const response = await instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.acquire',
                 headers: { authorization: `Bearer ${selected.token}` }, payload: sealed });
@@ -2561,15 +2615,16 @@ describe('ordinary Account managed Action origination', () => {
 
     it.each(['preset_limit_reached', 'provider_unavailable'] as const)('witnesses the typed %s cause of a sealed managed acquire refusal', async (refusalCode) => {
         const selected = await fixture(true, 'e2ee');
-        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: selected.account.id,
-            name: 'private-preset-marker', launch: { ...selected.input.selection.launch,
-                schemaVersion: refusalCode === 'provider_unavailable' ? 2 : 1 }, setup: {}, revision: 1,
+        const presetId = crypto.randomUUID();
+        const launch = storeOpaquePresetLaunch(await accountPresetEnvelope(selected, presetId, 'private-preset-marker'));
+        const preset = await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: selected.account.id,
+            name: '', launch, revision: 1,
             simultaneousMaximum: refusalCode === 'preset_limit_reached' ? 1 : 2,
             controllerMachineId: selected.controller.machineId, controllerInstallationId: selected.controller.installationId } });
         await db.managedMachine.create({ data: { homeId, custodianAccountId: selected.account.id,
             controllerMachineId: selected.controller.machineId, controllerInstallationId: selected.controller.installationId,
             admittedActionRequestId: crypto.randomUUID(), admittedInput: { enrollmentAccountId: selected.account.id },
-            presetId: preset.id, presetRevision: 1, launch: selected.input.selection.launch, allocation: 'bound',
+            presetId: preset.id, presetRevision: 1, launch, allocation: 'bound',
             resource: { contributionRef: selected.input.selection.launch.provider, schemaVersion: 1, value: { id: 'first' } },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
         // Opaque preset admission cannot inspect its sealed launch. Exercise the
@@ -2774,19 +2829,23 @@ describe('ordinary Account managed Action origination', () => {
         } finally { await instance.close(); }
     });
 
-    it.each([false, true])('refuses personal setup references on another custodian while preserving shared-reference authority (reviewed child: %s)', async reviewed => {
+    it.each([false, true])('projects opaque setup references without lending installed Account custody (reviewed child: %s)', async reviewed => {
         const source = await fixture(true);
         const target = await fixture(true);
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: target.account.id, machineId: target.controller.machineId,
             principal: { kind: 'account', accountId: source.account.id }, level: 'admin' }));
         const presetId = crypto.randomUUID();
-        await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: source.account.id, name: 'Personal tools',
-            launch: source.input.selection.launch, controllerMachineId: source.controller.machineId,
-            controllerInstallationId: source.controller.installationId,
-            setup: { scripts: [{ body: 'echo configured' }], secretRefs: { v: 1, bindings: { TOKEN: { ref: 'same-personal-id' } } } } } });
+        const preset = { id: presetId, owner: { kind: 'account' as const, accountId: source.account.id },
+            controller: source.controller };
+        const sealSetup = (setup: MachineSetupV1) => presetEnvelope(source.account.id, preset,
+            { v: 1, name: 'Personal tools', launch: source.input.selection.launch, setup });
+        const personal = await sealSetup({ scripts: [{ body: 'echo configured' }],
+            secretRefs: { v: 1, bindings: { TOKEN: { ref: 'same-personal-id' } } } });
+        await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: source.account.id, name: '',
+            launch: storeOpaquePresetLaunch(personal), controllerMachineId: source.controller.machineId,
+            controllerInstallationId: source.controller.installationId } });
         const input = MachineSetupSourcesApplyInputV1Schema.parse({ homeId, machineId: target.controller.machineId, sources: [
-            { kind: 'accountPreset', presetId, presetRevision: 0, setup: { scripts: [{ body: 'echo configured' }],
-                secretRefs: { v: 1, bindings: { TOKEN: { ref: 'same-personal-id' } } } } },
+            { kind: 'accountPresetOpaque', presetId, presetRevision: 0, contentEncryptionMode: personal.contentEncryptionMode },
             { kind: 'direct', setup: {} },
         ] });
         const instance = await app(async () => { throw new Error('Resolving references cannot execute setup'); });
@@ -2815,24 +2874,41 @@ describe('ordinary Account managed Action origination', () => {
                         ...(reviewedChild ? { reviewedChild } : {}), privateKey: target.keys.secretKey }),
                 } });
             };
-            const refused = await resolve();
-            expect(refused.statusCode, refused.body).toBe(409);
-            expect(refused.json()).toEqual({ code: 'credential_unavailable' });
+            const projection = await resolve();
+            expect(projection.statusCode, projection.body).toBe(200);
+            const personalContent = projectManagedMachinePresetForRecipientV1({
+                ...personal, recipientAccountId: source.account.id,
+            });
+            expect(projection.json()).toEqual({ sources: [
+                { ...input.sources[0], setupRevision: 0, presetContent: personalContent }, input.sources[1],
+            ] });
+            const opened = openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: personalContent.content });
+            // A signed transport binding alone cannot lend the installed Account's Saved Secrets.
+            if (!opened?.setup) throw new Error('Expected opened personal setup');
+            expect(opened.setup.secretRefs?.bindings).toEqual({ TOKEN: { ref: 'same-personal-id' } });
+            await expect(prepareMachineSetupSecretEnvironment({
+                sources: [opened.setup], credentials: { token: target.token, encryption: null }, authorization: authority,
+                serverHttpBaseUrl: 'http://unused.invalid', signal: new AbortController().signal, isCurrent: async () => true,
+            })).rejects.toMatchObject({ code: 'client_required' });
             const setup = { scripts: [{ body: 'echo configured' }], secretRefs: { v: 1 as const,
                 bindings: { TOKEN: { ref: 'happier:shared-secret:v1:exact-resource', revision: 1 } } } };
-            await db.managedMachinePreset.update({ where: { id: presetId }, data: { setup } });
-            input.sources = input.sources.map(source => source.kind === 'accountPreset' ? { ...source, setup } : source);
+            const sharedPreset = await sealSetup(setup);
+            await db.managedMachinePreset.update({ where: { id: presetId }, data: { launch: storeOpaquePresetLaunch(sharedPreset) } });
             const sharedIssued = await mint();
             expect(sharedIssued.statusCode, sharedIssued.body).toBe(200);
             authority = ExternalActionExecutionAuthorizationV1Schema.parse(sharedIssued.json());
             const shared = await resolve();
             expect(shared.statusCode, shared.body).toBe(200);
-            expect(shared.json()).toEqual({ sources: input.sources });
+            expect(shared.json()).toEqual({ sources: [
+                { ...input.sources[0], setupRevision: 0, presetContent: projectManagedMachinePresetForRecipientV1({
+                    ...sharedPreset, recipientAccountId: source.account.id,
+                }) }, input.sources[1],
+            ] });
             if (reviewed) expect((await resolve(true)).statusCode).toBe(401);
         } finally { await instance.close(); }
     });
 
-    it('permits guest-only visibility while requiring controller authority for retained setup', async () => {
+    it('permits guest-only creation provenance while withholding retained setup content and mutation', async () => {
         const owner = await fixture(true);
         const actor = await fixture(true);
         const guestKeys = tweetnacl.sign.keyPair();
@@ -2846,27 +2922,27 @@ describe('ordinary Account managed Action origination', () => {
             principal: { kind: 'account', accountId: actor.account.id }, level: 'admin' }));
         const presetId = crypto.randomUUID();
         const setup = { scripts: [{ body: 'echo private admitted snapshot' }] };
+        const snapshot = await accountPresetEnvelope(owner, presetId, 'Admitted preset', setup);
+        const edited = await accountPresetEnvelope(owner, presetId, 'Edited archived preset', { scripts: [{ body: 'echo changed' }] });
         await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: owner.account.id,
-            name: 'Edited archived preset', launch: owner.input.selection.launch, controllerMachineId: owner.controller.machineId,
-            controllerInstallationId: owner.controller.installationId, revision: 2,
-            archivedAt: new Date(), setup: { setupScript: 'echo changed' } } });
+            name: '', launch: storeOpaquePresetLaunch(edited), controllerMachineId: owner.controller.machineId,
+            controllerInstallationId: owner.controller.installationId, revision: 2, archivedAt: new Date() } });
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.account.id,
             controllerMachineId: owner.controller.machineId, controllerInstallationId: owner.controller.installationId,
             admittedActionRequestId: crypto.randomUUID(), admittedInput: {}, presetId, presetRevision: 1,
-            launch: owner.input.selection.launch, retention: owner.input.selection.retention, wakeOnAcceptedMessage: false,
-            allocation: 'bound', enrolledMachineId: guest.id, machineSetup: { setup, state: 'pending' },
+            launch: storeOpaquePresetLaunch(snapshot), retention: owner.input.selection.retention, wakeOnAcceptedMessage: false,
+            allocation: 'bound', enrolledMachineId: guest.id, machineSetup: { state: 'pending' },
             resource: { contributionRef: owner.input.selection.launch.provider, schemaVersion: 1, value: { id: 'same-resource' } } } });
         await expect(getManagedMachine({ actorAccountId: actor.account.id, input: { homeId, managedId: row.id } }))
-            .resolves.toMatchObject({ id: row.id, enrolledMachineId: guest.id });
+            .resolves.toMatchObject({ machine: { id: row.id, enrolledMachineId: guest.id } });
         const instance = await app(async () => { throw new Error('Resolving and reporting cannot execute setup'); });
         try {
             const creation = { homeId, machineId: guest.id, presetId, presetRevision: 1 };
-            const input = { homeId, machineId: guest.id, sources: [
-                { kind: 'accountPreset', presetId, presetRevision: 1, setup },
-                { kind: 'direct', setup: {} },
-            ] };
+            const sources = [{ kind: 'accountPresetOpaque', presetId, presetRevision: 1,
+                contentEncryptionMode: snapshot.contentEncryptionMode }, { kind: 'direct', setup: {} }];
+            const input = { homeId, machineId: guest.id, purpose: 'creationOrigin', candidates: [sources[0]] };
             const envelope = { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: guest.id },
-                input: { homeId, machineId: guest.id, targets: [{ ...input, desiredRevision: 0, recipePlans: [] }] } };
+                input: { homeId, machineId: guest.id, targets: [{ homeId, machineId: guest.id, sources, desiredRevision: 0, recipePlans: [] }] } };
             const issued = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('machines.setup.apply'),
                 headers: { authorization: `Bearer ${actor.token}` }, payload: { v: 1, machineId: guest.id, envelope } });
             expect(issued.statusCode, issued.body).toBe(200);
@@ -2880,26 +2956,30 @@ describe('ordinary Account managed Action origination', () => {
                     requestId: authority.binding.requestId, method: 'POST', path, body, privateKey: guestKeys.secretKey }),
             } });
             const resolved = await post('/v1/machines/setup/resolve', input);
+            const provenance = { purpose: 'creationOrigin', creation: { managedId: row.id,
+                preset: { id: presetId, revision: 1 } } };
+            expect(resolved.statusCode, resolved.body).toBe(200);
+            expect(resolved.json()).toEqual(provenance);
+            const privateSetup = await post('/v1/machines/setup/resolve', { homeId, machineId: guest.id, sources });
+            expect(privateSetup.statusCode, privateSetup.body).toBe(409);
+            expect(privateSetup.json()).toEqual({ code: 'invalid_request' });
             const reported = await post('/v1/machines/setup/report', { ...creation, managedId: row.id,
                 state: 'running', operation: { operationId: 'unauthorized-retry' } });
-            expect(resolved.statusCode, resolved.body).toBe(403);
-            expect(resolved.json()).toEqual({ code: 'permission_denied' });
             expect(reported.statusCode, reported.body).toBe(403);
             expect(reported.json()).toEqual({ code: 'permission_denied' });
             expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).machineSetup)
-                .toEqual({ setup, state: 'pending' });
+                .toEqual({ state: 'pending' });
             await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.account.id,
                 machineId: owner.controller.machineId, principal: { kind: 'account', accountId: actor.account.id }, level: 'view' }));
             const readable = await post('/v1/machines/setup/resolve', input);
             expect(readable.statusCode, readable.body).toBe(200);
-            expect(readable.json()).toEqual({ sources: input.sources, creation: { managedId: row.id,
-                preset: { id: presetId, revision: 1 } } });
+            expect(readable.json()).toEqual(provenance);
             const readOnlyReport = await post('/v1/machines/setup/report', { ...creation, managedId: row.id,
                 state: 'running', operation: { operationId: 'read-only-retry' } });
             expect(readOnlyReport.statusCode, readOnlyReport.body).toBe(403);
             expect(readOnlyReport.json()).toEqual({ code: 'permission_denied' });
             expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).machineSetup)
-                .toEqual({ setup, state: 'pending' });
+                .toEqual({ state: 'pending' });
         } finally { await instance.close(); }
     });
 
@@ -2938,23 +3018,24 @@ describe('ordinary Account managed Action origination', () => {
             expect(issued.statusCode, issued.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
             const presetId = crypto.randomUUID();
-            await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: selected.account.id, name: 'Setup',
-                launch: selected.input.selection.launch, controllerMachineId: selected.controller.machineId,
-                controllerInstallationId: selected.controller.installationId, setup: { scripts: [{ body: 'echo configured' }] } } });
+            const preset = await accountPresetEnvelope(selected, presetId, 'Setup', { scripts: [{ body: 'echo configured' }] });
+            const launch = storeOpaquePresetLaunch(preset);
+            await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: selected.account.id, name: '',
+                launch, controllerMachineId: selected.controller.machineId,
+                controllerInstallationId: selected.controller.installationId, revision: 1 } });
             // The retained paid resource is the real Home owner boundary after
             // the parent acquire's approved replay, without invoking native IO.
             const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: selected.account.id,
                 controllerMachineId: selected.controller.machineId, controllerInstallationId: selected.controller.installationId,
                 admittedActionRequestId: selected.requestId, admittedInput: { computeInput: selected.input, continuation: null,
                     machineSetup: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest } },
-                presetId, presetRevision: 1, machineSetup: { setup: { scripts: [{ body: 'echo configured' }] }, state: 'pending' },
-                launch: selected.input.selection.launch, allocation: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
+                presetId, presetRevision: 1, machineSetup: { state: 'pending' }, launch, allocation: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
                     schemaVersion: 1, value: { id: 'approved-paid-resource' } }, enrolledMachineId: guest.id,
                 retention: selected.input.selection.retention, wakeOnAcceptedMessage: false } });
             const body = { v: 1, machineId: guest.id,
                 envelope: { v: 1 as const, requestId: selected.requestId, target: { kind: 'machine' as const, machineId: guest.id },
                     input: { homeId, machineId: guest.id, targets: [{ homeId, machineId: guest.id, desiredRevision: 0, recipePlans: [], sources: [
-                        { kind: 'accountPreset', presetId, presetRevision: 1, setup: { scripts: [{ body: 'echo configured' }] } },
+                        { kind: 'accountPresetOpaque', presetId, presetRevision: 1, contentEncryptionMode: preset.contentEncryptionMode },
                         { kind: 'direct', setup: {} },
                     ] }] } },
                 managedContinuation: { managedId: row.id, creationRequestId: selected.requestId, expectedIntentRevision: 0 } };
@@ -3015,15 +3096,17 @@ describe('ordinary Account managed Action origination', () => {
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(rootResponse.json());
             const setup = { scripts: [{ body: 'echo snapshot' }] };
             const presetId = crypto.randomUUID();
-            await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: selected.account.id, name: 'Setup',
-                launch: selected.input.selection.launch, controllerMachineId: selected.controller.machineId,
-                controllerInstallationId: selected.controller.installationId, setup: { scripts: [{ body: 'echo edited' }] }, revision: 2 } });
+            const snapshot = await accountPresetEnvelope(selected, presetId, 'Admitted setup', setup);
+            const edited = await accountPresetEnvelope(selected, presetId, 'Edited setup', { scripts: [{ body: 'echo edited' }] });
+            await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: selected.account.id, name: '',
+                launch: storeOpaquePresetLaunch(edited), controllerMachineId: selected.controller.machineId,
+                controllerInstallationId: selected.controller.installationId, revision: 2 } });
             const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: selected.account.id,
                 controllerMachineId: selected.controller.machineId, controllerInstallationId: selected.controller.installationId,
                 admittedActionRequestId: selected.requestId, admittedInput: { computeInput: selected.input, continuation: null,
                     machineSetup: { requestEnvelopeDigest: root.binding.requestEnvelopeDigest } },
-                presetId, presetRevision: 1, machineSetup: { setup, state: 'pending' },
-                launch: selected.input.selection.launch, allocation: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
+                presetId, presetRevision: 1, machineSetup: { state: 'pending' },
+                launch: storeOpaquePresetLaunch(snapshot), allocation: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
                     schemaVersion: 1, value: { id: 'setup-paid-resource' } }, enrolledMachineId: guest.id,
                 retention: selected.input.selection.retention, wakeOnAcceptedMessage: false } });
             // Session continuation has independent admitted custody. Setup must
@@ -3054,7 +3137,7 @@ describe('ordinary Account managed Action origination', () => {
             } });
             expect((await mintSession()).statusCode).not.toBe(200);
             const target = { homeId, machineId: guest.id, sources: [
-                { kind: 'accountPreset' as const, presetId, presetRevision: 1, setup },
+                { kind: 'accountPresetOpaque' as const, presetId, presetRevision: 1, contentEncryptionMode: snapshot.contentEncryptionMode },
                 { kind: 'direct' as const, setup: {} },
             ] };
             type SetupChildAction = 'machines.setup.apply' | 'machines.setup.plan';
@@ -3109,6 +3192,9 @@ describe('ordinary Account managed Action origination', () => {
             expect((await mint(unprovedPlan, 'machines.setup.plan')).statusCode).not.toBe(200);
             expect((await mint(makeBody({ ...planInput, machineId: selected.controller.machineId }, 'machines.setup.plan'), 'machines.setup.plan')).statusCode).not.toBe(200);
             if (mode === 'plain') expect((await mint(makeBody(target, 'machines.setup.plan'), 'machines.setup.plan')).statusCode).not.toBe(200);
+            const expectedSources = [{ ...target.sources[0], presetContent: projectManagedMachinePresetForRecipientV1({
+                ...snapshot, recipientAccountId: selected.account.id,
+            }) }, target.sources[1]];
             const effectsInput = { ...target, mode: 'effects' as const };
             const effectsResponse = await mint(makeBody(effectsInput, 'machines.setup.plan'), 'machines.setup.plan');
             expect(effectsResponse.statusCode, effectsResponse.body).toBe(200);
@@ -3125,15 +3211,15 @@ describe('ordinary Account managed Action origination', () => {
             });
             const effectsResolved = await resolveForPlan();
             expect(effectsResolved.statusCode, effectsResolved.body).toBe(200);
-            expect(effectsResolved.json()).toEqual({ sources: target.sources,
+            expect(effectsResolved.json()).toEqual({ sources: expectedSources,
                 creation: { managedId: row.id, preset: { id: presetId, revision: 1 } } });
-            const changedEffects = { ...target, sources: target.sources.map(source => source.kind === 'accountPreset'
-                ? { ...source, setup: { scripts: [{ body: 'unreviewed plan effect' }] } } : source) };
+            const changedEffects = { ...target, sources: target.sources.map(source => source.kind === 'accountPresetOpaque'
+                ? { ...source, contentEncryptionMode: mode === 'plain' ? 'e2ee' : 'plain' } : source) };
             expect((await resolveForPlan(changedEffects)).statusCode).toBe(409);
             if (mode === 'plain') expect((await mint(makeBody({ ...changedEffects, mode: 'effects' }, 'machines.setup.plan'), 'machines.setup.plan')).statusCode).not.toBe(200);
             expect((await resolveForPlan({ homeId, machineId: guest.id, presetId, presetRevision: 1,
                 managedId: row.id, state: 'running', operation: { operationId: 'plan-is-not-apply' } }, '/v1/machines/setup/report')).statusCode).not.toBe(200);
-            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).machineSetup).toEqual({ setup, state: 'pending' });
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).machineSetup).toEqual({ state: 'pending' });
             const childResponse = await mint(makeBody());
             expect(childResponse.statusCode, childResponse.body).toBe(200);
             const child = ExternalActionExecutionAuthorizationV1Schema.parse(childResponse.json());
@@ -3152,17 +3238,17 @@ describe('ordinary Account managed Action origination', () => {
                         requestId: child.binding.requestId, method: 'POST', path: resolvePath, body: input, privateKey: guestKeys.secretKey }) } });
             const resolved = await resolve();
             expect(resolved.statusCode, resolved.body).toBe(200);
-            expect(resolved.json()).toEqual({ sources: target.sources, creation: { managedId: row.id, preset: { id: presetId, revision: 1 } } });
-            const candidates = target.sources.filter(source => source.kind === 'accountPreset');
+            expect(resolved.json()).toEqual({ sources: expectedSources, creation: { managedId: row.id, preset: { id: presetId, revision: 1 } } });
+            const candidates = target.sources.filter(source => source.kind === 'accountPresetOpaque');
             const originInput = { homeId, machineId: guest.id, purpose: 'creationOrigin', candidates };
             const origin = await resolve(originInput);
             expect(origin.statusCode, origin.body).toBe(200);
             expect(origin.json()).toEqual({ purpose: 'creationOrigin', creation: { managedId: row.id,
                 preset: { id: presetId, revision: 1 } } });
-            for (const changed of [[], candidates.map(source => ({ ...source, setup: { scripts: [{ body: 'not admitted' }] } }))]) {
+            for (const changed of [[], candidates.map(source => ({ ...source, contentEncryptionMode: mode === 'plain' ? 'e2ee' : 'plain' }))]) {
                 expect((await resolve({ ...originInput, candidates: changed })).statusCode).toBe(409);
             }
-            const changedRevision = { ...target, sources: target.sources.map(source => source.kind === 'accountPreset'
+            const changedRevision = { ...target, sources: target.sources.map(source => source.kind === 'accountPresetOpaque'
                 ? { ...source, presetRevision: 2 } : source) };
             expect((await resolve(changedRevision)).statusCode).toBe(409);
             expect((await mint(makeBody({ ...target, machineId: selected.controller.machineId }))).statusCode).not.toBe(200);
@@ -3171,7 +3257,7 @@ describe('ordinary Account managed Action origination', () => {
                 ? { ...source, setup: { scripts: [{ body: 'unreviewed extra effect' }] } } : source) };
             expect((await resolve(changedDirect)).statusCode).toBe(409);
             if (mode === 'plain') expect((await mint(makeBody(changedDirect))).statusCode).not.toBe(200);
-            await db.managedMachine.update({ where: { id: row.id }, data: { machineSetup: { setup, state: 'succeeded' } } });
+            await db.managedMachine.update({ where: { id: row.id }, data: { machineSetup: { state: 'succeeded' } } });
             expect(await verifyCurrentExternalActionPrincipal(planChild.binding)).toBeNull();
             expect((await mint(makeBody(planInput, 'machines.setup.plan'), 'machines.setup.plan')).statusCode).not.toBe(200);
             const released = await mintSession();
@@ -3239,7 +3325,10 @@ describe('ordinary Account managed Action origination', () => {
         const policy = { version: 1 as const, mode: 'none' as const };
         let nativeEffects = 0;
         let confirmations = 0;
+        let receivedExecution: unknown;
         const executor = createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            actionAutomations: createEmptyActionAutomationPort(requester.account.id),
             // Native confirmation and host policy mutation are system boundaries.
             presentUserActionConfirmation: async () => { confirmations++; return phase !== 'declined'; },
             machineAdminAccessAction: async request => {
@@ -3258,8 +3347,12 @@ describe('ordinary Account managed Action origination', () => {
                 // The receiving host's installed key and settings are external boundaries.
                 resolveEncryption: async () => ({ serverIdentityId: homeId, material }),
                 resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: requester.token, encryption: null } }),
-                executor: { execute: (actionId, input, context) => executor.execute(actionId, input,
-                    { ...context, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) }) },
+                executor: { execute: async (actionId, input, context) => {
+                    const execution = await executor.execute(actionId, input,
+                        { ...context, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) });
+                    receivedExecution = execution;
+                    return execution;
+                } },
             });
             if (result.kind !== 'response') throw new Error(`Child receiver refused: ${result.errorCode}`);
             return { ok: true, result: createExternalActionDaemonDispatchResponse(result.prepared) };
@@ -3335,7 +3428,7 @@ describe('ordinary Account managed Action origination', () => {
                 expect((await send(body, guestKeys.secretKey)).statusCode).toBe(401);
                 const child = await send();
                 expect(child.statusCode, child.body).toBe(200);
-                expect(confirmations).toBe(1);
+                expect(confirmations, JSON.stringify({ receivedExecution, nativeEffects })).toBe(1);
                 expect(nativeEffects).toBe(phase === 'declined' ? 0 : 1);
                 if (phase === 'declined') expect(child.json()).toMatchObject({ execution: { ok: false, errorCode: 'approval_canceled' } });
                 if (delegatedMember) {
@@ -3799,12 +3892,13 @@ describe('ordinary Account managed Action origination', () => {
                 { teamId: team.id, accountId: requester.account.id, role: 'member' },
             ] });
             const presetId = crypto.randomUUID();
+            const preset = { id: presetId, homeId, owner: { kind: 'team' as const, teamId: team.id }, controller: custodian.controller,
+                teamAcquireDelegated: true, retention: custodian.input.selection.retention, wakeOnAcceptedMessage: false };
             expect(await createMachinePreset({ accountId: custodian.account.id,
-                authentication: { authenticationAuthority: 'present_user' }, input: { id: presetId, homeId,
-                    name: 'Guest continuation', owner: { kind: 'team', teamId: team.id }, controller: custodian.controller,
-                    launch: custodian.input.selection.launch, teamAcquireDelegated: true,
-                    retention: custodian.input.selection.retention, wakeOnAcceptedMessage: false } })).toMatchObject({ kind: 'saved' });
-            creationInput = ManagedAcquireInputV1Schema.parse({ enrollmentIdentity: custodian.input.enrollmentIdentity,
+                authentication: { authenticationAuthority: 'present_user' }, input: { ...preset,
+                    ...await presetEnvelope(custodian.account.id, preset, { v: 1, name: 'Guest continuation', launch: custodian.input.selection.launch }) },
+            })).toMatchObject({ kind: 'saved' });
+            creationInput = ManagedAcquireInputV1Schema.parse({
                 selection: { kind: 'preset', homeId, id: presetId, revision: 0 }, controller: custodian.controller,
                 retention: custodian.input.selection.retention, wakeOnAcceptedMessage: false });
             const access = await resolveMachineAccess({ actorAccountId: requester.account.id, machineId: custodian.controller.machineId });

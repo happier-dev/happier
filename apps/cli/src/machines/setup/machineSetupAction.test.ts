@@ -37,14 +37,14 @@ describe('admitted Machine setup snapshot lifetime', () => {
     nativeTerminal.onLaunch = undefined;
     nativeTerminal.autoExit = false;
   });
-  it.each(['owner', 'member', 'plain-member', 'wrong-recipient', 'unadmitted-member'] as const)('opens the Home-selected preset with its admitted %s custody', async principal => {
+  it.each(['owner', 'member', 'plain-member', 'plain-member-personal', 'plain-member-retained-personal', 'wrong-recipient', 'unadmitted-member'] as const)('opens the Home-selected preset with its admitted %s custody', async principal => {
     const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
     const { admitRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'e2ee' });
     const channel = await createRequesterCurrentnessSocketHarness();
     onTestFinished(() => channel.close());
     const memberSecret = new Uint8Array(32).fill(51);
-    const mode = principal === 'plain-member' ? 'plain' : 'e2ee';
+    const mode = principal.startsWith('plain-member') ? 'plain' : 'e2ee';
     const member: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
       encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: memberSecret,
@@ -84,12 +84,24 @@ describe('admitted Machine setup snapshot lifetime', () => {
         machineAdmission: { ...context.machineAdmission!, actorAccountId: 'bob' } };
     };
     const presetId = 'shared-team-preset';
-    const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Shared setup', setup: {} } };
+    const personal = principal === 'plain-member-personal' || principal === 'plain-member-retained-personal';
+    const setup = personal ? {
+      scripts: [{ body: 'test -n "$SETUP_TOKEN"', affects: 'none' as const }],
+      secretRefs: { v: 1 as const, bindings: { SETUP_TOKEN: { ref: 'same-personal-id' } } },
+    } : {};
+    const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Shared setup', setup } };
     const sealed = mode === 'plain' ? { content, recipients: [] } : publicKey && transitionManagedMachinePresetContentEncryptionModeV1({ presetId, fromMode: 'plain', toMode: 'e2ee',
       source: { content, recipientEnvelope: null }, accountId, targetContentPublicKey: publicKey, randomBytes });
     if (!sealed) throw new Error('Expected encrypted Team preset');
     const source = { kind: 'accountPresetOpaque', presetId, presetRevision: 2, setupRevision: 1, contentEncryptionMode: mode } satisfies MachineSetupOpaquePresetSourceV1;
     const direct = { kind: 'direct' as const, setup: {} };
+    if (principal === 'plain-member-retained-personal') {
+      expect(await fixture.client.captureMachineSetupDesired().apply({ expectedDesiredRevision: 0,
+        sources: [{ ...source, kind: 'accountPreset', setup }, direct], exclusions: [],
+        observedSourceFacts: { [`account:${presetId}`]: { pendingScripts: [0] } },
+      })).toMatchObject({ status: 'applied' });
+    }
+    const initialWrites = fixture.metadataWrites.length;
     const projection = projectManagedMachinePresetForRecipientV1({ ...sealed,
       recipientAccountId: principal === 'wrong-recipient' ? 'alice' : accountId });
     // Only Home HTTP is substituted. Admission, Account custody and preset opening are real.
@@ -101,7 +113,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const result = await fixture.machineSetupPlan({ input: { homeId: 'srv_home', machineId: fixture.machine.id,
       sources: [source, direct], mode: 'effects' }, context: await contextFor('machines.setup.plan') });
     expect(fixture.rootLaunches).toEqual([]);
-    expect(fixture.metadataWrites).toEqual([]);
+    expect(fixture.metadataWrites).toHaveLength(initialWrites);
     if (principal === 'wrong-recipient') {
       expect(result).toMatchObject({ ok: false, errorCode: 'credential_unavailable' });
       return;
@@ -113,9 +125,16 @@ describe('admitted Machine setup snapshot lifetime', () => {
     }
     expect(result).toMatchObject({ sources: [source, direct], recipePlans: [] });
     const plan = MachineSetupPlanResultV1Schema.parse(result);
-    expect(await fixture.apply({ input: { homeId: 'srv_home', machineId: fixture.machine.id,
+    const applied = await fixture.apply({ input: { homeId: 'srv_home', machineId: fixture.machine.id,
       desiredRevision: plan.desiredRevision, sources: plan.sources, recipePlans: plan.recipePlans ?? [] },
-      context: await contextFor('machines.setup.apply') })).toMatchObject({ operationId: expect.any(String) });
+      context: await contextFor('machines.setup.apply') });
+    if (personal) {
+      expect(applied).toMatchObject({ ok: false, errorCode: 'credential_unavailable' });
+      expect(nativeTerminal.launches).toEqual([]);
+      expect(fixture.metadataWrites).toHaveLength(initialWrites);
+      return;
+    }
+    expect(applied).toMatchObject({ operationId: expect.any(String) });
     expect(fixture.machine.metadata?.setup?.sources).toEqual([
       { kind: 'accountPreset', presetId, presetRevision: 2, setupRevision: 1, contentEncryptionMode: mode, setup: {} }, direct,
     ]);

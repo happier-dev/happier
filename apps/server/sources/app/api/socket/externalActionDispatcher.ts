@@ -904,16 +904,19 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             ? machine.value.diagnostic : undefined;
         const admissionRefusalCause = typeof machine.value !== 'string' && machine.value.kind === 'not_owned'
             ? machine.value.failureCause : undefined;
+        const acknowledgeUnavailableAcquire = (managedId: string,
+            diagnostic: MachineAvailabilityDiagnosticV1 | undefined): ExternalActionDaemonDispatchResult =>
+            request.envelope.v === 1
+                ? { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
+                    actionId: request.actionId, requestId: request.envelope.requestId,
+                    execution: { ok: true, result: { managedId } } }) }
+                : createPlacementError({ code: 'target_unavailable',
+                    refusalBranch: 'managed_machine_unavailable_after_admission', requestId: request.envelope.requestId,
+                    machineId, availability: 'unavailable', managedAdmission: { managedId },
+                    machineAvailabilityDiagnostic: diagnostic });
         if (availability !== "available") {
             if (managedAdmission && availability === 'unavailable') {
-                return request.envelope.v === 1
-                    ? { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
-                        actionId: request.actionId, requestId: request.envelope.requestId,
-                        execution: { ok: true, result: { managedId: managedAdmission.machine.id } } }) }
-                    : createPlacementError({ code: 'target_unavailable',
-                        refusalBranch: 'managed_machine_unavailable_after_admission', requestId: request.envelope.requestId,
-                        machineId, availability, managedAdmission: { managedId: managedAdmission.machine.id },
-                        machineAvailabilityDiagnostic });
+                return acknowledgeUnavailableAcquire(managedAdmission.machine.id, machineAvailabilityDiagnostic);
             }
             if (availability === "external_action_update_required") {
                 return createPlacementError({ code: 'encrypted_action_unsupported',
@@ -1088,6 +1091,11 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         }
         if (forwarded.kind === 'failed' || !forwarded.value.ok) {
             // Read only plaintext transport diagnostics, never an encrypted Action result or RPC prose.
+            const diagnostic = forwarded.kind === 'ready' && 'machineAvailabilityDiagnostic' in forwarded.value
+                ? forwarded.value.machineAvailabilityDiagnostic : undefined;
+            if (managedAdmission && !submittedUnknown && diagnostic) {
+                return acknowledgeUnavailableAcquire(managedAdmission.machine.id, diagnostic);
+            }
             const refusal = forwarded.kind === 'ready' && 'errorCode' in forwarded.value
                 ? ClientActionRpcFailureCodeV1Schema.safeParse(forwarded.value.errorCode) : null;
             const cause = forwarded.kind === 'ready' && 'failureCause' in forwarded.value
@@ -1102,8 +1110,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     requestId: request.envelope.requestId, machineId, actionId: request.actionId,
                     ...(refusal?.success ? { relayCode: refusal.data } : {}),
                     ...(cause?.success ? { failureCause: cause.data } : {}),
-                    machineAvailabilityDiagnostic: forwarded.kind === 'ready' && 'machineAvailabilityDiagnostic' in forwarded.value
-                        ? forwarded.value.machineAvailabilityDiagnostic : undefined,
+                    machineAvailabilityDiagnostic: diagnostic,
                     ...(forwarded.kind === 'failed' ? { phaseFailure: forwarded } : {}),
                 });
         }
