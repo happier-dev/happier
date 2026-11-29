@@ -14,6 +14,13 @@ import { storage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
+const modal = vi.hoisted(() => ({ show: null as null | ((...args: unknown[]) => unknown) }));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    const mock = createModalModuleMock();
+    modal.show = mock.spies.show as never;
+    return mock.module;
+});
 const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: openBrowser }));
 
@@ -250,5 +257,28 @@ describe('PlanSupporterScreen', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('celebrates a Lite or Plus purchase made here with that edition on the pass', async () => {
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        respond = () => new Response(JSON.stringify(freeOnCloud([lite])), { status: 200 });
+        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        const shows = (modal.show as unknown as { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } }).mock.calls;
+        const before = shows.length;
+
+        await screen.pressByTestIdAsync('plan-ladder-cta-lite');
+        await flush();
+        respond = () => new Response(JSON.stringify({
+            ...freeOnCloud([lite]),
+            plan: { id: 'lite', name: 'Lite', via: 'account', source: null, endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+            supporter: { active: true, since: Date.UTC(2026, 10, 3), number: 7, recurringSince: null },
+        }), { status: 200 });
+        await screen.pressByTestIdAsync('plan-check-again');
+        await flush();
+
+        const opened = shows.slice(before).map(([config]) => config.props);
+        expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Lite' })]);
     });
 });

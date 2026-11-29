@@ -11,7 +11,6 @@ import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { log } from '@/log';
-import { putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { applySupporterCode, checkPurchaseAgain, loadSupporterStorePackages, openSupporterCheckout, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import type { Package } from '@/sync/domains/purchases/types';
@@ -22,7 +21,7 @@ import { formatMinorAmount, formatSupporterNumber } from '../planSurfaceCopy';
 import { PlanTextLink } from '../PlanTextLink';
 import { SupporterPass } from '../pass/SupporterPass';
 import { SupporterPassStylePicker } from '../pass/SupporterPassStylePicker';
-import { SupporterThanks } from './SupporterThanks';
+import { SupporterThanksForAccount } from './SupporterThanks';
 import { AmountPicker, resolveAmountMinor, type AmountChoice } from './AmountPicker';
 import { SupporterPackPerkGrid } from './SupporterOfferBlock';
 
@@ -43,7 +42,6 @@ export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
 }>;
 
 const selectSupporterIdentity = (entry: AccountPlanEntry) => entry.data?.supporter ?? null;
-const selectRing = (entry: AccountPlanEntry) => entry.data?.supporterRing ?? false;
 
 function initialChoice(offer: SupporterOfferV1, interval: Interval): AmountChoice {
     const presets = offer.presets[interval];
@@ -97,7 +95,6 @@ export function OfferSheet(props: OfferSheetProps) {
     }, [hosted, offer, props.accountId]);
 
     const supporter = useAccountPlanValue(selectSupporterIdentity);
-    const ring = useAccountPlanValue(selectRing);
     const joined = supporter?.active === true && supporter.number !== null;
     // Set only by this sheet's own purchase: a checkout it opened or a code it applied.
     const [purchaseStarted, setPurchaseStarted] = React.useState(false);
@@ -108,15 +105,6 @@ export function OfferSheet(props: OfferSheetProps) {
     React.useEffect(() => {
         if (purchaseStarted && joined && step !== 'thanks') setStep('thanks');
     }, [joined, purchaseStarted, step]);
-
-    // The buyer's own flow turns the ring on once, at the thank-you, and shows the switch on.
-    // A purchase alone never does, so a gift by someone else never marks anyone (Decided 11).
-    const ringWritten = React.useRef(false);
-    React.useEffect(() => {
-        if (step !== 'thanks' || ringWritten.current) return;
-        ringWritten.current = true;
-        void putSupporterRing(true).catch(() => setError(t('planSurface.ringFailed')));
-    }, [step]);
 
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
@@ -168,7 +156,9 @@ export function OfferSheet(props: OfferSheetProps) {
         else if (result === 'failed') setError(t('planSurface.checkFailed'));
     }, [code]);
 
-    const chrome = React.useMemo(() => ({
+    // The thank-you is a full-screen moment with its own stage, so it drops the card frame.
+    const celebrating = step === 'thanks' && supporter?.number != null;
+    const chrome = React.useMemo(() => (celebrating ? null : {
         kind: 'card' as const,
         title: step === 'thanks' ? t('planSurface.thanksTitle') : t('planSurface.sheetTitle'),
         // Choosing leads with the blank pass and its line in the body, as the lab draws it.
@@ -181,19 +171,15 @@ export function OfferSheet(props: OfferSheetProps) {
         testID: 'supporter-offer-sheet',
         bodyScroll: 'auto' as const,
         dimensions: { width: 700, maxHeightRatio: 0.9, size: 'dialog' as const },
-    }), [step, supporter?.number]);
+    }), [celebrating, step, supporter?.number]);
     useModalCardChrome(props.setChrome, chrome);
 
-    if (step === 'thanks' && supporter?.number != null) {
+    if (celebrating) {
         return (
-            <SupporterThanks
-                identity={{ number: supporter.number, name: props.profileName ?? null, sinceMs: supporter.since }}
-                ring={ring}
-                onRingChange={(visible) => {
-                    void putSupporterRing(visible).catch(() => setError(t('planSurface.ringFailed')));
-                }}
-                error={error}
-                onDone={props.onClose}
+            <SupporterThanksForAccount
+                editionLabel={t('planSurface.passSupporterEdition')}
+                profileName={props.profileName ?? null}
+                onClose={props.onClose}
             />
         );
     }

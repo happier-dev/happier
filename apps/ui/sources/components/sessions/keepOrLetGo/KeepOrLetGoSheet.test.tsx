@@ -13,6 +13,20 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
 import { KeepOrLetGoSheet } from './KeepOrLetGoSheet';
 
+const router = vi.hoisted(() => ({ mock: null as null | ReturnType<typeof import('@/dev/testkit/mocks/router').createExpoRouterMock> }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    router.mock = createExpoRouterMock();
+    return router.mock.module;
+});
+
+// Virtualization needs native layout; the testkit list renders every row through the real
+// renderItem, memoised by extraData like the real list.
+vi.mock('@shopify/flash-list', async () => {
+    const { createCapturingFlashListMock } = await import('@/dev/testkit/mocks/flashList');
+    return createCapturingFlashListMock({ memoizeItems: true }).module;
+});
+
 // Secure credential storage is a platform boundary; the pin owner and its scope resolution run for real.
 vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/auth/storage/tokenStorage')>();
@@ -35,7 +49,7 @@ function sessionIds(count: number): string[] {
     return Array.from({ length: count }, (_, index) => `leaving-${String(index).padStart(2, '0')}`);
 }
 
-function seedSessions(ids: readonly string[]) {
+function seedSessions(ids: readonly string[], metadataFor: (id: string) => Record<string, unknown> = () => ({})) {
     const activity = NOW - (RULE.retentionDays - 3) * DAY_MS;
     storage.getState().applySessions(ids.map((id) => createSessionFixture({
         id,
@@ -44,7 +58,8 @@ function seedSessions(ids: readonly string[]) {
         metadata: {
             ...createSessionFixture().metadata!,
             summary: { text: `What ${id} last said`, updatedAt: activity },
-        },
+            ...metadataFor(id),
+        } as ReturnType<typeof createSessionFixture>['metadata'],
     })));
     return {
         rule: RULE,
@@ -58,6 +73,14 @@ function seedSessions(ids: readonly string[]) {
 const flush = () => act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 });
+
+/** The sheet opens on the list; the card walk is one tab away. */
+async function showCards(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await act(async () => {
+        screen.pressByTestId('keep-stack-view:stack');
+    });
+    await flush();
+}
 
 describe('KeepOrLetGoSheet', () => {
     let requests: Request[];
@@ -95,6 +118,11 @@ describe('KeepOrLetGoSheet', () => {
         resetLeavingSessionsResourceForTests();
     });
 
+    const navigations = () => {
+        const spies = router.mock!.spies;
+        return [...spies.push.mock.calls, ...spies.navigate.mock.calls].map((call) => JSON.stringify(call[0]));
+    };
+
     const leavingReads = () => requests.filter((request) => request.url.includes('/v2/sessions/leaving')).length;
     const serverWrites = () => requests.filter((request) => request.method !== 'GET' && request.method !== 'HEAD');
 
@@ -109,6 +137,7 @@ describe('KeepOrLetGoSheet', () => {
         };
         const screen = await renderScreen(<KeepOrLetGoSheet onClose={onClose} preview={preview} />);
         await flush();
+        await showCards(screen);
 
         expect(screen.getTextContent()).toContain('Fix the relay reconnect');
         await act(async () => {
@@ -129,9 +158,10 @@ describe('KeepOrLetGoSheet', () => {
         leavingPayload = seedSessions(ids);
         const screen = await renderScreen(<KeepOrLetGoSheet onClose={vi.fn()} />);
         await flush();
+        await showCards(screen);
 
         expect(leavingReads()).toBe(1);
-        expect(screen.getTextContent()).toContain('40 sessions are leaving Happier Cloud');
+        expect(screen.getTextContent()).toContain('Moving off Happier Cloud');
         const previews = new Set(screen.findAll((node) => (
             typeof node.props.testID === 'string' && node.props.testID.startsWith('keep-or-let-go-preview-')
         )).map((node) => node.props.testID));
@@ -148,6 +178,11 @@ describe('KeepOrLetGoSheet', () => {
         const onClose = vi.fn();
         const screen = await renderScreen(<KeepOrLetGoSheet onClose={onClose} />);
         await flush();
+        await showCards(screen);
+        // The decision sits on the card it decides.
+        const front = screen.findByTestId(`keep-stack-card-${ids[0]}`)!;
+        expect(front.findAll((node) => node.props.testID === 'keep-stack-keep').length).toBeGreaterThan(0);
+        expect(front.findAll((node) => node.props.testID === 'keep-stack-let-go').length).toBeGreaterThan(0);
 
         await act(async () => {
             screen.pressByTestId('keep-stack-let-go');
@@ -165,9 +200,9 @@ describe('KeepOrLetGoSheet', () => {
 
         const summary = screen.getTextContent();
         expect(summary).toContain('All set.');
-        expect(summary).toContain('1 kept with a pin');
-        expect(summary).toContain('1 leaves the cloud on');
-        expect(summary).toContain('stays in your list under Direct.');
+        expect(summary).toContain('1 kept in Cloud');
+        expect(summary).toContain('1 local only');
+        expect(summary).not.toContain('Direct');
         expect(summary).not.toMatch(/machine/i);
 
         await act(async () => {
@@ -190,6 +225,7 @@ describe('KeepOrLetGoSheet', () => {
             resetLeavingSessionsResourceForTests();
             const screen = await renderScreen(<KeepOrLetGoSheet onClose={vi.fn()} />);
             await flush();
+            await showCards(screen);
             await act(async () => {
                 screen.pressByTestId('keep-stack-keep');
             });
@@ -223,5 +259,83 @@ describe('KeepOrLetGoSheet', () => {
 
         expect(screen.getTextContent()).toContain(`What ${ids[0]} last said`);
         expect(screen.getTextContent()).not.toMatch(/\bunknown\b/i);
+    });
+    it("says where each leaving session's own copy stays, by whether its agent keeps one on the machine", async () => {
+        const ids = sessionIds(2);
+        leavingPayload = seedSessions(ids, (id) => (id === ids[0]
+            ? { flavor: 'claude', claudeSessionId: 'claude-session-1', host: 'studio-mac' }
+            : { flavor: 'gemini', host: 'studio-mac' }));
+        const screen = await renderScreen(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+
+        const row = (id: string) => screen.findByTestId(`keep-stack-row-${id}`)!.findAll((node) => typeof node.type === 'string')
+            .flatMap((node) => node.children.filter((child): child is string => typeof child === 'string')).join(' ');
+        expect(row(ids[0]!)).toContain('stays on studio-mac');
+        expect(row(ids[1]!)).toContain('no local copy');
+        expect(screen.getTextContent()).not.toContain('Direct');
+    });
+
+    it('opens a leaving session from its card so it can be checked before deciding', async () => {
+        const ids = sessionIds(2);
+        leavingPayload = seedSessions(ids);
+        const onClose = vi.fn();
+        const screen = await renderScreen(<KeepOrLetGoSheet onClose={onClose} />);
+        await flush();
+        const before = navigations().length;
+
+        await act(async () => {
+            screen.pressByTestId(`keep-stack-open-${ids[0]}`);
+        });
+        await flush();
+
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(navigations().slice(before).some((href) => href.includes(ids[0]!))).toBe(true);
+        expect(serverWrites()).toEqual([]);
+    });
+
+    it('lists every leaving session at once, keeps any row with one pin, and lets the rest go on finish', async () => {
+        const ids = sessionIds(4);
+        leavingPayload = seedSessions(ids);
+        const screen = await renderScreen(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+
+        // The list is the first view: every leaving session at once.
+        for (const id of ids) expect(screen.findByTestId(`keep-stack-row-${id}`)).not.toBeNull();
+
+        await act(async () => {
+            screen.pressByTestId(`keep-stack-row-keep-${ids[2]}`);
+        });
+        await flush();
+        expect(serverWrites().map((request) => request.url)).toEqual([expect.stringContaining(`/pins/${ids[2]}`)]);
+
+        await act(async () => {
+            screen.pressByTestId('keep-stack-finish');
+        });
+        await flush();
+        const summary = screen.getTextContent();
+        expect(summary).toContain('1 kept in Cloud');
+        expect(summary).toMatch(/\b3 local only/);
+        expect(serverWrites()).toHaveLength(1);
+    });
+
+    it('explains the Open action in a preview instead of leaving for a session that does not exist', async () => {
+        const onClose = vi.fn();
+        const preview = {
+            retentionDays: 60,
+            sessions: [{ id: 'preview-a', title: 'Fix the relay reconnect', subtitle: null, leavesAt: NOW + 3 * DAY_MS }],
+        };
+        const screen = await renderScreen(<KeepOrLetGoSheet onClose={onClose} preview={preview} />);
+        await flush();
+        const before = navigations().length;
+
+        expect(screen.findByTestId('keep-stack-open-note-preview-a')).toBeNull();
+        await act(async () => {
+            screen.pressByTestId('keep-stack-open-preview-a');
+        });
+        await flush();
+
+        expect(screen.findByTestId('keep-stack-open-note-preview-a')).not.toBeNull();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(navigations().length).toBe(before);
     });
 });

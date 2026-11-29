@@ -473,4 +473,4 @@ export * from './providerSettings/index.js';
 
 export * from './voice/index.js';
 
-export { deriveLinkFromHostedMetadata, type DerivedHostedSessionLink } from './sessionControls/deriveLinkFromHostedMetadata.js';
+export { deriveLinkFromHostedMetadata, hasHostedTranscriptReader, type DerivedHostedSessionLink } from './sessionControls/deriveLinkFromHostedMetadata.js';

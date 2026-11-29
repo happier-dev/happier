@@ -20,7 +20,7 @@ import { t } from '@/text';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { formatLeavingDate, movedSessionsTabLabel } from './keepOrLetGoCopy';
+import { formatLeavingDate } from './keepOrLetGoCopy';
 import { showKeepOrLetGoSheet, showLocalHistoryKeepOrLetGoSheet } from './KeepOrLetGoSheet';
 import { useLeavingSessionsView } from './leavingSessionsView';
 import { useLocalHistoryKeepSource } from './localHistoryKeepSource';
@@ -211,7 +211,6 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
                         {t('keepOrLetGo.policyFoot', {
                             date: formatLeavingDate(startsAt, nowMs),
                             days: policy.days,
-                            tab: movedSessionsTabLabel(),
                             serverName,
                         })}
                     </Text>

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -8,6 +9,13 @@ import { renderScreen } from '@/dev/testkit';
 vi.mock('@/components/qr', () => ({
     QRCode: (props: { data: string }) => React.createElement('QRCode', props),
 }));
+
+// Reanimated runs on the native UI thread; the testkit engine finishes each timing at once and calls
+// its completion, which is where the pass's turn swaps faces.
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    return createReanimatedModuleMock({ completeTimings: true });
+});
 
 describe('SupporterPass', () => {
     it('draws no code before joining and encodes the supporter page once the pass has a number', async () => {
@@ -29,5 +37,25 @@ describe('SupporterPass', () => {
         expect(codes.map((node) => node.props.data)).toEqual(['https://happier.dev/s/0042']);
         const image = joined.root.find((node) => node.props.accessibilityRole === 'image');
         expect(image.props.accessibilityLabel).toContain('0042');
+    });
+
+    it('turns over to the number when it arrives while the pass is on screen', async () => {
+        const { SupporterPass } = await import('./SupporterPass');
+        function Joining() {
+            const [identity, setIdentity] = React.useState<null | { number: number; name: string | null; sinceMs: number | null }>(null);
+            React.useEffect(() => {
+                const arrive = setTimeout(() => setIdentity({ number: 42, name: null, sinceMs: null }), 100);
+                return () => clearTimeout(arrive);
+            }, []);
+            return <SupporterPass editionLabel="Supporter" identity={identity} width={240} />;
+        }
+        const screen = await renderScreen(<Joining />);
+        const label = () => screen.root.find((node) => node.props.accessibilityRole === 'image').props.accessibilityLabel as string;
+        expect(label()).not.toContain('0042');
+
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        });
+        expect(label()).toContain('0042');
     });
 });

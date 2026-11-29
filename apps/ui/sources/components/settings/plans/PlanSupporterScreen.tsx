@@ -7,6 +7,7 @@ import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { buildPlanLadder, cheapestPackPlan, formatMinorAmount, formatPinLimit, formatPlanDate, formatPrice, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, joinPlanNames, billedByLabel, monthlyPrice, nextPlanUp } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
+import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
 import { PlanTextLink } from '@/components/plans/PlanTextLink';
 import { TickRibbon } from '@/components/plans/TickRibbon';
@@ -108,9 +109,19 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
 
     const data = entry.data;
     const planId = data?.plan?.id ?? null;
-    // The push that follows a finished checkout flips the page; the pending line ends with it.
+    const planName = data?.plan?.name ?? null;
+    // Set only by this page's own plan checkout, so a plan that merely arrives (a renewal read, a
+    // team grant) never celebrates.
+    const checkoutStartedRef = React.useRef(false);
+    const latest = React.useRef({ planName, firstName });
+    latest.current = { planName, firstName };
+    // The push that follows a finished checkout flips the page; the pending line ends with it, and
+    // the purchase made here gets the thank-you with its own edition on the pass.
     React.useEffect(() => {
         setPendingPlanId(null);
+        if (!checkoutStartedRef.current || planId === null) return;
+        checkoutStartedRef.current = false;
+        showSupporterThanks({ editionLabel: latest.current.planName ?? planId, profileName: latest.current.firstName ?? null });
     }, [planId]);
 
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -138,7 +149,10 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
         setInlineError(null);
         const result = await openPlanCheckout({ plan, interval: 'month', accountId });
         setBusyPlanId(null);
-        if (result === 'opened') setPendingPlanId(chosenId);
+        if (result === 'opened') {
+            checkoutStartedRef.current = true;
+            setPendingPlanId(chosenId);
+        }
         else setInlineError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
     }, [accountId, data?.offers?.plans]);
 
@@ -408,7 +422,10 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                         onChoosePlan={(id) => void choosePlan(id)}
                     />
                     {pendingPlanId ? (
-                        <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={() => setPendingPlanId(null)} />
+                        <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={() => {
+                            checkoutStartedRef.current = false;
+                            setPendingPlanId(null);
+                        }} />
                     ) : null}
                 </ItemGroup>
             ) : null}

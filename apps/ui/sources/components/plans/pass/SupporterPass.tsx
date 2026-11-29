@@ -5,7 +5,9 @@ import Svg, { Circle, Defs, G, LinearGradient, Mask, Path, RadialGradient, Rect,
 
 import { QRCode } from '@/components/qr';
 import { Text } from '@/components/ui/text/Text';
-import { motionTokens, resolveMotionPresentation } from '@/components/ui/motion';
+import { resolveMotionPresentation } from '@/components/ui/motion';
+// Reanimated timings need its own worklet easing; the plain token holds React Native's.
+import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { getDefaultFont, getMonoFont, Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { SupporterPassStyleId } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
