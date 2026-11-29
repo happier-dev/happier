@@ -68,7 +68,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { publishOpenedWorkflowRunDetail, refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { Modal } from '@/modal';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -209,6 +209,23 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const EMPTY_PROGRESS_BY_INVOCATION_ID: ReadonlyMap<string, WorkflowProgressEnvelopeV1> = new Map();
+function readStoredKnownProgressRevisions(
+    runId: string,
+    scope: ServerAccountScope,
+): Readonly<{ knownProgressRevisions?: Readonly<Record<string, string>> }> {
+    const factsById = getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, scope)]?.factsById;
+    if (!factsById) return {};
+    const revisions: Record<string, string> = {};
+    let count = 0;
+    for (const [id, fact] of Object.entries(factsById)) {
+        if (fact.opened) {
+            revisions[id] = fact.opened.index.contentRevision;
+            count += 1;
+        }
+    }
+    return count > 0 ? { knownProgressRevisions: revisions } : {};
+}
+
 type ActiveAccountScopeLifetime = NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
 type ExactInvocationResponse = Awaited<ReturnType<typeof workflowRunDetailActions.getInvocation>>;
 
@@ -741,6 +758,31 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
 
         void (async () => {
             try {
+                const retainedFacts = isBackgroundRefresh
+                    ? getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)]?.factsById
+                    : undefined;
+                const knownProgress = isBackgroundRefresh ? readStoredKnownProgressRevisions(runId, lifetime.scope) : {};
+                const readHistory = () => workflowRunDetailActions.listInvocations({
+                    runId, includeContent: true, ...knownProgress,
+                }, controller.signal);
+                const readAttention = () => workflowRunDetailActions.listInvocations({
+                    runId, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES, includeContent: true, ...knownProgress,
+                }, controller.signal);
+                const readAttentionSpan = () => refreshLoadedAttentionSpan({
+                    listPage: ({ cursor }) => workflowRunDetailActions.listInvocations({
+                        runId,
+                        ...(cursor === undefined ? {} : { cursor }),
+                        lifecycles: WORKFLOW_ATTENTION_LIFECYCLES,
+                        includeContent: true,
+                        ...knownProgress,
+                    }, controller.signal),
+                    previousPageCount: Math.max(1, attentionPageCountRef.current),
+                    signal: controller.signal,
+                });
+                const backgroundHistory = isBackgroundRefresh ? readHistory() : undefined;
+                const backgroundAttention = isBackgroundRefresh && attentionRefreshNeededRef.current ? readAttentionSpan() : null;
+                void backgroundHistory?.catch(() => undefined);
+                void backgroundAttention?.catch(() => undefined);
                 if (isBackgroundRefresh && summaryInvalidation !== 'materialized'
                     && (summaryInvalidation === 'refresh' || pendingRefreshRevision === null)) {
                     await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
@@ -753,18 +795,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 const needsExactDetail = !isBackgroundRefresh
                     || (summaryTerminal && loadedDetail?.terminal === false);
                 const exactRead = needsExactDetail ? workflowRunDetailActions.getRun(runId, controller.signal, { includeUsage: false }) : null;
-                const retainedFacts = isBackgroundRefresh
-                    ? getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)]?.factsById
-                    : undefined;
-                const revisions = Object.entries(retainedFacts ?? {}).flatMap(([id, fact]) =>
-                    fact.opened ? [[id, fact.opened.index.contentRevision] as const] : []);
-                const knownProgress = revisions.length > 0 ? { knownProgressRevisions: Object.fromEntries(revisions) } : {};
-                const readHistory = () => workflowRunDetailActions.listInvocations({
-                    runId, includeContent: true, ...knownProgress,
-                }, controller.signal);
-                const readAttention = () => workflowRunDetailActions.listInvocations({
-                    runId, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES, includeContent: true,
-                }, controller.signal);
                 const needsAttentionQuery = (run: typeof refreshedSummary | null | undefined): boolean =>
                     Boolean(run && !isTerminalWorkflowRunState(run.state)
                         && (run.heldCount === undefined || run.heldCount > 0 || run.invocationAttentionRequired));
@@ -800,11 +830,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     if (pending === undefined) return read();
                     const page = await pending;
                     // A first page that raced a newer Run revision needs a fresh cursor and rows.
-                    if (detail !== null && page.parentRevision < detail.run.revision
+                    const expectedRevision = detail?.run.revision ?? refreshedSummary?.revision;
+                    if (expectedRevision !== undefined && page.parentRevision < expectedRevision
                         && !cancelled && lifetime.isCurrent() && isContentIdentityCurrent(requestScopeKey)) return read();
                     return page;
                 };
-                const historyPromise = resolvePage(coldHistory, readHistory);
+                const historyPromise = resolvePage(coldHistory ?? backgroundHistory, readHistory);
                 const publishUsageFromLoadedPages = () => {
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                     publishWorkflowRunUsageFromLoadedPages(runId, lifetime.scope);
@@ -822,11 +853,15 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         return { invocations, parentRevision: history.parentRevision,
                             invocationDetails: [], nextCursor: undefined };
                     }
-                    return workflowRunDetailActions.listInvocations({
-                        runId, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES, includeContent: true,
-                        knownProgressRevisions: Object.fromEntries(
+                    const mergedKnownProgress = {
+                        ...knownProgress.knownProgressRevisions,
+                        ...Object.fromEntries(
                             (history.invocationDetails ?? []).map(({ index }) => [index.id, index.contentRevision]),
                         ),
+                    };
+                    return workflowRunDetailActions.listInvocations({
+                        runId, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES, includeContent: true,
+                        ...(Object.keys(mergedKnownProgress).length > 0 ? { knownProgressRevisions: mergedKnownProgress } : {}),
                     }, controller.signal);
                 };
 
@@ -879,41 +914,36 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 };
                 const failedPromise = !observedState.terminal && observedRunState !== 'interrupted'
                     ? Promise.resolve(null)
-                    : observedRunState === 'succeeded'
-                        ? (async () => {
-                            const history = await historyPromise;
-                            if (!history.nextCursor && history.parentRevision === observedState.revision) {
-                                const failedInHistory = history.invocations.find(row => row.lifecycle === 'failed');
-                                if (!failedInHistory) return null;
-                                return resolveFirstFailedInvocation(failedInHistory.id, history.parentRevision);
-                            }
+                    : (async () => {
+                        const history = await historyPromise;
+                        if (observedState.terminal && !history.nextCursor && history.parentRevision === observedState.revision) {
+                            const failedInHistory = history.invocations.find(row => row.lifecycle === 'failed');
+                            if (failedInHistory) return resolveFirstFailedInvocation(failedInHistory.id, history.parentRevision);
+                            if (observedRunState === 'succeeded') return null;
+                        }
+                        if (observedRunState === 'succeeded') {
                             const accepted = detail ?? getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.detail;
                             if (!workflowHasCollectOutcomesPolicy(accepted?.definition, accepted?.acceptedContext?.frozenChildren)) {
                                 return null;
                             }
-                            const page = await workflowRunDetailActions.listInvocations({ runId, lifecycles: ['failed'], limit: 1 }, controller.signal);
-                            return resolveFirstFailedInvocation(page.invocations[0]?.id ?? null, page.parentRevision, page.invocations);
-                        })()
-                        : workflowRunDetailActions.listInvocations({ runId, lifecycles: ['failed'], limit: 1 }, controller.signal).then(
-                            (page) => resolveFirstFailedInvocation(page.invocations[0]?.id ?? null, page.parentRevision, page.invocations),
-                        );
+                        }
+                        const page = await workflowRunDetailActions.listInvocations({ runId, lifecycles: ['failed'], limit: 1 }, controller.signal);
+                        return resolveFirstFailedInvocation(page.invocations[0]?.id ?? null, page.parentRevision, page.invocations);
+                    })();
                 // Awaited after the Run's pages land; a rejection before then is still handled there.
                 failedPromise.catch(() => undefined);
                 if (isBackgroundRefresh) {
                     // Keep structural invalidation pending until a successful
                     // replay. A neutral wake can supersede an in-flight pass.
-                    const attentionRead = attentionRefreshNeededRef.current
-                        ? refreshLoadedAttentionSpan({
-                            listPage: ({ cursor }) => workflowRunDetailActions.listInvocations({
-                                runId,
-                                ...(cursor === undefined ? {} : { cursor }),
-                                lifecycles: WORKFLOW_ATTENTION_LIFECYCLES,
-                                includeContent: true,
-                                ...knownProgress,
-                            }, controller.signal),
-                            previousPageCount: Math.max(1, attentionPageCountRef.current),
-                            signal: controller.signal,
-                        }) : null;
+                    const attentionRead = backgroundAttention === null ? null : (async () => {
+                        const span = await backgroundAttention;
+                        const expectedRevision = detail?.run.revision ?? refreshedSummary?.revision;
+                        if (expectedRevision !== undefined && span.parentRevision !== null && span.parentRevision < expectedRevision
+                            && !cancelled && lifetime.isCurrent() && isContentIdentityCurrent(requestScopeKey)) {
+                            return readAttentionSpan();
+                        }
+                        return span;
+                    })();
                     const [page, failedPage, refreshedAttention] = await Promise.all([historyPromise, failedPromise, attentionRead]);
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                     const store = getStorage().getState();
@@ -1237,6 +1267,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         ? null
         : allInvocations.find((entry) => entry.id === selectedInvocationId) ?? null;
     const selectedInvocationContentRevision = selectedInvocation?.contentRevision ?? null;
+    const selectedInvocationLifecycle = selectedInvocation?.lifecycle ?? null;
     const selectedEvidence = selectedInvocationId === null ? undefined : invocationEvidenceById.get(selectedInvocationId);
     const selectedContentUnavailable = selectedReadUnavailable || !contentBelongsToActiveScope
         || selectedInvocation === null || selectedEvidence === undefined
@@ -1374,14 +1405,25 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         exactInvocationRequestRef.current = token;
         const held = selectWorkflowInvocationOpened(getStorage().getState()
             .workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)], selectedInvocationId);
-        const sameContentRevision = held?.index.contentRevision === selectedInvocationContentRevision;
+        const sameContentRevision = selectedInvocationContentRevision !== null
+            && held?.index.contentRevision === selectedInvocationContentRevision;
+        const sameLifecycle = selectedInvocationLifecycle !== null
+            && held?.index.lifecycle === selectedInvocationLifecycle;
         const currentSummaryRevision = summary !== null && held !== undefined && held.parentRevision >= summary.revision;
         const hydratedTerminal = summary !== null && isTerminalWorkflowRunState(summary.state)
             && contentScopeKeyRef.current === requestIdentity && currentSummaryRevision && sameContentRevision;
         const hydratedInterrupted = summary?.state === 'interrupted'
             && contentScopeKeyRef.current === requestIdentity && currentSummaryRevision && sameContentRevision
             && held?.recoveryAvailability !== undefined;
-        if (hydratedTerminal || hydratedInterrupted) {
+        const isActiveGeneration = selectedInvocationLifecycle === 'running'
+            && held?.progress.blockKind === 'step'
+            && held.progress.previousAttemptRecordId !== undefined;
+        const hydratedActive = summary !== null && !isTerminalWorkflowRunState(summary.state)
+            && summary.state !== 'interrupted'
+            && contentScopeKeyRef.current === requestIdentity && sameContentRevision && sameLifecycle
+            && !WORKFLOW_ATTENTION_LIFECYCLES.includes(selectedInvocationLifecycle)
+            && !isActiveGeneration;
+        if (hydratedTerminal || hydratedInterrupted || hydratedActive) {
             retirement.dispose();
             setSelectedContentUnavailable(false);
             setSelectedReadPending(false);
@@ -1423,7 +1465,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
             controller.abort();
             retirement.dispose();
         };
-    }, [accountLifetime, accountScopeKey, activelyViewed, contentIdentity, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt, loadState, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, summary?.machineId, summary?.revision, summary?.state]);
+    }, [accountLifetime, accountScopeKey, activelyViewed, contentIdentity, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt, loadState, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, selectedInvocationLifecycle, summary?.machineId, summary?.revision, summary?.state]);
 
     // One owner decides the haptic and its visible twin together, so a device
     // can never buzz for a completion the screen did not show.
@@ -1544,7 +1586,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         if (lifetime === null) return;
         setLoadingMoreInvocations(true);
         try {
-            const page = await workflowRunDetailActions.listInvocations({ runId, cursor: invocationWindow.nextCursor, includeContent: true });
+            const page = await workflowRunDetailActions.listInvocations({
+                runId, cursor: invocationWindow.nextCursor, includeContent: true,
+                ...readStoredKnownProgressRevisions(runId, lifetime.scope),
+            });
             if (!lifetime.isCurrent() || !isContentIdentityCurrent(requestIdentity)) return;
             getStorage().getState().applyWorkflowRunInvocationPage({
                 runId, scope: lifetime.scope, invocations: page.invocations, nextCursor: page.nextCursor ?? null,
@@ -1578,6 +1623,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
             const page = await workflowRunDetailActions.listInvocations({
                 runId, cursor: attentionNextCursor, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES,
                 includeContent: true,
+                ...readStoredKnownProgressRevisions(runId, lifetime.scope),
             });
             if (!lifetime.isCurrent() || !isContentIdentityCurrent(requestIdentity)) return;
             getStorage().getState().applyWorkflowRunInvocationPage({

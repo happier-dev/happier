@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -117,6 +119,68 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
     it('rejects a response the canonical result schema cannot accept', async () => {
         home.answer(serverId, route, { body: { invocations: [{ id: 'inv-1' }], parentRevision: 1 } });
         await expect(actions.listInvocations({ runId: 'run-1' })).rejects.toThrow();
+    });
+
+    it('W3-08: parses workflow.run.invocations.list output once (3x -> 1x) across protocol + UI while preserving injected-executor validation', async () => {
+        const index = createWorkflowInvocationIndexFixture({ runId: 'run-1', id: 'inv-1', lifecycle: 'completed', contentRevision: '1' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1',
+            blockKind: 'step',
+            attempt: index.attempt,
+            logicalInvocationRecordId: index.id,
+            invocationPath: { blockId: 'step-1', scope: [] },
+            result: 'ok',
+        });
+        const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain',
+            binding: {
+                v: 1,
+                purpose: 'invocation_progress',
+                accountId: 'detail-owner',
+                runId: 'run-1',
+                recordId: index.id,
+                sequence: index.sequence,
+                parentRecordId: index.parentRecordId,
+                memberOrdinal: index.memberOrdinal,
+                attempt: index.attempt,
+            },
+            progress,
+        }));
+        const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+            runId: 'run-1',
+            ownerAccountId: 'detail-owner',
+            access: 'owner',
+            encryptionMode: 'plain',
+            dataEncryptionKey: null,
+            callerDataEncryptionKey: null,
+            recipients: [],
+            visibleTeamId: null,
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        });
+        home.answer(serverId, route, {
+            body: {
+                invocations: [index],
+                parentRevision: 2,
+                keyCensus,
+                progressEnvelopesByInvocationId: { [index.id]: envelope },
+            },
+        });
+
+        const parseSpy = vi.spyOn(WorkflowInvocationListResultV1Schema, 'parse');
+        try {
+            const result = await actions.listInvocations({ runId: 'run-1', includeContent: true });
+            expect(result.invocations).toHaveLength(1);
+            expect(result.invocationDetails).toHaveLength(1);
+            expect(parseSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            parseSpy.mockRestore();
+        }
+
+        const { createWorkflowRunDetailActions } = await import('./workflowRunDetailActions');
+        const customActions = createWorkflowRunDetailActions({
+            execute: async () => ({ ok: true, result: { invocations: [{ id: 'bad' }], parentRevision: 1 } }),
+        });
+        await expect(customActions.listInvocations({ runId: 'run-1' })).rejects.toThrow();
     });
 
     it('surfaces a closed currentness error a control caller can branch on', async () => {

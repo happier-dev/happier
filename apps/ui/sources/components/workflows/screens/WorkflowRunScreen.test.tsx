@@ -5234,4 +5234,162 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(homeRequestPaths.filter(pathname => pathname === '/v1/reviews/list')).toHaveLength(1));
         await reviewScreen.unmount();
     });
+
+    it('W3-04 + W3-05 + W3-08: avoids active-run step getInvocation storms, overlaps live wake reads, skips single-page failed list, and forwards knownProgressRevisions', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const runId = '11111111-1111-4111-8111-111111111111';
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', runId, sequence: '0', lifecycle: 'running', contentRevision: '1' });
+        const step1 = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444', runId, parentRecordId: root.id, sequence: '1', lifecycle: 'completed', contentRevision: '1' });
+        const makeDetail = (index: ReturnType<typeof createWorkflowInvocationIndexFixture>, parentRevision: number) => ({
+            index,
+            parentRevision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1',
+                blockKind: 'step',
+                attempt: index.attempt,
+                logicalInvocationRecordId: index.id,
+                invocationPath: { blockId: 'analyze', scope: [] },
+                result: `rev-${index.contentRevision}`,
+            }),
+        });
+        const step1Detail = makeDetail(step1, 1);
+
+        // 1) W3-04: Active running Run with completed Step 1 selected & hydrated from listInvocations:
+        //    5 unrelated step arrivals cause 0 getInvocation calls and 0 selectedContentUnavailable flashes;
+        //    advancing Step 1's own contentRevision immediately triggers getInvocation.
+        let run = createWorkflowRunSummaryFixture({
+            id: runId, state: 'running', revision: 1, heldCount: 0, invocationAttentionRequired: false, origin: { kind: 'direct' },
+        });
+        const unavailableSamples: boolean[] = [];
+        const activeScreen = await renderRunScreen({
+            run,
+            invocations: [root, step1],
+            invocationDetails: [step1Detail],
+            wrap: content => {
+                storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
+                return content;
+            },
+        });
+        await act(async () => readContentProps()?.onSelectInvocation(step1.id));
+        await act(async () => {});
+        expect(detailActions.getInvocation).toHaveBeenCalledTimes(0);
+        expect(readContentProps()?.selectedContentUnavailable).toBe(false);
+
+        const allSteps = [root, step1];
+        for (let tick = 2; tick <= 6; tick += 1) {
+            const nextStep = createWorkflowInvocationIndexFixture({
+                id: `44444444-4444-4444-8444-44444444440${tick}`,
+                runId,
+                parentRecordId: root.id,
+                sequence: String(tick),
+                lifecycle: 'completed',
+                contentRevision: '1',
+            });
+            allSteps.push(nextStep);
+            run = { ...run, revision: tick };
+            const nextDetail = makeDetail(nextStep, tick);
+            detailActions.listRuns.mockResolvedValue({ runs: [run], nextCursor: undefined });
+            detailActions.listInvocations.mockResolvedValue({
+                invocations: [...allSteps],
+                invocationDetails: [nextDetail],
+                parentRevision: tick,
+            });
+            await act(async () => {
+                storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
+                publishHomeAccountChange('server-a', [`workflow-run:${runId}`]);
+            });
+            unavailableSamples.push(Boolean(readContentProps()?.selectedContentUnavailable));
+        }
+        expect(detailActions.getInvocation).toHaveBeenCalledTimes(0);
+        expect(unavailableSamples).toEqual([false, false, false, false, false]);
+
+        // Now advance Step 1's own contentRevision without pre-hydrating opened content -> getInvocation fires immediately.
+        const step1Updated = { ...step1, contentRevision: '2' };
+        detailActions.getInvocation.mockResolvedValueOnce({ invocation: makeDetail(step1Updated, 6) });
+        await act(async () => {
+            storeState.state.upsertWorkflowRunInvocation({ runId, invocation: step1Updated, parentRevision: 6 });
+        });
+        await vi.waitFor(() => expect(detailActions.getInvocation).toHaveBeenCalledTimes(1));
+        expect(detailActions.getInvocation).toHaveBeenCalledWith({ runId, invocationId: step1.id }, expect.any(AbortSignal));
+
+        // 2) W3-05 (wake overlap): Background refresh dispatches refreshWorkflowRunById (listRuns) and listInvocations concurrently.
+        detailActions.listInvocations.mockClear();
+        detailActions.listRuns.mockClear();
+        const deferredSummary = createDeferred<{ runs: [typeof run]; nextCursor: undefined }>();
+        const nextRun = { ...run, revision: 7 };
+        detailActions.listRuns.mockReturnValueOnce(deferredSummary.promise);
+        detailActions.listInvocations.mockResolvedValue({
+            invocations: [...allSteps],
+            invocationDetails: [],
+            parentRevision: 7,
+        });
+        await act(async () => {
+            publishHomeAccountChange('server-a', [`workflow-run:${runId}`]);
+        });
+        expect(detailActions.listRuns).toHaveBeenCalledTimes(1);
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.lifecycles === undefined)).toHaveLength(1);
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.lifecycles !== undefined)).toHaveLength(1);
+        deferredSummary.resolve({ runs: [nextRun], nextCursor: undefined });
+        await act(async () => {});
+        await activeScreen.unmount();
+
+        // 3) W3-05 (single-page failed Run): Cold open of a single-page failed Run makes 1 listInvocations call (0 lifecycles:['failed'] calls).
+        for (const action of Object.values(detailActions)) action.mockReset();
+        storeState.reset();
+        const failedStep = createWorkflowInvocationIndexFixture({
+            id: '55555555-5555-4555-8555-555555555555', runId, parentRecordId: root.id, sequence: '1', lifecycle: 'failed', contentRevision: '1',
+        });
+        const failedRun = createWorkflowRunSummaryFixture({
+            id: runId, state: 'failed', revision: 4, heldCount: 0, invocationAttentionRequired: false, origin: { kind: 'direct' },
+        });
+        const failedDetail = makeDetail(failedStep, failedRun.revision);
+        const failedScreen = await renderRunScreen({
+            run: failedRun,
+            invocations: [{ ...root, lifecycle: 'failed' }, failedStep],
+            invocationPageParentRevision: failedRun.revision,
+            invocationDetails: [failedDetail],
+            wrap: content => {
+                storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(failedRun)]);
+                return content;
+            },
+        });
+        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('failed'));
+        await act(async () => {});
+        expect(detailActions.listInvocations).toHaveBeenCalledTimes(1);
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.lifecycles?.includes('failed'))).toHaveLength(0);
+        await failedScreen.unmount();
+
+        // 4) W3-08 (knownProgressRevisions on loadMoreInvocations & loadMoreAttention):
+        for (const action of Object.values(detailActions)) action.mockReset();
+        storeState.reset();
+        const heldStep = createWorkflowInvocationIndexFixture({
+            id: '66666666-6666-4666-8666-666666666666', runId, parentRecordId: root.id, sequence: '1', lifecycle: 'waiting_for_approval', contentRevision: '3',
+        });
+        const heldDetail = makeDetail(heldStep, 1);
+        const pagingRun = createWorkflowRunSummaryFixture({
+            id: runId, state: 'running', revision: 1, heldCount: 1, invocationAttentionRequired: true, origin: { kind: 'direct' },
+        });
+        const pagingScreen = await renderRunScreen({
+            run: pagingRun,
+            invocations: [root, heldStep],
+            invocationDetails: [heldDetail],
+            attentionInvocations: [heldStep],
+            historyNextCursor: 'hist-2',
+            attentionNextCursor: 'attn-2',
+            historyContinuation: async () => ({ invocations: [], invocationDetails: [], parentRevision: 1 }),
+            attentionContinuation: async () => ({ invocations: [], invocationDetails: [], parentRevision: 1 }),
+            wrap: content => {
+                storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(pagingRun)]);
+                return content;
+            },
+        });
+        detailActions.listInvocations.mockClear();
+        await act(async () => { await readContentProps()?.onLoadMoreInvocations?.(); });
+        await act(async () => { await readContentProps()?.onLoadMoreAttention?.(); });
+        const historyCall = detailActions.listInvocations.mock.calls.find(([input]) => input.cursor === 'hist-2')?.[0];
+        const attentionCall = detailActions.listInvocations.mock.calls.find(([input]) => input.cursor === 'attn-2')?.[0];
+        expect(historyCall?.knownProgressRevisions).toMatchObject({ [heldStep.id]: '3' });
+        expect(attentionCall?.knownProgressRevisions).toMatchObject({ [heldStep.id]: '3' });
+        await pagingScreen.unmount();
+    });
 });

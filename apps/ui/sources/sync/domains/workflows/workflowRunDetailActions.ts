@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationPublishDraftRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowInvocationLifecycleV1, WorkflowInvocationRetryInputV1, WorkflowResumeInputV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -89,7 +89,12 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                     ...(input.lifecycles === undefined ? {} : { lifecycles: [...input.lifecycles] }),
                     ...(input.includeContent === undefined ? {} : { includeContent: input.includeContent }),
                 }),
-                (value) => WorkflowInvocationListResultV1Schema.parse(value),
+                // Default front-door dispatch already validated the storage
+                // response through WorkflowInvocationListResultV1Schema at the
+                // protocol trust boundary; parse again only for injected executors.
+                (value) => dependencies.execute === undefined
+                    ? value as WorkflowInvocationListResultV1
+                    : WorkflowInvocationListResultV1Schema.parse(value),
                 signal,
             ),
 

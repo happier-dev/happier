@@ -3502,7 +3502,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (resolved.kind !== 'available') throw workflowError(resolved.reason);
         await prepareRunRecipients(input.runId, resolved.encryption, census, args.context.signal);
         const envelopes = record(page.progressEnvelopesByInvocationId);
-        return WorkflowActionOutputSchemasV1[args.actionId].parse({ ...result,
+        // `result` and every opened `progress` were already schema-validated at
+        // the storage/decrypt trust boundaries above; avoid re-parsing the page.
+        return {
+          ...result,
           invocationDetails: result.invocations.flatMap(index => {
             if (index.runId !== input.runId) throw workflowError('content_unavailable');
             if (!Object.hasOwn(envelopes, index.id) && knownProgressRevisions?.[index.id] === index.contentRevision) return [];
@@ -3511,7 +3514,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 accountId: census.ownerAccountId, enc: resolved.encryption,
               }) }];
           }),
-        });
+        };
       } catch (error) {
         await rethrowPreExecutionFailure(error, args.input.runId, args.context.signal);
         translateStorageError(error);
