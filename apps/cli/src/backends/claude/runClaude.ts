@@ -2089,6 +2089,7 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                 await wireServerSession(initialized.session);
                 await initialized.commitPendingFirstInputAfterRuntimeReady?.(signal).catch((error) => {
                     if (!signal.aborted) throw error;
+                    logger.warnFile('[claude] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
                 });
             },
             spawnLoop: async ({ artifacts, signal }) => {

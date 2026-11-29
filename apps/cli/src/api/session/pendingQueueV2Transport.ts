@@ -840,7 +840,7 @@ const DEFAULT_FIRST_INPUT_ADMISSION_BUDGET_MS = 180_000;
 function readFirstInputEnqueueRetryAfterMs(error: unknown): number | null {
     if (isPermanentRequestError(error) || !axios.isAxiosError<Record<string, unknown>>(error)) return null;
     const { kind, statusCode, retryAfterMs } = classifyServerEndpointError(error);
-    if (kind === 'timeout' || kind === 'network' || kind === 'rate_limited') return retryAfterMs ?? 0;
+    if (statusCode === 408 || kind === 'timeout' || kind === 'network' || kind === 'rate_limited') return retryAfterMs ?? 0;
     // Axios's Node adapter uses ERR_BAD_RESPONSE for a truncated HTTP body, without an HTTP status.
     if (statusCode === undefined && error.code === 'ERR_BAD_RESPONSE' && error.message === 'stream has been aborted') return 0;
     if (statusCode === undefined || statusCode < 500 || statusCode >= 600) return null;

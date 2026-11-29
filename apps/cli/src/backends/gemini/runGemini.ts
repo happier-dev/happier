@@ -14,6 +14,7 @@ import { logger } from '@/ui/logger';
 import { isConditionalPendingSteerClaim } from '@happier-dev/protocol';
 import { resolveHasTTY } from '@/ui/tty/resolveHasTTY';
 import { Credentials } from '@/persistence';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import { configuration } from '@/configuration';
@@ -841,6 +842,7 @@ export async function runGemini(opts: {
           await commitFirstInput(admission.signal);
         } catch (error) {
           if (!admission.signal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+          logger.warnFile('[gemini] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
         } finally {
           firstInputAdmission = null;
         }

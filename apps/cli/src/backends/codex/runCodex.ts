@@ -7,6 +7,7 @@ import { logger } from '@/ui/logger';
 import { isConditionalPendingSteerClaim } from '@happier-dev/protocol';
 import { resolveHasTTY } from '@/ui/tty/resolveHasTTY';
 import { Credentials } from '@/persistence';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { Metadata } from '@/api/types';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import {
@@ -2134,6 +2135,7 @@ export async function runCodex(opts: {
     const firstInputSignal = startOrLoadAbortController.signal;
     await initializedSession.commitPendingFirstInputAfterRuntimeReady?.(firstInputSignal).catch((error) => {
         if (!firstInputSignal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+        logger.warnFile('[codex] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
     });
     if (session.hasRuntimeTerminationStarted?.()) return;
 
