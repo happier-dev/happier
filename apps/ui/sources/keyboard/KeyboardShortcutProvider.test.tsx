@@ -9,7 +9,8 @@ import { storage } from '@/sync/domains/state/storage';
 import { Modal } from '@/modal';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { useKeyboardGesture, KeyboardShortcutProvider, KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot, useKeyboardShortcutHandlers, useFindSurfaceRegistration, useFindSurfaceRegistrationHost, useEmbeddedFindKeyboard, useEmbeddedEditorKeyboard, useNativeKeyboardInput, useKeyboardCommand, useKeyboardKeyInspection, useKeyboardShortcutRecording } from './KeyboardShortcutProvider';
+import { t } from '@/text';
+import { KeyboardShortcutProvider, KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot, useKeyboardShortcutHandlers, useFindSurfaceRegistration, useFindSurfaceRegistrationHost, useEmbeddedFindKeyboard, useEmbeddedEditorKeyboard, useNativeKeyboardInput, useKeyboardCommand, useKeyboardKeyInspection, useKeyboardShortcutRecording, useKeyboardGesture } from './KeyboardShortcutProvider';
 import { useKeyboardShortcutLabel } from './shortcutLabels';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
 import type { InboxItem } from '@/components/inbox/inboxItems';
@@ -158,7 +159,10 @@ describe('KeyboardShortcutProvider', () => {
         const event = () => new dom.window.KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true });
         await act(async () => { composer.dispatchEvent(event()); });
         expect(open).not.toHaveBeenCalled();
-        expect(Modal.alertAsync).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('commandPalette.open'));
+        // The result names the command a person knows, never its id.
+        const inspected = vi.mocked(Modal.alertAsync).mock.calls.at(-1)?.[1] ?? '';
+        expect(inspected).toContain(t('settingsKeyboard.commands.commandPaletteOpen'));
+        expect(inspected).not.toContain('commandPalette.open');
         await act(async () => { composer.dispatchEvent(event()); });
         expect(open).toHaveBeenCalledTimes(1);
         await screen.unmount();
@@ -186,7 +190,11 @@ describe('KeyboardShortcutProvider', () => {
         await act(async () => { composer.dispatchEvent(key()); });
         expect(save).not.toHaveBeenCalled();
         expect(open).not.toHaveBeenCalled();
-        expect(vi.mocked(Modal.alertAsync).mock.calls.at(-1)?.[1]).toMatch(/^[^\n]*: files\.editor\.save\n/);
+        // What runs leads; the command that shares the keys says why it does not.
+        const [runs, ...rest] = (vi.mocked(Modal.alertAsync).mock.calls.at(-1)?.[1] ?? '').split('\n');
+        expect(runs).toContain(t('settingsKeyboard.commands.filesEditorSave'));
+        expect(rest.join('\n')).toContain(`${t('settingsKeyboard.commands.commandPaletteOpen')}: ${t('settingsKeyboard.inspectKeyReason.precedence')}`);
+        expect(rest.join('\n')).not.toMatch(/files\.editor\.save|commandPalette\.open/);
         await screen.unmount();
     });
     it('admits native mode keys only for composer focus while preserving explicit palette execution', async () => {

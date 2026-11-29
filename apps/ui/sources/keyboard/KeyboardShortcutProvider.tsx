@@ -32,6 +32,7 @@ import {
     type NativeHardwareKeyboardEventLike,
 } from './runtime';
 import type { KeyboardCommandId, KeyboardSurface, KeybindingRule, NormalizedKeyboardEvent } from './types';
+import { getKeyboardCommand } from './commands';
 import * as nativeKeyboardBridge from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { createFindSurfaceRegistry, type FindSurfaceRegistration, type FindSurfaceRegistry } from './findSurfaceRegistry';
@@ -546,13 +547,16 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
                 getWebKeyboardDispatchOptions(dispatcherOptionsRef.current, event, true),
                 getWebKeyboardDispatchOptions(dispatcherOptionsRef.current, event, false),
             ]);
-            // Only registered binding labels and command identities reach presentation, never typed text.
+            // Only registered binding labels and command names reach presentation, never typed text. What runs
+            // leads; every other command on these keys says, in its own line, why it does not.
+            const others = result.candidates.filter(candidate => candidate !== result.winner);
             const message = result.candidates.length ? [
-                `${t('settingsKeyboard.inspectKeyWinner')}: ${result.winner?.commandId ?? '—'}`,
-                t('settingsKeyboard.inspectKeyCandidates'),
-                ...result.candidates.map(candidate => `${candidate.commandId} · ${candidate.label} · ${t(`settingsKeyboard.inspectKeyReason.${candidate.reason ?? 'ready'}`)}`),
+                result.winner ? t('settingsKeyboard.inspectKeyRuns', { command: readKeyboardCommandName(result.winner.commandId) })
+                    : t('settingsKeyboard.inspectKeyRunsNothing'),
+                ...(others.length ? ['', t('settingsKeyboard.inspectKeyOthers'), ...others.map(candidate =>
+                    `${readKeyboardCommandName(candidate.commandId)}: ${t(`settingsKeyboard.inspectKeyReason.${candidate.reason ?? 'ready'}`)}`)] : []),
             ].join('\n') : t('settingsKeyboard.inspectKeyNoMatch');
-            void Modal.alertAsync(t('settingsKeyboard.inspectKeyResultTitle'), message);
+            void Modal.alertAsync(result.candidates[0]?.label ?? t('settingsKeyboard.inspectKeyResultTitle'), message);
         }
         event.preventDefault();
         event.stopPropagation();
@@ -784,4 +788,10 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             </EmbeddedKeyboardContext.Provider>
         </KeyboardShortcutRegistrationContext.Provider>
     );
+}
+
+/** A command as Settings → Keyboard names it; its id only when no title is registered. */
+function readKeyboardCommandName(commandId: KeyboardCommandId): string {
+    const command = getKeyboardCommand(commandId);
+    return command?.settingsTitle ?? (command ? t(command.settingsTitleKey) : commandId);
 }
