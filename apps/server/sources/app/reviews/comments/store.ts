@@ -1035,6 +1035,7 @@ function buildWhere(params: ReviewCommentStoreListParams): PrismaTypes.Sql[] {
     if (!byAppearance && filters.projectId) where.push(Prisma.sql`project_id = ${filters.projectId}`);
     if (!byAppearance && filters.workspace) where.push(Prisma.sql`workspace_json = ${stringifyJson({ machineId: filters.workspace.machineId, path: filters.workspace.path })}`);
     if (filters.workspaceId) where.push(Prisma.sql`workspace_id = ${filters.workspaceId}`);
+    if (filters.findingSeverity) where.push(Prisma.sql`finding_severity = ${filters.findingSeverity}`);
     if (byAppearance) {
         const appearanceWhere = [Prisma.sql`appearance.review_id = ${params.reviewAccess!.reviewId}`];
         const attachedWhere = [Prisma.sql`review_id = ${params.reviewAccess!.reviewId} AND round_ordinal IS NOT NULL`];

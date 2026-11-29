@@ -26,6 +26,35 @@ describe('Review comment structural SQL paging', () => {
         await db.$disconnect();
     });
 
+    it('filters structural finding severity before paging without opening content', async () => {
+        const projectId = `severity-${randomUUID()}`;
+        const severities = ['high', 'low', 'high', undefined] as const;
+        const ids = severities.map(() => randomUUID());
+        for (const [index, severity] of severities.entries()) {
+            const id = ids[index]!;
+            const comment: ReviewCommentV1 = { v: 1, id, accountId, projectId, findingSeverity: severity,
+                anchor: { kind: 'file', filePath: 'src/a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+                body: 'Finding', bodyVersion: 1, edits: [], author: { kind: 'user', userId: accountId },
+                state: 'open', flags: {}, dispositions: {}, threadId: id, transitions: [],
+                createdAt: 1, updatedAt: index + 1, serverRevision: 1 };
+            const split = splitReviewCommentV1(comment);
+            await db.reviewComment.create({ data: { ...buildReviewCommentCanonicalStorageValues({ structural: split.structural,
+                targetSensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'plain' }) }),
+                id, accountId, projectId, findingSeverity: severity ?? null, threadId: id, state: 'open', flagsJson: '{}', authorJson: JSON.stringify(comment.author),
+                dispositionsJson: '{}', bodyVersion: 1, serverRevision: 1, createdAt: 1n, updatedAt: BigInt(index + 1) } });
+        }
+        const store = createSqlReviewCommentStore();
+        const filters = { projectId, findingSeverity: 'high' as const, states: [], taxonomyIds: [], includeHistory: true, limit: 1 };
+        const first = await store.listSources({ accountId, filters });
+        expect(first.items.map(item => item.structural.id)).toEqual([ids[2]]);
+        expect(first.cursor).toEqual(expect.any(String));
+        const second = await store.listSources({ accountId, filters: { ...filters, cursor: first.cursor! } });
+        expect(second.items.map(item => item.structural.id)).toEqual([ids[0]]);
+        expect(second.cursor).toBeNull();
+        await expect(store.listSources({ accountId, filters: { ...filters, filePath: 'src/a.ts' } }))
+            .rejects.toMatchObject({ code: 'review_comment_invalid_filter' });
+    });
+
     it.each([1000, 10000])('reads one candidate page from %i rows with history/author filters before LIMIT and tied keysets', async (size) => {
         const projectId = `project-${size}`;
         const commentPrefix = `${accountId}-${projectId}`;
