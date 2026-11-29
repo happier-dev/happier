@@ -1983,6 +1983,7 @@ describe('Project deployments page', () => {
     { removed: true, neverDeployed: false, inventoryFailure: null, running: true, fromMenu: true },
     { removed: true, neverDeployed: true, inventoryFailure: null, running: false, fromMenu: false },
     { removed: true, neverDeployed: false, inventoryFailure: 'transport', running: false, fromMenu: false },
+    { removed: true, neverDeployed: false, inventoryFailure: 'offline', running: false, fromMenu: true },
     { removed: true, neverDeployed: false, inventoryFailure: 'read', running: false, fromMenu: false },
     { removed: true, neverDeployed: false, inventoryFailure: 'envelope', running: false, fromMenu: false },
     { removed: true, neverDeployed: false, inventoryFailure: 'detach', running: false, fromMenu: false },
@@ -2035,6 +2036,9 @@ describe('Project deployments page', () => {
         if (inventoryFailure && inventoryReads === 1) return inventoryFailure === 'transport'
           ? { ok: false, errorCode: 'machine_rpc_unavailable', error: 'machine_rpc_unavailable',
               failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null } }
+          : inventoryFailure === 'offline' ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+              failureCause: { phase: 'deployment.teardown.preview', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null },
+              effectAttempted: false }
           : inventoryFailure === 'read' ? { ok: false, error: 'deployment_content_unavailable' }
             : { ok: false, errorCode: 'invalid_encrypted_envelope', error: 'invalid_encrypted_envelope', effectAttempted: false };
         if (inventoryFailure) return { ok: true, kind: 'preview', volumes: [] };
@@ -2101,8 +2105,10 @@ describe('Project deployments page', () => {
         const errorId = 'project-deployments.disposition.volumes.error';
         await waitForContent(screen, errorId);
         expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(true);
+        if (inventoryFailure === 'offline') expect(screen.getTextContent()).toContain(t('errors.machineNotAnswering'));
         await screen.pressByTestIdAsync(`${errorId}-details-toggle`);
         expect(screen.getTextContent()).toContain(inventoryFailure === 'transport' ? 'machine_rpc_unavailable'
+          : inventoryFailure === 'offline' ? 'target_unavailable'
           : inventoryFailure === 'read' ? 'deployment_content_unavailable' : 'invalid_encrypted_envelope');
         if (inventoryFailure === 'transport') expect(screen.getTextContent()).toContain('ECONNREFUSED');
         expect(inventoryReads).toBe(1);

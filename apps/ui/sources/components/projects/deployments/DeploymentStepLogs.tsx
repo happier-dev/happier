@@ -55,21 +55,17 @@ const isFailedStep = (step: DeploymentStepV1) =>
 
 /** A receipt's step rows with the log each opens, then the operation logs no step recorded (the whole deploy log). */
 function deploymentStepLogRows(
-  steps: readonly DeploymentStepV1[],
+  steps: readonly DeploymentStepV1[] | undefined,
   facts: DeploymentReceiptFactsV1,
   machineId: string | undefined,
   machineNames: Readonly<Record<string, string>>,
 ): readonly Row[] {
-  const recorded: Row[] = steps.map((step) => ({
-    id: step.id,
-    label: step.label,
-    step,
-    log:
-      facts.steps.find(
-        (candidate) =>
-          candidate.id === step.id && candidate.machineId === machineId,
-      )?.stageLogs[0]?.reference ?? null,
-  }));
+  const source: readonly (DeploymentStepV1 & { stageLogs?: DeploymentReceiptFactsV1['stageLogs'] })[] = steps ?? facts.steps;
+  const recorded: Row[] = source.map((step) => {
+    const stageLogs = step.stageLogs
+      ?? facts.steps.find((candidate) => candidate.id === step.id && candidate.machineId === machineId)?.stageLogs;
+    return { id: step.id, label: step.label, step, log: stageLogs?.[0]?.reference ?? null };
+  });
   return [...recorded, ...facts.logs.filter(({ reference }) =>
     (machineId === undefined || reference.machineId === machineId) &&
     // A step without its own stage log has no reference to match; a platform log carries no Machine.
@@ -103,7 +99,6 @@ export function DeploymentLogBand(
   props: Readonly<{
     testID: string;
     serverId: string;
-    steps: readonly DeploymentStepV1[];
     facts: DeploymentReceiptFactsV1;
     running: boolean;
     readLogs: DeploymentReadLogs | null;
@@ -115,10 +110,10 @@ export function DeploymentLogBand(
     style?: StyleProp<ViewStyle>;
   }>,
 ) {
-  const { facts, steps } = props;
+  const { facts } = props;
   const { binding: lifetime } = useServerCredentialAccountScopeBinding(props.serverId);
-  const rows = React.useMemo(() => deploymentStepLogRows(steps, facts, undefined, NO_MACHINE_NAMES), [facts, steps]);
-  const open = automaticStepLogRow(rows, props.running, steps.length === 0)
+  const rows = React.useMemo(() => deploymentStepLogRows(undefined, facts, undefined, NO_MACHINE_NAMES), [facts]);
+  const open = automaticStepLogRow(rows, props.running, facts.steps.length === 0)
     ?? rows.find((row) => row.step === null && row.log) ?? null;
   const view = React.useMemo(() => createNativeLogView(), [open?.id]);
   const logs = useDeploymentStepLog({
@@ -164,16 +159,12 @@ export function DeploymentReceiptLogBand(
 ) {
   const value = useReceiptRead(props.controller, props.environmentId, props.deploymentId, props.demand).snapshot.value;
   if (!value?.content) return null;
-  const { content } = value;
   return (
     <DeploymentLogBand testID={props.testID} serverId={props.serverId} facts={value.facts}
-      steps={content.steps.length > 0 ? content.steps : (content.machineResults[0]?.steps ?? NO_STEPS)}
       running={props.running} readLogs={props.readLogs} lines={props.lines}
       active={props.demand.mounted && props.demand.visible && props.demand.focused} style={props.style} />
   );
 }
-
-const NO_STEPS: readonly DeploymentStepV1[] = [];
 
 /**
  * A receipt's steps with their own logs (lab d3 `live|failed`): each step that recorded a stage-log ref opens into

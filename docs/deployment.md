@@ -495,7 +495,10 @@ The UI History transport opens the visible receipt page through the Account's
 mode-aware Artifact reader in a batch. `projectDeploymentReceiptHistoryEntryV1`
 exposes controller and Machine member `steps`, preserving their labels, states
 and recorded timing; member steps carry `machineId`. This is a client read
-projection, with no added receipt storage or per-row operation read.
+projection, with no added receipt storage or per-row operation read. After a
+failed native activation, the Machine receipt records the failed step.
+First-deploy candidate cleanup has its own step and log range. The Overview
+opens the failed step's retained service output.
 
 Development receipt content records private `actor` references at the admitted
 root's first execution transition from `operationAcceptance.actor`. The Action
@@ -2144,6 +2147,11 @@ infer a public URL from a Machine address. Review's recreate-with-incumbent
 `stopThenStart` class and configured rollback retention are owner facts, not
 estimated downtime, start-first readiness, kept count or measured disk usage.
 Total kept-rollback bytes and free space have no receipt measurement producer.
+
+In 0.3 development, the Deployments rail and All deployments request the
+Account inventory with `includeDeleted: true`. This includes Projects whose
+Environments have all been removed, so their removal receipts remain reachable.
+The list continues to apply the existing Environment disclosure rules.
 
 Move to Team uses that same development-source list with
 `projectSourceId` and `includeDeleted: true` to enumerate retained as well as live

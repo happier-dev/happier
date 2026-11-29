@@ -33,7 +33,8 @@ import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/com
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useAppShellPluginUiDeclarationProjection, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { useDeploymentInventory } from './useDeploymentProject';
+import { useServicesDeploymentInventory } from './useDeploymentProject';
+import { isDeploymentEnvironmentRemoved } from './DeploymentEnvironmentCollection';
 import { readServicesView, SERVICES_VIEWS, ServicesDatabasesView, ServicesDomainsView, ServicesPaging, servicesCountTone, ServicesViewTabs, type ServicesView, type ServicesViewCount, type ServicesViewNeedYou } from './ServicesViews';
 import { deploymentEnvironmentRowState, deploymentReadIssue } from './deploymentPresentation';
 import { ServicesWatchedView } from './ServicesChecks';
@@ -44,16 +45,16 @@ import { useServicesListView, useServicesSpaceHeader, type ServicesListViewContr
 
 type EnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
 const NO_ITEMS: readonly EnvironmentItem[] = Object.freeze([]);
-/** One demanded page of the Account-wide Environment list, as `useDeploymentInventory` returns it. */
+/** One demanded page of the Account-wide Environment list, as `useServicesDeploymentInventory` returns it. */
 export type AllDeploymentsRead = Pick<
-  ReturnType<typeof useDeploymentInventory>,
+  ReturnType<typeof useServicesDeploymentInventory>,
   | 'snapshot'
   | 'refresh'
   | 'hasNextPage'
   | 'hasPreviousPage'
   | 'nextPage'
   | 'previousPage'
-> & Partial<Pick<ReturnType<typeof useDeploymentInventory>, 'setHealthEnvironmentIds'>>;
+> & Partial<Pick<ReturnType<typeof useServicesDeploymentInventory>, 'setHealthEnvironmentIds'>>;
 
 /**
  * Deployments (pfc-redesign Services, renamed 11-28; formerly Projects → All deployments, owner ruling Q9): everything
@@ -63,7 +64,7 @@ export type AllDeploymentsRead = Pick<
 export const AllDeploymentsScreen = React.memo(function AllDeploymentsScreen() {
   const lifetime = useActiveServerAccountScopeLifetime();
   const demand = useDeploymentPresentationDemand(useIsFocused());
-  const read = useDeploymentInventory(lifetime, demand, {}, true);
+  const read = useServicesDeploymentInventory(lifetime, demand);
   const router = useRouter();
   const params = useLocalSearchParams<Record<string, string | string[] | undefined>>();
   const view = readServicesView(typeof params.view === 'string' ? params.view : null);
@@ -123,7 +124,8 @@ export const AllDeploymentsView = React.memo(function AllDeploymentsView(
     && (items.length > 0 || notBackedUpOnly && pagedRead);
   const filtering = showBackupFilter && notBackedUpOnly;
   const readinessItems = filtering ? matchingItems : NO_ITEMS;
-  const environments = React.useMemo(() => readinessItems.map(item => item.environment), [readinessItems]);
+  const environments = React.useMemo(() => readinessItems.filter(item => !isDeploymentEnvironmentRemoved(item))
+    .map(item => item.environment), [readinessItems]);
   const backups = useVisibleBackupCoverage(props.lifetime ?? null, environments, filtering);
   const uncovered = React.useMemo(() => new Set(backups.coverage?.rows
     .filter(row => row.status === 'uncovered').map(row => row.environment.id)), [backups.coverage]);

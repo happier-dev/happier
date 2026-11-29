@@ -13,7 +13,7 @@ import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/pro
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const { useDeploymentProject, useDeploymentInventory, useDeploymentAccountController } = await import('./useDeploymentProject');
+const { useDeploymentProject, useDeploymentInventory, useDeploymentAccountController, useServicesDeploymentInventory } = await import('./useDeploymentProject');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishHomeAccountChange, publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -168,36 +168,46 @@ describe('deployment ProjectSource scope', () => {
         } finally { observed.release(); await hook.unmount(); account.dispose(); }
     });
 
-    it('opens one All inventory page with native membership, partial coverage and continuation', async () => {
+    it.each([false, true])('opens one Account inventory page with partial coverage and continuation (Services: %s)', async services => {
         const serverId = await homes.addHome({ name: 'App inventory', serverUrl: 'https://app-inventory.test', accountId: 'alice' });
         const account = await captureLazyActionAccountContext(serverId);
         const environment = createDeploymentEnvironmentHeaderV1({ serverId, owner: { kind: 'account', accountId: 'alice' } });
         const runtime = createDeploymentTargetLinkHeaderV1();
+        const archived = createDeploymentEnvironmentHeaderV1({ id: 'removed-env', serverId, projectSourceId: 'removed-project',
+            deletedAtMs: 1000, contentArtifactId: 'removed-artifact', owner: { kind: 'account', accountId: 'alice' } });
+        if (services) await account.createArtifactDocument({ artifactId: archived.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Archived app' }, body: '{}' });
         await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'App inventory' }, body: '{}' });
         let sourceName = 'Saved Source on another device';
-        homes.answer(serverId, '/v1/deployments/environments', { select: () => ({ body: { ok: true, items: [environment],
-            projectSources: [{ id: environment.projectSourceId, name: sourceName }],
-            runtimeTargetLinks: [runtime], coverage: 'partial', nextCursor: 'native-next-page' } }) });
+        homes.answer(serverId, '/v1/deployments/environments', { select: (_body, request) => {
+            const withArchived = new URL(request.url).searchParams.get('includeDeleted') === 'true';
+            return { body: { ok: true, items: withArchived ? [environment, archived] : [environment],
+                projectSources: [{ id: environment.projectSourceId, name: sourceName },
+                    ...(withArchived ? [{ id: archived.projectSourceId, name: 'Archived Source' }] : [])],
+                runtimeTargetLinks: [runtime], coverage: 'partial', nextCursor: 'native-next-page' } };
+        } });
         const demand = { mounted: true, visible: true, focused: true };
-        let hook = await renderHook(() => useDeploymentInventory(account.accountLifetime, demand));
+        const useInventory = services ? useServicesDeploymentInventory : useDeploymentInventory;
+        let hook = await renderHook(() => useInventory(account.accountLifetime, demand));
         try {
             const controller = hook.getCurrent().controller;
             expect(controller).not.toBeNull();
             expect(controller!.scope.projectSourceId).toBeUndefined();
-            const observed = controller!.acquireCollection({}, demand);
+            const observed = controller!.acquireCollection(services ? { includeDeleted: true } : {}, demand);
             try {
                 await act(async () => { await waitForTestEvent(observed.subscribe, observed.getSnapshot, snapshot => snapshot.status === 'ready'); });
             } finally { observed.release(); }
             expect(hook.getCurrent().snapshot).toMatchObject({ status: 'ready', value: {
-                items: [{ environment, title: 'App inventory', projectSourceName: sourceName, runtimeTargetLink: runtime }],
+                items: [{ environment, title: 'App inventory', projectSourceName: sourceName, runtimeTargetLink: runtime },
+                    ...(services ? [{ environment: archived, title: 'Archived app', projectSourceName: 'Archived Source' }] : [])],
                 coverage: 'partial', hasNextPage: true, hasPreviousPage: false,
             } });
             const reads = homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments');
             expect(reads).toHaveLength(1);
             expect(reads[0]!.path).not.toContain('projectSourceId');
             await hook.unmount();
-            hook = await renderHook(() => useDeploymentInventory(account.accountLifetime, demand));
+            hook = await renderHook(() => useInventory(account.accountLifetime, demand));
             await vi.waitFor(() => expect(hook.getCurrent().snapshot.status).toBe('ready'));
             expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments'),
                 'current Environment headers survive remount without another read').toHaveLength(1);

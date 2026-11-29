@@ -661,7 +661,7 @@ export const DeploymentReceiptGetResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, projectSourceId: z.optional(DeploymentIdentifierV1Schema), machineId: z.optional(DeploymentIdentifierV1Schema),
-  // Source moves and one exact PR's retained previews need history; ordinary inventory stays live-only.
+  // Services, Source moves, and exact preview reads can request retained Environments.
   includeDeleted: z.optional(z.literal(true)),
   /** Explicit full-selection header census; ordinary pages do not request it. */
   includeTotal: z.optional(z.literal(true)),
@@ -680,7 +680,9 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,
 }).check(z.refine(input => input.includeDeleted !== true || input.projectSourceId !== undefined
     || input.previewRepository !== undefined && input.previewPullRequestIds !== undefined
-    || input.previewCompanionOfEnvironmentId !== undefined),
+    || input.previewCompanionOfEnvironmentId !== undefined
+    || (input.machineId === undefined && input.environmentIds === undefined && input.previewRepositoryId === undefined
+      && input.previewRepository === undefined && input.previewTemplateEnvironmentId === undefined && input.dataTargetLinks === undefined)),
   z.refine(input => (input.previewRepositoryId !== undefined || input.previewRepository !== undefined) === (input.previewPullRequestIds !== undefined)
     && !(input.previewRepositoryId !== undefined && input.previewRepository !== undefined),
     { message: 'Preview reads select one repository relation or identity and exact pull request ids together.' }),

@@ -1205,13 +1205,15 @@ describe('deployment input-choice reads', () => {
     expect(DeploymentActionInputSchemasV1['deployments.receipts.list'].safeParse(input).success).toBe(false);
   });
 
-  it('preserves explicit retained Source inventory demand through the canonical read transport', () => {
-    const input = { serverId: 'home', projectSourceId: 'source', includeDeleted: true as const };
+  it.each([
+    { scope: {}, query: '' },
+    { scope: { projectSourceId: 'source' }, query: 'projectSourceId=source&' },
+  ])('preserves explicit retained inventory demand through the canonical read transport ($query)', ({ scope, query }) => {
+    const input = { serverId: 'home', ...scope, includeDeleted: true as const };
     const parsed = DeploymentEnvironmentListInputV1Schema.parse(input);
     const transport = getActionSpec('deployments.environments.list').serverTransport!;
     expect(bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentEnvironmentListInputV1Schema, input: parsed }))
-      .toEqual({ method: 'GET', path: '/v1/deployments/environments?serverId=home&projectSourceId=source&includeDeleted=true', body: undefined });
-    expect(DeploymentEnvironmentListInputV1Schema.safeParse({ serverId: 'home', includeDeleted: true }).success).toBe(false);
+      .toEqual({ method: 'GET', path: `/v1/deployments/environments?serverId=home&${query}includeDeleted=true`, body: undefined });
     expect(DeploymentEnvironmentListInputV1Schema.safeParse({ ...input, includeDeleted: false }).success).toBe(false);
   });
 

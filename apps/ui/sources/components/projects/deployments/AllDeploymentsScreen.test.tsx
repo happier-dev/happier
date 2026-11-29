@@ -154,6 +154,41 @@ describe('Projects → All deployments', () => {
     } finally { controller.retire(); held.resolve(page([])); }
   });
 
+  it('opens a Project with only a removed Environment from the Services rail and keeps its row in All deployments', async () => {
+    const { ServicesColumnView } = await import('./ServicesColumn');
+    const live = environment('live-app', 'live-project', 'Live app', { projectSourceName: 'Live app' });
+    const retired = environment('removed-app', 'removed-project', 'Removed app', { projectSourceName: 'Removed app' });
+    retired.environment = { ...retired.environment, deletedAtMs: 1 };
+    const { controller } = controllerFor(() => page([live, retired]));
+    const navigate = vi.fn();
+    function AppAndRail() {
+      const read = useDeploymentCollection(controller, shown);
+      return <>
+        <AllDeploymentsView read={read} serverId="home" controller={controller} demand={shown} />
+        <ServicesColumnView read={read} serverId="home" lifetime={null} selection={null} controller={controller}
+          create={null} pinnedEnvironmentIds={[]} onTogglePinned={() => {}} onNavigate={navigate}
+          grouping="project" onGroupingChange={() => {}} />
+      </>;
+    }
+    const screen = await renderScreen(<AppAndRail />);
+    try {
+      await act(async () => {
+        await waitForTestEvent(screen.subscribe, () => screen.findByTestId('all-deployments.row.removed-app'), node => node !== null);
+      });
+      expect(screen.findByTestId('all-deployments.row.live-app')).not.toBeNull();
+      expect(screen.findByTestId('services-column:environment:live-app')).not.toBeNull();
+      await screen.pressByTestIdAsync('services-column:project:removed-project');
+      expect(navigate.mock.calls[0]?.[0]).toContain('removed-project');
+      await screen.pressByTestIdAsync('all-deployments.row.removed-app');
+      expect(routerMock.spies.push.mock.lastCall?.[0]).toMatchObject({
+        params: expect.objectContaining({ projectSourceId: 'removed-project', deploymentEnvironment: 'removed-app' }),
+      });
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
   it('shows the same stopped service and Environment health in Services and its Project rail', async () => {
     const { projectDeploymentHealthFactsV1 } = await import('@happier-dev/deployments');
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');

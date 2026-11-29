@@ -26,7 +26,7 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
-import { resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveMachineAvailabilityReasonCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
 
@@ -206,7 +206,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return t('errors.machineOperationUnsupported');
     }
     if (cause && !('kind' in cause) && cause.errorCode !== null && cause.errorCode !== code) {
-        const causeMessage = readFailureFallbackMessage({ code: cause.errorCode }, options);
+        const causeMessage = readFailureFallbackMessage({ code: cause.errorCode, failureCause: cause }, options);
         if (causeMessage) return causeMessage;
     }
     if (code === 'provider_account_grant_stale' || code === 'provider_account_scope_required') {
@@ -339,6 +339,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         const details = asRecord(record.details);
         const availabilityCopy = resolveMachineTargetUnavailableReasonCopy(details);
         if (availabilityCopy) return availabilityCopy;
+        if (cause?.phase === 'deployment.teardown.preview' && cause.errorCode === 'target_unavailable') {
+            return resolveMachineAvailabilityReasonCopy('machine-unavailable');
+        }
         // A Workflow start whose project folder the target Machine could not use (`workflow_workspace` refusal).
         if (details?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
     }

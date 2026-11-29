@@ -173,6 +173,7 @@ export type NativeComposeEnvironmentProjectInput = Readonly<{
     stageOutput?: Readonly<{
         appendRedacted(stream: 'stdout' | 'stderr', chunk: Uint8Array): void;
         assertWritten(): void;
+        beginFailureCleanup?(): Promise<void>;
     }>;
     /** The invocation-scoped native process owner, not detached app lifetime. */
     settleNative(): Promise<void>;
@@ -1962,6 +1963,12 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                         const attemptedNativeEffect = parseActionExecuteFailure(error.cause)?.effectAttempted === true;
                         if (attemptedNativeEffect || reason === 'deployment_activation_failed' || reason === 'native_compose_command_failed') {
                             let cleanupFailure: ActionFailureCauseV1 | undefined;
+                            try {
+                                await input.stageOutput?.beginFailureCleanup?.();
+                            } catch (captureError) {
+                                logger.warnLocalFile('[Native Compose] Candidate cleanup log capture unavailable',
+                                    projectActionFailureCauseV1(captureError, 'deployment.logs.capture', { allowUnknownErrorCode: false }));
+                            }
                             try {
                                 // The activation owner still has the before-up ids,
                                 // the pinned images and the admitted source directory.

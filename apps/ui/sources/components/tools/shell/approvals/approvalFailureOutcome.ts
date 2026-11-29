@@ -190,7 +190,8 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
     // A deploy refused before review names the required secrets that have no value (names only, never values).
     const missingSecrets = scope === 'deployment' && failure.errorCode === 'secret_missing'
         ? DeploymentMissingRequiredSecretsV1Schema.safeParse(failure.details) : null;
-    const targetReason = scope === 'deployment' && failure.errorCode === 'target_unavailable'
+    const targetReason = scope === 'deployment'
+        && (failure.errorCode === 'target_unavailable' || cause?.errorCode === 'target_unavailable')
         ? resolveActionExecutionFailureMessage(failure, '', { closedCodesOnly: true }) || null : null;
     const stoppedSetupStep = failure.errorCode === 'machine_setup_setup_failed' && finiteCommand.success && finiteCommand.data.step !== undefined
         ? describeMachineSetupStoppedCommand(t('projects.scripts.setup.step', { n: finiteCommand.data.step + 1 }), finiteCommand.data)

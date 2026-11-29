@@ -415,8 +415,21 @@ describe('deployment detail admission cost', () => {
             expect(hidden.statusCode).toBe(404);
             expect(hidden.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
             expect(hidden.body).not.toContain(ids[0]);
-            for (const url of [`${base}&includeDeleted=false`, `${base}&includeDeleted=1`,
-                `/v1/deployments/environments?serverId=${serverId}&includeDeleted=true`]) {
+            const account = `/v1/deployments/environments?serverId=${serverId}`;
+            const accountLive = await read(account);
+            expect(DeploymentEnvironmentListResultV1Schema.parse(accountLive.json())).toMatchObject({
+                ok: true, items: expect.arrayContaining([expect.objectContaining({ id: ids[1] })]),
+            });
+            expect(accountLive.body).not.toContain(ids[0]);
+            const accountRetained = await read(`${account}&includeDeleted=true`);
+            expect(accountRetained.statusCode, accountRetained.body).toBe(200);
+            const retained = DeploymentEnvironmentListResultV1Schema.parse(accountRetained.json());
+            expect(retained.ok && retained.items.filter(item => item.projectSourceId === source.source.id).map(item => item.id))
+                .toEqual([...ids].reverse());
+            const outsiderInventory = await read(`${account}&includeDeleted=true`, outsider.id);
+            expect(outsiderInventory.statusCode, outsiderInventory.body).toBe(200);
+            expect(outsiderInventory.body).not.toContain(source.source.id);
+            for (const url of [`${base}&includeDeleted=false`, `${base}&includeDeleted=1`]) {
                 const refused = await read(url);
                 expect(refused.statusCode, refused.body).toBe(400);
             }

@@ -73,18 +73,35 @@ it('keeps the receipt’s pending log read visible when pushed presence is onlin
   }
 });
 
-it('holds only the newest lines of the deploy log on the Environment card band (lab siaR3 Q8)', async () => {
+it.each([false, true])('holds the newest lines on the Environment card (failed activation: %s)', async failed => {
   const { DeploymentLogBand } = await import('./DeploymentStepLogs');
   const serverId = await homes.addHome({ name: 'Band logs', serverUrl: 'https://deploy-band-logs.test',
     accountId: 'alice', serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
   const machine = createMachineFixture({ id: 'band-machine', installationId: 'band-installation',
     active: true, activeAt: Date.now(), storageMode: 'plain' });
-  const receipt = createDeploymentReceiptDetailV1();
+  const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();
   receipt.content.machines = [machine.id];
   receipt.content.steps = [];
   const reference = { kind: 'build' as const, environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
     targetLinkId: receipt.deployment.targetLinkId, machineId: machine.id, installationId: 'band-installation' };
+  if (failed) {
+    receipt.content.machineResults = [{ machineId: machine.id, installationId: 'band-installation', activation: 'failed',
+      health: 'unknown', steps: [{ id: 'activate', label: 'Deploy services', state: 'failed' },
+        { id: 'cleanup', label: 'Remove candidate', state: 'succeeded' }] }];
+    receipt.content.ownServer = {
+      approvedInputBasis: {
+        v: 1, environmentId: receipt.deployment.environmentId, environmentRevision: 1,
+        targetLinkId: receipt.deployment.targetLinkId, targetLinkRevision: 1, sourceIntent: receipt.content.sourceIntent!,
+        manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+        services: ['app'], profiles: [], members: [{ machineId: machine.id, installationId: 'band-installation' }],
+        bindings: [], images: [],
+      },
+      stageLogs: [{ machineId: machine.id, installationId: 'band-installation',
+        relativePath: '.happier/deploy.log', steps: [{ ref: 'activate', range: { start: 0, end: 20 } },
+          { ref: 'cleanup', range: { start: 20, end: null } }] }],
+    };
+  }
   const facts = projectDeploymentReceiptFactsV1(receipt);
   const text = ['line one', 'line two', 'line three', 'line four', 'line five'].join('\n');
   const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async input => ({
@@ -94,14 +111,16 @@ it('holds only the newest lines of the deploy log on the Environment card band (
   let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
   try {
     await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
-    screen = await renderScreen(<DeploymentLogBand testID="band" serverId={serverId} steps={[]} running={false}
-      facts={{ ...facts, placement: 'machine', logs: [{ scope: 'operation', reference, excerpt: null }] }}
+    screen = await renderScreen(<DeploymentLogBand testID="band" serverId={serverId}
+      running={false}
+      facts={failed ? facts : { ...facts, placement: 'machine', logs: [{ scope: 'operation', reference, excerpt: null }] }}
       readLogs={readLogs} lines={3} active />);
     await vi.waitFor(() => expect(screen!.findByTestId('band.log.lines')).not.toBeNull());
     // The band's gutter numbers say which lines it holds: the newest three, nothing older.
     const numbers = new Set(screen.findByTestId('band.log.lines')!.findAll(node => typeof node.props?.children === 'string')
       .map(node => node.props.children as string));
     expect([...numbers].sort()).toEqual(['3', '4', '5']);
+    expect(readLogs.mock.calls[0]?.[0].ref).toBe(failed ? 'activate' : undefined);
     expect(readLogs).toHaveBeenCalledTimes(1);
   } finally {
     await screen?.unmount();

@@ -808,8 +808,7 @@ export const DeploymentReceiptDetail = React.memo(
                 machineName={content.machineResults[0] ? machineName(content.machineResults[0].machineId) : firstMachine}
                 machineNames={machineNames}
                 machineId={content.steps.length > 0 || removalSteps.length > 0 ? undefined : content.machineResults[0]?.machineId}
-                steps={content.steps.length > 0 ? content.steps : removalSteps.length > 0 ? removalSteps
-                  : (content.machineResults[0]?.steps ?? [])}
+                steps={removalSteps.length > 0 ? removalSteps : facts.steps}
                 {...stepLogs}
               />
             )}

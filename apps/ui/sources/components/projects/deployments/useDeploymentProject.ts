@@ -138,8 +138,13 @@ export function useDeploymentInventory(lifetime: ServerAccountScopeLifetime | nu
     const { controller } = useDeploymentOwner(lifetime, query.projectSourceId, true, demand);
     const read = useDeploymentCollection(controller, demand, { machineId: query.machineId, cursor: query.cursor, environmentIds: query.environmentIds,
         previewRepositoryId: query.previewRepositoryId, previewPullRequestIds: query.previewPullRequestIds,
-        previewTemplateEnvironmentId: query.previewTemplateEnvironmentId }, visibleHealthOnly);
+        previewTemplateEnvironmentId: query.previewTemplateEnvironmentId, includeDeleted: query.includeDeleted }, visibleHealthOnly);
     return { ...read, controller };
+}
+
+/** Services keeps Projects with retained removal history reachable in both the rail and the Apps list. */
+export function useServicesDeploymentInventory(lifetime: ServerAccountScopeLifetime | null, demand: DeploymentReadDemandV1) {
+    return useDeploymentInventory(lifetime, demand, { includeDeleted: true }, true);
 }
 
 /** Exact children of P44's admitted template relation, never an Account inventory scan. */

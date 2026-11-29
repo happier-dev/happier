@@ -38,7 +38,7 @@ import {
 } from './DeploymentEnvironmentCollection';
 import { groupDeploymentRowsByProject } from './deploymentProjectGroups';
 import { buildDeploymentEnvironmentHref, buildDeploymentProjectHref, SERVICES_ROUTE } from './deploymentNavigation';
-import { useDeploymentInventory } from './useDeploymentProject';
+import { useServicesDeploymentInventory } from './useDeploymentProject';
 import { useServicesListView, useServicesSpaceHeader } from './useServicesListView';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { DeploymentEnvironmentRowMenu, DeploymentEnvironmentStateMark, DeploymentTreeRow, deploymentRowStateNeedsYou } from './rows/DeploymentEnvironmentRow';
@@ -111,7 +111,7 @@ type ServicesTreeRow = CollectionTreeRow & Readonly<{ href: string | null; group
 export const ServicesColumn = React.memo(function ServicesColumn() {
   const lifetime = useActiveServerAccountScopeLifetime();
   const demand = useServicesColumnDemand();
-  const read = useDeploymentInventory(lifetime, demand, {}, true);
+  const read = useServicesDeploymentInventory(lifetime, demand);
   const pathname = usePathname();
   const { deploymentEnvironment, selectedServerId } = useCurrentRouteParamsSelector(selectDeploymentColumnParams);
   const selection = React.useMemo(
@@ -309,6 +309,7 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
       const only =
         group.rows.length === 1 &&
         group.key !== 'unnamed' &&
+        !group.rows[0]!.removed &&
         isSameDeploymentName(group.rows[0]!.title, group.title)
           ? group.rows[0]!
           : null;

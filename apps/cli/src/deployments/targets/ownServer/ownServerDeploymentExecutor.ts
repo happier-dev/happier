@@ -415,7 +415,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     health: request.materialization.kind === 'review' && request.actionId !== 'deployments.rollback'
                         ? environment.content.template?.health : content.ownServer?.approvedInputBasis.health,
                     images: content.images, io: runtime.nativeIo, settleNative: runtime.settleNative,
-                    ...(stageOutput ? { stageOutput } : {}),
+                    ...(sourceOutput ? { stageOutput: {
+                        appendRedacted: sourceOutput.appendRedacted,
+                        assertWritten: sourceOutput.assertWritten,
+                        beginFailureCleanup: () => sourceOutput.beginStep({ stepId: OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID }),
+                    } } : {}),
                     storage: { runtimeMachineCount: link.machines.length,
                         namedVolumes: [...(request.materialization.kind !== 'restoration'
                             ? snapshot.servingReceipt?.content.ownServer?.sources ?? [] : []), ...(content.ownServer?.sources ?? [])]
@@ -1609,9 +1613,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 }
                 const code = failureCode(error, snapshot.signal.aborted);
                 const uncertain = code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) || activated && snapshot.signal.aborted;
+                const state = uncertain ? 'outcome_unknown' : code === 'cancelled' ? 'cancelled' : 'failed';
                 let failed: DeploymentMachineResultV1 = { ...previous, machineId: host.machineId, installationId: input.installationId,
-                    steps: previous?.steps ?? [], actionOperationId: receipt.deployment.actionOperationId,
-                    activation: restored ? previous?.activation ?? 'pending' : uncertain ? 'outcome_unknown' : code === 'cancelled' ? 'cancelled' : 'failed',
+                    steps: activated ? [...(previous?.steps ?? []).filter(step => step.id !== input.phase), {
+                        id: input.phase, label: restored ? 'Restore previous deployment' : 'Deploy services', state,
+                    }] : previous?.steps ?? [],
+                    actionOperationId: receipt.deployment.actionOperationId,
+                    activation: restored ? previous?.activation ?? 'pending' : state,
                     health: activated && !uncertain && !(restored && nativeRemoved)
                         ? 'unhealthy' : previous?.health ?? 'unknown',
                     incumbentStopped,

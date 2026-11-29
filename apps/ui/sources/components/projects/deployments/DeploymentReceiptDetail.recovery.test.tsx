@@ -102,6 +102,46 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
+  it('keeps the failed first activation and candidate cleanup beside a completed migration', async () => {
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const accountId = 'account-owner';
+    const serverId = await homes.addHome({ name: 'First deploy', serverUrl: 'https://receipt-first-deploy.test',
+      serverIdentityId: homeId, accountId, currentAccount: true });
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const base = createDeploymentReceiptDetailV1();
+    const machineId = 'machine-a';
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createDeploymentReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
+      content: {
+        ...base.content,
+        machines: [machineId],
+        steps: [{ id: 'own-server-migration', label: 'Run candidate migration', state: 'succeeded' }],
+        machineResults: [{ machineId, installationId: 'installation-a', activation: 'failed', health: 'unknown',
+          steps: [{ id: 'activate', label: 'Deploy services', state: 'failed' },
+            { id: 'own-server-candidate-cleanup', label: 'Remove first-deploy candidate', state: 'succeeded' }] }],
+      },
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.steps'), value => value !== null); });
+      expect(screen.getTextContent()).toContain('Run candidate migration');
+      expect(screen.getTextContent()).toContain('Deploy services');
+      expect(screen.getTextContent()).toContain('Remove first-deploy candidate');
+      await screen.unmount();
+    } finally {
+      controller.retire();
+    }
+  });
+
   it('names the Home that could not complete the deploy and retries its reviewed revision', async () => {
     const { t } = await import('@/text');
     const homeId = `srv_${'a'.repeat(32)}`;
