@@ -11,6 +11,9 @@ import { dirname, join, resolve } from 'node:path';
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import {
   AGENT_IDS,
+  AGENTS_CORE,
+  readSessionMetadataRuntimeDescriptor,
+  resolveAgentIdFromFlavor,
   resolveAgentIdFromSessionMetadata,
   resolveAgentNativeSpawnDefinitiveRejection,
 } from '@happier-dev/agents';
@@ -491,6 +494,10 @@ import { persistExplicitSessionStopUsageLimitRecoveryCancellation } from '@/sess
 import { UsageLimitRecoveryScheduler } from './connectedServices/usageLimitRecovery/UsageLimitRecoveryScheduler';
 import { createInactiveUsageLimitRecoveryCheckOwner } from './connectedServices/usageLimitRecovery/inactiveUsageLimitRecoveryCheckOwner';
 import { resolveInactiveUsageLimitRecoverySchedulerResult } from './connectedServices/usageLimitRecovery/resolveInactiveUsageLimitRecoverySchedulerResult';
+import { readQuotaRecoveryTrigger } from './connectedServices/usageLimitRecovery/selectEarlyQuotaRecovery';
+import { readUsageLimitIssueFingerprintAgentId } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFingerprintAgentId';
+import { resolveUsageLimitRecoveryFeatureEnabled } from '@/features/usageLimitRecoveryFeatureGate';
+import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { createUsageLimitRecoveryWakeGate } from './connectedServices/usageLimitRecovery/usageLimitRecoveryWakeGate';
 import {
   TemporaryThrottleRecoveryScheduler,
@@ -549,7 +556,12 @@ import { resolveCurrentCodexRuntimeAuthFailureSource } from './connectedServices
 import { resolveRuntimeAuthFailureSourceProfile } from './connectedServices/runtimeAuth/resolveRuntimeAuthFailureSourceProfile';
 import { resolveConnectedServiceGroupMemberByProviderAccountId } from './connectedServices/shared/resolveConnectedServiceGroupMemberByProviderAccountId';
 import { readCredentialAccountIdentity } from './connectedServices/quotas/coordinator/support';
-import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import {
+  resolveSessionEncryptionContextFromCredentials,
+  resolveSessionStoredContentEncryptionMode,
+  tryDecryptSessionMetadata,
+} from '@/session/transport/encryption/sessionEncryptionContext';
+import { getSessionUsageLimitRecoveryControlAdapter } from '@/backends/catalog';
 
 function resolvePositiveIntEnv(raw: string | undefined, fallback: number, bounds: { min: number; max: number }): number {
   const value = (raw ?? '').trim();
@@ -808,8 +820,8 @@ async function resumeInactiveSessionWhenUsageLimitReady(params: Readonly<{
       const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: fresh });
       const current = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
       return current.success && current.data.status !== 'cancelled' && current.data.status !== 'exhausted'
-        && current.data.issueFingerprint === recovery.data.issueFingerprint
-        && current.data.armedAtMs === recovery.data.armedAtMs;
+        && hasSameUsageLimitRecoveryIdentity(current.data, recovery.data)
+        && (params.readiness !== 'provider_ready' || current.data.status !== 'paused');
     },
     ensureRuntime: async () => (await params.spawnSession(spawnOptions)).type === 'success',
   });
@@ -1849,7 +1861,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
       const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
       const connectedServiceRuntimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
-      const providerAccountUsageStore = createProviderAccountUsageStore();
+      let onQuotaRecoveryObservation: NonNullable<Parameters<typeof createProviderAccountUsageStore>[0]>['onSnapshotAdvanced'];
+      const providerAccountUsageStore = createProviderAccountUsageStore({
+        onSnapshotAdvanced: (previous, current) => onQuotaRecoveryObservation?.(previous, current),
+      });
       const connectedServiceContinuationApplicationCorrelation =
         createConnectedServiceContinuationApplicationCorrelation<
           Readonly<{
@@ -6630,7 +6645,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             5,
             { min: 1, max: 25 },
           ),
-          continueAfterUsageLimitReset: async (intent) => {
+          continueAfterUsageLimitReset: async (intent, options) => {
             const rawSession = await fetchSessionByIdCompat({ token: credentials.token, sessionId: intent.sessionId });
             if (!rawSession) throw new Error('usage_limit_recovery_session_unavailable');
             const storedMetadata = tryDecryptSessionMetadata({ credentials, rawSession });
@@ -6676,10 +6691,33 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             const spawnOptions = buildInactiveUsageLimitResumeSpawnOptions({
               sessionId: intent.sessionId, fallbackMachineId: machineId, rawSession, metadata,
             });
+            if (options?.probeBeforeReset) {
+              const agentId = resolveAgentIdFromSessionMetadata(metadata);
+              const affinity = agentId === 'codex' ? readSessionMetadataRuntimeDescriptor(metadata, agentId) : null;
+              // A background profile check must not fall back to the machine's native home.
+              if (!agentId || !affinity || affinity.home !== 'connectedService' || !affinity.homePath
+                || affinity.connectedServiceId !== intent.serviceId || affinity.connectedServiceProfileId !== intent.profileId
+                || affinity.connectedServiceGroupId !== null) {
+                return { status: 'not_ready' };
+              }
+              if (!await isCurrent()) return { status: 'recovery_superseded' };
+              const adapter = await getSessionUsageLimitRecoveryControlAdapter(agentId);
+              const probe = await adapter?.checkNow?.({
+                credentials, token: credentials.token, sessionId: intent.sessionId, rawSession, metadata,
+                currentMachineId: machineId, sessionMachineId: typeof metadata.machineId === 'string' ? metadata.machineId : null,
+                cwd: typeof metadata.path === 'string' ? metadata.path : null,
+                ctx: resolveSessionEncryptionContextFromCredentials(credentials, rawSession),
+                mode: resolveSessionStoredContentEncryptionMode(rawSession),
+                resumePromptMode: recovery.data.resumePromptMode,
+              });
+              if (!probe || typeof probe !== 'object' || !('ok' in probe) || probe.ok !== true
+                || !('status' in probe) || probe.status !== 'ready') return { status: 'not_ready' };
+            }
             const result = await continueSessionAfterUsageLimitReset({
               credentials, sessionId: intent.sessionId, rawSession, metadata, recovery: recovery.data,
               customResumePrompt: readContinuationCustomResumePrompt(getActiveAccountSettingsSnapshot()?.settings ?? null),
               nowMs: Date.now(), isCurrent,
+              ...(options?.probeBeforeReset ? { readiness: 'provider_ready' as const } : {}),
               ensureRuntime: async () => Boolean(spawnOptions && (await spawnSession(spawnOptions)).type === 'success'),
             });
             if (result.status === 'continued') return { ok: true, status: 'continuation_enqueued' };
@@ -6699,6 +6737,59 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           recordDiagnostic: recordRuntimeAuthRecoveryDiagnostic,
         });
         runtimeAuthRecoveryScheduler = runtimeAuthRecoveryComposition.scheduler;
+        const logEarlyQuotaRecoveryError = (error: unknown) => {
+          logger.warn('[DAEMON RUN] Early quota recovery could not progress', serializeAxiosErrorForLog(error));
+        };
+        onQuotaRecoveryObservation = (previous, snapshot) => {
+          const isAvailable = () => !shutdownInitiated && daemonServerWorkOnline && !connectedServiceQuotaProducersQuiesced;
+          if (!isAvailable()) return;
+          const matchesAllowance = readQuotaRecoveryTrigger(previous, snapshot, Date.now());
+          if (!matchesAllowance) return;
+          void (async () => {
+            if (!await resolveUsageLimitRecoveryFeatureEnabled() || !isAvailable()) return;
+            const provider = resolveAgentIdFromFlavor(snapshot.providerId);
+            await Promise.all([
+              inactiveUsageLimitRecoveryScheduler.wakeMatchingQuotaRecoveries({
+                fetchedAtMs: snapshot.fetchedAtMs,
+                matches: (intent, sessionId) => {
+                  if (!provider || !inactiveUsageLimitRecoveryCheckOwner.hasRunner(sessionId)
+                    || intent.runtimeAuthRecoveryAttemptId
+                    || resolveAgentIdFromFlavor(readUsageLimitIssueFingerprintAgentId(intent.issueFingerprint)) !== provider) return false;
+                  const auth = intent.selectedAuth;
+                  if (auth.kind === 'group') return false;
+                  const linked = auth.kind === 'profile' ? providerAccountUsageStore.resolveBySource({
+                    serviceId: auth.serviceId, profileId: auth.profileId, bindingKind: 'profile',
+                  }) : null;
+                  return !linked || linked.recordId === snapshot.recordId;
+                },
+              }),
+              runtimeAuthRecoveryScheduler?.wakeMatchingQuotaRecoveries({
+                providerAccountId: snapshot.accountSubject.kind === 'providerSubject'
+                  ? snapshot.recordKey.accountSubjectId : null,
+                providerOrganizationId: snapshot.recordKey.quotaScope === 'organization'
+                  ? snapshot.recordKey.quotaScopeId ?? null : null,
+                fetchedAtMs: snapshot.fetchedAtMs,
+                matchesSource: ({ serviceId, profileId, groupId, groupGeneration }) => {
+                  const service = ConnectedServiceIdSchema.safeParse(serviceId);
+                  if (!service.success || !profileId || !groupId || groupGeneration == null) return false;
+                  return providerAccountUsageStore.resolveBySource({
+                    serviceId: service.data, profileId, bindingKind: 'group_member', groupId, groupGeneration,
+                  })?.recordId === snapshot.recordId;
+                },
+                matchesProfile: ({ serviceId, profileId }) => {
+                  const service = ConnectedServiceIdSchema.safeParse(serviceId);
+                  if (!service.success || !profileId || !provider
+                    || !AGENTS_CORE[provider].connectedServices?.supportedServiceIds.some(id => id === service.data)) return false;
+                  const linked = providerAccountUsageStore.resolveBySource({
+                    serviceId: service.data, profileId, bindingKind: 'profile',
+                  });
+                  return !linked || linked.recordId === snapshot.recordId;
+                },
+                matchesAllowance,
+              }),
+            ]);
+          })().catch(logEarlyQuotaRecoveryError);
+        };
         runtimeAuthRecoveryScheduler.schedulePendingVisibleEventDrain({
           delayMs: 0,
           deliver: async (delivery) => {

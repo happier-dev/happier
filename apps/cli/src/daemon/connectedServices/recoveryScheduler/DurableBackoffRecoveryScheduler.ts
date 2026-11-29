@@ -502,6 +502,28 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     return cancelled;
   }
 
+  /** Wake matching local intents through the same claim and settlement path as a targeted wake. */
+  async wakeMatching(input: Readonly<{
+    reason: string;
+    matches: (intent: TIntent, sessionId: string) => boolean;
+    isSameAttempt: (observed: TIntent, current: TIntent) => boolean;
+  }>): Promise<void> {
+    if (this.disposed) return;
+    const wakes = [];
+    for (const [recoveryKey, value] of this.readAllEntries()) {
+      const observed = this.deps.normalizeIntent(value);
+      if (!observed) continue;
+      const sessionId = this.resolveSessionIdForEntry(recoveryKey, observed);
+      if (!input.matches(observed, sessionId)) continue;
+      wakes.push(this.wakeByKey({
+        recoveryKey,
+        reason: input.reason,
+        expectedCurrent: (current) => input.isSameAttempt(observed, current) && input.matches(current, sessionId),
+      }));
+    }
+    await Promise.all(wakes);
+  }
+
   async wake(input: Readonly<{ sessionId: string; reason: string }>): Promise<Readonly<{ status: string }>> {
     return await this.wakeByKey({
       recoveryKey: input.sessionId,

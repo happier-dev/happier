@@ -83,7 +83,9 @@ function normalizeObservation(
   };
 }
 
-export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
+export function createProviderAccountUsageStore(options: Readonly<{
+  onSnapshotAdvanced?: (previous: ProviderAccountUsageSnapshotV1 | null, current: ProviderAccountUsageSnapshotV1) => void;
+}> = {}): ProviderAccountUsageStore {
   const snapshotsByRecordId = new Map<string, ProviderAccountUsageSnapshotV1>();
   const redirectsByRecordId = new Map<string, string>();
   const stableRecordKeysByRecordId = new Map<string, ProviderAccountUsageRecordKeyV1>();
@@ -186,6 +188,7 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
       snapshotsByRecordId.delete(parsed.recordId);
       sourcesByRecordId.delete(parsed.recordId);
     }
+    if (snapshotAdvanced) options.onSnapshotAdvanced?.(existing ?? null, next);
     return {
       status: snapshotAdvanced ? 'snapshot_advanced' : sourceLinked ? 'source_linked' : olderUsage ? 'older' : 'duplicate',
       recordId: targetRecordId as ProviderAccountUsageRecordId,
