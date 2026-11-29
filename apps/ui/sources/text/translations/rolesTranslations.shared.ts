@@ -75,6 +75,9 @@ export type RolesTranslations = Readonly<{
         previewTitle: string;
         previewDescription: string;
         deleteRole: string;
+        bulkDeleteTitle: (params: Readonly<{ count: number }>) => string;
+        bulkDeleteConfirm: (params: Readonly<{ count: number }>) => string;
+        bulkDeleteBody: string;
         deleteConfirmTitle: string;
         deleteConfirmBody: (params: Readonly<{ name: string }>) => string;
         share: string;
@@ -235,6 +238,9 @@ export const rolesTranslationsEnglish = { en: {
             previewTitle: 'What agents read',
             previewDescription: 'The block sent with each turn, exactly.',
             deleteRole: 'Delete role',
+            bulkDeleteTitle: ({ count }: { count: number }) => `Delete ${count} selected roles?`,
+            bulkDeleteConfirm: ({ count }: { count: number }) => `Delete ${count} roles`,
+            bulkDeleteBody: 'These roles are removed for you and everyone they are shared with. Sessions that already use them keep their copy.',
             deleteConfirmTitle: 'Delete this role?',
             deleteConfirmBody: ({ name }) => `${name} is removed for you and everyone it is shared with. Sessions that already use it keep their copy.`,
             share: 'Share…',

@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { List } from '@happier-dev/plugin-ui/components';
+import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 
 import { createDeferred, renderInCollectionLayout, standardCleanup } from '@/dev/testkit';
 
@@ -10,8 +12,16 @@ const boundary = vi.hoisted(() => ({
     push: vi.fn(),
 }));
 
+vi.mock('react-native', async () => {
+    const { createCapturingSectionListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+        SectionList: createCapturingSectionListMock().module.SectionList,
+    });
+});
+
 // Reuse RoleDetailScreen's Action front door: catalog reads and projection stay real.
-vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
     createFrontDoorActionExecute: () => async (actionId: string) => {
         if (actionId === 'roles.list') return boundary.list();
         throw new Error(`Unexpected Action: ${actionId}`);
@@ -81,6 +91,43 @@ describe('Settings › Roles collection landing', () => {
         expect(boundary.push).toHaveBeenCalledWith('/settings/roles/new');
     });
 
+    it.each(['split', 'stacked'] as const)('uses one selection across role groups and skips roles that cannot be removed (%s)', async (mode) => {
+        boundary.list.mockResolvedValue({ ok: true, result: { items: [
+            { roleId: 'orchestrator', role: BUILT_IN_ROLES_V1.orchestrator, shared: false, viewOnly: false, migratedFromV0_2: false },
+            { roleId: 'custom', role: { ...BUILT_IN_ROLES_V1.scout, name: 'Custom' }, revision: { headerVersion: 1, bodyVersion: 1 }, shared: false, viewOnly: false, migratedFromV0_2: false },
+            { roleId: 'second', role: { ...BUILT_IN_ROLES_V1.scout, name: 'Second' }, revision: { headerVersion: 1, bodyVersion: 1 }, shared: false, viewOnly: false, migratedFromV0_2: false },
+            { roleId: 'shared', role: { ...BUILT_IN_ROLES_V1.scout, name: 'Shared' }, revision: { headerVersion: 1, bodyVersion: 1 }, shared: true, viewOnly: false, migratedFromV0_2: false },
+            ...Array.from({ length: 5 }, (_, index) => ({ roleId: `filler-${index}`, role: { ...BUILT_IN_ROLES_V1.scout, name: `Filler ${index}` }, shared: false, viewOnly: true, migratedFromV0_2: false })),
+        ] } });
+        const screen = await renderInCollectionLayout(mode === 'split' ? <RoleCollectionRail /> : <RoleSettingsIndex />, mode);
+        const list = screen.findByType(List);
+        const store = list.props.selection.multiple.store;
+        const prefix = mode === 'split' ? 'settings.roles.row' : 'settings.roles.page.row';
+        const key = async (id: string, key: string, modifiers = {}) => {
+            const row = screen.findHostByTestId(`${prefix}.${id}`)!;
+            await act(async () => { row.props.onFocus?.(); row.props.onKeyDown({ key, ...modifiers, preventDefault: vi.fn(), stopPropagation: vi.fn() }); });
+        };
+        await key('custom', 'x');
+        expect(store.getSnapshot().selectedKeys).toEqual(new Set(['custom']));
+        await key('custom', 'ArrowDown', { shiftKey: true });
+        expect(store.getSnapshot().selectedKeys).toEqual(new Set(['custom', 'second']));
+        expect(screen.findHostByTestId('settings.roles.bulk.remove')).toBeTruthy();
+        await key('second', 'Escape');
+        expect(screen.findAllByType(SelectionActionBar).filter(bar => bar.props.visible)).toHaveLength(0);
+        await act(async () => { store.enter(); });
+        await screen.pressByTestIdAsync(`${mode === 'split' ? 'settings.roles.row' : 'settings.roles.page.row'}.custom`);
+        expect(store.getSnapshot().selectedKeys).toEqual(new Set(['custom']));
+        await key('custom', ' ');
+        expect(store.getSnapshot().selectedKeys.size).toBe(0);
+        await key('custom', 'a', { ctrlKey: true });
+        expect(store.getSnapshot().selectedKeys).toEqual(new Set(['custom', 'second']));
+        expect(boundary.push).not.toHaveBeenCalled();
+        if (mode === 'split') {
+            await act(async () => { screen.findByType(CollectionList).props.search.onChangeText('Second'); });
+            expect(store.getSnapshot().selectedKeys).toEqual(new Set(['custom', 'second']));
+        }
+    });
+
     it('keeps a pending catalog read loading until its empty result arrives', async () => {
         const pending = createDeferred<{ ok: true; result: { items: unknown[] } }>();
         boundary.list.mockReturnValue(pending.promise);
@@ -132,13 +179,14 @@ describe('Settings › Roles collection landing', () => {
         expect(screen.findAllByType(Item).some(row => row.props.title === t('roles.rail.empty'))).toBe(false);
         expect(screen.findByType(OptionPickerOverlay).props.emptyText).toBe(t('common.loading'));
         expect(boundary.list).toHaveBeenCalledTimes(1);
-        expect(commits).toHaveBeenCalledTimes(1);
+        expect(commits).toHaveBeenCalledTimes(2);
         await act(async () => { pending.resolve({ ok: true, result: { items: [] } }); });
         expect(screen.findByType(CollectionList).props.count).toBe(0);
         // The count is said with what it counts ("Roles 0"), as every other settings collection does.
         expect(screen.findByType(CollectionList).props.title).toBe(t('roles.rail.label'));
         expect(screen.findByType(OptionPickerOverlay).props.emptyText).toBe(t('roles.rail.empty'));
-        expect(commits).toHaveBeenCalledTimes(2);
+        // The collection's selection owner publishes the first set of eligible rows once.
+        expect(commits).toHaveBeenCalledTimes(4);
     });
 
     it('lands on an available role instead of showing an empty invitation', async () => {

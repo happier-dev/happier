@@ -4,10 +4,9 @@ import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
-import { useDescribeRoleRow } from '@/components/roles/catalog/rolePresentation';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Item } from '@/components/ui/lists/Item';
-import { CollectionDraftRow, CollectionList, CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionDraftRow, CollectionList } from '@/components/ui/lists/collection/CollectionList';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { t } from '@/text';
@@ -16,7 +15,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { newRoleRoute, resolveRoleCollectionSelection, roleRoute } from './roleCollectionRoutes';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
-import { RoleCollectionRow } from './RoleCollectionRow';
+import { RoleCollectionList } from './RoleCollectionList';
 
 /** The roles migrated from 0.2 sub-agents guidance, named once under the list (lab `settings-R3`). */
 export function readMigratedRoleNames(entries: ReadonlyArray<RoleCatalogEntry>): readonly string[] {
@@ -62,7 +61,6 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
     const selection = resolveRoleCollectionSelection(pathname);
     const catalog = useRoleCatalog();
     const roleMark = useRoleMark();
-    const describe = useDescribeRoleRow();
     const [query, setQuery] = React.useState('');
     const searchable = catalog.entries.length > SEARCH_THRESHOLD;
     const groups = groupRoleCatalog(catalog.entries, searchable ? query : '');
@@ -90,8 +88,13 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
                 placeholder: t('roles.rail.searchPlaceholder'),
                 testID: 'settings.roles.rail.search',
             } : null}
-        >
-            {selection.kind === 'draft' ? (
+            scrollContent={<RoleCollectionList
+                groups={groups}
+                allEntries={catalog.entries}
+                presentation="rail"
+                selectedRoleId={selectedRoleId}
+                onOpen={roleId => openRoleCollectionHref(router, roleRoute(roleId), selection.kind !== 'none', 'RoleCollectionRail.open')}
+                header={selection.kind === 'draft' ? (
                 <CollectionDraftRow
                     rowRole="item"
                     testID="settings.roles.rail.draft"
@@ -103,8 +106,8 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
                         </HappierCollectionListMark>
                     )}
                 />
-            ) : null}
-            {groups.length === 0 ? (
+                ) : null}
+                empty={groups.length === 0 ? (
                 // Loading, failed and empty are the rail's one quiet line (as every settings collection rail).
                 <EmptyState
                     testID={catalog.status === 'loading' ? 'settings.roles.rail.loading' : 'settings.roles.rail.empty'}
@@ -114,33 +117,8 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
                         ? t('roles.settings.loadFailed')
                         : searchable && query.trim() ? t('common.noMatches') : t('roles.rail.empty')}
                 />
-            ) : groups.map((group, index) => (
-                <React.Fragment key={group.id}>
-                    <CollectionListGroupLabel
-                        title={group.title}
-                        count={group.entries.length}
-                        first={index === 0 && selection.kind !== 'draft'}
-                    />
-                    {group.entries.map((entry) => (
-                        <RoleCollectionRow
-                            key={entry.roleId}
-                            testID={`settings.roles.row.${entry.roleId}`}
-                            presentation="rail"
-                            entry={entry}
-                            mark={roleMark(entry.role, 20, entry.roleId)}
-                            facts={describe(entry)}
-                            selected={selectedRoleId === entry.roleId}
-                            onPress={() => openRoleCollectionHref(
-                                router,
-                                roleRoute(entry.roleId),
-                                selection.kind !== 'none',
-                                'RoleCollectionRail.open',
-                            )}
-                        />
-                    ))}
-                </React.Fragment>
-            ))}
-            {migratedNames.length > 0 ? (
+                ) : null}
+                footer={migratedNames.length > 0 ? (
                 <Item
                     testID="settings.roles.rail.migratedNote"
                     title={t('roles.settings.migratedNote', { names: migratedNames })}
@@ -149,7 +127,8 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
                     showChevron={false}
                     mode="info"
                 />
-            ) : null}
-        </CollectionList>
+                ) : null}
+            />}
+        />
     );
 });

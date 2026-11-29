@@ -25,6 +25,7 @@ function run(actionId: Parameters<ReturnType<typeof createFrontDoorActionExecute
 
 export type RoleArtifactRevision = Readonly<{ headerVersion: number; bodyVersion: number }>;
 export type SessionRoleActionScope = Readonly<{ serverId?: string | null }>;
+type RoleActionExecute = (actionId: Parameters<ReturnType<typeof createFrontDoorActionExecute>>[0], input: unknown) => Promise<ActionExecuteResult>;
 
 function runSession(
     actionId: Parameters<ReturnType<typeof createFrontDoorActionExecute>>[0],
@@ -44,7 +45,9 @@ export const roleActions = {
     create: (role: RoleArtifactV1) => run('roles.create', { role }),
     update: (roleId: string, role: RoleArtifactV1, expectedRevision: RoleArtifactRevision) =>
         run('roles.update', { roleId, role, expectedRevision }),
-    remove: (roleId: string, expectedRevision: RoleArtifactRevision) => run('roles.delete', { roleId, expectedRevision }),
+    // A mounted author can supply the existing captured Action/approval owner; the role intent stays here.
+    remove: (roleId: string, expectedRevision: RoleArtifactRevision, executeAction: RoleActionExecute = run) =>
+        executeAction('roles.delete', { roleId, expectedRevision }),
     setOverride: (override: RoleInstructionsOverrideV1) => run('roles.override.set', override),
     resetOverride: (roleId: string) => run('roles.override.reset', { roleId }),
     setSessionRole: (sessionId: string, roleId: string, scope?: SessionRoleActionScope) => runSession('session.role.set', sessionId, { roleId }, scope),

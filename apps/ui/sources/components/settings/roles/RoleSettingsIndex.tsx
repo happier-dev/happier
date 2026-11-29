@@ -3,7 +3,6 @@ import { Redirect, useRouter } from '@/components/appShell/workspace/destination
 import { resolveHappierCollectionInitialKey, useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
-import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
@@ -15,8 +14,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { groupRoleCatalog, openRoleCollectionHref, readMigratedRoleNames } from './RoleCollectionRail';
-import { RoleCollectionRow } from './RoleCollectionRow';
-import { useDescribeRoleRow } from '@/components/roles/catalog/rolePresentation';
+import { RoleCollectionList } from './RoleCollectionList';
 import { newRoleRoute, readLastVisitedRoleId, roleRoute } from './roleCollectionRoutes';
 
 /**
@@ -59,28 +57,13 @@ const RoleCollectionPage = React.memo(function RoleCollectionPage() {
     const phone = useDeviceType() === 'phone';
     const router = useRouter();
     const catalog = useRoleCatalog();
-    const roleMark = useRoleMark();
-    const describe = useDescribeRoleRow();
     const groups = groupRoleCatalog(catalog.entries, '');
     const migratedNames = readMigratedRoleNames(catalog.entries);
     return (
         <ItemList testID="settings.roles.page">
             {phone ? <SettingsPageHeader description={t('roles.settings.description')} /> : null}
-            {groups.map((group) => (
-                <ItemGroup key={group.id} title={group.title}>
-                    {group.entries.map((entry) => (
-                        <RoleCollectionRow
-                            key={entry.roleId}
-                            testID={`settings.roles.page.row.${entry.roleId}`}
-                            presentation="page"
-                            entry={entry}
-                            mark={roleMark(entry.role, 20, entry.roleId)}
-                            facts={describe(entry)}
-                            onPress={() => openRoleCollectionHref(router, roleRoute(entry.roleId), false, 'RoleCollectionPage.open')}
-                        />
-                    ))}
-                </ItemGroup>
-            ))}
+            <RoleCollectionList groups={groups} presentation="page"
+                onOpen={roleId => openRoleCollectionHref(router, roleRoute(roleId), false, 'RoleCollectionPage.open')} />
             {migratedNames.length > 0 ? (
                 <Item
                     testID="settings.roles.page.migratedNote"

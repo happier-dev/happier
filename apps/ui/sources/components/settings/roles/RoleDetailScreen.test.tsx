@@ -12,7 +12,9 @@ import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contribut
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
-import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderHook, renderScreen, renderInCollectionLayout, standardCleanup } from '@/dev/testkit';
+import { List } from '@happier-dev/plugin-ui/components';
+import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -24,10 +26,18 @@ import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native', async () => {
+    const { createCapturingSectionListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    // Materializing native virtualized cells is a platform boundary; selection and Actions stay real.
+    return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+        SectionList: createCapturingSectionListMock().module.SectionList,
+    });
+});
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    translate: (key, params) => params?.count === undefined ? key : `${key}(count=${params.count})`,
+}));
 
 const pluginRoleId = 'plugin:example/scout';
 const ownRole = RoleArtifactV1Schema.parse({ name: 'UI builder', instructions: 'Build interfaces and their copy.',
@@ -53,6 +63,8 @@ installDisconnectedServerSocketBoundary(socket => {
 });
 
 const { RoleDetailScreen } = await import('./RoleDetailScreen');
+const { RoleCollectionRail } = await import('./RoleCollectionRail');
+const { RoleSettingsIndex } = await import('./RoleSettingsIndex');
 const { router } = await import('expo-router');
 const { Modal } = await import('@/modal');
 const { invalidateRoleCatalog, useRoleCatalog } = await import('@/components/roles/catalog/useRoleCatalog');
@@ -168,6 +180,96 @@ afterEach(async () => {
 });
 
 describe('Settings › Roles detail', () => {
+    it.each(['split', 'stacked'] as const)('confirms a bulk removal count and deletes through the role Action (%s)', async (mode) => {
+        const second = await createRole({ ...ownRole, name: 'Second builder' });
+        await act(async () => { home.replaceSettings(settingsParse({ ...home.persistedSettings, actionsSettingsV1: { v: 1 } })); });
+        vi.mocked(Modal.confirm).mockClear();
+        invalidateRoleCatalog();
+        const screen = await renderInCollectionLayout(mode === 'split' ? <RoleCollectionRail /> : <RoleSettingsIndex />, mode);
+        await vi.waitFor(() => expect(screen.findAllByType(List)).toHaveLength(1));
+        const store = screen.findByType(List).props.selection.multiple.store;
+        await act(async () => { store.selectAllVisible(); });
+        expect(store.getSnapshot().selectedKeys).toEqual(new Set([roleId, second]));
+        expect(screen.findAll(node => node.props?.testID === 'settings.roles.bulk.bar' && typeof node.type === 'string')).toHaveLength(1);
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('settings.roles.bulk.remove');
+        expect(home.artifacts.read(roleId)).toBeTruthy();
+        expect(home.artifacts.read(second)).toBeTruthy();
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync('settings.roles.bulk.remove');
+        expect(Modal.confirm).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), expect.objectContaining({ destructive: true, confirmText: expect.stringContaining('2') }));
+        expect(Modal.confirm).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => {
+            expect(home.artifacts.read(roleId)).toBeNull();
+            expect(home.artifacts.read(second)).toBeNull();
+        });
+    });
+
+    it('keeps a conflicted role selected with its typed cause while other removals finish', async () => {
+        const second = await createRole({ ...ownRole, name: 'Changed builder' });
+        invalidateRoleCatalog();
+        const screen = await renderInCollectionLayout(<RoleCollectionRail />, 'split');
+        await vi.waitFor(() => expect(screen.findAllByType(List)).toHaveLength(1));
+        const store = screen.findByType(List).props.selection.multiple.store;
+        await act(async () => { store.selectAllVisible(); });
+        const row = home.artifacts.read(second)!;
+        expect(await roleActions.update(second, { ...storedRole(second), instructions: 'Changed elsewhere' }, {
+            headerVersion: row.headerVersion, bodyVersion: row.bodyVersion!,
+        })).toMatchObject({ ok: true });
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync('settings.roles.bulk.remove');
+        await vi.waitFor(() => expect(home.artifacts.read(roleId)).toBeNull());
+        expect(home.artifacts.read(second)).toBeTruthy();
+        expect(store.getSnapshot().selectedKeys).toEqual(new Set([second]));
+        const notice = screen.findAll(node => node.props?.testID === `settings.roles.bulk.failure.${second}` && Array.isArray(node.props.details))[0];
+        expect(notice?.props.details.join('\n')).toContain('currentness_conflict');
+    });
+
+    it('retires counted removal consent when the active Account changes', async () => {
+        invalidateRoleCatalog();
+        const screen = await renderInCollectionLayout(<RoleCollectionRail />, 'split');
+        await vi.waitFor(() => expect(screen.findAllByType(List)).toHaveLength(1));
+        const store = screen.findByType(List).props.selection.multiple.store;
+        await act(async () => { store.selectAllVisible(); });
+        const pending = createDeferred<boolean>();
+        vi.mocked(Modal.confirm).mockReturnValueOnce(pending.promise);
+        let press!: Promise<void>;
+        await act(async () => { press = screen.findByType(List.SelectionActionBar).props.onAction('remove', [...store.getSnapshot().selectedKeys]); });
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+        const firstHome = home;
+        const original = firstHome.artifacts.read(roleId)!;
+        await act(async () => { await home.dispose(); await restoreRoleHome('account-b'); });
+        home.artifacts.replaceStoredRow({ ...original, ownerAccountId: 'account-b' });
+        await act(async () => { pending.resolve(true); await press; });
+        expect(firstHome.artifacts.read(roleId)).toBeTruthy();
+        expect(home.artifacts.read(roleId)).toBeTruthy();
+        expect(screen.findAllByType(SelectionActionBar).filter(bar => bar.props.visible)).toHaveLength(0);
+    });
+
+    it.each(['ask', 'off'] as const)('keeps Action admission authoritative after counted bulk consent (%s)', async policy => {
+        await act(async () => { home.replaceSettings(settingsParse({ ...home.persistedSettings,
+            actionsSettingsV1: { v: 1, actions: { 'roles.delete': policy === 'ask'
+                ? { approvalRequiredSurfaces: ['ui'] } : { disabledSurfaces: ['ui'] } } },
+        })); });
+        vi.mocked(Modal.confirm).mockClear();
+        invalidateRoleCatalog();
+        const screen = await renderInCollectionLayout(<RoleCollectionRail />, 'split');
+        const store = screen.findByType(List).props.selection.multiple.store;
+        await act(async () => { store.selectAllVisible(); });
+        await screen.pressByTestIdAsync('settings.roles.bulk.remove');
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        if (policy === 'ask') {
+            expect(home.artifacts.read(roleId)).toBeNull();
+            expect(store.getSnapshot().selectedKeys.size).toBe(0);
+        } else {
+            expect(home.artifacts.read(roleId)).toBeTruthy();
+            expect(store.getSnapshot().selectedKeys).toEqual(new Set([roleId]));
+            const notice = screen.findAll(node => node.props?.testID === `settings.roles.bulk.failure.${roleId}` && Array.isArray(node.props.details))[0];
+            expect(notice?.props.details.join('\n')).toContain('action_disabled');
+        }
+        expect(home.artifacts.list().some(row => row.approvalStatus === 'open')).toBe(false);
+    });
+
     it('persists delegation in the role Artifact or the reader override', async () => {
         const own = await renderRole();
         expect(toggle(own, 'canDelegateToOtherRoles').props.value).toBe(false);

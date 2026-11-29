@@ -59,6 +59,7 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
 import { roleActions } from '@/sync/ops/roles/roleActions';
+import { isRoleRemovable } from './roleRemoval';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -287,7 +288,7 @@ const RoleDetail = React.memo(function RoleDetail(
           if (createdRoleId) leave(router, roleRoute(createdRoleId), 'RoleDetail.duplicated');
         },
       },
-      ...(ownRole && entry.source === 'user' && entry.revision
+      ...(isRoleRemovable(entry)
         ? [
             {
               id: 'delete',
