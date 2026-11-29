@@ -560,7 +560,7 @@ describe('createKeyboardShortcutDispatcher', () => {
         expect(newSession).toHaveBeenCalledTimes(1);
     });
 
-    it('uses web-safe MRU session defaults instead of browser tab cycling shortcuts', () => {
+    it('uses web-safe Recent Places defaults instead of browser tab cycling shortcuts', () => {
         const next = vi.fn();
         const previous = vi.fn();
         const dispatcher = createKeyboardShortcutDispatcher({
@@ -570,8 +570,8 @@ describe('createKeyboardShortcutDispatcher', () => {
             disabledCommandIds: [],
             overrides: {},
             handlers: {
-                'session.mru.next': next,
-                'session.mru.previous': previous,
+                'workspace.recent.next': next,
+                'workspace.recent.previous': previous,
             },
             getContext: () => context,
         });
@@ -684,16 +684,16 @@ describe('createKeyboardShortcutDispatcher', () => {
             handlers: {
                 'commandPalette.open': vi.fn(),
                 'session.new': vi.fn(),
-                'session.mru.next': vi.fn(),
-                'session.mru.previous': vi.fn(),
+                'workspace.recent.next': vi.fn(),
+                'workspace.recent.previous': vi.fn(),
             },
         });
 
         // Search shows its Cmd+K default first; Alt+K remains a web alternative.
         expect(labels['commandPalette.open']).toBe('Cmd+K');
         expect(labels['session.new']).toBe('Option+N');
-        expect(labels['session.mru.next']).toBe('Option+PageDown');
-        expect(labels['session.mru.previous']).toBe('Option+PageUp');
+        expect(labels['workspace.recent.next']).toBe('Option+PageDown');
+        expect(labels['workspace.recent.previous']).toBe('Option+PageUp');
     });
 
     it('uses Ctrl labels for Mod-based web shortcuts on Windows and Linux', () => {
