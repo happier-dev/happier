@@ -40,7 +40,15 @@ export const captureMigrations: readonly DaemonDatabaseMigration[] = [{ version:
  // The open status reads the latest exception across fingerprints and the latest cost across models.
  await tx.execute('CREATE INDEX captureExceptionTime ON captureExceptions(worktree,at)');
  await tx.execute('CREATE INDEX captureAppLlmTime ON captureSummaries(worktree,at) WHERE genAi IS NOT NULL');
-} }, databaseFindingMigration];
+} }, databaseFindingMigration, { version: 13, id: 'capture-retention-and-kind-indexes', async up(tx) {
+ await tx.execute('CREATE INDEX metricBucketRetention ON metricBuckets(at)');
+ await tx.execute('CREATE INDEX metricPointRetention ON metricPoints(at)');
+ await tx.execute('CREATE INDEX captureFindingRepresentativeRetention ON captureFindingRepresentatives(at)');
+ await tx.execute('CREATE INDEX captureSummaryRetention ON captureSummaries(at)');
+ await tx.execute('CREATE INDEX captureDetailRetention ON captureDetails(at)');
+ await tx.execute('CREATE INDEX captureExceptionRetention ON captureExceptions(at)');
+ await tx.execute('CREATE INDEX captureKindTime ON captureSummaries(worktree,kind,at,id)');
+} }];
 const summaryFields = ['id','worktree','kind','source','at','shape','traceId','spanId','durationMs','outcome','parentSpanId','spanKind','serviceName','endpointMethod','endpointRoute','httpStatusCode','statementKind','parameterIdentity','executionIdentity','callsite','transactionId','retryOf','connectionId','severityNumber'] as const;
 const summaryWriteFields = [...summaryFields, 'serviceVersion', 'genAi', 'databaseMemberKey'] as const;
 const changingFields = summaryWriteFields.filter(field => field !== 'id' && field !== 'worktree');

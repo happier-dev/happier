@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { analyzeMetricWindow } from '../analysis/metrics.js';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
-import { captureMigrations, createCaptureStore, type CaptureEvent } from './capture.js';
+import { captureDatabaseDefinition, captureMigrations, createCaptureStore, type CaptureEvent } from './capture.js';
 import { metricPointId } from './metrics.js';
 
 async function fixture() {
@@ -16,6 +16,29 @@ function event(worktree:string,metric:NormalizedMetricPoint):CaptureEvent {
  return {id:metricPointId(metric),worktree,kind:'metric',source:'otlp',at:Number(BigInt(metric.timeUnixNano))/1e6,metric};
 }
 describe('metric retained storage contracts',()=> {
+ it('reads a page of histograms without a bucket query per point',async()=> {
+  const f=await fixture();
+  try {
+   const points: NormalizedMetricPoint[] = Array.from({length:24}, (_,index)=>({
+    metricType:'histogram',name:'duration',unit:'s',temporality:'delta',dimensions:{},
+    startTimeUnixNano:'1000000',timeUnixNano:String((index+2)*1e6),count:'2',
+    explicitBounds:[0.1],bucketCounts:[String(index%2),String(2-index%2)],
+   }));
+   await f.store.write(points.map(point=>event('environment',point)));
+   const before=f.statements.length;
+   expect(await f.store.metricPoints({worktree:'environment',since:1,until:25})).toEqual(points);
+   expect(f.statements.length-before).toBe(2);
+  } finally {f.close();}
+ });
+ it('can find expired rows through a leading time index on every retained table',async()=> {
+  const f=await fixture();
+  try {
+   for (const {table,timeColumn} of captureDatabaseDefinition.retention) {
+    const plan=await f.db.query<{detail:string}>(`EXPLAIN QUERY PLAN SELECT rowid FROM ${table} WHERE ${timeColumn} <= ? LIMIT ?`,[1000,100]);
+    expect(plan.map(row=>row.detail).join('\n'),table).toMatch(/SEARCH .* USING COVERING INDEX/);
+   }
+  } finally {f.close();}
+ });
  it('marks an incomplete retained bucket chunk instead of calculating plausible false percentiles',async()=> {
   const f=await fixture();
   try {

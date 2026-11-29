@@ -10,7 +10,10 @@ export function metricSeriesKey(point: NormalizedMetricPoint): string {
   Object.entries(point.dimensions).sort(([a],[b]) => a.localeCompare(b)), point.metricType === 'sum' ? point.isMonotonic : null]);
 }
 export function metricPointId(point: NormalizedMetricPoint): string {
- return createHash('sha256').update(JSON.stringify([metricSeriesKey(point),point.startTimeUnixNano,point.timeUnixNano])).digest('hex');
+ return pointId(metricSeriesKey(point), point);
+}
+function pointId(series: string, point: NormalizedMetricPoint): string {
+ return createHash('sha256').update(JSON.stringify([series,point.startTimeUnixNano,point.timeUnixNano])).digest('hex');
 }
 export const metricMigration: DaemonDatabaseMigration = { version: 4, id: 'metric-points', async up(tx) {
  await tx.execute('CREATE TABLE metricPoints (worktree TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,series TEXT NOT NULL,name TEXT NOT NULL,serviceName TEXT,serviceVersion TEXT,body TEXT NOT NULL,PRIMARY KEY(worktree,id))');
@@ -27,11 +30,12 @@ export type MetricPointsInput = Readonly<{worktree:string;since:number;until:num
 
 /** Bucket rows preserve full histograms within the host's per-statement bounds, without a detail preview. */
 export async function writeMetricPoint(tx: DaemonDatabaseTransaction, worktree: string, point: NormalizedMetricPoint): Promise<boolean> {
- const id = metricPointId(point);
+ const series = metricSeriesKey(point);
+ const id = pointId(series, point);
  const at = Number(BigInt(point.timeUnixNano)) / 1_000_000;
  const body = point.metricType === 'histogram' ? JSON.stringify({...point,bucketCounts:undefined,explicitBounds:undefined}) : JSON.stringify(point);
  const result = await tx.execute('INSERT INTO metricPoints(worktree,id,at,series,name,serviceName,serviceVersion,body) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(worktree,id) DO UPDATE SET body=excluded.body WHERE body IS NOT excluded.body',
-  [worktree,id,at,metricSeriesKey(point),point.name,point.serviceName??null,point.serviceVersion??null,body]);
+  [worktree,id,at,series,point.name,point.serviceName??null,point.serviceVersion??null,body]);
  let changed = result.changes > 0;
  if (point.metricType === 'histogram') {
   const statement = 'INSERT INTO metricBuckets(worktree,pointId,at,ordinal,bucketCount,bound) SELECT ?,?,?,json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\'),json_extract(value,\'$[2]\') FROM json_each(?) WHERE true ON CONFLICT(worktree,pointId,ordinal) DO UPDATE SET bucketCount=excluded.bucketCount,bound=excluded.bound WHERE bucketCount IS NOT excluded.bucketCount OR bound IS NOT excluded.bound';
@@ -61,6 +65,30 @@ export async function writeMetricPoint(tx: DaemonDatabaseTransaction, worktree: 
 }
 
 export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[], requested: number) => Promise<{ rows: readonly T[]; pageSize: number }>) {
+ type Bucket = { point: number; ordinal: number; bucketCount: string; bound: number | null };
+ async function readBuckets(worktree: string, ids: readonly string[]) {
+  const bucketsByPoint = new Map<number, Bucket[]>();
+  if (!ids.length) return bucketsByPoint;
+  // Point IDs are fixed-width SHA-256 and the parent page has at most maximumResultRows IDs.
+  const encodedIds = JSON.stringify(ids);
+  let afterPoint = -1, afterOrdinal = -1, requested = limits.maximumResultRows;
+  while (true) {
+   const page = await queryPage<Bucket>(`SELECT ids.key AS point, buckets.ordinal, buckets.bucketCount, buckets.bound
+    FROM json_each(?) ids JOIN metricBuckets buckets ON buckets.pointId = ids.value AND buckets.worktree = ?
+    WHERE (ids.key, buckets.ordinal) > (?,?) ORDER BY ids.key,buckets.ordinal LIMIT ?`,
+   [encodedIds,worktree,afterPoint,afterOrdinal],requested);
+   for (const bucket of page.rows) {
+    const pointBuckets = bucketsByPoint.get(bucket.point);
+    if (pointBuckets) pointBuckets.push(bucket);
+    else bucketsByPoint.set(bucket.point, [bucket]);
+   }
+   if (page.rows.length < page.pageSize) return bucketsByPoint;
+   const last = page.rows[page.rows.length-1]!;
+   afterPoint = last.point;
+   afterOrdinal = last.ordinal;
+   requested = page.pageSize;
+  }
+ }
  return {
   async metricServices(input: Pick<MetricPointsInput, 'worktree' | 'since' | 'until'>) {
    const { worktree, since, until } = input;
@@ -102,18 +130,14 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
 prior AS (SELECT (SELECT previous.id FROM metricPoints previous WHERE previous.worktree=current.worktree AND previous.series=current.series AND previous.at<=? ORDER BY previous.at DESC,previous.id DESC LIMIT 1) AS id FROM current GROUP BY series),
 selected AS (SELECT id,at,body FROM current UNION SELECT id,at,body FROM metricPoints WHERE worktree=(SELECT worktree FROM current LIMIT 1) AND id IN(SELECT id FROM prior))
 SELECT id,at,body FROM selected WHERE 1=1 ${cursorFilter} ORDER BY at,id LIMIT ?`,args,limits.maximumResultRows);
-    for(const row of selected.rows) {
-     // These rows have one producer; JSON and SQLite are the persistence boundary.
-     const point=JSON.parse(String(row.body)) as NormalizedMetricPoint;
+    // These rows have one producer; JSON and SQLite are the persistence boundary.
+    const points = selected.rows.map(row => JSON.parse(String(row.body)) as NormalizedMetricPoint);
+    const bucketsByPoint = await readBuckets(input.worktree, points.flatMap((point,index) =>
+     point.metricType === 'histogram' ? [String(selected.rows[index]!.id)] : []));
+    let histogramIndex = 0;
+    for(const point of points) {
      if(point.metricType==='histogram') {
-      const buckets:DaemonDatabaseRow[]=[];
-      let after=-1;
-      while(true) {
-       const current=await queryPage('SELECT ordinal,bucketCount,bound FROM metricBuckets WHERE worktree=? AND pointId=? AND ordinal>? ORDER BY ordinal LIMIT ?',[input.worktree,String(row.id),after],limits.maximumResultRows);
-       buckets.push(...current.rows);
-       if(current.rows.length<current.pageSize)break;
-       after=Number(current.rows.at(-1)!.ordinal);
-      }
+      const buckets=bucketsByPoint.get(histogramIndex++) ?? [];
       const bucketCounts=buckets.map(bucket=>String(bucket.bucketCount));
       // The retention owner removes host-sized table chunks independently. A
       // surviving point must not reinterpret a partial bucket chunk as a smaller histogram.
