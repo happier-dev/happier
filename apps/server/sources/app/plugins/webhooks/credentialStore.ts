@@ -1,4 +1,5 @@
-import { inTx, type Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv } from "@/storage/db";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 
 import {
     decryptPluginWebhookCredentialSecretV1,
@@ -204,42 +205,49 @@ export async function readPluginWebhookVerificationCredentialsV1(_params: Readon
     now?: Date;
 }>): Promise<ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>> {
     const now = _params.now ?? new Date();
-    const route = await inTx(async (tx) => {
-        const selected = await tx.pluginWebhookRoute.findFirst({
-            where: {
-                id: _params.routeId,
-                enabled: true,
-                revokedAt: null,
-            },
-            select: {
-                verifierKind: true,
-                currentCredential: {
-                    select: {
-                        credentialVersionId: true,
-                        verifierKind: true,
-                        encryptedSecret: true,
-                        state: true,
-                    },
-                },
-                previousCredential: {
-                    select: {
-                        id: true,
-                        routeId: true,
-                        credentialVersionId: true,
-                        verifierKind: true,
-                        encryptedSecret: true,
-                        state: true,
-                        acceptUntil: true,
-                    },
+    const read = (tx: Tx) => tx.pluginWebhookRoute.findFirst({
+        where: {
+            id: _params.routeId,
+            enabled: true,
+            revokedAt: null,
+        },
+        select: {
+            verifierKind: true,
+            currentCredential: {
+                select: {
+                    credentialVersionId: true,
+                    verifierKind: true,
+                    encryptedSecret: true,
+                    state: true,
                 },
             },
-        });
+            previousCredential: {
+                select: {
+                    id: true,
+                    routeId: true,
+                    credentialVersionId: true,
+                    verifierKind: true,
+                    encryptedSecret: true,
+                    state: true,
+                    acceptUntil: true,
+                },
+            },
+        },
+    });
+    const expiredPrevious = (selected: Awaited<ReturnType<typeof read>>) => {
         const previous = selected?.previousCredential;
-        if (
-            previous?.state === "previous"
+        return previous?.state === "previous"
             && previous.acceptUntil !== null
-            && previous.acceptUntil.getTime() <= now.getTime()
-        ) {
+            && previous.acceptUntil.getTime() <= now.getTime() ? previous : null;
+    };
+    // SQLite loads these relations as separate statements. Keep its read snapshot.
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    let route = await inReadSnapshot(read, { singleStatementRead: provider !== "sqlite" });
+    if (expiredPrevious(route)) {
+        route = await inTx(async (tx) => {
+            const selected = await read(tx);
+            const previous = expiredPrevious(selected);
+            if (!previous) return selected;
             const detached = await tx.pluginWebhookRoute.updateMany({
                 where: {
                     id: _params.routeId,
@@ -264,9 +272,9 @@ export async function readPluginWebhookVerificationCredentialsV1(_params: Readon
             if (deleted.count > 0) {
                 await markPluginWebhookRouteAccountsChangedInTxV1(tx, _params.routeId);
             }
-        }
-        return selected;
-    });
+            return selected;
+        });
+    }
     if (!route || !isPluginWebhookSignedVerifierKindV1(route.verifierKind)) return [];
 
     const credentials: Array<Readonly<{ credentialVersionId: string; secret: string }>> = [];

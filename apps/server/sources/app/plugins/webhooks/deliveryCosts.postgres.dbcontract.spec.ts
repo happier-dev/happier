@@ -1,16 +1,18 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { formatPluginWebhookEndpointIdV1, normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
-import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient, type PrismaClientType } from "@/storage/db";
-import { createDbMaintenanceClient } from "@/storage/prismaClientConstruction";
+import { initEncrypt } from "@/modules/encrypt";
+import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { recordDriverStatements } from "@/testkit/driverStatements";
 
 import { authenticateCurrentPluginMaterializationCallerV1 } from "../availability/callerMaterialization";
 import { createPluginAvailabilityOperations } from "../availability/operations";
 
 import { claimPluginWebhookDeliveryV1 } from "./claimStore";
+import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
+import { ingestPluginWebhookV1 } from "./ingest";
 import { PLUGIN_WEBHOOK_ENDPOINT_PAYLOAD_BYTES_V1 } from "./policy";
 import { readPluginWebhookAccountStatusV1 } from "./statusStore";
 import { createPluginWebhookStoredEnvelopeV1 } from "./storedEnvelope";
@@ -20,15 +22,24 @@ const INSTALLATION_ID = "webhook-delivery-costs-installation";
 const PLUGIN_ID = "acme.webhook-costs";
 const VERSION = "1.0.0";
 const NOW = new Date("2026-08-10T00:00:00.000Z");
+const statements = vi.hoisted(() => [] as string[]);
+
+vi.mock("@/storage/prismaClientConstruction", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/storage/prismaClientConstruction")>();
+    return {
+        ...actual,
+        createDefaultPrismaClient: (...[url, provider, options]: Parameters<typeof actual.createDefaultPrismaClient>) =>
+            actual.createDefaultPrismaClient(url, provider, {
+                ...options,
+                onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
+            }),
+    };
+});
 
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("plugin webhook delivery costs on PostgreSQL", () => {
-    const statements: string[] = [];
     const routeIds: string[] = [];
     let accountId: string;
     let machineId: string;
-    let client: PrismaClientType | undefined;
-    let originalTransaction: typeof db.$transaction | undefined;
-    let originalQueryRaw: typeof db.$queryRaw | undefined;
 
     beforeAll(async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
@@ -37,24 +48,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         }
         vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", SERVER_IDENTITY_ID);
         vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://happier.example");
+        vi.stubEnv("HANDY_MASTER_SECRET", "plugin-server-cost-test-key");
+        await initEncrypt();
         initDbPostgres();
-        client = await createDbMaintenanceClient("postgres", undefined, {
-            onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
-        });
-        const tracedClient = client;
-        originalTransaction = db.$transaction;
-        db.$transaction = new Proxy(originalTransaction, {
-            apply(_target, _receiver, args) {
-                return Reflect.apply(tracedClient.$transaction, tracedClient, args);
-            },
-        });
-
-        originalQueryRaw = db.$queryRaw;
-        db.$queryRaw = new Proxy(originalQueryRaw, {
-            apply(_target, _receiver, args) {
-                return Reflect.apply(tracedClient.$queryRaw, tracedClient, args);
-            },
-        });
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         accountId = account.id;
         const machine = await db.machine.create({ data: {
@@ -110,12 +106,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
     });
 
     afterAll(async () => {
-        if (originalTransaction) db.$transaction = originalTransaction;
-        if (originalQueryRaw) db.$queryRaw = originalQueryRaw;
         try {
             if (!accountId) return;
             await db.pluginWebhookDelivery.deleteMany({ where: { accountId } });
             await db.pluginWebhookEndpoint.deleteMany({ where: { accountId } });
+            await db.pluginWebhookRoute.updateMany({ where: { id: { in: routeIds } }, data: { currentCredentialId: null } });
             await db.pluginWebhookRoute.deleteMany({ where: { id: { in: routeIds } } });
             await db.pluginMachineMaterialization.deleteMany({ where: { accountId } });
             await db.accountPluginIntent.deleteMany({ where: { accountId } });
@@ -124,7 +119,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             await db.machine.deleteMany({ where: { accountId } });
             await db.account.delete({ where: { id: accountId } });
         } finally {
-            await client?.$disconnect();
             await shutdownDbClient();
             vi.unstubAllEnvs();
         }
@@ -143,6 +137,48 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             targetMaterializationId: "materialization", targetPluginVersion: VERSION,
         } });
     }
+
+    it("reads the active signing credential without opening a transaction for one signed ingress", async () => {
+        const endpoint = await createEndpoint();
+        const secret = "synthetic-webhook-testing-secret";
+        await db.pluginWebhookRoute.update({ where: { id: endpoint.routeId }, data: {
+            verifierKind: "github_hmac_sha256_v1", accountEndpointId: endpoint.id,
+        } });
+        await createInitialPluginWebhookCredentialV1({ routeId: endpoint.routeId, credentialVersionId: "initial", secret });
+        const rawBody = Buffer.from("{}");
+        const headers = {
+            "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(rawBody).digest("hex")}`,
+            "x-github-delivery": "signed-ingress-cost",
+            "x-github-event": "issues",
+            "content-type": "application/json",
+        };
+        statements.length = 0;
+        let admissionStart = 0;
+        const result = await ingestPluginWebhookV1({
+            opaqueRouteId: endpoint.id, rawBody, headers, now: NOW,
+            reserveResolvedEndpoint: async () => {
+                admissionStart = statements.length;
+                return { release() {} };
+            },
+        });
+        expect(result).toMatchObject({ kind: "accepted", duplicate: false });
+        if (result.kind !== "accepted") throw new Error("Expected signed ingress admission");
+        try {
+            expect(admissionStart, "driver statements before the resolved endpoint reservation").toBe(3);
+            expect(statements, "driver statements for the full signed ingress").toHaveLength(23);
+            await expect(ingestPluginWebhookV1({
+                opaqueRouteId: endpoint.id, rawBody, headers, now: NOW,
+                reserveResolvedEndpoint: async () => {
+                    await db.pluginWebhookRoute.update({
+                        where: { id: endpoint.routeId }, data: { enabled: false, revokedAt: NOW },
+                    });
+                    return { release() {} };
+                },
+            })).resolves.toMatchObject({ kind: "rejected", statusCode: 404, code: "not_found" });
+        } finally {
+            await db.pluginWebhookDelivery.delete({ where: { id: result.deliveryId } });
+        }
+    });
 
     it("admits through one quota census and still enforces the endpoint byte limit", async () => {
         const endpoint = await createEndpoint();
