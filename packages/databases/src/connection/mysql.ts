@@ -146,10 +146,12 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         finally { if (activeRequest === pending) activeRequest = undefined; }
     };
     let lexical: MysqlExecutionOptions;
+    let autocommit = false;
+    let sessionReadOnly: boolean | undefined;
     let stats: Readonly<{ database: string; currentUser: string; databaseIdentity: string }> | undefined;
     try {
         await race(new Promise<void>((resolve, reject) => core.connect(error => error ? reject(error) : resolve())), openingSignal);
-        const [native, fields] = await race(client.execute('SELECT VERSION(),@@SESSION.sql_mode,DATABASE(),CURRENT_USER(),@@hostname,@@port'), openingSignal);
+        const [native, fields] = await race(client.query('SELECT VERSION(),@@SESSION.sql_mode,DATABASE(),CURRENT_USER(),@@hostname,@@port,@@SESSION.autocommit,@@SESSION.transaction_read_only'), openingSignal);
         const frame = mysqlNativeResult(native, fields);
         const version = frame.rows[0]?.[0]; const mode = frame.rows[0]?.[1];
         if (typeof version !== 'string' || typeof mode !== 'string') throw new Error('MySQL omitted session metadata');
@@ -158,6 +160,9 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         lexical = { noBackslashEscapes: modes.has('NO_BACKSLASH_ESCAPES'), ansiQuotes: modes.has('ANSI_QUOTES') };
         const database = frame.rows[0]?.[2]; const currentUser = frame.rows[0]?.[3];
         const serverHostname = frame.rows[0]?.[4]; const serverPort = frame.rows[0]?.[5];
+        autocommit = String(frame.rows[0]?.[6]) === '1';
+        const readOnly = String(frame.rows[0]?.[7]);
+        sessionReadOnly = readOnly === '1' ? true : readOnly === '0' ? false : undefined;
         if (typeof database === 'string' && typeof currentUser === 'string' && typeof serverHostname === 'string'
             && (typeof serverPort === 'string' || typeof serverPort === 'number')) {
             stats = { database, currentUser, databaseIdentity: JSON.stringify({ database, serverHostname, serverPort: String(serverPort) }) };
@@ -174,8 +179,11 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         operationSignal?.addEventListener('abort', onAbort, { once: true });
         let transaction = false; let committing = false;
         const control = (sql: string) => request(client.query(sql), cancellation);
+        const consoleStatement = input.operation === 'statement.run' || input.operation === 'statement.explain';
         const query = async (statement: MysqlCompiledStatement): Promise<MysqlNativeResult> => {
-            const [native, fields] = await request(client.execute(statement.text, statement.values), cancellation);
+            const pending = statement.values.length || consoleStatement
+                ? client.execute(statement.text, statement.values) : client.query(statement.text);
+            const [native, fields] = await request(pending, cancellation);
             return mysqlNativeResult(native, fields ?? []);
         };
         const executionOptions: MysqlExecutionOptions = input.operation === 'stats.read' && stats ? { ...lexical, stats: {
@@ -186,16 +194,22 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         try {
             const write = input.operation === 'edits.apply' || (input.operation === 'statement.run' && input.mode === 'write')
                 || (input.operation === 'statement.explain' && input.accessMode === 'write');
-            await control(`SET SESSION transaction_read_only=${write ? '0' : '1'}`);
-            await control(write ? 'START TRANSACTION' : 'START TRANSACTION READ ONLY');
-            transaction = true;
+            if (sessionReadOnly !== !write) {
+                await control(`SET SESSION transaction_read_only=${write ? '0' : '1'}`);
+                sessionReadOnly = !write;
+            }
+            if (write || consoleStatement || !autocommit) {
+                await control(write ? 'START TRANSACTION' : 'START TRANSACTION READ ONLY');
+                transaction = true;
+            }
             const result = fitDatabaseOperationResult(input, await executeMysqlOperation(input, query, executionOptions));
             cancellation.throwIfAborted();
-            if (result.ok && !(input.operation === 'statement.explain' && input.accessMode === 'write')) {
-                committing = true; await control('COMMIT');
+            if (transaction) {
+                if (result.ok && !(input.operation === 'statement.explain' && input.accessMode === 'write')) {
+                    committing = true; await control('COMMIT');
+                } else await control('ROLLBACK');
+                transaction = false;
             }
-            else await control('ROLLBACK');
-            transaction = false;
             return result;
         } catch (error) {
             if (cancellation.aborted) {

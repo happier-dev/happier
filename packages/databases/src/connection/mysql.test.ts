@@ -18,24 +18,26 @@ function nativeFrame(names: string[], rows: (string | number | null)[][]) {
 
 function nativeConnection(database: string | null = 'native_fixture', version = '8.4.7') {
     const executions: string[] = [];
-    const execute = vi.fn(async (sql: string) => {
+    const respond = (sql: string) => {
         executions.push(sql);
         if (sql.startsWith('SELECT VERSION()')) {
-            return nativeFrame(['version', 'sql_mode', 'database', 'current_user', 'server_hostname', 'server_port'],
-                [[version, 'NO_BACKSLASH_ESCAPES,ANSI_QUOTES', database, 'happier_ro@localhost', 'native-server', '3306']]);
+            return nativeFrame(['version', 'sql_mode', 'database', 'current_user', 'server_hostname', 'server_port', 'autocommit', 'read_only'],
+                [[version, 'NO_BACKSLASH_ESCAPES,ANSI_QUOTES', database, 'happier_ro@localhost', 'native-server', '3306', 1, 0]]);
         }
         if (sql.includes('AS size_bytes')) return nativeFrame(['size_bytes', 'table_bytes', 'index_bytes'], [['9007199254740993', '9007199254740992', '1']]);
         if (sql.includes('instrumentation_enabled')) return nativeFrame(['key', 'instrumentation_enabled'], [[null, 0]]);
+        if (sql.startsWith('SELECT SCHEMA_NAME')) return nativeFrame(['SCHEMA_NAME'], [['native_fixture']]);
         throw new Error('Unexpected native SQL');
-    });
-    const query = vi.fn(async (_sql: string) => [[], []]);
+    };
+    const execute = vi.fn(async (sql: string) => respond(sql));
+    const query = vi.fn(async (sql: string) => /^(SET SESSION |START TRANSACTION|COMMIT|ROLLBACK)/u.test(sql) ? [[], []] : respond(sql));
     const core = Object.assign(new EventEmitter(), {
         connect(callback: (error: Error | null) => void) { callback(null); },
         promise() { return { execute, query }; },
         destroy: vi.fn(),
     });
     driver.createConnection.mockReturnValue(core);
-    return { core, executions, execute };
+    return { core, executions, execute, query };
 }
 
 it('opens native MySQL stats with held setup facts and no per-read metadata probes', async () => {
@@ -50,8 +52,11 @@ it('opens native MySQL stats with held setup facts and no per-read metadata prob
             intervalBasis: { bindingKey: expect.any(String), databaseIdentity: expect.any(String), selectionKey: JSON.stringify(request) },
         } });
         expect(DatabaseOperationResultV1Schema.safeParse(result).success).toBe(true);
+        const before = native.query.mock.calls.length + native.execute.mock.calls.length;
         expect(await connection.execute({ operation: 'stats.read', target, request })).toMatchObject({ ok: true,
             observation: { status: 'available', data: { bytes: '9007199254740993' } } });
+        expect(native.query.mock.calls.length + native.execute.mock.calls.length - before).toBe(1);
+        expect(native.execute).not.toHaveBeenCalled();
         expect(native.executions).toHaveLength(3); // One setup query, one demanded query per read.
         expect(native.executions.filter(sql => sql.startsWith('SELECT VERSION()'))).toHaveLength(1);
         expect(await connection.execute({ operation: 'stats.read', target, request: {
@@ -88,7 +93,7 @@ it('preserves unclassified statistics engine and transport failures instead of g
             { code: 'ER_PARSE_ERROR', sqlState: '42000', result: 'database_engine_error' },
             { code: 'ECONNRESET', result: 'database_transport_error' },
         ]) {
-            native.execute.mockRejectedValueOnce(Object.assign(new Error('Native read failed'), failure));
+            native.query.mockRejectedValueOnce(Object.assign(new Error('Native read failed'), failure));
             expect(await connection.execute(input)).toMatchObject({ ok: false, code: failure.result, cause: { code: failure.code } });
         }
     } finally { await connection.close(); }
