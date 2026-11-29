@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 pub type SharedChild = Arc<Mutex<Child>>;
 const DEFAULT_MAX_COMPLETED_TASKS: usize = 64;
@@ -28,6 +29,7 @@ struct SystemTasksStateInner {
     max_events_per_task: usize,
     max_stderr_preview_bytes: usize,
     tasks: Mutex<TaskStore>,
+    idle_changed: Notify,
 }
 
 #[derive(Default)]
@@ -60,6 +62,8 @@ impl Drop for TaskStartReservation {
     fn drop(&mut self) {
         if let Ok(mut store) = self.0.lock_tasks() {
             store.starting_tasks -= 1;
+            drop(store);
+            self.0.inner.idle_changed.notify_waiters();
         }
     }
 }
@@ -76,6 +80,17 @@ impl SystemTasksState {
     /// is released, including task starts and synchronous component cleanup.
     pub(crate) fn is_busy(&self) -> Result<bool, String> {
         Ok(self.lock_tasks()?.is_busy())
+    }
+
+    pub(crate) async fn wait_until_idle(&self) -> Result<(), String> {
+        loop {
+            // Subscribe before checking: the last reservation may be released at any moment.
+            let changed = self.inner.idle_changed.notified();
+            if !self.is_busy()? {
+                return Ok(());
+            }
+            changed.await;
+        }
     }
 
     pub(crate) fn reserve_start(&self) -> Result<TaskStartReservation, String> {
@@ -109,6 +124,7 @@ impl SystemTasksState {
         } else {
             ComponentRemoval::Idle
         };
+        self.inner.idle_changed.notify_waiters();
         result
     }
 
@@ -120,6 +136,7 @@ impl SystemTasksState {
                 max_events_per_task: DEFAULT_MAX_EVENTS_PER_TASK,
                 max_stderr_preview_bytes: DEFAULT_MAX_STDERR_PREVIEW_BYTES,
                 tasks: Mutex::new(TaskStore::default()),
+                idle_changed: Notify::new(),
             }),
         }
     }
@@ -252,6 +269,8 @@ impl SystemTasksState {
             record.child = None;
         }
         evict_completed_tasks(&mut task_store, self.inner.max_completed_tasks);
+        drop(task_store);
+        self.inner.idle_changed.notify_waiters();
         Ok(())
     }
 
@@ -342,8 +361,76 @@ mod tests {
         build_failure_result, SystemTaskEvent, SystemTaskResult, SystemTaskSuccessResult,
         SYSTEM_TASK_PROTOCOL_VERSION,
     };
+    use std::future::Future;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    #[derive(Default)]
+    struct WakeSignal(AtomicBool);
+
+    impl Wake for WakeSignal {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn pending_quit_resumes_only_after_the_executor_releases_its_last_task() {
+        let state = SystemTasksState::default();
+        let reservation = state.reserve_start().unwrap();
+        let signal = Arc::new(WakeSignal::default());
+        let waker = Waker::from(signal.clone());
+        let mut context = Context::from_waker(&waker);
+        let mut waiting = std::pin::pin!(state.wait_until_idle());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+
+        let child = spawn_test_child();
+        state.insert_running_task("task", child.clone()).unwrap();
+        drop(reservation);
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        signal.0.store(false, Ordering::SeqCst);
+        state
+            .complete_task("task", build_failure_result("task", "failed", "done"))
+            .unwrap();
+        assert!(!signal.0.load(Ordering::SeqCst));
+        kill_test_child(child);
+        state.mark_finished("task").unwrap();
+        assert!(signal.0.load(Ordering::SeqCst));
+        assert_eq!(waiting.as_mut().poll(&mut context), Poll::Ready(Ok(())));
+    }
+
+    #[test]
+    fn pending_quit_wakes_after_a_native_task_or_component_cleanup_settles() {
+        let state = SystemTasksState::default();
+        let signal = Arc::new(WakeSignal::default());
+        let waker = Waker::from(signal.clone());
+        let mut context = Context::from_waker(&waker);
+        let mut waiting = std::pin::pin!(state.wait_until_idle());
+        let native_task = state.reserve_start().unwrap();
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        drop(native_task);
+        assert!(signal.0.swap(false, Ordering::SeqCst));
+        assert_eq!(waiting.as_mut().poll(&mut context), Poll::Ready(Ok(())));
+
+        for cleanup in [Err("cleanup failed".to_string()), Ok(())] {
+            let mut waiting = std::pin::pin!(state.wait_until_idle());
+            assert_eq!(
+                state.run_component_cleanup(|| {
+                    assert!(waiting.as_mut().poll(&mut context).is_pending());
+                    cleanup.clone()
+                }),
+                cleanup
+            );
+            assert!(signal.0.swap(false, Ordering::SeqCst));
+            assert_eq!(waiting.as_mut().poll(&mut context), Poll::Ready(Ok(())));
+        }
+        assert_eq!(
+            std::pin::pin!(state.wait_until_idle()).poll(&mut context),
+            Poll::Ready(Ok(()))
+        );
+    }
 
     fn spawn_test_child() -> SharedChild {
         let child = Command::new("node")

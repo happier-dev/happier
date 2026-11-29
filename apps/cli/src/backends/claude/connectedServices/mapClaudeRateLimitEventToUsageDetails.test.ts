@@ -26,6 +26,15 @@ describe('mapClaudeRateLimitEventToUsageDetails', () => {
     });
   });
 
+  it('reads a rejected SDK event utilization fraction as a percentage', () => {
+    // The Agent SDK reports `rate_limit_info.utilization` as a 0-1 fraction (claude-agent-sdk
+    // python `types.py` SDKRateLimitInfo docs); the passive meter path already scales it (sol S2).
+    expect(mapClaudeRateLimitEventToUsageDetails({
+      type: 'rate_limit_event',
+      rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', utilization: 0.97 },
+    })).toMatchObject({ utilization: 97 });
+  });
+
   it('admits an actual failed SDK result whose rejection evidence is in result and errors', () => {
     expect(mapClaudeProviderFailureToUsageDetails({
       type: 'result', subtype: 'error_during_execution', is_error: true,

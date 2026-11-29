@@ -1,5 +1,7 @@
 import { posix as pathPosix } from 'node:path';
 
+import { resolveMacOSTmuxSocketRoot, type TmuxSocketRuntime } from '@/integrations/tmux/socketRoot';
+
 export type TerminalMode = 'plain' | 'tmux' | 'zellij' | 'herdr' | 'windows_terminal' | 'windows_console';
 
 export type TerminalTmuxSpawnOptions = {
@@ -17,7 +19,7 @@ export type TerminalTmuxSpawnOptions = {
   isolated?: boolean;
   /**
    * Optional override for TMUX_TMPDIR. When null/undefined and isolated=true, we derive
-   * a deterministic directory under happyHomeDir.
+   * a managed directory for this Happier installation.
    */
   tmpDir?: string | null;
 };
@@ -53,6 +55,7 @@ export function resolveTerminalRequestFromSpawnOptions(params: {
   happyHomeDir: string;
   terminal?: TerminalSpawnOptions;
   environmentVariables?: Record<string, string>;
+  tmuxSocketRuntime?: TmuxSocketRuntime;
 }): ResolvedTerminalRequest {
   const terminal = params.terminal;
   if (terminal?.mode === 'plain') {
@@ -72,7 +75,7 @@ export function resolveTerminalRequestFromSpawnOptions(params: {
     const isolated = terminal.tmux?.isolated ?? true;
     const tmpDirOverride = normalizeOptionalPath(terminal.tmux?.tmpDir ?? null);
     const tmpDir = isolated
-      ? (tmpDirOverride ?? pathPosix.join(params.happyHomeDir, 'tmux'))
+      ? (tmpDirOverride ?? resolveMacOSTmuxSocketRoot(params.happyHomeDir, params.tmuxSocketRuntime) ?? pathPosix.join(params.happyHomeDir, 'tmux'))
       : tmpDirOverride;
 
     return {

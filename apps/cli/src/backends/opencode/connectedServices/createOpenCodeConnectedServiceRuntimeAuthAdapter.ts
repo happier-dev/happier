@@ -79,7 +79,6 @@ function classifyOpenCodeRuntimeAuthEvidence(params: Readonly<{
     groupId: readString(params.selection?.groupId),
     resetsAtMs: timing.resetAtMs,
     retryAfterMs: timing.retryAfterMs,
-    ...(category === 'usage_limit' || category === 'rate_limit' ? { quotaScope: 'account' as const } : {}),
     providerLimitId: null,
     action: null,
     planType: null,

@@ -461,6 +461,22 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
     });
   });
 
+  it('classifies Codex API spend limits as usage limits with their spend scope', () => {
+    // codex app-server-protocol v2 `CodexErrorInfo` (shared.rs) and core `protocol/src/error.rs`
+    // `APISpendLimitExceeded(SpendLimitScope::{ApiKey,Project,Organization})` (sol S2 Codex #2).
+    const classify = (codexErrorInfo: string) => classifyCodexConnectedServiceAuthFailure({
+      providerErrorPath: true,
+      error: { error: { codexErrorInfo, message: 'request failed' } },
+      serviceId: 'openai',
+      profileId: 'work',
+      groupId: 'pool',
+    });
+
+    expect(classify('apiKeySpendLimitExceeded')).toMatchObject({ kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account' });
+    expect(classify('organizationSpendLimitExceeded')).toMatchObject({ kind: 'usage_limit', quotaScope: 'organization' });
+    expect(classify('project_spend_limit_exceeded')).toMatchObject({ kind: 'usage_limit', quotaScope: 'unknown' });
+  });
+
   it('recognizes the observed Codex usage-limit message only on provider error paths', () => {
     const message = "You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 5:27 PM.";
 

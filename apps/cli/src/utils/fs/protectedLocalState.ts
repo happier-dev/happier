@@ -114,6 +114,14 @@ async function assertProtectedPath(
   return stats;
 }
 
+export async function verifyProtectedLocalStatePath(
+  path: string,
+  kind: ProtectedLocalStateKind,
+  options: ProtectedLocalStateOptions = {},
+): Promise<void> {
+  await assertProtectedPath(path, kind, options);
+}
+
 async function pathExists(path: string): Promise<boolean> {
   try {
     await lstat(path);

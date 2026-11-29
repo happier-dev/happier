@@ -67,6 +67,7 @@ import { useNewSessionConnectedServices } from '@/components/sessions/new/module
 import {
     buildNewSessionAuthoringDraftFromPersistedDraft,
     buildNewSessionAuthoringDraftFromTempData,
+    readSessionAuthoringBackendOptionState,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import {
     readNonBlankSessionControlIdentifier,
@@ -76,6 +77,7 @@ import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
 import { useNewSessionBackendTargetState } from '@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState';
 import { useNewSessionMachinePathState } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
+import { AGENTS_UI_BEHAVIOR } from '@/agents/registry/registryUiBehavior';
 import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
 import { useNewSessionPreflightConfigOptionsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightConfigOptionsState';
 import { useNewSessionPreflightSessionModesState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightSessionModesState';
@@ -786,6 +788,27 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string; o
     const composerWorkspace = React.useMemo(() => resolveNewSessionFileSuggestionScope({
         targetServerId, selectedMachineId, selectedMachineHomeDir, selectedPath,
     }), [selectedMachineId, selectedMachineHomeDir, selectedPath, targetServerId]);
+    const agentOptionState = readSessionAuthoringBackendOptionState(backendTarget, agentNewSessionOptionStateByAgentId);
+    const agentCore = React.useMemo(() => getAgentCore(agentType), [agentType]);
+
+    const setAgentOptionStateForCurrentAgent = React.useCallback((key: string, value: unknown) => {
+        setAgentNewSessionOptionStateByAgentId((prev) => {
+            const current = readSessionAuthoringBackendOptionState(backendTarget, prev);
+            const nextForTarget = { ...current, [key]: value };
+            return { ...prev, [selectedBackendTargetKey]: nextForTarget };
+        });
+    }, [backendTarget, selectedBackendTargetKey]);
+
+    const { connectedServicesBindingsPayload, connectedServicesAuthChip } = useNewSessionConnectedServices({
+        agentCore,
+        agentOptionState,
+        settings,
+        targetServerId,
+        targetMachineId: selectedMachineId,
+        router,
+        setAgentOptionStateForCurrentAgent,
+    });
+
     const {
         cliAvailability,
         selectedMachineCapabilities,
@@ -850,27 +873,6 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string; o
         setSelectedProfileId(nextProfileId);
     }, [initialImplicitProfileId, selectedProfileId, useProfiles]);
 
-    const agentOptionState = agentNewSessionOptionStateByAgentId[selectedBackendTargetKey] ?? null;
-    const agentCore = React.useMemo(() => getAgentCore(agentType), [agentType]);
-
-    const setAgentOptionStateForCurrentAgent = React.useCallback((key: string, value: unknown) => {
-        setAgentNewSessionOptionStateByAgentId((prev) => {
-            const current = prev[selectedBackendTargetKey] ?? {};
-            const nextForTarget = { ...current, [key]: value };
-            return { ...prev, [selectedBackendTargetKey]: nextForTarget };
-        });
-    }, [selectedBackendTargetKey]);
-
-    const { connectedServicesBindingsPayload, connectedServicesAuthChip } = useNewSessionConnectedServices({
-        agentCore,
-        agentOptionState,
-        settings,
-        targetServerId,
-        targetMachineId: selectedMachineId,
-        router,
-        setAgentOptionStateForCurrentAgent,
-    });
-
     const agentNewSessionOptions = React.useMemo(() => {
         const base = buildNewSessionOptionsFromUiState({ agentId: agentType, agentOptionState }) ?? {};
         const merged: Record<string, unknown> = { ...base };
@@ -880,7 +882,8 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string; o
         return Object.keys(merged).length > 0 ? merged : null;
     }, [agentOptionState, agentType, connectedServicesBindingsPayload]);
 
-    const { preflightModels, preflightModelsTargetKey, modelOptions, probe: modelOptionsProbeState } = useNewSessionPreflightModelsState({
+    const { preflightModels, preflightModelsTargetKey, readMissingConfiguredModel, modelOptions, probe: modelOptionsProbeState } = useNewSessionPreflightModelsState({
+        observeConfiguredModel: AGENTS_UI_BEHAVIOR[agentType].newSession?.observeConfiguredModel,
         backendTarget,
         selectedMachineId,
         capabilityServerId,
@@ -1892,6 +1895,7 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string; o
         persistedOperationReentry,
         sourceContext: sourceContextState.sourceContext,
         preflightModels,
+        readMissingConfiguredModel,
     });
 
     const {

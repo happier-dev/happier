@@ -245,8 +245,12 @@ function buildCodexCreditMeter(rawSnapshot: unknown): ConnectedServiceQuotaMeter
   const balance = readFiniteNumber(credits.balance);
   const spendControl = isRecord(root.spend_control) ? root.spend_control
     : isRecord(root.spendControl) ? root.spendControl : null;
+  // The app-server snapshot reports the same fact as `spendControlReached` beside `credits`
+  // (codex app-server-protocol v2 `RateLimitSnapshot`); null there means unavailable, not reached.
+  const spendControlReached = readBoolean(root.spendControlReached ?? nested.spendControlReached);
   const blocked = readBoolean(credits.overage_limit_reached ?? credits.overageLimitReached) === true
-    || readBoolean(spendControl?.reached) === true;
+    || readBoolean(spendControl?.reached) === true
+    || spendControlReached === true;
   return {
     meterId: 'credits',
     label: 'Credits',

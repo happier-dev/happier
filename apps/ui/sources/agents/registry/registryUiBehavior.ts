@@ -26,7 +26,6 @@ import { CLAUDE_UI_BEHAVIOR_OVERRIDE } from '@/agents/providers/claude/uiBehavio
 import { AUGGIE_UI_BEHAVIOR_OVERRIDE } from '@/agents/providers/auggie/uiBehavior';
 import { OPENCODE_UI_BEHAVIOR_OVERRIDE } from '@/agents/providers/opencode/uiBehavior';
 import { PI_UI_BEHAVIOR_OVERRIDE } from '@/agents/providers/pi/uiBehavior';
-import { AGY_UI_BEHAVIOR_OVERRIDE } from '@/agents/providers/agy/uiBehavior';
 import { CUSTOM_ACP_UI_BEHAVIOR_OVERRIDE } from '@/agents/providers/customAcp/uiBehavior';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput';
 import { isAcpSessionListingDeclared, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
@@ -83,6 +82,7 @@ export type AgentSessionHandoffProviderPatch = Readonly<{
 }>;
 
 export type AgentUiBehavior = Readonly<{
+    usesSessionLevelVoiceReplies?: (session: Session) => boolean;
     connectedServices?: Readonly<{
         renderPoolSettings?: (ctx: {
             serviceId: ConnectedServiceId;
@@ -154,6 +154,7 @@ export type AgentUiBehavior = Readonly<{
         experimentSwitches?: readonly AgentExperimentSwitchDef[];
     }>;
     newSession?: Readonly<{
+        observeConfiguredModel?: boolean;
         buildNewSessionOptions?: (ctx: {
             agentId: AgentId;
             agentOptionState?: Record<string, unknown> | null;
@@ -296,6 +297,7 @@ export type NewSessionPreflightIssue = Readonly<{
 
 function mergeAgentUiBehavior(a: AgentUiBehavior, b: AgentUiBehavior): AgentUiBehavior {
     return {
+        usesSessionLevelVoiceReplies: b.usesSessionLevelVoiceReplies ?? a.usesSessionLevelVoiceReplies,
         ...(a.connectedServices || b.connectedServices
             ? { connectedServices: { ...(a.connectedServices ?? {}), ...(b.connectedServices ?? {}) } }
             : {}),
@@ -394,7 +396,6 @@ const AGENTS_UI_BEHAVIOR_OVERRIDES: Readonly<Partial<Record<AgentId, AgentUiBeha
     auggie: AUGGIE_UI_BEHAVIOR_OVERRIDE,
     pi: PI_UI_BEHAVIOR_OVERRIDE,
     customAcp: CUSTOM_ACP_UI_BEHAVIOR_OVERRIDE,
-    agy: AGY_UI_BEHAVIOR_OVERRIDE,
 });
 
 export const AGENTS_UI_BEHAVIOR: Readonly<Record<AgentId, AgentUiBehavior>> = Object.freeze(
@@ -417,6 +418,12 @@ export function isAttachedSessionTerminalAvailableForSession(session: Session): 
     if (!agentId) return false;
     const isAvailable = AGENTS_UI_BEHAVIOR[agentId].attachedSessionTerminal?.isAvailable;
     return isAvailable?.({ agentId, session }) === true;
+}
+
+export function usesSessionLevelVoiceReplies(session: Session | null): boolean {
+    if (!session) return false;
+    const agentId = resolveAgentIdFromSessionMetadata(session.metadata);
+    return agentId !== null && AGENTS_UI_BEHAVIOR[agentId].usesSessionLevelVoiceReplies?.(session) === true;
 }
 
 export function resolvePendingDeliveryTransientActionForSession(ctx: {

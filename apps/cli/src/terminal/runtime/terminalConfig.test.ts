@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { resolveTerminalRequestFromSpawnOptions } from './terminalConfig';
 
+const linuxRuntime = { platform: 'linux', execPath: '/usr/bin/happier', uid: 1000 } as const;
+
 describe('resolveTerminalRequestFromSpawnOptions', () => {
   it('prefers typed terminal config over legacy TMUX_* env vars', () => {
     const resolved = resolveTerminalRequestFromSpawnOptions({
       happyHomeDir: '/home/user/.happy',
+      tmuxSocketRuntime: linuxRuntime,
       terminal: {
         mode: 'tmux',
         tmux: {
@@ -32,6 +35,7 @@ describe('resolveTerminalRequestFromSpawnOptions', () => {
   it('derives TMUX_TMPDIR from happyHomeDir when isolated and tmpDir not provided', () => {
     const resolved = resolveTerminalRequestFromSpawnOptions({
       happyHomeDir: '/x/.happy',
+      tmuxSocketRuntime: linuxRuntime,
       terminal: { mode: 'tmux', tmux: { sessionName: 'happy', isolated: true } },
       environmentVariables: {},
     });
@@ -45,6 +49,20 @@ describe('resolveTerminalRequestFromSpawnOptions', () => {
         source: 'typed',
       },
     });
+  });
+
+  it('selects separate macOS socket roots after an executable path changes', () => {
+    const resolve = (version: string, tmpDir?: string) => resolveTerminalRequestFromSpawnOptions({
+      happyHomeDir: '/Users/user/.happier',
+      terminal: { mode: 'tmux', tmux: { ...(tmpDir ? { tmpDir } : {}) } },
+      tmuxSocketRuntime: { platform: 'darwin', execPath: `/versions/${version}/happier`, uid: 501 },
+    });
+    const original = resolve('0.2.20');
+    const updated = resolve('0.2.22');
+
+    expect(original).not.toEqual(updated);
+    expect(resolve('0.2.22')).toEqual(updated);
+    expect(resolve('0.2.22', '/tmp/selected')).toMatchObject({ tmux: { tmpDir: '/tmp/selected' } });
   });
 
   it('falls back to legacy TMUX_* env vars when typed terminal config is absent', () => {
