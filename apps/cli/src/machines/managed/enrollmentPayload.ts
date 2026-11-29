@@ -1,13 +1,18 @@
 import { readdir } from 'node:fs/promises';
 import { join, posix } from 'node:path';
+import { Readable, type Duplex } from 'node:stream';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { SystemTaskExecutionError, type ManagedNativePayloadInstallation } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { installRemoteFirstPartyComponentPayload } from '@happier-dev/cli-common/systemTasks';
+import { writeManagedChannelFile } from './channelFileDelivery';
 import { deliverManagedNativeFile } from './nativeFileDelivery';
 
 /** Node/filesystem strategy only; shared enrollment owns placement and identity. */
-export async function installManagedNativePayload(input: ManagedNativePayloadInstallation): Promise<Readonly<{ binaryPath: string }>> {
+export async function installManagedNativePayload(input: ManagedNativePayloadInstallation & Readonly<{
+  openChannel?: (argv: readonly string[], signal: AbortSignal) => Duplex;
+}>): Promise<Readonly<{ binaryPath: string }>> {
   const { channel, signal, dedicatedIdentity, home, os, arch, remoteHomeDir, resource, exec, putFile, bootstrapExec, cleanupExec } = input;
+  const openChannel = input.openChannel;
   return await installRemoteFirstPartyComponentPayload({
     requireHomePayload: true,
     homeUrl: input.homeUrl,
@@ -21,6 +26,14 @@ export async function installManagedNativePayload(input: ManagedNativePayloadIns
     runRemoteText: async ({ remoteCommand, signal: commandSignal }) => exec({
       command: `export HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION=1; ${remoteCommand}`, signal: commandSignal,
     }),
+    ...(openChannel ? {
+      transferHomeArchive: async ({ path, chunks }: Readonly<{ path: string; chunks: AsyncIterable<Uint8Array> }>) => {
+        await writeManagedChannelFile({
+          path, bytes: Readable.from(chunks, { objectMode: false }), signal,
+          openChannel: argv => openChannel(argv, signal),
+        });
+      },
+    } : {}),
     copyLocalDirectoryToRemote: async ({ localPath, remotePath, signal: copySignal }) => {
       const archiveRoot = posix.resolve(home, remotePath, localPath.split(/[\\/]/u).at(-1)!);
       const mkdirResult = await exec({ command: `mkdir -p ${safeBashSingleQuote(archiveRoot)}`, signal: copySignal });

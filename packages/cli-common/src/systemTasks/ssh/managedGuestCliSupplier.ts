@@ -9,6 +9,7 @@ import { resolveDescriptorApplicationOrigin } from '../../homeEnrollment/homeCar
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartyStagingCleanup.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
+import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
 import { REMOTE_RELEASE_ARCHITECTURES, buildRemoteFirstPartyPromotionCommand, resolveRemoteFirstPartyInstallLayout, resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
 import { buildRemoteSelfDownloadFirstPartyInstallCommand, executeRemoteSelfDownloadFirstPartyInstallPlan, resolveRemoteSelfDownloadFirstPartyInstallPlan,
   type RemoteSelfDownloadFirstPartyInstallPlan } from './remoteSelfDownloadFirstPartyInstallCommand.js';
@@ -211,6 +212,7 @@ function buildManagedGuestCliPayloadInstallPlan(input: Readonly<{
   remoteHomeDir?: string;
   managedGuest?: boolean;
   archivePath?: string;
+  archiveCacheDir?: string;
 }>): RemoteSelfDownloadFirstPartyInstallPlan {
   const payload = input.guestCliPayload;
   const versionId = `local-${payload.sha256}`;
@@ -222,6 +224,7 @@ function buildManagedGuestCliPayloadInstallPlan(input: Readonly<{
       archive: { name: `happier-${payload.target.os}-${payload.target.arch}.tar.gz`, url: payload.url },
       expectedSha256: payload.sha256,
       ...(input.archivePath ? { archivePath: input.archivePath } : {}),
+      ...(input.archiveCacheDir ? { archiveCacheDir: input.archiveCacheDir } : {}),
     }),
   };
 }
@@ -256,6 +259,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   onPromote?(): void;
+  cacheHomeArchive?: boolean;
   /** Existing file/exec transport; no Home HTTP client is required on the guest. */
   transferArchive?: (input: Readonly<{ path: string; chunks: AsyncIterable<Uint8Array> }>) => Promise<void>;
   /** The admitted source-Home snapshot; this supplier selects its probed target once. */
@@ -273,20 +277,39 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
       if (!input.transferArchive) throw new SystemTaskExecutionError('guest_payload_missing', 'The admitted install transport cannot deliver this Home archive.');
       const layout = resolveRemoteFirstPartyInstallLayout({ componentId: 'happier-cli', channel: input.channel,
         versionId: `local-${guestCliPayload.sha256}`, remoteHomeDir: input.remoteHomeDir });
-      const staged = await input.runRemoteText(`mkdir -p ${quoteRemotePathWithHomeExpansion(layout.remoteHomeDir)} || exit $?; mktemp -d ${quoteRemotePathWithHomeExpansion(`${layout.remoteHomeDir}/bootstrap-upload.XXXXXXXX`)}`);
+      // Retain one compressed archive per install root. The advertised digest
+      // is the lookup key. A private hard link pins the checked bytes for this
+      // attempt even if another admitted version replaces the slot.
+      const archiveCacheDir = input.cacheHomeArchive ? `${layout.installRoot}/bootstrap-archive-cache` : undefined;
+      const stageTemplate = quoteRemotePathWithHomeExpansion(`${layout.remoteHomeDir}/bootstrap-upload.XXXXXXXX`);
+      const staged = await input.runRemoteText([
+        'set -eu',
+        `mkdir -p ${quoteRemotePathWithHomeExpansion(layout.remoteHomeDir)}`,
+        `stage="$(mktemp -d ${stageTemplate})"`,
+        'printf "%s\\n" "$stage"',
+        ...(archiveCacheDir ? [
+          REMOTE_SHA256_FILE_FUNCTION,
+          `cache=${quoteRemotePathWithHomeExpansion(`${archiveCacheDir}/current`)}`,
+          `if [ -f "$cache" ] && [ ! -L "$cache" ] && ln "$cache" "$stage/archive"; then if [ "$(sha256_file "$stage/archive")" = '${guestCliPayload.sha256}' ]; then printf '%s\\n' cached; else rm -f -- "$stage/archive"; fi; fi`,
+        ] : []),
+      ].join('; '));
       if (staged.status !== 0 || !staged.stdout.trim()) throw new SystemTaskExecutionError('remote_command_failed', 'Guest CLI archive staging failed.');
-      uploadedStage = staged.stdout.trim();
+      const [stage, cacheStatus] = staged.stdout.trim().split('\n');
+      uploadedStage = stage;
       const archivePath = `${uploadedStage}/archive`;
       // The controller reaches its selected Home. Only the admitted archive bytes,
       // never a controller-local URL, cross the guest's existing install channel.
-      const response = await (input.fetchImpl ?? globalThis.fetch)(guestCliPayload.url, {
-        credentials: 'omit', redirect: 'error', signal: input.signal,
-      });
-      if (!response.ok) throw new SystemTaskExecutionError('guest_payload_missing', `The admitted Home CLI archive could not be read (HTTP ${response.status}).`);
-      await input.transferArchive({ path: archivePath, chunks: readArchiveChunks(response) });
+      if (cacheStatus !== 'cached') {
+        const response = await (input.fetchImpl ?? globalThis.fetch)(guestCliPayload.url, {
+          credentials: 'omit', redirect: 'error', signal: input.signal,
+        });
+        if (!response.ok) throw new SystemTaskExecutionError('guest_payload_missing', `The admitted Home CLI archive could not be read (HTTP ${response.status}).`);
+        await input.transferArchive({ path: archivePath, chunks: readArchiveChunks(response) });
+      }
       input.signal?.throwIfAborted();
       plan = buildManagedGuestCliPayloadInstallPlan({ guestCliPayload,
-        channel: input.channel, remoteHomeDir: input.remoteHomeDir, archivePath });
+        channel: input.channel, remoteHomeDir: input.remoteHomeDir, archivePath,
+        ...(cacheStatus === 'cached' ? {} : { archiveCacheDir }) });
     } else {
       const source = await resolveManagedGuestCliSource({ ...input, guestCli, binaryPath });
       if (source.kind !== 'public-release') throw new SystemTaskExecutionError('guest_payload_missing', 'The Home guest CLI payload is unavailable to this transport.');

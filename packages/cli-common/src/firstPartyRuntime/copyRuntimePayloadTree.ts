@@ -276,6 +276,19 @@ export async function replaceRuntimePayloadTree(params: Readonly<{
     .then(() => true)
     .catch(() => false);
   const shouldConsumeSourcePath = params.consumeSourcePath === true;
+  if (!destinationExists && shouldConsumeSourcePath && params.sourcePathAlreadyFiltered && process.platform !== 'win32') {
+    // Extraction already supplied a private tree. Prepare it beside the
+    // archive and publish the version with one same-filesystem rename.
+    await mkdir(toRuntimeFsPath(destinationParent), { recursive: true });
+    await params.onTempReady?.(params.sourcePath);
+    try {
+      await rename(toRuntimeFsPath(params.sourcePath), toRuntimeFsPath(destinationPath));
+      return;
+    } catch (error) {
+      if (readErrorCode(error) !== 'EXDEV') throw error;
+      // Installations crossing filesystems still stage on the destination FS.
+    }
+  }
   let movedSourceIntoTemp = false;
 
   await rm(toRuntimeFsPath(tempPath), { recursive: true, force: true });

@@ -169,6 +169,37 @@ describe('installRemoteFirstPartyComponent', () => {
     }
   });
 
+  it('streams a pinned Home archive to its staging file when the bound guest transport can stream', async () => {
+    const archive = Buffer.from([0, 1, 2, 255, 127, 10]);
+    const sha256 = createHash('sha256').update(archive).digest('hex');
+    const stages: string[] = [];
+    const streamed: Uint8Array[] = [];
+    const signal = new AbortController().signal;
+    vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', '');
+    vi.stubGlobal('fetch', async () => new Response(archive));
+    const deps = {
+      resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' } as const),
+      runRemoteText: async ({ remoteCommand }: { remoteCommand: string }) => {
+        stages.push(remoteCommand);
+        return { status: 0, stderr: '', stdout: remoteCommand.includes('mktemp -d') && !remoteCommand.includes('tar -xf') ? '/guest/upload\n' : '' };
+      },
+      copyLocalDirectoryToRemote: async () => { throw new Error('Bound guest archive was sent through the fragmented file path'); },
+      transferHomeArchive: async (input: Readonly<{ path: string; chunks: AsyncIterable<Uint8Array>; signal?: AbortSignal }>) => {
+        expect(input.path).toBe('/guest/upload/archive');
+        expect(input.signal).toBe(signal);
+        for await (const chunk of input.chunks) streamed.push(chunk);
+      },
+    };
+    await expect(installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli', homeUrl: 'https://home.example.test',
+      requireHomePayload: true, signal, guestCli: { source: 'home-payload', line: '0.3', channel: 'stable',
+        payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256, url: '/archive' }] },
+    }, deps)).resolves.toMatchObject({ versionId: `local-${sha256}` });
+    expect(Buffer.concat(streamed)).toEqual(archive);
+    const promotion = stages.find(command => command.includes('tar -xf'));
+    expect(promotion).toContain(sha256);
+    expect(promotion).toContain('/guest/upload/archive');
+  });
+
   it('delivers the Home development payload instead of the older public release', async () => {
     const fixture = await createPayloadRootFixture();
     let delivered = false;

@@ -830,6 +830,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         let ensureWorkspaceRuntime!: ManagedSessionTarget['ensureWorkspaceRuntime'];
         try {
             const carrier = ManagedBootstrapCarrierV1Schema.parse(await invoke('bootstrap', await authority.readBootstrapInput(), { signal: finiteSignal }));
+            const canStreamInstall = carrier.kind === 'ssh'
+                || !!resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, current.launch)?.definition.bootstrapTransport?.stream;
             if (carrier.kind === 'ssh') {
                 const credential = await authority.materializeBootstrapCredential(carrier.credentialRef);
                 const release = () => { void credential.dispose().catch(() => logger.warn('[managed] Session SSH credential cleanup failed')); };
@@ -875,6 +877,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         homeUrl: input.serverUrl, ...placed.platform, remoteHomeDir, dedicatedIdentity: false,
                         resource: correlation.resource.value, signal: finiteSignal,
                         exec: io.exec, putFile: io.putFile, bootstrapExec: io.exec, cleanupExec: io.exec,
+                        ...(canStreamInstall ? { openChannel } : {}),
                         onPhase: phase => {
                             finishPhase?.('completed');
                             finishPhase = startSessionLaunchPhase(`guest_happier_cli_${phase}`, phaseCorrelation);

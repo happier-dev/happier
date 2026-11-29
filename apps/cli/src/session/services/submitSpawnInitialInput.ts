@@ -11,6 +11,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveExactSessionOrCredentialCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { findPersistedSessionUserMessageAdmission } from '@/api/session/client/transcript/sessionUserMessageAdmissionRejoin';
+import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { logger } from '@/utils/logger';
 import type { CreateSpawnedSessionParams } from './createSpawnedSession';
 import { sendSessionMessage } from './sendSessionMessage';
@@ -90,7 +91,7 @@ export async function submitSpawnInitialInput(params: Readonly<{
         return { status: 'alreadyAccepted', localId: params.localId };
       }
     }
-    const sent = await sendSessionMessage({
+    const sent = await measureSessionLaunchPhase('spawn_initial_input_admission', { sessionId: params.sessionId }, () => sendSessionMessage({
       credentials: params.credentials,
       serverIdentityId: params.serverIdentityId,
       ...(params.serverId ? { serverId: params.serverId } : {}),
@@ -111,7 +112,7 @@ export async function submitSpawnInitialInput(params: Readonly<{
         : {}),
       ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
-    });
+    }));
     const disposition = sent.admissionResult;
     if (disposition.status === 'rejected' || disposition.status === 'outcomeUnknown') {
       logger.warn('[SESSION SPAWN] Initial input admission did not accept the message', {

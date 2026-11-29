@@ -87,6 +87,7 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
   archive: RemoteInstallAsset;
   /** Archive already delivered through the admitted install transport. */
   archivePath?: string;
+  archiveCacheDir?: string;
   expectedSha256: string;
   remoteHomeDir?: string;
   managedGuest?: boolean;
@@ -122,6 +123,13 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     `expected_sha=${safeBashSingleQuote(expectedSha256)}`,
     'actual_sha="$(sha256_file "$archive_path")" || exit $?',
     'if [ "$expected_sha" != "$actual_sha" ]; then echo "checksum verification failed" >&2; exit 1; fi',
+    ...(params.archiveCacheDir ? [
+      `cache_dir=${quoteRemotePathWithHomeExpansion(params.archiveCacheDir)}`,
+      'mkdir -p -m 700 "$cache_dir" || exit $?',
+      'test ! -L "$cache_dir" && test ! -d "$cache_dir/current" || exit 1',
+      'ln "$archive_path" "$stage/verified-archive"',
+      'mv -f -- "$stage/verified-archive" "$cache_dir/current"',
+    ] : []),
     'extract_root="$stage/extract"',
     'mkdir -p "$extract_root" || exit $?',
     'tar -xf "$archive_path" -C "$extract_root" || exit $?',

@@ -224,6 +224,7 @@ export type RemoteFirstPartyPayloadInstallDeps = Readonly<{
   resolveRemoteReleaseTarget: (params: Omit<Parameters<RemoteFirstPartyInstallDeps['resolveRemoteReleaseTarget']>[0], 'ssh' | 'knownHostsMode'>) => ReturnType<RemoteFirstPartyInstallDeps['resolveRemoteReleaseTarget']>;
   runRemoteText: (params: Omit<Parameters<RemoteFirstPartyInstallDeps['runRemoteText']>[0], 'ssh' | 'knownHostsMode'>) => ReturnType<RemoteFirstPartyInstallDeps['runRemoteText']>;
   copyLocalDirectoryToRemote: (params: Omit<Parameters<RemoteFirstPartyInstallDeps['copyLocalDirectoryToRemote']>[0], 'ssh' | 'knownHostsMode'>) => Promise<void>;
+  transferHomeArchive?: (params: Readonly<{ path: string; chunks: AsyncIterable<Uint8Array>; signal?: AbortSignal }>) => Promise<void>;
   preparePayload?: RemoteFirstPartyInstallDeps['preparePayload'];
   resolveSelfDownloadInstallPlan?: RemoteFirstPartyInstallDeps['resolveSelfDownloadInstallPlan'];
   now?: () => number;
@@ -275,7 +276,7 @@ export async function installRemoteFirstPartyComponentPayload(
     resolveSelfDownloadInstallPlan: async (planParams: Parameters<NonNullable<RemoteFirstPartyInstallDeps['resolveSelfDownloadInstallPlan']>>[0]) => await resolveRemoteSelfDownloadFirstPartyInstallPlan(planParams),
     now: () => Date.now(),
     ...deps,
-  } satisfies Required<RemoteFirstPartyPayloadInstallDeps>;
+  } satisfies RemoteFirstPartyPayloadInstallDeps;
   const channel = normalizeBootstrapReleaseChannel(params.channel);
   let localCliPayloadRoot = params.componentId === 'happier-cli'
     ? readManagedGuestCliLocalPayloadRoot()
@@ -302,8 +303,13 @@ export async function installRemoteFirstPartyComponentPayload(
     params.onPhase?.('transfer');
     return await installManagedGuestCliViaRemoteDownload({ homeUrl: cliHomeUrl, channel, ...target,
       guestCli, remoteHomeDir: params.remoteHomeDir, signal: params.signal,
+      cacheHomeArchive: !!resolvedDeps.transferHomeArchive,
       onPromote: () => params.onPhase?.('promote'),
       transferArchive: async ({ path, chunks }) => {
+        if (resolvedDeps.transferHomeArchive) {
+          await resolvedDeps.transferHomeArchive({ path, chunks, signal: params.signal });
+          return;
+        }
         const localStage = await mkdtemp(join(tmpdir(), 'happier-pinned-archive-'));
         try {
           const file = await open(join(localStage, 'archive'), 'w');

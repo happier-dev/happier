@@ -343,7 +343,12 @@ its admitted root or the existing authenticated Account context response; reques
 descriptors never choose the retained archive. The installer verifies the pinned
 archive digest before extraction or execution. For managed enrollment, the invoking
 app or controller fetches the admitted Home archive and delivers it over the existing
-native file or SSH transport. The guest needs no HTTP downloader and receives no
+native file or SSH transport. A cold Session or workspace target with an admitted
+byte channel streams the gzip archive directly into private staging. Its install
+root retains one compressed archive for digest-verified reuse. The guest verifies
+the admitted SHA-256 before extraction. A new POSIX version consumes its filtered
+staging tree with one same-filesystem rename and changes only noncanonical modes.
+The guest needs no HTTP downloader and receives no
 controller-local Home URL for installation; its Home profile still consumes the
 existing remote-carrier decision. Copied Add Machine commands for
 This machine and Another machine capture the same server-supplied pins and use

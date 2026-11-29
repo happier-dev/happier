@@ -161,6 +161,54 @@ describe('managed guest CLI source supplier', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+  it('sends compressed bytes once per verified digest and discards a corrupt guest cache hit before extraction', async () => {
+    if (process.platform === 'win32') return;
+    const root = await mkdtemp(join(tmpdir(), 'happier-home-archive-cache-'));
+    const fixture = await createCliPayloadFixture();
+    try {
+      const archivePath = join(root, 'source.tar.gz');
+      await exec('tar', ['-czf', archivePath, '-C', dirname(fixture.payloadRoot), basename(fixture.payloadRoot)]);
+      const archive = await readFile(archivePath);
+      const digest = createHash('sha256').update(archive).digest('hex');
+      let fetches = 0;
+      let transferredBytes = 0;
+      const runRemoteText = async (command: string) => {
+        try {
+          return { status: 0, ...await exec('/bin/sh', ['-c', command], { env: { ...process.env, HOME: root } }) };
+        } catch (error) {
+          if (!(error instanceof Error) || !('stdout' in error) || !('stderr' in error)) throw error;
+          return { status: 1, stdout: String(error.stdout), stderr: String(error.stderr) };
+        }
+      };
+      const install = () => {
+        const input = {
+          homeUrl: 'https://home.example.test', channel: 'stable', os: 'linux', arch: 'x64', runRemoteText, cacheHomeArchive: true,
+          guestCli: GuestCliIdentityV1Schema.parse({ source: 'home-payload', line: '0.3', channel: 'stable', payloads: [
+            { target: { os: 'linux', arch: 'x64' }, sha256: digest, url: '/archive' },
+          ] }),
+          fetchImpl: async () => { fetches++; return new Response(new Uint8Array(archive)); },
+          transferArchive: async ({ path, chunks }: Readonly<{ path: string; chunks: AsyncIterable<Uint8Array> }>) => {
+            const bytes: Uint8Array[] = [];
+            for await (const chunk of chunks) { transferredBytes += chunk.byteLength; bytes.push(chunk); }
+            await writeFile(path, Buffer.concat(bytes));
+          },
+        } as const;
+        return installManagedGuestCliViaRemoteDownload(input);
+      };
+      await install();
+      await install();
+      expect({ fetches, transferredBytes }).toEqual({ fetches: 1, transferredBytes: archive.byteLength });
+      const cachePath = join(root, '.happier/cli/bootstrap-archive-cache/current');
+      await writeFile(cachePath, 'corrupt');
+      await install();
+      expect({ fetches, transferredBytes }).toEqual({ fetches: 2, transferredBytes: archive.byteLength * 2 });
+      expect(await readFile(cachePath)).toEqual(archive);
+      await expect(readFile(join(root, '.happier/cli/current.version'), 'utf8')).resolves.toBe(`local-${digest}\n`);
+    } finally {
+      await fixture.cleanup();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();

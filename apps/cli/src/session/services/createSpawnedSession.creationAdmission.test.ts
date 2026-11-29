@@ -48,6 +48,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
+import { logger } from '@/ui/logger';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, createSessionCreationTargetPreparationRpcResult,
   resolveApiSessionSocketDefaultAck, respondToExactMachineSessionSpawnRpc } from '@/testkit/backends/apiSessionSocketHarness';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -524,7 +525,12 @@ describe('canonical Session creation admission', () => {
         savedEquality = request.requestEqualityEvidenceV1;
         return { status: 'accepted', localId: request.localId };
       } });
+    const timing = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    onTestFinished(() => { timing.mockRestore(); });
     expect(await invoke('cli')).toMatchObject({ disposition: 'created', initialInput: { status: 'accepted', localId: firstLocalId } });
+    expect(timing).toHaveBeenCalledWith('[Session launch] Phase timing', expect.objectContaining({
+      sessionId: 'session-created', phase: 'spawn_initial_input_admission', status: 'completed',
+    }));
     const original = saved;
     expect(await invoke('cli')).toMatchObject({ disposition: 'rejoined', initialInput: { status: 'alreadyAccepted', localId: firstLocalId } });
     expect(await invoke('ui')).toMatchObject({ disposition: 'rejoined', initialInput: { status: 'alreadyAccepted', localId: firstLocalId } });

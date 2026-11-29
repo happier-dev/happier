@@ -3,11 +3,54 @@ import { lstat, mkdtemp, mkdir, readFile, readlink, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmod, copyFile, cp, open, rename } from 'node:fs/promises';
 
 import { replaceRuntimePayloadTree } from './copyRuntimePayloadTree';
+import { publishRuntimePayloadPermissions } from './runtimePayloadPermissions';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...actual, chmod: vi.fn(actual.chmod), copyFile: vi.fn(actual.copyFile), cp: vi.fn(actual.cp),
+        open: vi.fn(actual.open), rename: vi.fn(actual.rename) };
+});
 
 describe('replaceRuntimePayloadTree', () => {
+    beforeEach(() => vi.clearAllMocks());
+
+    it('publishes a fresh prefiltered stage with one rename, no copy or file reads, and only necessary mode changes', async () => {
+        if (process.platform === 'win32') return;
+        const workspace = await mkdtemp(join(tmpdir(), 'happier-publish-runtime-tree-'));
+        const sourcePath = join(workspace, 'private-extraction');
+        const destinationPath = join(workspace, 'versions', 'local-digest');
+        try {
+            await mkdir(sourcePath);
+            await chmod(sourcePath, 0o755);
+            for (let i = 0; i < 12; i++) {
+                const path = join(sourcePath, `support-${i}`);
+                await writeFile(path, 'support');
+                await chmod(path, 0o644);
+            }
+            const binary = join(sourcePath, 'happier');
+            await writeFile(binary, 'executable');
+            await chmod(binary, 0o700);
+            vi.clearAllMocks();
+            await replaceRuntimePayloadTree({ sourcePath, destinationPath, consumeSourcePath: true,
+                sourcePathAlreadyFiltered: true, existingDestinationPolicy: 'require-identical',
+                onTempReady: publishRuntimePayloadPermissions });
+            expect(rename).toHaveBeenCalledExactlyOnceWith(sourcePath, destinationPath);
+            expect(chmod).toHaveBeenCalledExactlyOnceWith(binary, 0o755);
+            expect(cp).not.toHaveBeenCalled();
+            expect(copyFile).not.toHaveBeenCalled();
+            expect(open).not.toHaveBeenCalled();
+            await expect(lstat(join(destinationPath, 'happier'))).resolves.toMatchObject({ mode: 0o100755 });
+            await expect(readFile(join(destinationPath, 'support-11'), 'utf8')).resolves.toBe('support');
+            expect(existsSync(sourcePath)).toBe(false);
+        } finally {
+            await rm(workspace, { recursive: true, force: true });
+        }
+    });
+
     it('skips AppleDouble files and nested node_modules/.bin shims', async () => {
         const workspace = await mkdtemp(join(tmpdir(), 'happier-copy-runtime-payload-tree-'));
         const sourcePath = join(workspace, 'source');
