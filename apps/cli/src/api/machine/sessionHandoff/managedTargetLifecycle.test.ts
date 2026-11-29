@@ -14,6 +14,7 @@ import { createRequesterSessionCredentialCustody, requesterSessionCredentialPath
 import { registerMachineSessionHandoffRpcHandlers } from './handlers';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 
 describe('managed handoff target lifecycle', () => {
   it.each(['requester', 'custodian', undefined])('binds a Use member’s standalone follow-up to the recorded Account %s', async recordedAccountId => {
@@ -37,7 +38,7 @@ describe('managed handoff target lifecycle', () => {
     await store.write({ handoffId, jobId, createdAtMs: 1, updatedAtMs: 1, status });
     const manager = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain',
       authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
-    registerMachineSessionHandoffRpcHandlers({ rpcHandlerManager: manager, runtimeConfig: { activeServerDir } });
+    registerMachineSessionHandoffRpcHandlers({ rpcHandlerManager: manager, localMachineId: machineId, runtimeConfig: { activeServerDir } });
     const invoke = (
       method: string,
       actionId: 'session.handoff.status.get' | 'session.handoff.prepare_target.resume',
@@ -54,11 +55,23 @@ describe('managed handoff target lifecycle', () => {
     } });
     const refusal = { ok: false, errorCode: 'target_unavailable', failureCause: { phase: 'session.handoff.requester.binding' } };
     const isRequesterRecord = recordedAccountId === accountId;
-    expect.soft(await invoke(RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3, 'session.handoff.status.get', { handoffId }))
+    const statusMethod = RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3;
+    const statusAction = 'session.handoff.status.get';
+    const target = { kind: 'machine', machineId } as const;
+    expect.soft(await invoke(statusMethod, statusAction, { handoffId }))
+      .toMatchObject(isRequesterRecord ? { handoffId, status } : refusal);
+    expect.soft(await invoke(statusMethod, statusAction, createTargetedActionRpcRequestV1({ handoffId, sessionId }, target)))
       .toMatchObject(isRequesterRecord ? { handoffId, status } : refusal);
     expect(await invoke(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESUME_V3, 'session.handoff.prepare_target.resume', {
       handoffId, jobId, expectedRevision: 0, attemptId: 'resume-attempt',
     })).toMatchObject(isRequesterRecord ? { ok: false, error: { code: 'invalid_state' } } : refusal);
+    if (isRequesterRecord) {
+      expect(await invoke(statusMethod, statusAction, createTargetedActionRpcRequestV1({ handoffId: 'missing-handoff', sessionId }, target)))
+        .toMatchObject(refusal);
+      await writeFile(join(activeServerDir, 'session-handoff', handoffId, 'source-export.json'), '{');
+      await expect(invoke(statusMethod, statusAction, createTargetedActionRpcRequestV1({ handoffId, sessionId }, target)))
+        .rejects.toThrow('Invalid session handoff source export record');
+    }
   });
 
   it('refuses signed predecessor abort without widening legacy route authority or touching native runners', async () => {

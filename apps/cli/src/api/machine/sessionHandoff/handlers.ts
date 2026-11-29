@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { RuntimeDescriptorV1, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
@@ -490,8 +491,9 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
                 }
               } else if (method !== RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3) {
                 // Start creates a record. Standalone follow-ups need positive requester ownership of an existing record.
-                const handoffId = input && typeof input === 'object' ? Reflect.get(input, 'handoffId') : undefined;
-                const record = typeof handoffId === 'string' ? await sourceExportStore.load(handoffId).catch(() => null) : null;
+                const actionInput = readMachineTargetedActionRpcInputV1(input);
+                const handoffId = actionInput && typeof actionInput === 'object' ? Reflect.get(actionInput, 'handoffId') : undefined;
+                const record = typeof handoffId === 'string' ? await sourceExportStore.load(handoffId) : null;
                 if (record?.requesterSessionCredentialBinding?.attribution.accountId !== admission.actorAccountId) {
                   return sessionControlUnavailable('session.handoff.requester.binding');
                 }
@@ -551,6 +553,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
         }
       : lifecycleExecutor,
     scopes: SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES,
+    ...(params.localMachineId ? { targetMachineId: params.localMachineId } : {}),
     ...(params.observeExecution ? { observeExecution: params.observeExecution } : {}),
   });
 
