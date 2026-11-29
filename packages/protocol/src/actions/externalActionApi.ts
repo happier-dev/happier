@@ -1971,6 +1971,8 @@ export type ExternalActionRequesterHttpProjectionV1 = Readonly<{
   serverIdentityId: string;
   serverHttpBaseUrl: string;
   accountEncryptionMode?: 'plain' | 'e2ee';
+  /** Exact Session admitted by Home under a Machine-targeted root. */
+  admittedSessionId?: string;
   isCurrent(): Promise<boolean>;
   createRequestHeaders(input: Readonly<{
     effectActionId: string;

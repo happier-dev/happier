@@ -20,6 +20,10 @@ import { encryptWithDataKey } from '@/api/encryption';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { admitRequesterAccountActionContext, prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -811,6 +815,13 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   const controllerSeed = new Uint8Array(32).fill(29);
   const controllerPublicKey = ed25519.getPublicKey(controllerSeed);
   const defaultActionId = options.originalOwnAction ?? (options.finiteWake || options.finiteAction ? 'projects.script.run' : 'agents.models.list');
+  const stopCredentials = { token: token('terminal'), encryption: null };
+  const stopFields = defaultActionId === 'session.stop' && options.existingReviewSession
+    ? buildSessionMetadataEnvelopeFields({ credentials: stopCredentials, accountEncryptionMode: 'plain',
+      storedContentMode: 'plain', metadata: createTestMetadata({ machineId: 'alice-machine' }), agentState: null }) : null;
+  const stopSession = stopFields ? { ...createSessionNotificationContextFixture('existing-session'), active: true,
+    encryptionMode: 'plain' as const, metadataLayoutVersion: 1 as const, metadata: stopFields.sharedMetadata.ciphertext,
+    ownerMetadata: stopFields.ownerMetadata, agentState: stopFields.agentState } : null;
   let received: unknown;
   const retiredRequests: Array<Readonly<{ path: string; authorization: string | undefined; body?: unknown }>> = [];
   const securityPrincipals: Array<Readonly<{ authority: ReturnType<typeof effectiveCredentialAuthority>; authorization: string | undefined }>> = [];
@@ -824,8 +835,22 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     options.onRequestAuthorization?.(request.headers.authorization);
     const respond = (value: unknown) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value)); };
     if (options.existingReviewSession && request.url?.startsWith('/v2/sessions/existing-session')) {
+      if (stopSession && request.method === 'PATCH') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        if (patch.mode !== 'owner') throw new Error('Expected the Stop hold owner tuple');
+        stopSession.metadata = patch.sharedMetadata.ciphertext;
+        stopSession.ownerMetadata = patch.ownerMetadata;
+        stopSession.agentState = patch.agentState.ciphertext;
+        stopSession.metadataVersion = patch.sharedMetadata.expectedVersion + 1;
+        stopSession.agentStateVersion = patch.agentState.expectedVersion + 1;
+        events.push('stop-hold');
+        return respond(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+          sharedMetadata: { version: stopSession.metadataVersion }, agentState: { version: stopSession.agentStateVersion } }));
+      }
       return respond({ session: { ...createSessionNotificationContextFixture('existing-session'), active: true,
-        encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'alice-machine' })) } });
+        encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'alice-machine' })), ...stopSession } });
     }
     if (request.url === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
       return respond(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
@@ -1100,6 +1125,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   if (!address || typeof address === 'string') throw new Error('Home fixture did not listen');
   return { url: `http://127.0.0.1:${address.port}`, readReceived: () => received, readRetiredRequests: () => retiredRequests,
     readSecurityPrincipals: () => securityPrincipals,
+    readStopHold: () => stopSession ? readSessionExplicitStopV1FromMetadata(tryDecryptSessionOwnerMetadataView({
+      credentials: stopCredentials, accountEncryptionMode: 'plain', rawSession: stopSession })) : null,
     privateKey: new Uint8Array([...seed, ...publicKey]),
     controllerPrivateKey: new Uint8Array([...controllerSeed, ...controllerPublicKey]) };
 }
@@ -1220,6 +1247,37 @@ it('spends the same contributed requester custody through CLI and native HTTP po
 });
 
 describe('ordinary CLI requester Account custody on the existing Action carrier', () => {
+  it.each(['shared', 'withdrawn'] as const)('keeps a paired person Stop on its admitted Machine (%s)', async access => {
+    const events: string[] = [];
+    const sessionId = 'existing-session';
+    const target = await home('plain', events, { originalOwnAction: 'session.stop', authenticationKind: 'terminal',
+      existingReviewSession: true, accessWithdrawn: () => access === 'withdrawn',
+      ownExecution: { ok: true, result: { sessionId, stopped: true } } });
+    const credentials: StoredCredentials = { token: token('terminal'), encryption: null, credentialProvenance: 'stored_session' };
+    const cli = createCliActionExecutorFromCredentials({ credentials, serverId: 'home', serverApiUrl: target.url,
+      serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+    const result = await cli.execute('session.stop', { sessionId }, {
+      surface: 'cli', authority: 'present_user', serverIdentityId: homeIdentityId, actionRequestId: 'request-1',
+    });
+    if (access === 'withdrawn') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
+    expect(result).toMatchObject({ ok: true, result: { sessionId, stopped: true } });
+    expect(events).toEqual(['stop-hold', 'home-authorized', 'dispatch']);
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(target.readStopHold()).toMatchObject({ cause: 'explicit_stop', requestId: delivered.envelope.requestId });
+    expect(delivered.envelope).toMatchObject({ target: { kind: 'machine', machineId: 'alice-machine' },
+      input: { sessionId, stopIntent: 'lifecycle_control' } });
+    expect(delivered.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
+    expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
+      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
+      .toMatchObject({ invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
+  });
+
   it.each((['review.start', 'review.new_round', 'review.prepare_round', 'review.settle_round', 'action.invoke'] as const)
     .flatMap(actionId => (actionId === 'action.invoke' ? ['plain', 'e2ee'] as const : ['plain'] as const)
       .map(mode => ({ actionId, mode }))))(

@@ -503,7 +503,12 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
   if (!parent.actionId || receiving && (!binding || receiving.actorAccountId !== binding.accountId
       || receiving.actorAccountId !== context.runtimeAccountId)
     || binding && binding.accountId !== context.runtimeAccountId) return reviewedChildScopeDenied('issuer_binding');
-  if (binding && !sameStrictJsonValue(context.externalActionTarget, binding.target)) return reviewedChildScopeDenied('issuer_target');
+  const target = context.externalActionTarget;
+  if (binding && !sameStrictJsonValue(target, binding.target)
+    && !(binding.target.kind === 'machine' && target?.kind === 'session'
+      && context.externalActionExecutionAuthorization?.requesterHttpProjection?.admittedSessionId === target.sessionId)) {
+    return reviewedChildScopeDenied('issuer_target');
+  }
   const childInput = normalizeStrictJsonValue(child.input);
   const parentInput = normalizeStrictJsonValue(parent.input);
   if (!parentInput || typeof parentInput !== 'object' || Array.isArray(parentInput)) return reviewedChildScopeDenied('child_mismatch');

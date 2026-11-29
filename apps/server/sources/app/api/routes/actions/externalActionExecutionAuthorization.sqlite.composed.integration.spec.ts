@@ -2512,17 +2512,29 @@ describe("external Action execution authorization", () => {
         const { ReviewStartInputSchema } = await import('@happier-dev/protocol/reviews/reviewStart');
         const { SessionAccessGrantSetActionInputV1Schema } = await import('@happier-dev/protocol/sessions/access/sessionAccessActionsV1');
         const fixture = await createFixture({ qualifiedPat: false });
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            accountId: custodian.id, active: true, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodian.id, machineId: fixture.machine.id,
+            principal: { kind: 'account', accountId: fixture.account.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const sessionOwner = relationship === 'owner' ? fixture.account : await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: sessionOwner.id, tag: crypto.randomUUID(),
-            encryptionMode: 'plain', metadata: '{}' } });
+            encryptionMode: 'plain', active: true, metadata: JSON.stringify({ machineId: fixture.machine.id }) } });
+        await db.accessKey.create({ data: { accountId: sessionOwner.id,
+            machineId: fixture.machine.id, sessionId: session.id, data: 'review-session-machine-key' } });
         const resourceId = crypto.randomUUID();
         const input = ReviewStartInputSchema.parse({ sessionId: session.id, scope: 'repository', instructions: 'Review.',
             reviewers: [{ kind: 'engine', engineId: 'codex', teamCredentialModel: {
                 kind: 'team_credential_provider_model', teamId: fixture.team.id, resourceId,
                 expectedResourceRevision: 4, deliveryMode: 'brokered', agentTargetKey: 'backend:codex', modelId: 'selected-model',
             }, teamCredentialSessionBindingConsent: { v: 1, sessionId: session.id, teamId: fixture.team.id,
-                resourceId, expectedResourceRevision: 4 } }] });
+                resourceId, expectedResourceRevision: 4 } },
+            { kind: 'person', principal: { kind: 'account', accountId: custodian.id }, required: true }] });
         const childInput = SessionAccessGrantSetActionInputV1Schema.parse({ sessionId: session.id,
             subject: { kind: 'team', teamId: fixture.team.id }, accessLevel: 'edit', canApprovePermissions: false,
             requiredTeamCredential: { resourceId, expectedResourceRevision: 4, deliveryMode: 'brokered' } });
@@ -2530,14 +2542,17 @@ describe("external Action execution authorization", () => {
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         try {
             const authorization = await mint(app, fixture, 'review.start', { ...fixture.envelope, input }, token);
+            expect(authorization.binding).toMatchObject({ accountId: fixture.account.id, custodianAccountId: custodian.id,
+                target: { kind: 'machine', machineId: fixture.machine.id } });
+            const target = relationship === 'owner' ? { kind: 'session' as const, sessionId: session.id } : authorization.binding.target;
             const projected = await projectExternalActionRequesterHttpAuthorization({ authorization,
                 serverId: await getOrCreateServerIdentityId(), serverIdentityId: await getOrCreateServerIdentityId(),
-                serverHttpBaseUrl: origin, target: authorization.binding.target,
+                serverHttpBaseUrl: origin, target,
                 installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey, isCurrent: async () => true });
             if (!projected) throw new Error('Expected the installed Review HTTP projection');
-            const execute = async (role: string) => invokeHostReviewedChildV1({ parent: { actionId: 'review.start', input },
+            const execute = async (role: string, externalActionTarget = target) => invokeHostReviewedChildV1({ parent: { actionId: 'review.start', input },
                 context: { surface: 'cli', runtimeAccountId: fixture.account.id,
-                    externalActionTarget: authorization.binding.target, externalActionExecutionAuthorization: projected },
+                    externalActionTarget, externalActionExecutionAuthorization: projected },
                 child: { action: 'session.access.grant.set', role, input: childInput },
                 admittedReview: { action: 'session.access.grant.set', role, surface: 'cli' },
                 execute: async (_input, context) => {
@@ -2571,8 +2586,10 @@ describe("external Action execution authorization", () => {
                         : { error: 'session_access_forbidden' });
                     return { ok: true as const, result: null };
                 } });
-            await execute('wrong-role');
-            await execute('session.access.grant.set');
+            await expect(execute('wrong-role')).resolves.toMatchObject({ ok: true });
+            await expect(execute('session.access.grant.set')).resolves.toMatchObject({ ok: true });
+            await expect(execute('session.access.grant.set', { kind: 'session', sessionId: crypto.randomUUID() }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied', failureCause: { errorCode: 'issuer_target' } });
             expect(await db.sessionGrant.count({ where: { sessionId: session.id } })).toBe(0);
         } finally { await app.close(); }
     });

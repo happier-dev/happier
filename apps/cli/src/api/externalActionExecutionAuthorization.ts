@@ -1343,16 +1343,15 @@ async function prepareOriginalAccountAction(
         requiresMachineProof = true;
       }
     }
-    // A native approval has already committed consent in the CLI owner. Its
-    // own paired terminal delivers the admitted replay, not a fresh reviewer
-    // root. Exact RPC ingress retains the terminal's automation ceiling and
-    // the replay owner still rejects effects requiring present-user authority.
-    const nativeTerminalApprovalReplay = input.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+    // Paired CLI approval and Stop already attempted their person-owned
+    // effect locally. The installed continuation retains the terminal's
+    // automation ceiling for the exact replay or physical Stop.
+    const nativeTerminalContinuation = (input.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 || input.actionId === 'session.stop')
       && ordinary?.provenance.kind === 'terminal'
       && input.invocation?.caller.kind === 'host' && input.invocation.surface === 'cli'
       && input.invocation.authority === 'present_user';
     if (accountId && own?.access?.custodian.accountId === accountId
-      && (nativeTerminalApprovalReplay || !requiresMachineProof && ordinary?.provenance.kind === 'account'
+      && (nativeTerminalContinuation || !requiresMachineProof && ordinary?.provenance.kind === 'account'
         && ordinary.provenance.authority === 'present_user' && input.authority !== 'account_automation')) return null;
   }
   const extras = claims && typeof claims.extras === 'object' && claims.extras !== null && !Array.isArray(claims.extras)
@@ -2190,6 +2189,9 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
     serverId: input.serverId,
     serverIdentityId: input.serverIdentityId,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
+    ...(authorization.binding.target.kind === 'machine' && input.target.kind === 'session'
+      && !input.forwardedMove && (input.rootAdmitted || !admitted)
+      ? { admittedSessionId: input.target.sessionId } : {}),
     ...(authorization.binding.accountEncryptionMode
       ? { accountEncryptionMode: authorization.binding.accountEncryptionMode } : {}),
     isCurrent,

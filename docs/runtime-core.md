@@ -953,6 +953,9 @@ Session HTTP read timeout does not shorten a metadata mutation. CLI and UI Stop
 both reach the owning daemon's physical Stop owner. In development source, their
 Action adapter uses the incumbent exact-Machine dispatcher, preserving admitted
 requester custody for local execution and authenticated RPC for other targets.
+For a paired CLI stopping its own Session on a shared Machine, the signed
+requester Action relay carries the original requester and exact Session to the
+installed daemon for physical Stop. The CLI owns the explicit hold.
 The Stop service reads either the physical daemon receipt or a requester
 executor's canonical public Stop result for that exact Session; a confirmed
 public receipt is not reparsed as an unavailable daemon, and an unconfirmed

@@ -20,6 +20,7 @@ import { resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/sock
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { configuration } from '@/configuration';
+import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import type { callExactMachineRpc, callMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -74,6 +75,7 @@ export type CliOriginalAccountMachineActionDispatch = (input: Readonly<{
     input: unknown;
     context: ActionExecutorContext;
     signal?: AbortSignal;
+    foreignTargetOnly?: true;
   }>) => Promise<ActionExecuteResult | null>;
 export type CliMachineActionServerScopeCurrent = (input: Readonly<{
     serverId?: string | null;
@@ -136,6 +138,7 @@ export function createCliMachineActionTransport(
     const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
     const provenance = readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true });
     const authentication = provenance?.provenance.kind;
+    if (input.foreignTargetOnly && (authentication !== 'terminal' || !hasStoredSessionCredentialProvenance(params.credentials))) return null;
     const invocation = accountId && serverId && (authentication === 'account' || authentication === 'terminal')
       ? projectExternalActionRequesterInvocationV1({ actionId: input.actionId,
         context: { ...context, actionCaller: caller },
@@ -148,6 +151,7 @@ export function createCliMachineActionTransport(
       requestId: context.actionRequestId, target,
       credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       ...(serverIdentityId ? { serverIdentityId } : {}), authority: invocation.authority, invocation,
+      ...(input.foreignTargetOnly ? { foreignTargetOnly: true as const } : {}),
       ...(input.signal ? { signal: input.signal } : {}) });
   };
   // Resource handlers require current Machine admission even on this daemon.
@@ -459,6 +463,18 @@ export function createCliMachineActionTransport(
     }
     const invoke = input.exactMachine ? callExactMachineRpc : callMachineRpc;
     const requestId = input.requestId ?? input.context?.actionRequestId;
+    if (requestId && originalContext?.surface === 'cli' && originalContext.authority === 'present_user'
+      && (!originalContext.actionCaller || originalContext.actionCaller.kind === 'host')
+      && input.method === RPC_METHODS.STOP_SESSION && input.effectActionId === 'session.stop'
+      && input.authorization?.kind === 'session.write') {
+      // The requester already attempted the person's hold. The installed
+      // guest executes the physical stop with the same requester's custody.
+      const execution = await dispatchOriginalAccountMachineAction({ actionId: input.effectActionId, machineId: input.machineId,
+        input: { sessionId: input.authorization.sessionId, stopIntent: 'lifecycle_control' },
+        context: { ...originalContext, actionRequestId: requestId }, foreignTargetOnly: true,
+        ...(input.signal ? { signal: input.signal } : {}) });
+      if (execution) return execution.ok ? execution.result : execution;
+    }
     const transportRequester = readRequesterAccountActionTransportContext(input.context?.externalActionExecutionAuthorization);
     // Reviewed children the owner names spend the original requester's Account
     // transport; the other families keep this host's own credentials.
