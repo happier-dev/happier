@@ -52,8 +52,13 @@ test('Team and Project Setup producers reach dispatch on every declared surface'
   // Build one complete graph. Other producers remain visible as advisory
   // findings rather than becoming exceptions in the dispatch algorithm.
   const dispatch = readCurrentActionDispatchParity();
+  const railwayCreate = dispatch.bundledPluginActions.find(action => action.id === 'happier.deploy.railway/actions/project-create');
+  assert.equal(railwayCreate?.surfaces.ui, true);
+  assert.equal(railwayCreate?.surfaces.agent, true);
+  assert.equal(railwayCreate?.surfaces.mcp, true);
   context.diagnostic(`Action dispatch: ${dispatch.canonicalSpecs} canonical specs, ${dispatch.mappedSpecs} mapped, `
-    + `${ids.size} selected; ${dispatch.unmappedActionIds.length} unknown mappings remain in the full-catalog advisory`);
+    + `${ids.size} selected; ${dispatch.unmappedActionIds.length} unknown mappings remain in the full-catalog advisory; `
+    + `${dispatch.bundledPluginActions.length} bundled plugin Actions declared`);
   assert.deepEqual(dispatch.findings.filter(finding => ids.has(finding.actionId)), []);
 });
 

@@ -35,6 +35,8 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
       import { seedCliTokenOnlyAuthForServer } from './packages/tests/src/testkit/cliAuth.ts';
       import { readStoredCredentialsForServerId } from './apps/cli/src/persistence.ts';
       import { AuthTokenProvenanceSchema } from './packages/protocol/src/auth/authToken.ts';
+      import { formatQualifiedPluginActionId } from './packages/protocol/src/plugins/actions/qualifiedActionId.ts';
+      import { resolveBuiltInContributions } from './apps/cli/src/plugins/projection/registry/resolveBuiltInContributions.ts';
       const provenance = AuthTokenProvenanceSchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
       const token = 'header.' + Buffer.from(JSON.stringify({ sub: 'dispatch-account', tokenEpoch: 0, provenance })).toString('base64url') + '.fixture-signature';
       const origin = 'http://127.0.0.1:1';
@@ -56,8 +58,10 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
       const methods = [...new Set(listActionSpecs().flatMap(spec =>
         [spec.bindings?.rpcMethod, ...(spec.bindings?.rpcMethodAliases ?? [])]).filter(Boolean)), EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1];
       const registered = await withSetupRpcRegistrations(manager => methods.filter(method => manager.hasHandler(method)));
+      const bundledPluginActions = (resolveBuiltInContributions().actions ?? []).flatMap(action =>
+        action.identity ? [{ id: formatQualifiedPluginActionId(action.identity), surfaces: action.definition.surfaces }] : []);
       console.log('ACTION_DISPATCH_EVIDENCE ' + JSON.stringify({
-        registered, coveredActionIds: SETUP_RPC_REGISTRATION_ACTION_IDS, hostPorts,
+        registered, coveredActionIds: SETUP_RPC_REGISTRATION_ACTION_IDS, hostPorts, bundledPluginActions,
         // A catalog audit has no admitted operands. For input-dependent Actions,
         // inspect whether their declaration includes a UI-to-Machine route.
         uiMachineActionIds: listActionSpecs().filter(spec => spec.executionPlacementForInput
@@ -70,7 +74,14 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
   } finally { rmSync(home, { recursive: true, force: true }); }
   const line = output.split('\n').find(line => line.startsWith('ACTION_DISPATCH_EVIDENCE '));
   if (!line) throw new Error('CLI dispatch composition did not produce its evidence');
-  const evidence: { registered: string[]; coveredActionIds: string[]; uiMachineActionIds: string[]; hostMachineActionIds: string[]; hostPorts: string[] } = JSON.parse(line.slice('ACTION_DISPATCH_EVIDENCE '.length));
+  const evidence: {
+    registered: string[];
+    coveredActionIds: string[];
+    uiMachineActionIds: string[];
+    hostMachineActionIds: string[];
+    hostPorts: string[];
+    bundledPluginActions: { id: string; surfaces: Partial<Record<'ui' | 'agent' | 'mcp' | 'cli' | 'voice', boolean>> }[];
+  } = JSON.parse(line.slice('ACTION_DISPATCH_EVIDENCE '.length));
   const graph = { ...readActionDispatchGraph(root), hostPorts: evidence.hostPorts };
   const catalog = (surface: 'ui' | 'cli' | 'agent' | 'mcp') => new Set(listActionSpecsForCatalogSurface({ surface }).map(spec => spec.id));
   const findings = collectActionDispatchParity(graph, specs, {
@@ -82,6 +93,9 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
     return [placement, { declared: rows.length, mapped: rows.filter(spec => graph.requirements[spec.id]).length }];
   }));
   return { canonicalSpecs: specs.length, mappedSpecs: specs.filter(spec => graph.requirements[spec.id]).length,
+    // Plugin declarations are counted from the manifest projection. Their
+    // handlers bind at installation, outside the host's static port graph.
+    bundledPluginActions: evidence.bundledPluginActions,
     coverage, unmappedActionIds: specs.filter(spec => !graph.requirements[spec.id]).map(spec => spec.id),
     uiPorts: graph.uiPorts.length, hostPorts: graph.hostPorts.length, mcpPorts: graph.mcpPorts?.length, daemonPorts: graph.daemonPorts?.length,
     uiMachineDispatch: graph.uiMachineDispatch, clientReverseDispatch: graph.clientReverseDispatch, hostMachineDispatch: graph.hostMachineDispatch,
