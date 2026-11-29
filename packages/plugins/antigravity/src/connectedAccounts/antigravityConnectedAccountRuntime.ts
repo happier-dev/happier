@@ -1,6 +1,5 @@
 import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/protocol/agents/antigravity/oauth-profile';
 import { parseConnectedAccountTokenEndpointFailure, type ConnectedAccountAuthenticationContext, type ConnectedAccountAuthenticationModeRuntime, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import { readAntigravityQuota } from './quota.js';
 import type { readAgyNativeCredential } from './nativeCredentials.js';
 import { decodeAgyNativeCliCredential, encodeAgyNativeCliCredential } from './nativeTokenFile.js';
 import { ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, ANTIGRAVITY_NATIVE_TOKEN_FILE } from '../agent/install/cliRuntime.js';
@@ -210,7 +209,6 @@ export function createAntigravityConnectedAccountRuntime(readNativeCredential?: 
     if (Number.isFinite(expiry) && expiry > 0 && expiry <= Date.now()) return { status: 'expired', ...facts, diagnostic: diagnostic('antigravity_access_token_expired', 'The Antigravity access token has expired.') };
     return { status: 'connected', ...facts };
   },
-  quota: readAntigravityQuota,
   async materialize(request, context, options) {
     if (!usesOauthCredentials(context.configuration.target.modeId)) throw new Error('Antigravity personal OAuth materialization requires its selected authentication mode.');
     if (request.kind === 'httpHeaders') {
