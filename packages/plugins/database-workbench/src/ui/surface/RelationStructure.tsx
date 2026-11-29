@@ -143,6 +143,7 @@ export function RelationStructure(
   props: Readonly<{ relation: DatabaseRelationV1 }>,
 ) {
   const translate = usePluginTranslation();
+  const instance = useWorkbenchInstance();
   const structure = useStructure(props.relation);
   const keyed = React.useMemo(() => new Set(structure.primaryKey), [structure.primaryKey]);
   const references = React.useMemo(() => new Map(
@@ -219,7 +220,7 @@ export function RelationStructure(
               title={key.columns.join(', ')}
               subtitle={`${key.target.schema}.${key.target.name} (${key.targetColumns.join(', ')})`}
               onPress={() =>
-                void location.navigate({ relation: key.target, mode: 'data' })
+                void instance.navigate({ relation: key.target, mode: 'data' })
               }
             />
           ))}

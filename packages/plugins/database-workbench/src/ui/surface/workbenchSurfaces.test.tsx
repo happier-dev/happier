@@ -51,6 +51,7 @@ import { Button, SelectionTiles, defineUiSurface } from '@happier-dev/plugin-ui'
 import type { SavedSecretChoiceListProps } from '@happier-dev/plugin-ui/components';
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
+import { RelationStructure } from './RelationStructure.js';
 import { renderSurface as renderPanel } from './DatabasesPanel.js';
 import { activate, openWorkbenchPage, renderSurface as renderPage } from './WorkbenchPage.js';
 import type { PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -355,6 +356,50 @@ async function settle(rounds = 10) {
 }
 
 describe('Database workbench surfaces', () => {
+  it('opens the referenced relation in Data without subscribing Structure to paging', async () => {
+    const targetKey = databaseTargetKey(descriptor);
+    const commits = vi.fn();
+    const mounted: { instance: ReturnType<typeof useWorkbenchMount> } = { instance: null };
+    function MountedStructure(context: RenderContext) {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, relation: invoices, mode: 'structure', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      useEffect(() => { mounted.instance = instance; }, [instance]);
+      return instance && <WorkbenchProvider instance={instance}>
+        <Profiler id="Structure" onRender={commits}>
+          <RelationStructure relation={invoices} />
+        </Profiler>
+      </WorkbenchProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'structure-reference', mountNonce: 'structure-reference' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: defineUiSurface(MountedStructure),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor], true) },
+    });
+    try {
+      const reference = await vi.waitFor(async () => {
+        const buttons = await fixture.getAllByRole('button');
+        const reference = buttons.find(button => button.name?.includes('public.customers (code)'));
+        if (!reference) throw new Error('Expected a pressable reference to public.customers (code)');
+        return reference;
+      });
+      const { instance } = mounted;
+      if (!instance) throw new Error('Expected a mounted Workbench instance');
+
+      commits.mockClear();
+      const page = { rows: 50, offset: 50 };
+      await act(async () => { await instance.navigate({ page }); });
+      expect(instance.local.get('location').page).toEqual(page);
+      expect(commits).toHaveBeenCalledTimes(0);
+
+      await fixture.press(reference);
+      expect(instance.local.get('location')).toMatchObject({
+        relation: { schema: 'public', name: 'customers' }, mode: 'data',
+      });
+    } finally { await fixture.dispose(); }
+  });
+
   it('opens the existing export chooser from the selection bar and saves only the selected loaded rows', async () => {
     const daemon = daemonAnswers([descriptor]);
     const executeAction: NonNullable<PluginUiTestkitHostHandlers['executeAction']> = async request => {
