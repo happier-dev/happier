@@ -4,6 +4,28 @@ import { captureMigrations, createCaptureStore } from './capture.js';
 import { writeCaptureWorktree } from './worktrees.js';
 import { createCaptureSqliteFixture as fixture } from '../testing/sqlite.js';
 describe('capture store through SQLite', () => {
+ it('batches retained log writes and stays quiet when an exporter replays them', async () => {
+  const f = fixture();
+  try {
+   for (const migration of captureMigrations) await migration.up(f.db);
+   const changes: string[][] = [];
+   const store = createCaptureStore(f.db, partitions => changes.push([...partitions]));
+   const logs = Array.from({ length: limits.maximumResultRows }, (_, at) => ({
+    id: String(at), worktree: 'chosen', kind: 'log' as const, source: 'otlp' as const, at,
+    detail: { log: { body: `request ${at} recorded` } },
+   }));
+   f.statements.length = 0;
+   await store.write(logs);
+   expect(f.statements.length).toBeLessThanOrEqual(4);
+   expect(await store.list({ worktree: 'chosen', kind: 'log', limit: logs.length })).toHaveLength(logs.length);
+   expect(await store.detail('chosen', '12')).toEqual(logs[12]!.detail);
+   await store.write(logs);
+   expect(changes).toEqual([['chosen']]);
+   await store.write([{ ...logs[12]!, detail: { log: { body: 'updated' } } }]);
+   expect(await store.detail('chosen', '12')).toEqual({ log: { body: 'updated' } });
+   expect(changes).toEqual([['chosen'], ['chosen']]);
+  } finally { f.close(); }
+ });
  it('preserves useful first lines when 100 logs are requested', async () => {
   const f = fixture();
   try {

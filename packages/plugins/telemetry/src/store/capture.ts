@@ -1,4 +1,4 @@
-import type { DaemonDatabase, DaemonDatabaseMigration, DaemonDatabaseRow, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
+import type { DaemonDatabase, DaemonDatabaseMigration, DaemonDatabaseRow, DaemonDatabaseTransaction, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseCaptureQueryGetResultV1, DatabaseCaptureTracesListInputV1 } from '@happier-dev/database-protocol';
@@ -55,15 +55,57 @@ const changingFields = summaryWriteFields.filter(field => field !== 'id' && fiel
 // Disabling future numeric capture does not erase an already retained call on an exporter retry.
 const summaryUpdateValue = (field: typeof changingFields[number]) => field === 'genAi'
  ? 'COALESCE(excluded.genAi,captureSummaries.genAi)' : `excluded.${field}`;
-const summarySql = `INSERT INTO captureSummaries(${summaryWriteFields.join(',')}) VALUES(${summaryWriteFields.map(() => '?').join(',')}) ON CONFLICT(worktree,id) DO UPDATE SET ${changingFields.map(field => `${field}=${summaryUpdateValue(field)}`).join(',')} WHERE ${changingFields.map(field => `${field} IS NOT ${summaryUpdateValue(field)}`).join(' OR ')}`;
-const detailSql = 'INSERT INTO captureDetails(id,worktree,at,body) VALUES(?,?,?,?) ON CONFLICT(worktree,id) DO UPDATE SET at=excluded.at,body=excluded.body WHERE body IS NOT excluded.body';
+function captureUpsert(table: string, fields: readonly string[], update: string) {
+ const prefix = `INSERT INTO ${table}(${fields.join(',')})`;
+ return {
+  single: `${prefix} VALUES(${fields.map(() => '?').join(',')}) ${update}`,
+  batch: `${prefix} SELECT ${fields.map((_, index) => `json_extract(value,'$[${index}]')`).join(',')} FROM json_each(?) WHERE true ORDER BY key ${update}`,
+ };
+}
+const summaryUpsert = captureUpsert('captureSummaries', summaryWriteFields,
+ `ON CONFLICT(worktree,id) DO UPDATE SET ${changingFields.map(field => `${field}=${summaryUpdateValue(field)}`).join(',')} WHERE ${changingFields.map(field => `${field} IS NOT ${summaryUpdateValue(field)}`).join(' OR ')}`);
+const detailUpsert = captureUpsert('captureDetails', ['id', 'worktree', 'at', 'body'],
+ 'ON CONFLICT(worktree,id) DO UPDATE SET at=excluded.at,body=excluded.body WHERE body IS NOT excluded.body');
+function summaryValues(event: CaptureSummaryEvent) {
+ return summaryWriteFields.map(field => field === 'genAi'
+  ? event.genAi ? JSON.stringify(event.genAi) : null : event[field] ?? null);
+}
+
+/** Keep the host's statement bounds, including the JSON envelope and escaping. */
+async function writeCaptureRows(
+ tx: DaemonDatabaseTransaction, upsert: ReturnType<typeof captureUpsert>, rows: Iterable<readonly DaemonDatabaseValue[]>,
+): Promise<number> {
+ const budget = limits.maximumInputBytes - Buffer.byteLength(upsert.batch);
+ let values: string[] = [];
+ let bytes = 2;
+ let changes = 0;
+ async function flush() {
+  if (!values.length) return;
+  changes += (await tx.execute(upsert.batch, [`[${values.join(',')}]`])).changes;
+  values = [];
+  bytes = 2;
+ }
+ for (const row of rows) {
+  const encoded = JSON.stringify(row);
+  const rowBytes = Buffer.byteLength(encoded);
+  if (bytes + rowBytes + Number(values.length > 0) > budget || values.length === limits.maximumAffectedRows) await flush();
+  // A detail near the input bound can fit its original binds but exceed it once JSON-escaped.
+  if (rowBytes + 2 > budget) changes += (await tx.execute(upsert.single, row)).changes;
+  else {
+   bytes += rowBytes + Number(values.length > 0);
+   values.push(encoded);
+  }
+ }
+ await flush();
+ return changes;
+}
 const exceptionFields = ['id','worktree','at','fingerprint','origin','serviceName','serviceVersion','type','message','topFrame','traceId','spanId','escaped'] as const;
 const exceptionWriteFields = [...exceptionFields, 'applicationOrigin'] as const;
 /** An exporter retry repeats the same occurrence identity and changes nothing. */
 const exceptionSql = `INSERT INTO captureExceptions(${exceptionWriteFields.join(',')}) VALUES(${exceptionWriteFields.map(() => '?').join(',')}) ON CONFLICT(worktree,id) DO NOTHING`;
 /** A detail is truncated visibly against the host's statement-input bound, never an invented telemetry cap. */
 function detailBody(event: Pick<CaptureSummaryEvent, 'id' | 'worktree' | 'detail'>): string {
- const budget = limits.maximumInputBytes - Buffer.byteLength(detailSql) - Buffer.byteLength(event.id) - Buffer.byteLength(event.worktree) - 8;
+ const budget = limits.maximumInputBytes - Buffer.byteLength(detailUpsert.single) - Buffer.byteLength(event.id) - Buffer.byteLength(event.worktree) - 8;
  const original = JSON.stringify(event.detail);
  const fits = (body: string) => Buffer.byteLength(body) <= budget
   && Buffer.byteLength(JSON.stringify([{ body }])) <= limits.maximumResultBytes;
@@ -236,7 +278,23 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
    await db.transaction(async tx => {
     // Local observations and the lookup used by settled worktree removal commit together.
     const indexedWorktrees = new Set<string>();
+    let logs: CaptureSummaryEvent[] = [];
+    async function flushLogs() {
+     if (!logs.length) return;
+     const summaries = await writeCaptureRows(tx, summaryUpsert, logs.map(summaryValues));
+     const details = await writeCaptureRows(tx, detailUpsert, logs.flatMap(event => event.detail
+      ? [[event.id, event.worktree, event.at, detailBody(event)]] : []));
+     if (summaries || details) markChanged(logs[0]!.worktree, 'log');
+     logs = [];
+    }
     for (const event of events) {
+     // Logs need only partition invalidation. Trace observations still need the exact changed trace IDs.
+     if (event.kind === 'log' && event.physicalRootIdentity === undefined) {
+      if (logs.length && logs[0]!.worktree !== event.worktree) await flushLogs();
+      logs.push(event);
+      continue;
+     }
+     if (logs.length) await flushLogs();
      if (event.physicalRootIdentity !== undefined && !indexedWorktrees.has(event.worktree)) {
       await writeCaptureWorktree(tx, event.worktree, event.physicalRootIdentity);
       indexedWorktrees.add(event.worktree);
@@ -249,14 +307,13 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
       const inserted = await tx.execute(exceptionSql, exceptionWriteFields.map(field => field === 'escaped'
        ? (event.escaped === undefined ? null : Number(event.escaped)) : event[field] ?? null));
       // The stack lives once, in the same detail table and retention as every other capture detail.
-      if (inserted.changes) { await tx.execute(detailSql, [event.id, event.worktree, event.at, detailBody(event)]); markChanged(event.worktree, event.kind); }
+      if (inserted.changes) { await tx.execute(detailUpsert.single, [event.id, event.worktree, event.at, detailBody(event)]); markChanged(event.worktree, event.kind); }
       continue;
      }
-     const result = await tx.execute(summarySql, summaryWriteFields.map(field => field === 'genAi'
-      ? event.genAi ? JSON.stringify(event.genAi) : null : event[field] ?? null));
+     const result = await tx.execute(summaryUpsert.single, summaryValues(event));
      let detailsChanged = false;
      if (event.detail) {
-      const detail = await tx.execute(detailSql, [event.id, event.worktree, event.at, detailBody(event)]);
+      const detail = await tx.execute(detailUpsert.single, [event.id, event.worktree, event.at, detailBody(event)]);
       detailsChanged = detail.changes > 0;
      }
      // Coverage snapshots persist loss that was published by ingestion or is
@@ -268,6 +325,7 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
       }
      }
     }
+    if (logs.length) await flushLogs();
    });
    if (changed.size) publish([...changed.keys()], changed);
    return [...(changedTraceIds ?? [])];
