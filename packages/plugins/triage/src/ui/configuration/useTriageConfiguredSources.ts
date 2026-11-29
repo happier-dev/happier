@@ -13,6 +13,7 @@ import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 
 export type TriageMountedConfiguredSourceV1 = Readonly<{
   sourceInstanceId: string;
+  configurationRowId: string;
   /** Exact durable source fact used by source-owned targeted operations. */
   configured: TriageConfiguredSourceInstanceV1;
   displayLabel: string;
@@ -107,6 +108,7 @@ export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
       if (signal.aborted || generation.current !== current) return false;
       const sources = Object.freeze(result.rows.map((row) => Object.freeze({
         sourceInstanceId: row.configured.instance.sourceInstanceId,
+        configurationRowId: row.instanceTag,
         configured: row.configured,
         displayLabel: row.configured.locator?.displayLabel ?? row.configured.localInstanceKey,
         removable: !result.automaticSourceInstanceIds.includes(row.configured.instance.sourceInstanceId),
@@ -133,17 +135,17 @@ export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
     if (!active) return;
     const controller = new AbortController();
     let watch: Readonly<{ dispose(): void }> | undefined;
+    void readConfiguredSources(controller.signal);
     if (dataClient) {
       void dataClient.watchAccountData({ kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id },
         () => { void readConfiguredSources(controller.signal); }, { signal: controller.signal }).then(opened => {
           if (controller.signal.aborted) { opened.dispose(); return; }
           watch = opened;
-          void readConfiguredSources(controller.signal);
         }).catch(async (error: unknown) => {
           if (controller.signal.aborted) return;
           await reportWatchFailure(error);
         });
-    } else void readConfiguredSources(controller.signal);
+    }
     return () => { controller.abort(); watch?.dispose(); };
   }, [active, dataClient, durable.collections, accountDataSourcesKey]);
 

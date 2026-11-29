@@ -284,6 +284,7 @@ export type TriageDetailHeaderViewProps = Readonly<{
   pin?: TriageDetailPinActionV1;
   linkedSessionsAttention?: boolean;
   linkedSessionsPageState?: 'idle' | 'loading' | 'failed';
+  linkedSessionStates?: ReadonlyMap<string, import('@happier-dev/plugin-ui').SessionStateReadV1>;
   onLoadMoreLinkedSessions?: () => void;
   onSelectLinkedSession?: (sessionId: TriageLinkedSessionProjectionV1['sessionId']) => void;
   /**
@@ -448,10 +449,16 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     // not — it only adds the facts this screen holds and the record cannot.
     const workflowSubject = props.workflowSubject;
     if (workflowSubject === null) return { kind: 'unavailable' as const };
-    const executable = await props.actions.resolveForExecution(
-      request.action.actionId,
-      [workflowSubject],
-    );
+    const prefetchedComparison = request.action.target.kind === 'reviewStart'
+      ? readComparison().catch(() => undefined)
+      : undefined;
+    const [executable, comparisonCandidate] = await Promise.all([
+      props.actions.resolveForExecution(
+        request.action.actionId,
+        [workflowSubject],
+      ),
+      prefetchedComparison,
+    ]);
     // Said beside the control that was pressed, never swallowed.
     if (executable.status === 'missing') return { kind: 'missing' as const };
     if (executable.status === 'unavailable') {
@@ -471,7 +478,11 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       : undefined;
     let comparisonSource;
     if (action.target.kind === 'reviewStart') {
-      try { comparisonSource = await readComparison(); } catch { /* Findings-only review remains available. */ }
+      if (prefetchedComparison !== undefined) {
+        comparisonSource = comparisonCandidate;
+      } else {
+        try { comparisonSource = await readComparison(); } catch { /* Findings-only review remains available. */ }
+      }
       if (!mounted.current) return null;
     }
     const startRequest = {
@@ -873,7 +884,7 @@ export function TriageDetailHeaderView(props: TriageDetailHeaderViewProps): Reac
       {props.lastKnown === true ? <Status tone="muted" labelKey="plugins.triage.surface.detail.lastKnown" label="These are the last facts this page held for this entry, and they may be out of date." /> : null}
       {attentionBadge === null || props.attentionInActions === true ? null : <TriageAttentionBadge attention={attentionBadge} />}
       {presenceCopy === null ? null : <Status tone="warning" label={presenceCopy} />}
-      {props.showLinkedSessions === false ? null : <TriageLinkedSessions key={props.instanceKey} sessions={header.linkedSessions} hasMore={header.linkedSessionsHasMore} attention={props.linkedSessionsAttention} pageState={props.linkedSessionsPageState} onLoadMore={props.onLoadMoreLinkedSessions} onSelect={props.onSelectLinkedSession} />}
+      {props.showLinkedSessions === false ? null : <TriageLinkedSessions key={props.instanceKey} sessions={header.linkedSessions} hasMore={header.linkedSessionsHasMore} attention={props.linkedSessionsAttention} pageState={props.linkedSessionsPageState} states={props.linkedSessionStates} onLoadMore={props.onLoadMoreLinkedSessions} onSelect={props.onSelectLinkedSession} />}
     </>
   );
 }
@@ -987,7 +998,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   }), [insertion, offerPrimaryWrite, offerStatus, props.sourcePanelActions, sourcePrimaryWrite]);
 
   const observedDetail = useTriageEntryDetail(
-    props.lastKnown === true || props.exactRead === null || selection === null || observation === null ? null
+    props.lastKnown === true || selection === null || observation === null ? null
       : { selection, observation, ...(props.exactRead?.detailData === undefined ? {} : { detailData: props.exactRead.detailData }) },
   );
   const detail = props.exactReadFailure !== undefined
@@ -1091,7 +1102,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // command titles. Only changed titles propagate back into the shell's commands.
   const liveSessionId = header.linkedSessions[0]?.sessionId ?? null;
   const linkedSessionIds = React.useMemo(() => header.linkedSessions.map((session) => session.sessionId), [header.linkedSessions]);
-  const linkedSessionStates = useSessionStates(linkedSessionIds).sessions;
+  const linkedSessionStates = useSessionStates(linkedSessionIds, { includeActivity: tabSelection.value === 'activity' }).sessions;
   const liveSession = linkedSessionStates.get(liveSessionId ?? '') ?? { status: 'unavailable' as const, state: null };
   // A Happier Task's own read (state, last Run, live claim); its claiming Session is one of its links, so a released
   // claim is read from the same Session states.
@@ -1493,6 +1504,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         pin={props.pin}
         onClose={props.onClose}
         showLinkedSessions={openTask === null && composition.kind === 'whole' && !isTask}
+        linkedSessionStates={linkedSessionStates}
         attentionInActions={actionRegionShown && !pinned}
         narrow={props.pushed === true}
         onSelectLinkedSession={selectInlineSession}

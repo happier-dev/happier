@@ -36,6 +36,7 @@ import {
   useHappierCollection,
   useListMultiSelectionController,
   usePluginHostApi,
+  usePluginUiDataClientOrNull,
   usePluginUiEphemeralSharedScope,
   usePluginSurfaceActivity,
   usePluginTranslation,
@@ -399,6 +400,7 @@ function sameTriageSourceFailureFacts(a: TriageSourceFailureV1 | undefined, b: T
 
 export function TriageListShell(props: TriageListShellProps = {}): React.ReactElement {
   const hostApi = usePluginHostApi();
+  const dataClient = usePluginUiDataClientOrNull();
   const sharedScope = usePluginUiEphemeralSharedScope();
   const surfaceContext = useSurfaceContext();
   const surfaceActivity = usePluginSurfaceActivity();
@@ -563,12 +565,31 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const eligibilityNowMs = useTriageRefreshEligibilityNowV1(window.snapshot.refreshBlocked, readAgeAtMs, surfaceActivity.active);
   const refreshState = resolveTriageListRefreshV1(window.snapshot, eligibilityNowMs);
 
+  const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
+  // The location owns which detail is visible before the read owns its connection.
+  const detailSubPath = route.observed === props.subPath ? route.intent.subPath : props.subPath;
+  const routedEntry = React.useMemo(() => parseTriageRouteSubPathV1(detailSubPath).selection, [detailSubPath]);
+  const openEntry = surface.selection?.entryRef ?? routedEntry;
+  const adoptedLaunchRef = React.useRef<TriageEntryDetailLaunchInputV1 | undefined>(undefined);
+  if (props.launch !== undefined && surface.selection !== null
+    && sameTriageEntryRefV1(surface.selection.entryRef, props.launch.entryRef)
+    && surface.selection.sourceInstanceId === props.launch.sourceInstance.sourceInstanceId) {
+    adoptedLaunchRef.current = props.launch;
+  }
+  const hasPendingLaunch = props.launch !== undefined && adoptedLaunchRef.current !== props.launch;
+  // Direct navigation to a detail route acquires that exact entry without pulling the full
+  // parent list, while keeping an already-mounted warm list active.
+  const directDetailDemandsNoList = window.snapshot.window === undefined && (
+    surface.selection !== null
+    || hasPendingLaunch
+    || (routedEntry !== null && (dataClient !== null || configuredSources.loaded))
+  );
   // The named page-view producers (`core/CORPUS.md` §4.1): mount, then every
   // host-owned active regain. The window hook itself only reads, so the
   // Composer picker — which is not a producer — reaches nothing merely by
   // opening (`REQ-14`). The adapter emits view and readmission demand; the mounted store
   // remains the one owner of coalescing, pacing and provider work.
-  useTriageListWindowViewDemand(surfaceActivity.active, window.refresh, window.readiness, window.readOwner);
+  useTriageListWindowViewDemand(surfaceActivity.active && !directDetailDemandsNoList, window.refresh, window.readiness, window.readOwner);
   const pinHandlers = React.useMemo(() => ({
     busyKey: marks.busyKey,
     unavailableReason: marks.unavailableReason,
@@ -942,14 +963,30 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     if (action !== null) applyLensEdit(action, 'selection');
   }, [applyLensEdit, readRowActivation]);
 
-  const configuredSourcesReady = window.snapshot.configuredSourcesReady;
+  const effectiveConfiguredSources = React.useMemo<TriageListWindowSnapshotV1['configuredSources']>(() => (
+    window.snapshot.configuredSourcesReady
+      ? window.snapshot.configuredSources
+      : configuredSources.loaded
+        ? configuredSources.sources.map((source) => ({
+            sourceInstanceId: source.sourceInstanceId,
+            configurationRowId: source.configurationRowId,
+            source: source.configured.instance.source,
+            displayLabel: source.displayLabel,
+            available: true,
+          }))
+        : window.snapshot.configuredSources
+  ), [configuredSources.loaded, configuredSources.sources, window.snapshot.configuredSources, window.snapshot.configuredSourcesReady]);
+  const configuredSourcesReady = window.snapshot.configuredSourcesReady || configuredSources.loaded;
   const readRoutedEntryActivation = React.useCallback((entryRef: TriageEntryRefV1, windowSettled: boolean) => {
-    if (configuredSourcesReady !== true) return null;
+    if (!configuredSourcesReady) return null;
     // The lens effect can invalidate the rendered roster earlier in this commit.
     const current = window.readOwner?.getSnapshot();
-    return current?.configuredSourcesReady === true
-      ? readEntryActivation(entryRef, { configuredSources: current.configuredSources, settled: windowSettled }) : null;
-  }, [configuredSourcesReady, window.readOwner, readEntryActivation]);
+    if (current?.configuredSourcesReady === true) {
+      return readEntryActivation(entryRef, { configuredSources: current.configuredSources, settled: windowSettled });
+    }
+    if (!configuredSources.loaded) return null;
+    return readEntryActivation(entryRef, { configuredSources: effectiveConfiguredSources, settled: windowSettled });
+  }, [configuredSources.loaded, configuredSourcesReady, effectiveConfiguredSources, window.readOwner, readEntryActivation]);
 
   /**
    * The one focus producer (`core/SURFACE.md` §3.1).
@@ -1193,11 +1230,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     [surface],
   );
 
-  const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
-  // The location owns which detail is visible before the read owns its connection.
-  const detailSubPath = route.observed === props.subPath ? route.intent.subPath : props.subPath;
-  const routedEntry = React.useMemo(() => parseTriageRouteSubPathV1(detailSubPath).selection, [detailSubPath]);
-  const openEntry = surface.selection?.entryRef ?? routedEntry;
   const openEntryKey = openEntry === null ? null : triageEntryRowKey(openEntry);
 
   /**
@@ -1239,11 +1271,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const selectedSourceSummary = React.useMemo(() => {
     const selection = surface.selection;
     if (selection === null) return null;
-    const summary = window.snapshot.configuredSources.find(
+    const summary = effectiveConfiguredSources.find(
       (candidate) => candidate.sourceInstanceId === selection.sourceInstanceId,
     );
     return summary ?? null;
-  }, [surface.selection, window.snapshot.configuredSources]);
+  }, [effectiveConfiguredSources, surface.selection]);
   // Explicit opens and restored locations share configured-source admission
   // and the same exact read when their entry is outside the list window.
   const { row: selectedRow, completePostMutation, readFailed, failure: selectedReadFailure, exactRead } = useTriagePostMutationRow(
@@ -2059,7 +2091,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     subPath: props.subPath,
     launch: props.launch,
     pageLaunch: props.pageLaunch,
-    configuredSources: window.snapshot.configuredSources,
+    configuredSources: effectiveConfiguredSources,
     targetedContributions: surfaceContext.targetedContributions,
     readEntryActivation: readRoutedEntryActivation,
     surface,
@@ -2069,8 +2101,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     // row must not be permanently qualified through an unobserved connection
     // before that first pass answers. Consume the store's completion state;
     // an unreadable initial window still cannot answer absence either.
-    windowSettled: window.snapshot.pending !== 'initial'
-      && (state.kind === 'window' || state.kind === 'configureSources'),
+    windowSettled: directDetailDemandsNoList
+      || (window.snapshot.pending !== 'initial'
+        && (state.kind === 'window' || state.kind === 'configureSources')),
     applyLensEdit,
   });
 

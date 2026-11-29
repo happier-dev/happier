@@ -17,6 +17,7 @@ import { describeTriageAgentStatusV1 } from './agentState.js';
 
 const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
   sessionId: TriageLinkedSessionProjectionV1['sessionId'];
+  read?: SessionStateReadV1;
   busy: boolean;
   unavailable: boolean;
   failed: boolean;
@@ -24,7 +25,8 @@ const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
   open: (sessionId: TriageLinkedSessionProjectionV1['sessionId']) => Promise<unknown>;
 }>) {
   const text = usePluginTranslation();
-  const read = useSessionState(props.sessionId);
+  const fallbackRead = useSessionState(props.read === undefined ? props.sessionId : null, { includeActivity: false });
+  const read = props.read ?? fallbackRead;
   // The agent's card (lab c7/t1 "Claude's work"): the shared Session card, in Triage's words for its state.
   const status = read.state === null ? null : describeTriageAgentStatusV1(read.state);
   // An archived Session is history: it stays one press away, quieter than the work still in hand.
@@ -110,6 +112,7 @@ export function TriageLinkedSessions(props: Readonly<{
           <LinkedSessionRow
             key={session.sessionId}
             sessionId={session.sessionId}
+            read={props.states?.get(session.sessionId)}
             busy={busySessionId === session.sessionId}
             unavailable={busySessionId !== null && busySessionId !== session.sessionId}
             failed={failedSessionId === session.sessionId}
