@@ -12,6 +12,16 @@ import {
   encodePlainMachineStoredContent,
   MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
+import {
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  ExternalActionExecutionAuthorizationV1Schema,
+} from '@happier-dev/protocol/actions';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
+  DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { auth } from '@/app/auth/auth';
 import type { Fastify as AppFastify } from '@/app/api/types';
@@ -198,6 +208,51 @@ describe('Home relay Machine admission refusal cause', () => {
           details: { reason: 'machine_installation_missing' } },
       });
       expect(refused.json().execution).not.toHaveProperty('failureCause');
+    });
+  });
+
+  it('mints signed Capture Status only for the Account granted Machine Use', async () => {
+    const { custodian, requester, machine, token } = await fixture();
+    const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const outsiderToken = await auth.createToken(outsider.id, undefined, {
+      signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+    });
+    const project = { serverId: 'home', machineId: machine.id, projectId: 'capture-project' };
+    const source = { kind: 'worktree', ...project, workspaceId: 'capture-worktree' };
+    await withApp(async (app) => {
+      const authorize = (bearer: string, actionId: string, input: unknown) => app.inject({
+        method: 'POST',
+        url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+        headers: { authorization: `Bearer ${bearer}` },
+        payload: { v: 1, machineId: machine.id, envelope: {
+          v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id },
+          input: { action: parseQualifiedPluginActionId(actionId), input },
+        } },
+      });
+      const beforeGrant = await authorize(token, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source });
+      expect(beforeGrant.statusCode).toBe(409);
+      expect(beforeGrant.json()).toMatchObject({ code: 'target_unavailable' });
+
+      const granted = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+        actorAccountId: custodian.id, machineId: machine.id,
+        principal: { kind: 'account', accountId: requester.id }, level: 'view',
+      }));
+      expect(granted.kind).toBe('saved');
+      const refused = await authorize(outsiderToken, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
+      const manage = await authorize(token, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true });
+      expect(manage.statusCode).toBe(403);
+      expect(manage.json()).toMatchObject({ error: 'credential_scope_denied', failureCause: {
+        phase: 'execution_authorization', errorCode: 'machine_manage_required',
+      } });
+
+      const admitted = await authorize(token, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source });
+      expect(admitted.statusCode, admitted.body).toBe(200);
+      expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding).toMatchObject({
+        accountId: requester.id, custodianAccountId: custodian.id, machineId: machine.id,
+        installationId: machine.installationId, admittedMachineRole: 'use',
+      });
     });
   });
 });
