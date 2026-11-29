@@ -58,11 +58,13 @@ import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { alertActionFailure, formatActionFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { HappyError } from '@/utils/errors/errors';
+import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createDeploymentActions } from './deploymentActions';
 import { showDeploymentTelemetrySheet } from './DeploymentTelemetrySheet';
 import {
   TelemetryCaptureTransportContext,
   createTelemetryCaptureReads,
+  createTelemetryCaptureTransport,
   readTelemetryCaptureListSnapshot,
   readTelemetryCaptureStatusSnapshot,
   type TelemetryCaptureListPage,
@@ -300,8 +302,14 @@ function DeploymentTelemetryTabs(props: Readonly<{
   const collectorLabel = useServerScopedMachineLabel(serverId, collectorId);
   const machine = collectorLabel ?? t('projects.deployments.aMachine');
   const collectorOnline = useServerScopedMachine(serverId, collectorId, selectCollectorOnline);
-  const { invoke, createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
-  const reads = React.useMemo(() => lifetime
+  const fixtures = React.useContext(TelemetryCaptureTransportContext);
+  const { createResourceClient } = fixtures;
+  const transport = React.useMemo(() => lifetime ? createTelemetryCaptureTransport(
+    createFrontDoorUiActionExecutor(undefined, { serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId }),
+  ) : null, [lifetime]);
+  const invoke = fixtures.invoke ?? transport?.invoke;
+  const readPrices = fixtures.readPrices ?? transport?.readPrices;
+  const reads = React.useMemo(() => lifetime && invoke
     ? createTelemetryCaptureReads(invoke, { scope: lifetime.scope, environmentId: environment.id,
       serverIdentityId: environment.serverId, collectorMachineId: collectorId })
     : null, [invoke, lifetime, environment.id, environment.serverId, collectorId]);
@@ -439,9 +447,9 @@ function DeploymentTelemetryTabs(props: Readonly<{
       backLabel={t('deploymentTelemetry.request.backToCalls')}
       onAddCheck={canAddCheck ? setAddingCheck : undefined}
     />
-  ) : tab === 'llmCalls' && reads ? (
+  ) : tab === 'llmCalls' && reads && readPrices ? (
     <TelemetryAppLlmCalls key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
-      reads={reads} environmentId={environment.id} lifetime={lifetime} active={active} windowMs={WINDOW_MS[windowId]} locale={locale} onOpenCall={openRequest}
+      reads={reads} readPrices={readPrices} environmentId={environment.id} lifetime={lifetime} active={active} windowMs={WINDOW_MS[windowId]} locale={locale} onOpenCall={openRequest}
       selection={llmFilter?.reads === reads ? llmFilter.selection : ALL_LLM_CALLS}
       onSelect={selection => setLlmFilter({ reads, selection })} />
   ) : tab === 'metrics' && reads ? (

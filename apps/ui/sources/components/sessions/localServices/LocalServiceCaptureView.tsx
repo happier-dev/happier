@@ -26,9 +26,11 @@ import {
   TelemetryRequestDetail,
   useTelemetryCaptureList,
 } from '@/components/projects/deployments/DeploymentTelemetryPanel';
+import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import {
   TelemetryCaptureTransportContext,
   createTelemetryCaptureReads,
+  createTelemetryCaptureTransport,
   telemetryCaptureFailureCode,
   telemetryCaptureFailure,
   type TelemetryCaptureReads,
@@ -103,11 +105,14 @@ export function LocalServiceCaptureView(
   const { lifetime, worktree, view, active, testID } = props;
   const styles = stylesheet;
   const locale = getPreferredLanguage();
-  const { invoke } = React.useContext(TelemetryCaptureTransportContext);
+  const { invoke: fixtureInvoke } = React.useContext(TelemetryCaptureTransportContext);
+  const invoke = React.useMemo(() => fixtureInvoke ?? (lifetime ? createTelemetryCaptureTransport(
+    createFrontDoorUiActionExecutor(undefined, { serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId }),
+  ).invoke : undefined), [fixtureInvoke, lifetime]);
   const { machineId, projectId, workspaceId } = worktree;
   const reads = React.useMemo(
     () =>
-      lifetime
+      lifetime && invoke
         ? createTelemetryCaptureReads(invoke, {
             scope: lifetime.scope,
             collectorMachineId: machineId,

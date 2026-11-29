@@ -247,6 +247,34 @@ const answers = (call: Call, admittedSource: DatabaseCaptureSourceV1 = source) =
 };
 
 describe('Environment Telemetry tabs', () => {
+  it('reuses the Worktree capture executor when retrying a read', async () => {
+    const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const createExecutor = frontDoor.createFrontDoorUiActionExecutor;
+    const attempts: unknown[] = [];
+    const factory = vi.spyOn(frontDoor, 'createFrontDoorUiActionExecutor').mockImplementation((...args) => {
+      const execute = createExecutor(...args);
+      return (...input) => {
+        attempts.push(input);
+        return execute(...input);
+      };
+    });
+    const screen = await renderScreen(<AppPresentationPlatformProvider><ModalProvider>
+      <LocalServiceCaptureView lifetime={lifetime}
+        worktree={{ machineId: 'running-machine', projectId: 'billing-api', workspaceId: 'checkout' }}
+        view="traces" active machineName="Running machine" onShowServers={() => {}} testID="worktree-capture" />
+    </ModalProvider></AppPresentationPlatformProvider>);
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('worktree-capture-retry');
+      await settle();
+      expect(attempts).toHaveLength(2);
+      expect(factory).toHaveBeenCalledTimes(1);
+    } finally {
+      await screen.unmount();
+      factory.mockRestore();
+    }
+  });
+
   it('keeps a trace refusal in the request disclosure', async () => {
     const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
     const refusal = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden',

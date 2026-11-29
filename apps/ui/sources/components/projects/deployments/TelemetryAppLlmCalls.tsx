@@ -44,7 +44,7 @@ import {
   telemetryCaptureFailureCode,
   telemetryCostsGranularity,
   TelemetryCaptureTransportContext,
-  useTelemetryUsagePricesRead,
+  type TelemetryUsagePricesRead,
   type TelemetryAppLlmCallSelection,
   type TelemetryCaptureReads,
 } from './telemetryCaptureReads';
@@ -71,8 +71,7 @@ type Pricing = Readonly<{ catalog: UsageModelPriceCatalog; viewerOverrides: Usag
  * The viewer's Usage prices for the models in the window, read once per set of models through Usage's own pricing
  * owner. The last settled prices stay while a new model appears, so the cards never flash empty.
  */
-function useAppCallsPricing(scope: ServerAccountScope | null, totals: Totals | null) {
-  const readPrices = useTelemetryUsagePricesRead();
+function useAppCallsPricing(scope: ServerAccountScope | null, totals: Totals | null, readPrices: TelemetryUsagePricesRead) {
   const modelIds = React.useMemo(() => totals ? appCallsPricingModelIds([totals]).sort() : null, [totals]);
   const key = scope && modelIds ? JSON.stringify([scope.serverId, scope.accountId, modelIds]) : null;
   const [attempt, setAttempt] = React.useState(0);
@@ -106,6 +105,7 @@ function useAppCallsPricing(scope: ServerAccountScope | null, totals: Totals | n
 export function TelemetryAppLlmCalls(
   props: Readonly<{
     reads: TelemetryCaptureReads;
+    readPrices: TelemetryUsagePricesRead;
     environmentId: string;
     lifetime: ServerAccountScopeLifetime | null;
     active: boolean;
@@ -129,7 +129,7 @@ export function TelemetryAppLlmCalls(
   const calls = useMachineServiceResource({ ...demand, reference: callsReference, projection: CALLS_PROJECTION });
   const scope = lifetime?.scope ?? null;
   const totals = costs?.value ?? null;
-  const { pricing, failure: pricingFailure, retry: retryPricing } = useAppCallsPricing(scope, totals);
+  const { pricing, failure: pricingFailure, retry: retryPricing } = useAppCallsPricing(scope, totals, props.readPrices);
   const granularity = telemetryCostsGranularity(windowMs);
 
   const priced = React.useMemo(() => {

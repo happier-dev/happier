@@ -38,7 +38,7 @@ import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionI
 import type { PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import type { MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 import { readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
 
@@ -70,47 +70,34 @@ export type TelemetryCaptureInvoke = (
   }>,
 ) => Promise<unknown>;
 
-/** The one network edge: the Action front door, targeted at the collector Machine. */
-const invokeThroughFrontDoor: TelemetryCaptureInvoke = (request) =>
-  createFrontDoorUiActionExecutor(undefined, {
-    serverId: request.scope.serverId,
-    expectedAccountId: request.scope.accountId,
-  })(
-    'action.invoke',
-    {
-      action: parseQualifiedPluginActionId(request.actionId)!,
-      input: request.input,
-    },
-    {
-      externalActionTarget: {
-        kind: 'machine',
-        machineId: request.collectorMachineId,
-      },
-      ...(request.signal ? { signal: request.signal } : {}),
-    },
-  );
-
 /** The viewer's Usage model prices for the App calls a collector reported (Usage's own `usage.prices.get`). */
 export type TelemetryUsagePricesRead = (
   request: Readonly<{ scope: ServerAccountScope; modelIds: readonly string[]; signal?: AbortSignal }>,
 ) => Promise<unknown>;
 
-const readPricesThroughFrontDoor: TelemetryUsagePricesRead = (request) =>
-  createFrontDoorUiActionExecutor(undefined, {
-    serverId: request.scope.serverId,
-    expectedAccountId: request.scope.accountId,
-  })(USAGE_PRICE_ACTION_IDS.get, { modelIds: [...request.modelIds] }, request.signal ? { signal: request.signal } : undefined);
+/** Both reads use the same front door scoped to the mounted caller. */
+export function createTelemetryCaptureTransport(execute: ReturnType<typeof createFrontDoorUiActionExecutor>): Readonly<{
+  invoke: TelemetryCaptureInvoke;
+  readPrices: TelemetryUsagePricesRead;
+}> {
+  return {
+    invoke: request => execute('action.invoke',
+      { action: parseQualifiedPluginActionId(request.actionId)!, input: request.input },
+      {
+        externalActionTarget: { kind: 'machine', machineId: request.collectorMachineId },
+        ...(request.signal ? { signal: request.signal } : {}),
+      }),
+    readPrices: request => execute(USAGE_PRICE_ACTION_IDS.get, { modelIds: [...request.modelIds] },
+      request.signal ? { signal: request.signal } : undefined),
+  };
+}
 
 /** Dev specimens and tests supply fixture collector answers (and the Home's price catalog) here. */
 export const TelemetryCaptureTransportContext = React.createContext<Readonly<{
-  invoke: TelemetryCaptureInvoke;
+  invoke?: TelemetryCaptureInvoke;
   createResourceClient?: MachineResourceClientFactory;
   readPrices?: TelemetryUsagePricesRead;
-}>>({ invoke: invokeThroughFrontDoor, readPrices: readPricesThroughFrontDoor });
-
-export function useTelemetryUsagePricesRead(): TelemetryUsagePricesRead {
-  return React.useContext(TelemetryCaptureTransportContext).readPrices ?? readPricesThroughFrontDoor;
-}
+}>>({});
 
 /** The costs read's bucket: hours for a day or less, so a day's chart has bars; days for longer windows. */
 export function telemetryCostsGranularity(windowMs: number): 'hour' | 'day' {
