@@ -2,8 +2,8 @@ import * as React from 'react';
 
 import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
 import {
+    classifyUnavailablePluginRelease,
     useActivePluginAccountAvailabilityReader,
-    useActivePluginAccountAvailabilityReleaseClassifier,
 } from '@/sync/domains/plugins/availability/projection';
 import type { PluginMachineMaterializationAdmission } from '@/sync/domains/plugins/availability/reader';
 
@@ -24,14 +24,14 @@ export function usePluginMachineMatrix(params: Readonly<{
     /** Plugins that ship inside Happier (see `buildPluginMachineMatrix`). */
     includedWithHappierPluginIds?: ReadonlySet<string>;
 }> = {}): PluginMachineMatrixV1 {
-    const reader = useActivePluginAccountAvailabilityReader();
+    const { pluginId, includedWithHappierPluginIds } = params;
+    const reader = useActivePluginAccountAvailabilityReader(pluginId);
     const machineSnapshots = useAllProfileMachineInventorySnapshots();
-    const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
+    const classifyRelease = reader?.classifyRelease ?? classifyUnavailablePluginRelease;
     const admission = React.useMemo(
         () => reader?.readMaterializations() ?? UNLOADED,
         [reader],
     );
-    const { pluginId, includedWithHappierPluginIds } = params;
     return React.useMemo(() => buildPluginMachineMatrix({
         admission,
         machineSnapshots,

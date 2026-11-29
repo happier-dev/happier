@@ -79,6 +79,9 @@ import {
     type PluginSettingsViewId,
 } from './pluginMarketplaceModel';
 
+const EMPTY_PLUGIN_PROJECTION_BY_ID: Readonly<Record<string, never>> = Object.freeze({});
+const EMPTY_REGISTRY_DIAGNOSTICS: readonly never[] = Object.freeze([]);
+
 /**
  * The lifecycle actions an installed row or its detail screen may run.
  *
@@ -408,7 +411,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
     const daemonOperationsAvailable = daemonOperationAvailability.projection;
     const daemonOperationsAvailableRef = React.useRef(daemonOperationsAvailable);
     daemonOperationsAvailableRef.current = daemonOperationsAvailable;
-    const pluginProjectionById = projectionInputs?.pluginProjectionById ?? {};
+    const pluginProjectionById = projectionInputs?.pluginProjectionById ?? EMPTY_PLUGIN_PROJECTION_BY_ID;
     // Account release selection may use an exact Account-hosted source while
     // offline. A daemon execution path, however, is valid only from the live
     // raw projection for this exact administration target.
@@ -424,7 +427,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
     });
     const installedPluginsRead = accountInstalledAdmission?.kind === 'available'
         || (executionTarget !== null && administeredInstalledPluginsRead);
-    const registryDiagnostics = projectionInputs?.registryDiagnostics ?? [];
+    const registryDiagnostics = projectionInputs?.registryDiagnostics ?? EMPTY_REGISTRY_DIAGNOSTICS;
     const currentDiagnostics = React.useMemo(() => [
         ...registryDiagnostics,
         ...Object.values(pluginProjectionById).flatMap((plugin) => plugin.diagnostics),

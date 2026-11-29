@@ -131,8 +131,41 @@ export function InstalledPluginsSection(props: Readonly<{
     const maxWidthStyle = useLayoutMaxWidthStyle();
     const ready = props.collectionState === 'ready' || props.collectionState === 'offline';
     const offline = props.collectionState === 'offline';
-    const rows = ready ? projectInstalledPluginRows(props, offline) : NO_INSTALLED_ROWS;
-    const { onNavigateToPlugin, onClosePlugin } = props;
+    const {
+        installedPlugins,
+        projectionByPluginId,
+        presentation,
+        machineCoverageByPluginId,
+        canRunActions,
+        isPluginActionInFlight,
+        onNavigateToPlugin,
+        onClosePlugin,
+        onRunAction,
+    } = props;
+    const rows = React.useMemo(
+        () => (ready ? projectInstalledPluginRows({
+            installedPlugins,
+            projectionByPluginId,
+            presentation,
+            machineCoverageByPluginId,
+            canRunActions,
+            isPluginActionInFlight,
+            onNavigateToPlugin,
+            onRunAction,
+        }, offline) : NO_INSTALLED_ROWS),
+        [
+            ready,
+            offline,
+            installedPlugins,
+            projectionByPluginId,
+            presentation,
+            machineCoverageByPluginId,
+            canRunActions,
+            isPluginActionInFlight,
+            onNavigateToPlugin,
+            onRunAction,
+        ],
+    );
     const onOpenChange = React.useCallback((key: string | null) => {
         if (key === null) onClosePlugin?.();
         else onNavigateToPlugin(key);
@@ -171,6 +204,10 @@ export function InstalledPluginsSection(props: Readonly<{
     const controls = React.useMemo(
         () => new Map(rows.map((row) => [row.entry.pluginId, row.control] as const)),
         [rows],
+    );
+    const selection = React.useMemo(
+        () => ({ multiple: { store: model.selectionStore!, isItemSelectable: isInstalledPluginSelectable } }),
+        [model.selectionStore],
     );
     const empty = (() => {
         switch (props.collectionState) {
@@ -244,7 +281,7 @@ export function InstalledPluginsSection(props: Readonly<{
             <PluginsPageCollection<InstalledPluginRow>
                 testID="settings.plugins.marketplace.installed"
                 model={model}
-                selection={{ multiple: { store: model.selectionStore!, isItemSelectable: isInstalledPluginSelectable } }}
+                selection={selection}
                 anatomy={anatomy}
                 presentation={props.presentation}
                 accessibilityLabel={t('settingsPlugins.surfaces.navigationTitle')}

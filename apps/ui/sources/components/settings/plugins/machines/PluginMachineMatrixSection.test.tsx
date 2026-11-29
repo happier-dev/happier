@@ -11,15 +11,31 @@ vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mock
 const fixture = vi.hoisted(() => ({
     materializationAdmission: null as unknown,
     snapshots: [] as readonly unknown[],
+    readerCalls: [] as Array<string | undefined>,
+    classifierHookCalls: 0,
 }));
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/sync/domains/plugins/availability/projection', () => ({
-    useActivePluginAccountAvailabilityReader: () => ({
-        readMaterializations: () => fixture.materializationAdmission,
-    }),
-    useActivePluginAccountAvailabilityReleaseClassifier: () => () => ({
-        releaseContent: 'matched',
-        validation: { kind: 'admitted' },
+    useActivePluginAccountAvailabilityReader: (pluginId?: string) => {
+        fixture.readerCalls.push(pluginId);
+        return {
+            readMaterializations: () => fixture.materializationAdmission,
+            classifyRelease: () => ({
+                releaseContent: 'matched',
+                validation: { kind: 'admitted' },
+            }),
+        };
+    },
+    useActivePluginAccountAvailabilityReleaseClassifier: () => {
+        fixture.classifierHookCalls += 1;
+        return () => ({
+            releaseContent: 'matched',
+            validation: { kind: 'admitted' },
+        });
+    },
+    classifyUnavailablePluginRelease: () => ({
+        releaseContent: 'unknown',
+        validation: { kind: 'rejected', reason: 'release_unavailable' },
     }),
 }));
 vi.mock('@/sync/domains/machines/useMachineInventorySnapshots', () => ({
@@ -58,6 +74,8 @@ function materialization(machineId: string, overrides: Readonly<Record<string, u
 
 describe('PluginMachineMatrixSection', () => {
     beforeEach(() => {
+        fixture.readerCalls = [];
+        fixture.classifierHookCalls = 0;
         fixture.snapshots = [{
             kind: 'resolved',
             profileId: 'profile-one',
@@ -167,5 +185,13 @@ describe('PluginMachineMatrixSection', () => {
         expect(capturedItemProps.map((props) => props.title)).toEqual([
             'settingsPlugins.machineMatrix.unavailable',
         ]);
+    });
+
+    it('subscribes to Account Availability once, scoped to the requested pluginId', async () => {
+        const { PluginMachineMatrixSection } = await import('./PluginMachineMatrixSection');
+        await renderScreen(<PluginMachineMatrixSection pluginId="acme.plugin" />);
+
+        expect(fixture.readerCalls).toEqual(['acme.plugin']);
+        expect(fixture.classifierHookCalls).toBe(0);
     });
 });

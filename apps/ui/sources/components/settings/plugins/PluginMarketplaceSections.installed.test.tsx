@@ -454,4 +454,44 @@ describe('Installed plugins collection', () => {
         expect(screen.findByTestId('settings.plugins.marketplace.installed.claude')).not.toBeNull();
         expect(screen.findByTestId('settings.plugins.marketplace.installed.empty')).toBeNull();
     });
+
+    it('retains installed row and selection identities across unrelated parent re-renders', async () => {
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const plugins = [installed('alpha'), installed('beta')];
+        const noop = () => {};
+        const isInFlight = () => false;
+        let rerenderParent!: () => void;
+        function Wrapper() {
+            const [, setTick] = React.useState(0);
+            rerenderParent = () => setTick((n) => n + 1);
+            return (
+                <ListPresentationProvider value="page">
+                    <InstalledPluginsSection
+                        collectionState="ready"
+                        installedPlugins={plugins}
+                        presentation="list"
+                        searchText=""
+                        filtering={false}
+                        onClearSearch={noop}
+                        onRetry={noop}
+                        onDiscover={noop}
+                        canRunActions
+                        isPluginActionInFlight={isInFlight}
+                        onNavigateToPlugin={noop}
+                        onRunAction={noop}
+                    />
+                </ListPresentationProvider>
+            );
+        }
+        const screen = await renderScreen(<Wrapper />);
+        const getCollection = () => screen.findAll(node => node.props.testID === 'settings.plugins.marketplace.installed' && node.props.model).at(0)!;
+        const firstItems = getCollection().props.model.items;
+        const firstSelection = getCollection().props.selection;
+
+        await act(async () => { rerenderParent(); });
+        await act(async () => { rerenderParent(); });
+
+        expect(getCollection().props.model.items).toBe(firstItems);
+        expect(getCollection().props.selection).toBe(firstSelection);
+    });
 });

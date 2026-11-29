@@ -21,7 +21,7 @@ import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientDragSourceRegistration, resolvePluginUiClientDropTargetRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { createHostedEntityDragDropHandlers } from '@/components/plugins/hostApi/hostedEntityDragDrop';
 import { createPluginEntityDragDropBinding, executeMountedPluginEntityDropAction, type PluginEntityDragDropBinding } from './entityDragDrop/pluginEntityDragDropBinding';
@@ -2789,17 +2789,20 @@ function PluginSurfaceHostMount(props: Readonly<(
     const actionInputSelectionFactsKey = publishedActionSelection ?? readPluginActionInputSelectionPresenceSnapshot({
         hasPluginProjection: hasSelectionProjection, hasTargetedContributions: matchingSelectionTarget,
     });
-    const clientExecutableAdmission = useAppShellPluginUiProjection(value => ({
-        projection: value.pluginUiProjection,
-        mountedActionProjections: value.mountedActionProjections,
-        platform: resolvePluginUiClientExecutablePlatform(),
-        activation: value.clientExecutableActivation,
-        accountLifetime: value.accountLifetime,
-    }));
+    const appShellPluginUiProjection = useAppShellPluginUiProjectionSubscription();
     // The controller matches current Account scopes. The routed credential
     // lifetime here is intentionally distinct from AppShell's active lifetime.
-    const readClientExecutableAdmission = React.useCallback(() => clientExecutableAdmission,
-    [clientExecutableAdmission]);
+    const readClientExecutableAdmission = React.useCallback(() => {
+        const value = appShellPluginUiProjection.getSnapshot();
+        return {
+            projection: value.pluginUiProjection,
+            mountedActionProjections: value.mountedActionProjections,
+            platform: resolvePluginUiClientExecutablePlatform(),
+            activation: value.clientExecutableActivation,
+            accountLifetime: value.accountLifetime,
+        };
+    }, [appShellPluginUiProjection]);
+    const subscribeClientExecutableAdmission = appShellPluginUiProjection.subscribe;
     const controllerFacts = Object.freeze({
         ...baseControllerFacts,
         isHostCurrent: pluginRetired ? isDisabledPluginSurfaceCurrent : baseControllerFacts.isHostCurrent,
@@ -2821,6 +2824,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             : {}),
         isDaemonConnectionPending: () => machinePrerequisitesPending,
         readClientExecutableAdmission,
+        subscribeClientExecutableAdmission,
         daemonConnectionFailure: !needsMachineExecution || pluginExecution.selection.state.kind === 'selected'
             ? daemonConnectionFailure && { ...daemonConnectionFailure, layer: 'target', phase: 'admission',
                 retryable: isRetryableMountedTargetFailure(mountedTargetRead) } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']> : undefined,

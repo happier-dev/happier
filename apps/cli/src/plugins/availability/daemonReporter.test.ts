@@ -433,4 +433,46 @@ describe('daemon plugin Availability reporter', () => {
     expect(publisher.reportMaterializations.mock.calls[1]?.[0].snapshot.materializations)
       .toEqual(publisher.reportMaterializations.mock.calls[0]?.[0].snapshot.materializations);
   });
+
+  it('publishes new releases in parallel and skips already-acknowledged releases on unchanged or incremental reports', async () => {
+    const firstPublish = createDeferred();
+    publisher.publishRelease
+      .mockImplementationOnce(async (input) => {
+        await firstPublish.promise;
+        return { facts: input.facts, outcome: 'created' };
+      })
+      .mockImplementationOnce(async (input) => ({ facts: input.facts, outcome: 'created' }));
+    const reporter = createDaemonPluginAvailabilityReporter({
+      credentials,
+      getHomeServerIdentityId: () => 'srv_availability_daemon',
+      getMachineId: () => 'machine-current',
+    });
+
+    const initialReport = reporter.report({
+      revision: 12,
+      releasePublications: [release, unrelatedRelease],
+      materializations: [materialization, unrelatedMaterialization],
+    });
+    await Promise.resolve();
+    const dispatchedBeforeFirstSettled = publisher.publishRelease.mock.calls.length;
+    firstPublish.resolve();
+    await initialReport;
+
+    // Both releases should be dispatched concurrently without waiting for the first to settle.
+    expect(dispatchedBeforeFirstSettled).toBe(2);
+    expect(publisher.publishRelease).toHaveBeenCalledTimes(2);
+    expect(publisher.reportMaterializations).toHaveBeenCalledTimes(1);
+
+    // Repeating an unchanged snapshot (even with a newer observedAt) publishes zero releases and zero snapshots.
+    await reporter.report({
+      revision: 13,
+      releasePublications: [release, unrelatedRelease],
+      materializations: [
+        { ...materialization, observedAt: 99 },
+        { ...unrelatedMaterialization, observedAt: 99 },
+      ],
+    });
+    expect(publisher.publishRelease).toHaveBeenCalledTimes(2);
+    expect(publisher.reportMaterializations).toHaveBeenCalledTimes(1);
+  });
 });

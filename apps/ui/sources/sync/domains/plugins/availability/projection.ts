@@ -268,10 +268,10 @@ export function useActivePluginAccountAvailabilityReleaseClassifier(pluginId?: s
     materialization: PluginMachineMaterializationV1,
 ) => PluginAccountAvailabilityReleaseClassificationV1 {
     const reader = useActivePluginAccountAvailabilityReader(pluginId);
-    return reader?.classifyRelease ?? classifyUnavailableRelease;
+    return reader?.classifyRelease ?? classifyUnavailablePluginRelease;
 }
 
-function classifyUnavailableRelease(materialization: PluginMachineMaterializationV1): PluginAccountAvailabilityReleaseClassificationV1 {
+export function classifyUnavailablePluginRelease(materialization: PluginMachineMaterializationV1): PluginAccountAvailabilityReleaseClassificationV1 {
     return Object.freeze({
         ...projectPluginAccountAvailabilityMaterializationIdentity(materialization),
         releaseContent: 'unknown',

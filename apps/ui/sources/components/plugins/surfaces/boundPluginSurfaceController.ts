@@ -348,6 +348,7 @@ export type BoundPluginSurfaceFacts = Readonly<{
     isDaemonConnectionPending?: () => boolean;
     /** Existing complete-set activation observation, scoped by its incumbent Account owner. */
     readClientExecutableAdmission?: () => PluginUiClientActionAdmission | null;
+    subscribeClientExecutableAdmission?: (listener: () => void) => () => void;
     /** Live projection admission narrows interaction without retiring this physical mount. */
     isInteractionEnabled?: () => boolean;
 }>;
@@ -2061,7 +2062,9 @@ export function useBoundPluginSurfaceController(input: Readonly<{
         controller.activateMountedHostApiHandlers?.();
     }, [controller]);
     const connectionPending = facts.isDaemonConnectionPending?.() === true;
-    const clientExecutableAdmission = facts.readClientExecutableAdmission?.();
+    const readAdmission = facts.readClientExecutableAdmission;
+    const subscribeAdmission = facts.subscribeClientExecutableAdmission;
+    const currentAccountLifetime = facts.accountLifetime;
     // No Machine can run this mount and it is not connecting: nothing it asks will answer, so a glance that asks
     // nothing still has its frame say what to do (add a machine, or open the plugin), as a refused call would.
     const machineSettledUnavailable = facts.executionOriginSelectionKind === 'unavailable' && !connectionPending
@@ -2075,16 +2078,51 @@ export function useBoundPluginSurfaceController(input: Readonly<{
         return () => lendMachineNoticeRef.current?.(null);
     }, [controller, machineSettledUnavailable]);
     React.useLayoutEffect(() => {
+        let compositionUnsubscribe: (() => void) | null = null;
+        const syncCompositionObserver = (
+            admission: ReturnType<NonNullable<typeof readAdmission>> | undefined,
+        ) => {
+            const shouldObserve = admission?.activation.status === 'establishing'
+                && isPluginUiClientExecutableAccountCurrent(admission.accountLifetime, currentAccountLifetime);
+            if (shouldObserve && !compositionUnsubscribe) {
+                compositionUnsubscribe = getInstalledPluginUiClientExecutableComposition().subscribe(
+                    () => controller.hostApi.notifyConnectionSettled?.(),
+                );
+            } else if (!shouldObserve && compositionUnsubscribe) {
+                compositionUnsubscribe();
+                compositionUnsubscribe = null;
+            }
+        };
+        let lastAdmission = readAdmission?.();
         controller.hostApi.notifyConnectionSettled?.();
-    }, [controller, connectionPending, facts.daemonInteractionEnabled, facts.resolveContributedAction,
-        clientExecutableAdmission?.activation, clientExecutableAdmission?.projection,
-        clientExecutableAdmission?.mountedActionProjections, clientExecutableAdmission?.accountLifetime]);
-    const observesClientExecutables = clientExecutableAdmission?.activation.status === 'establishing'
-        && isPluginUiClientExecutableAccountCurrent(clientExecutableAdmission.accountLifetime, facts.accountLifetime);
-    React.useLayoutEffect(() => {
-        if (!observesClientExecutables) return;
-        return getInstalledPluginUiClientExecutableComposition().subscribe(() => controller.hostApi.notifyConnectionSettled?.());
-    }, [controller, observesClientExecutables]);
+        syncCompositionObserver(lastAdmission);
+        const unsubscribeProjection = subscribeAdmission?.(() => {
+            const nextAdmission = readAdmission?.();
+            if (
+                nextAdmission?.activation === lastAdmission?.activation
+                && nextAdmission?.projection === lastAdmission?.projection
+                && nextAdmission?.mountedActionProjections === lastAdmission?.mountedActionProjections
+                && nextAdmission?.accountLifetime === lastAdmission?.accountLifetime
+            ) {
+                return;
+            }
+            lastAdmission = nextAdmission;
+            controller.hostApi.notifyConnectionSettled?.();
+            syncCompositionObserver(nextAdmission);
+        });
+        return () => {
+            unsubscribeProjection?.();
+            compositionUnsubscribe?.();
+        };
+    }, [
+        controller,
+        connectionPending,
+        facts.daemonInteractionEnabled,
+        facts.resolveContributedAction,
+        readAdmission,
+        subscribeAdmission,
+        currentAccountLifetime,
+    ]);
     return controller;
 }
 
