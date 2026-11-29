@@ -371,18 +371,25 @@ export const TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_RUNTIME: PluginDynamicR
         if (options.signal.aborted) { await dispose(); return { dispose }; }
         options.signal.addEventListener('abort', onAbort, { once: true });
         try {
-            const relation = await options.resources.watch(relationResource, () => { state.relationsDirty = true; notify(); });
-            if (controller.signal.aborted) {
-                await relation.dispose();
-                return { dispose };
-            }
-            handles.push(relation);
-            const handle = await options.observeAction(watchAction, { kind: 'get', sessionId: id }, () => {
+            const watchRelation = options.resources.watch(relationResource, () => { state.relationsDirty = true; notify(); }).then(async (relation) => {
+                if (controller.signal.aborted) {
+                    await relation.dispose();
+                    return;
+                }
+                handles.push(relation);
+            });
+            const observeMetadata = options.observeAction(watchAction, { kind: 'get', sessionId: id }, () => {
                 state.metadataDirty = true;
                 notify();
-            }, { signal: controller.signal });
-            if (controller.signal.aborted) await handle.dispose();
-            else handles.push(handle);
+            }, { signal: controller.signal }).then(async (handle) => {
+                if (controller.signal.aborted) {
+                    await handle.dispose();
+                    return;
+                }
+                handles.push(handle);
+            });
+            await Promise.all([watchRelation, observeMetadata]);
+            if (controller.signal.aborted) return { dispose };
             await Promise.all([...state.native.values()].map(demand => observeNative(state, demand)));
             return { dispose };
         } catch (error) {

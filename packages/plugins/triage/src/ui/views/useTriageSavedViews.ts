@@ -113,17 +113,15 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
     if (!active || readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
     let watch: Readonly<{ dispose(): void }> | undefined;
+    void read(controller.signal);
     if (dataClient) {
       void dataClient.watchAccountData({ kind: 'kv', key: TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 },
         () => { void read(controller.signal); }, { signal: controller.signal }).then(opened => {
           if (controller.signal.aborted) { opened.dispose(); return; }
           watch = opened;
-          void read(controller.signal);
         }).catch(() => {
           if (!controller.signal.aborted) setUnavailable(true);
         });
-    } else {
-      void read(controller.signal);
     }
     return () => { controller.abort(); watch?.dispose(); };
   }, [active, dataClient, read, readiness.pending, readiness.ready, readiness.revision]);
