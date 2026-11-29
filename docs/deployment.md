@@ -6676,6 +6676,7 @@ stale. Plain variables default to both phases and can select either phase
 explicitly. Private bindings are runtime-only. Native image preparation invokes
 the pinned builder once per selected platform and records the plan steps,
 secret names and verified image digest on the existing own-server receipt.
+Activation and rollback use the recorded port for the runtime platform's image.
 Missing start or port is a typed refusal with override recovery in the
 Environment settings.
 

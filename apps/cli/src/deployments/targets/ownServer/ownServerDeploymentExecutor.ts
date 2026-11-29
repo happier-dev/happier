@@ -380,9 +380,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         bindings: environment.content.bindings, railpack: railpack !== undefined, assertCurrent }),
                 });
                 const referenceAddresses: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['referenceAddresses']> = [];
-                const railpackRuntimePort = content.ownServer?.railpackBuilds?.[0]?.port;
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec: runtime.exec, envPort, source,
-                    ...(railpack === undefined ? {} : { railpack, railpackRuntimePort,
+                    ...(railpack === undefined ? {} : { railpack, railpackBuilds: content.ownServer?.railpackBuilds,
                         railpackRuntimeVariableNames: selectEnvironmentVariableBindingsForPhaseV1(
                             environment.content.bindings, 'runtime', { railpack: true }).map(binding => binding.name) }),
                     onTelemetryProjection: facts => {

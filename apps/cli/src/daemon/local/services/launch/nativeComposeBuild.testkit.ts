@@ -31,6 +31,8 @@ import { nativeRailpackBuildVariableAliases } from './nativeComposeRailpack';
 
 /** The launch phase the canonical secret-binding owner accepts. */
 type LaunchPhase = NonNullable<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0]['phase']>;
+type NativeBuildRuntimeSelection = Partial<Pick<NativeComposeEnvironmentProjectInput, 'images' | 'railpackBuilds'>>
+    & Readonly<{ machineId?: string }>;
 
 export const nativeBuildFixtureDigest = (value: string | Buffer) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 const buildSecret = 'buildkit-only-fixture-secret';
@@ -53,7 +55,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
     requests: Parameters<ProjectNativeToolchainIo['run']>[0][];
     expected: ReadonlyMap<string, Readonly<{ configDigest: string; manifestDigest: string }>>;
     runtimeMachineIds: readonly string[];
-    readRuntimeProjection(input?: Readonly<{ machineId?: string; images?: readonly DeploymentImageV1[]; railpackRuntimePort?: number }>): Promise<NativeComposeProjectRender>;
+    readRuntimeProjection(input?: NativeBuildRuntimeSelection): Promise<NativeComposeProjectRender>;
     withApprovedImages(images: readonly DeploymentImageV1[], visit: (project: NativeComposeEnvironmentProject) => Promise<void>): Promise<void>;
 }>) => Promise<void>, options?: Readonly<{ environmentInstanceId?: string; secretArgument?: boolean; corruptArchive?: boolean; dynamicSecretName?: boolean;
     prebuilt?: boolean; prebuiltIndex?: boolean; preapprovalIndex?: boolean; extensionSecret?: boolean; selectedSubset?: boolean;
@@ -61,6 +63,8 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
     railpack?: Readonly<{ root?: string; framework?: string; start?: string; port?: number }>;
     railpackMissingStart?: boolean;
     railpackDetectedPort?: number;
+    onRailpackRuntimeConfig?(config: unknown): void;
+    onRailpackPrepared?(signal: AbortSignal | undefined): void;
     sourceCompose?: Readonly<{ document: string; services: readonly string[] }>;
     bakeFailure?: 'unsupportedPlatform' | 'execFormat' | 'buildFailed';
     bakeFailurePlatform?: string;
@@ -261,6 +265,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                     secrets: ['BUILD_PUBLIC'], deploy: { startCommand: request.args.includes('--start-cmd') ? argument('--start-cmd') : 'node server.cjs',
                         ...(options.railpackDetectedPort === undefined ? {} : { variables: { PORT: String(options.railpackDetectedPort) } }) },
                 }));
+                options.onRailpackPrepared?.(request.signal);
                 return { exitCode: hasStart ? 0 : 1, stdout: 'PRIVATE_PROCESS_SENTINEL' };
             }
             if (options?.railpack && request.args[0] === 'buildx' && request.args[1] === 'build') {
@@ -334,6 +339,9 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                 : 'native-build-fixture-engine' }) };
             if (request.args.includes('version')) return { exitCode: 0, stdout: request.args.includes('compose') ? '2.39.4' : 'linux/amd64' };
             if (request.args.includes('config')) {
+                if (options?.onRailpackRuntimeConfig && request.stdin && request.args.includes('--no-consistency')) {
+                    options.onRailpackRuntimeConfig(JSON.parse(Buffer.from(request.stdin).toString('utf8')));
+                }
                 if (sourceNormalization) {
                     assert.equal(Object.hasOwn(request.env, 'BUILD_SECRET'), false);
                     assert.equal(Object.hasOwn(request.env, 'BUILD_PUBLIC'), false);
@@ -520,7 +528,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             const queued = createProject(images);
             try { await visit(queued); } finally { await queued.dispose(); }
         };
-        const readRuntimeProjection = async (selection?: Readonly<{ machineId?: string; images?: readonly DeploymentImageV1[]; railpackRuntimePort?: number }>) => {
+        const readRuntimeProjection = async (selection?: NativeBuildRuntimeSelection) => {
             const installation = runtimeInstallations.find(value => value.machineId === (selection?.machineId ?? runtimeInstallations[0]!.machineId));
             assert.ok(installation, 'Runtime must use a prepared installation');
             const runtimeSource = { ...source, machineId: installation.machineId, installationId: installation.installationId };
@@ -540,7 +548,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                 return { image, ...transport, async acquire() { return { path, ...transport }; } };
             }));
             const runtime = createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort: runtimeEnvPort, source: runtimeSource,
-                ...strategy, railpackRuntimePort: selection?.railpackRuntimePort,
+                ...strategy, railpackBuilds: selection?.railpackBuilds,
                 files: [composeFile], services: options?.selectedSubset || options?.railpack ? ['web'] : ['web', 'worker'], images: selection?.images ?? [],
                 ...(archives.length ? { imageAcquisition: { operation: 'deploy', archives } } : {}), io, async settleNative() {} });
             try {

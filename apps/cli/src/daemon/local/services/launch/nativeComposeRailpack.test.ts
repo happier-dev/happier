@@ -45,7 +45,7 @@ describe('admitted Railpack source builds', () => {
             expect(JSON.stringify(result)).not.toMatch(/visible-build-value|PRIVATE_PROCESS_SENTINEL|NODE_ENV|runtime-only-fixture-secret/u);
             expect(log.join('')).toContain('building image with');
             expect(log.join('')).not.toContain('visible-build-value');
-            await expect(readRuntimeProjection({ images: result.images, railpackRuntimePort: result.railpackBuilds?.[0]?.port }))
+            await expect(readRuntimeProjection({ images: result.images, railpackBuilds: result.railpackBuilds }))
                 .resolves.toMatchObject({ services: ['web'] });
         }, { railpack: { root: 'application', framework: 'node', start: 'node server.cjs' }, railpackDetectedPort: 3000,
             stageOutput: { appendRedacted: (_stream, chunk) => log.push(Buffer.from(chunk).toString()), assertWritten() {} } });
@@ -63,6 +63,33 @@ describe('admitted Railpack source builds', () => {
             expect(requests.some(request => request.args[0] === 'buildx' && request.args[1] === 'build')).toBe(false);
             expect(JSON.stringify(failure)).not.toContain('PRIVATE_PROCESS_SENTINEL');
         }, fixture);
+    });
+
+    it('renders the port from the retained plan for the selected runtime image', async () => {
+        const models: unknown[] = [];
+        await withBuilder(async ({ project, readRuntimeProjection }) => {
+            const result = await admitted(project, context => project.prepareImages({ context, platforms, build }));
+            const plans = result.railpackBuilds!;
+            // Retained receipts may enumerate platforms in a different order.
+            const railpackBuilds = [{ ...plans[1]!, port: 8081 }, plans[0]!];
+            await readRuntimeProjection({ images: result.images, railpackBuilds });
+            expect(models[0]).toMatchObject({ services: { web: { environment: { PORT: '3000' }, expose: ['3000'] } } });
+        }, { railpack: { root: 'application' }, railpackDetectedPort: 3000, onRailpackRuntimeConfig: config => models.push(config) });
+    });
+
+    it('does not start Buildx or another platform after cancellation during prepare', async () => {
+        const cancellation = new AbortController();
+        const reason = new DOMException('Cancelled during Railpack prepare', 'AbortError');
+        await withBuilder(async ({ project, requests }) => {
+            await expect(admitted(project, context =>
+                project.prepareImages({ context, platforms, build, signal: cancellation.signal })))
+                .rejects.toBe(reason);
+            expect(requests.filter(request => request.args[0] === 'prepare')).toHaveLength(1);
+            expect(requests.some(request => request.args[0] === 'buildx' && request.args[1] === 'build')).toBe(false);
+        }, { railpack: { root: 'application', port: 3000 }, onRailpackPrepared: signal => {
+            expect(signal).toBe(cancellation.signal);
+            cancellation.abort(reason);
+        } });
     });
 
     it.skipIf(process.platform === 'win32')('refuses a selected root replaced by a symlink outside the retained source', async () => {

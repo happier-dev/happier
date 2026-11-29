@@ -1,4 +1,5 @@
 import { projectDeploymentRailpackComposeSelectionV1, type DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import type { DeploymentRailpackBuildV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { DeploymentFailureRecoveryV1Schema, projectDeploymentFailureRecoveryV1,
     type DeploymentNativeActivationFailureV1, type DeploymentNativeComposeFailureV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -150,8 +151,8 @@ export type NativeComposeEnvironmentProjectInput = Readonly<{
     files: readonly string[];
     sourceKind?: DeploymentSourceIntentV1['kind'];
     railpack?: NativeRailpackOverrides;
-    /** Port observed by build when the reviewed override left detection to Railpack. */
-    railpackRuntimePort?: number;
+    /** Receipt plans accepted with the corresponding service/platform image pins. */
+    railpackBuilds?: readonly DeploymentRailpackBuildV1[];
     /** P42 supplies the runtime-phase inventory; its values stay in the native carrier. */
     railpackRuntimeVariableNames?: readonly string[];
     profiles?: readonly string[];
@@ -1114,8 +1115,10 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         if (input.railpack) {
             // The source has no Compose file. Only the existing native runtime
             // projection resolves this model against separately admitted bindings.
+            const runtimePort = input.railpackBuilds?.find(build =>
+                normalizeNativeComposePlatform(build.platform) === runtimePlatform)?.port;
             const model = createNativeRailpackComposeModel({ projectName, sourceRoot: input.source.rootPath, overrides: input.railpack,
-                runtimePort: input.railpackRuntimePort, runtimeVariableNames: input.railpackRuntimeVariableNames ?? [] });
+                runtimePort, runtimeVariableNames: input.railpackRuntimeVariableNames ?? [] });
             const { root, framework, start, port } = input.railpack;
             const digest = `sha256:${createHash('sha256').update(JSON.stringify({ strategy: 'railpack', root, framework, start, port })).digest('hex')}`;
             return { model, configInputDigests: [{ path: projectDeploymentRailpackComposeSelectionV1().path, digest }], toolVersion };
