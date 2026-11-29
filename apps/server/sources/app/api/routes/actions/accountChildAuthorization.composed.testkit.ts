@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { Server } from 'socket.io';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -524,15 +524,26 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                 const targetless = await send(mintPath, 'POST', ACTION_INVOKE_ACTION_ID_V1,
                     { ...request, envelope: targetlessEnvelope });
                 expect(targetless.statusCode, targetless.body).toBe(401);
-                const child = await send(mintPath, 'POST', ACTION_INVOKE_ACTION_ID_V1, request);
+                const findFirstMachine = db.machine.findFirst.bind(db.machine);
+                const repeatedCarrierLookup = vi.spyOn(db.machine, 'findFirst').mockImplementation(args => findFirstMachine(args));
+                let repeatedReads = 0;
+                const child = await send(mintPath, 'POST', ACTION_INVOKE_ACTION_ID_V1, request)
+                    .finally(() => {
+                        repeatedReads = repeatedCarrierLookup.mock.calls.filter(([args]) => args?.where?.id === machineId
+                            && args.select?.installationId && args.select.installationPublicKey && args.select.revokedAt
+                            && args.select.replacedByMachineId).length;
+                        repeatedCarrierLookup.mockRestore();
+                    });
                 expect(child.statusCode, child.body).toBe(200);
+                // The parent Machine still signs the request. The collector already selected its carrier.
+                expect(repeatedReads).toBe(1);
                 const { telemetryReadInstallationPublicKey, ...issued } = ExternalActionExecutionAuthorizationV1Schema.parse(child.json());
                 expect(issued.binding).toMatchObject({
                     credentialId, principalId: authorization.binding.principalId, grant,
                     usageCollectorParent: { requestId: authorization.binding.requestId,
                         requestEnvelopeDigest: authorization.binding.requestEnvelopeDigest },
                 });
-                if (!telemetryReadInstallationPublicKey) throw new Error('The admitted collector needs an installation key');
+                expect(telemetryReadInstallationPublicKey).toBe(Buffer.from(f.keyPair.publicKey).toString('base64url'));
                 const executionAuthorization = sealManagedControllerActionCodecV1({ authorization: issued, material,
                     installationPublicKey: new Uint8Array(f.keyPair.publicKey), randomBytes });
                 const relayPath = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${ACTION_INVOKE_ACTION_ID_V1}`;

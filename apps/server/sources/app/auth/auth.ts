@@ -698,7 +698,7 @@ class AuthModule {
             || selection.custodianAccountId !== admitted.custodianAccountId)) {
             throw refuse('machine_installation', 'target_unavailable');
         }
-        const carrier = selection ?? (input.requesterOperationRead && admitted?.requesterOperationReadPublicKey ? admitted : undefined);
+        const carrier = selection ?? (input.requesterOperationRead && admitted?.selectedInstallationPublicKey ? admitted : undefined);
         const machine = carrier ? { accountId: carrier.custodianAccountId, installationId: carrier.installationId }
             : await db.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, installationId: true } });
         if (!machine?.installationId) throw refuse('machine_installation', 'target_unavailable');

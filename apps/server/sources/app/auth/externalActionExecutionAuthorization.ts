@@ -457,8 +457,8 @@ export function isExternalActionHomeRelayAccountEligible(
 
 export type ExternalActionExecutionMachineAdmissionFacts =
     import('./externalActionManagedAdmission').ManagedActionMachineAdmissionFacts & Readonly<{
-        /** Public key from the same installed carrier that owns the selected custody. */
-        requesterOperationReadPublicKey?: Uint8Array;
+        /** Present when select read this key together with the installed carrier's current custody. */
+        selectedInstallationPublicKey?: Uint8Array | null;
     }>;
 
 export async function resolveExternalActionExecutionMachineAdmissionInTx(
@@ -563,8 +563,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
                 || native.installationId !== machine.installationId)) return { kind: 'denied', code: 'machine_unavailable' };
         return { kind: 'admitted', actorAccountId: input.actorAccountId, machineId: input.machineId, role: 'use',
             custodianAccountId: machine.accountId, installationId: machine.installationId, encryptionMode: mode.mode,
-            ...(input.requesterOperationRead && machine.installationPublicKey
-                ? { requesterOperationReadPublicKey: machine.installationPublicKey } : {}) };
+            ...(input.requesterOperationRead || input.telemetryCollectorCodec
+                ? { selectedInstallationPublicKey: machine.installationPublicKey } : {}) };
     }
     if (native?.managedContinuation && input.actionId === native.actionId && input.actorAccountId === native.accountId
         && input.machineId === native.machineId) {

@@ -933,7 +933,8 @@ export function registerExternalActionRoutes(
                 return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
                     undefined, undefined, undefined, admission?.diagnostic, failureCause);
             }
-            const machine = requesterOperationRead ? null : await db.machine.findFirst({
+            const selectedInstallation = 'selectedInstallationPublicKey' in admission;
+            const machine = requesterOperationRead || selectedInstallation ? null : await db.machine.findFirst({
                 where: { id: receivingMachineId, accountId: admission.custodianAccountId,
                     installationId: admission.installationId },
                 select: {
@@ -943,8 +944,8 @@ export function registerExternalActionRoutes(
                     installationPublicKey: true,
                 },
             });
-            const installationPublicKey = requesterOperationRead
-                ? 'requesterOperationReadPublicKey' in admission ? admission.requesterOperationReadPublicKey : undefined
+            const installationPublicKey = selectedInstallation
+                ? admission.selectedInstallationPublicKey
                 : machine?.installationId && classifyMachineAvailabilityState(machine) === 'available'
                     ? machine.installationPublicKey : undefined;
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
@@ -1036,7 +1037,7 @@ export function registerExternalActionRoutes(
                 const managedFiniteWake = isExternalActionManagedWakeRootV1(authorization.binding)
                     ? await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: authorization })) : null;
                 if (requesterOperationRead || telemetryCollectorCodec && authorization.binding.deploymentTelemetryRead) {
-                    if (!requesterOperationRead && (authorization.binding.installationId !== machine?.installationId
+                    if (!requesterOperationRead && (authorization.binding.installationId !== admission.installationId
                         || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {
                         return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
                     }
