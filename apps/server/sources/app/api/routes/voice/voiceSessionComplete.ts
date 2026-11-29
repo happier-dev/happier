@@ -17,23 +17,20 @@ export type VoiceSessionCompletionResult =
     | Readonly<{ ok: true; durationSeconds: number }>
     | Readonly<{ ok: false; reason: "not_found" | "upstream_error" }>;
 
-/** Settles provider-attested terminal usage for both completion and release. */
-export async function completeVoiceSession(input: Readonly<{
-    requestHomeEnv: NodeJS.ProcessEnv;
-    userId: string;
-    leaseId: string;
-    providerConversationId: string;
-    signal?: AbortSignal;
-}>): Promise<VoiceSessionCompletionResult> {
-    const { requestHomeEnv, userId, leaseId, providerConversationId, signal } = input;
-    const providerIdentity = createVoiceProviderConversationIdentity({
-        providerId: elevenLabsAgentsVoiceProviderId, providerConversationId,
-    });
-    const lease = await db.voiceSessionLease.findFirst({
-        where: {
-            id: leaseId,
-            accountId: userId,
-        },
+const completedConversationSelect = {
+    accountId: true,
+    providerId: true,
+    providerConversationId: true,
+    providerConversationKey: true,
+    durationSeconds: true,
+    grantedBy: true,
+    grantPeriodKey: true,
+} as const;
+
+/** Reads the account-scoped settlement context shared by completion and release. */
+export async function readVoiceSessionCompletionLease(userId: string, leaseId: string) {
+    return await db.voiceSessionLease.findFirst({
+        where: { id: leaseId, accountId: userId },
         select: {
             id: true,
             accountId: true,
@@ -43,8 +40,26 @@ export async function completeVoiceSession(input: Readonly<{
             providerBindingNonce: true,
             createdAt: true,
             expiresAt: true,
+            providerConversationId: true,
+            conversation: { select: completedConversationSelect },
         },
     });
+}
+
+/** Settles provider-attested terminal usage for both completion and release. */
+export async function completeVoiceSession(input: Readonly<{
+    requestHomeEnv: NodeJS.ProcessEnv;
+    userId: string;
+    leaseId: string;
+    providerConversationId: string;
+    signal?: AbortSignal;
+    lease?: Awaited<ReturnType<typeof readVoiceSessionCompletionLease>>;
+}>): Promise<VoiceSessionCompletionResult> {
+    const { requestHomeEnv, userId, leaseId, providerConversationId, signal } = input;
+    const providerIdentity = createVoiceProviderConversationIdentity({
+        providerId: elevenLabsAgentsVoiceProviderId, providerConversationId,
+    });
+    const lease = input.lease === undefined ? await readVoiceSessionCompletionLease(userId, leaseId) : input.lease;
     if (!lease) {
         // Fail closed without leaking whether the lease exists for other users.
         return { ok: false, reason: "not_found" as const };
@@ -57,18 +72,7 @@ export async function completeVoiceSession(input: Readonly<{
     // lost response does not become an upstream failure if the provider is later unavailable.
     // Legacy null-key rows still continue through verification so this request upgrades them.
     try {
-        const completedForLease = await db.voiceConversation.findUnique({
-            where: { leaseId: lease.id },
-            select: {
-                accountId: true,
-                providerId: true,
-                providerConversationId: true,
-                providerConversationKey: true,
-                durationSeconds: true,
-                grantedBy: true,
-                grantPeriodKey: true,
-            },
-        });
+        const completedForLease = lease.conversation;
         if (
             completedForLease?.providerConversationKey === providerIdentity.providerConversationKey &&
             completedForLease.grantedBy !== null &&
@@ -132,40 +136,42 @@ export async function completeVoiceSession(input: Readonly<{
         const result = await inTx(async (tx) => {
             // All rejection/conflict reads must finish before the first mutation. Returning a
             // rejection after a write would commit that write in an interactive transaction.
-            const currentLease = await tx.voiceSessionLease.findFirst({
-                where: {
-                    id: lease.id,
-                    accountId: lease.accountId,
-                },
-                select: {
-                    id: true,
-                    accountId: true,
-                    elevenLabsAgentId: true,
-                    grantedBy: true,
-                    periodKey: true,
-                    providerBindingNonce: true,
-                },
-            });
-
-            const existingForConversationByKey = await tx.voiceConversation.findUnique({
-                where: {
-                    providerId_providerConversationKey: {
-                        providerId: providerIdentity.providerId,
-                        providerConversationKey: providerIdentity.providerConversationKey,
+            const [currentLease, existingForConversationByKey] = await Promise.all([
+                tx.voiceSessionLease.findFirst({
+                    where: {
+                        id: lease.id,
+                        accountId: lease.accountId,
                     },
-                },
-                select: {
-                    id: true,
-                    accountId: true,
-                    leaseId: true,
-                    providerId: true,
-                    providerConversationId: true,
-                    providerConversationKey: true,
-                    durationSeconds: true,
-                    grantedBy: true,
-                    grantPeriodKey: true,
-                },
-            });
+                    select: {
+                        id: true,
+                        accountId: true,
+                        elevenLabsAgentId: true,
+                        grantedBy: true,
+                        periodKey: true,
+                        providerBindingNonce: true,
+                        conversation: { select: completedConversationSelect },
+                    },
+                }),
+                tx.voiceConversation.findUnique({
+                    where: {
+                        providerId_providerConversationKey: {
+                            providerId: providerIdentity.providerId,
+                            providerConversationKey: providerIdentity.providerConversationKey,
+                        },
+                    },
+                    select: {
+                        id: true,
+                        accountId: true,
+                        leaseId: true,
+                        providerId: true,
+                        providerConversationId: true,
+                        providerConversationKey: true,
+                        durationSeconds: true,
+                        grantedBy: true,
+                        grantPeriodKey: true,
+                    },
+                }),
+            ]);
             if (existingForConversationByKey) {
                 assertVoiceProviderConversationIdentityExactMatch({
                     expected: providerIdentity,
@@ -201,17 +207,7 @@ export async function completeVoiceSession(input: Readonly<{
                   });
             const existingForConversation = existingForConversationByKey ?? legacyExistingForConversation;
 
-            const existingForLease = await tx.voiceConversation.findUnique({
-                where: { leaseId: lease.id },
-                select: {
-                    accountId: true,
-                    providerId: true,
-                    providerConversationId: true,
-                    providerConversationKey: true,
-                    grantedBy: true,
-                    grantPeriodKey: true,
-                },
-            });
+            const existingForLease = currentLease?.conversation;
 
             if (
                 !currentLease ||

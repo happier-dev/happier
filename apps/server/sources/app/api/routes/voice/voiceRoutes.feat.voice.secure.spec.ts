@@ -29,6 +29,8 @@ const dbTransaction = createDbTransactionMock(() => ({
     ...inTxPostgresControlStatementMock,
     ...homeConfigSnapshotPostgresQueryMock,
     $executeRawUnsafe: postgresRawExecute,
+    // The genuine database boundary now transfers legacy provenance as one set.
+    $executeRaw: vi.fn(async () => 0),
 }));
 
 installDbModuleMock(() => ({
@@ -77,7 +79,7 @@ describe("voiceRoutes (secure)", () => {
         leaseFindMany.mockResolvedValue([{ id: "lease_1" }]);
         leaseDelete.mockResolvedValue({});
         leaseDeleteMany.mockResolvedValue({ count: 0 });
-        conversationAggregate.mockResolvedValue({ _sum: { durationSeconds: 0 } });
+        conversationAggregate.mockResolvedValue({ _sum: { durationSeconds: 0 }, _count: { _all: 0 } });
         conversationFindMany.mockResolvedValue([]);
         conversationUpdateMany.mockResolvedValue({ count: 0 });
 
@@ -244,7 +246,7 @@ describe("voiceRoutes (secure)", () => {
             VOICE_MAX_CONCURRENT_SESSIONS: "1",
             VOICE_MAX_SESSION_SECONDS: "600",
         });
-        conversationAggregate.mockResolvedValueOnce({ _sum: { durationSeconds: 60 } });
+        conversationAggregate.mockResolvedValueOnce({ _sum: { durationSeconds: 60 }, _count: { _all: 0 } });
         leaseCount.mockImplementation(async (args: any) => args?.where?.conversation === null ? 1 : 0);
 
         (globalThis.fetch as any).mockResolvedValueOnce({
@@ -508,7 +510,7 @@ describe("voiceRoutes (secure)", () => {
             VOICE_MAX_CONCURRENT_SESSIONS: "1",
             VOICE_MAX_SESSION_SECONDS: "600",
         });
-        conversationAggregate.mockResolvedValueOnce({ _sum: { durationSeconds: 60 } });
+        conversationAggregate.mockResolvedValueOnce({ _sum: { durationSeconds: 60 }, _count: { _all: 0 } });
         leaseCount.mockImplementation(async (args: any) => args?.where?.conversation === null ? 1 : 0);
         (globalThis.fetch as any).mockResolvedValueOnce({
             ok: true,
@@ -543,7 +545,7 @@ describe("voiceRoutes (secure)", () => {
             VOICE_MAX_CONCURRENT_SESSIONS: "1",
             VOICE_MAX_SESSION_SECONDS: "600",
         });
-        conversationAggregate.mockResolvedValueOnce({ _sum: { durationSeconds: 0 } });
+        conversationAggregate.mockResolvedValueOnce({ _sum: { durationSeconds: 0 }, _count: { _all: 0 } });
         leaseCount.mockImplementation(async (args: any) => args?.where?.conversation === null ? 1 : 0);
 
         const route = createRouteTestBuilder({
@@ -573,7 +575,7 @@ describe("voiceRoutes (secure)", () => {
             VOICE_MAX_CONCURRENT_SESSIONS: "1",
             VOICE_MAX_SESSION_SECONDS: "600",
         });
-        conversationAggregate.mockResolvedValueOnce({ _sum: { durationSeconds: 0 } });
+        conversationAggregate.mockResolvedValueOnce({ _sum: { durationSeconds: 0 }, _count: { _all: 0 } });
         leaseCount.mockImplementation(async (args: any) => args?.where?.conversation === null ? 1 : 0);
 
         (globalThis.fetch as any).mockResolvedValueOnce({

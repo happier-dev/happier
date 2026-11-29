@@ -134,7 +134,6 @@ export function registerVoiceMintRoute(
         const now = new Date();
         const expiresAt = new Date(now.getTime() + maxSessionSeconds * 1000);
         const { periodKey, dayStart } = resolveVoiceQuotaWindow(now);
-        const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
 
         // Global cost guardrail: cap voice minutes per day (UTC). The daily/monthly minute reads
         // run INSIDE the per-account advisory lock + Serializable tx below (alongside the durable
@@ -180,143 +179,57 @@ export function registerVoiceMintRoute(
                     throw new Error("voice_provider_binding_nonce_missing");
                 }
 
-                const activeWinners = await tx.voiceSessionLease.findMany({
-                    where: { accountId: userId, expiresAt: { gt: now }, conversation: null },
-                    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-                    take: maxConcurrentSessions,
-                    select: { id: true },
-                });
-                const isWithinConcurrency = activeWinners.some((l) => l.id === lease.id);
-                if (!isWithinConcurrency) {
-                    await tx.voiceSessionLease.delete({ where: { id: lease.id } }).catch(() => {});
-                    return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
-                }
-
-                // Minute caps (daily cost guardrail + free-tier monthly minutes). Both are read inside
-                // the locked tx so the candidate lease is already counted as a full-duration pending
-                // session — concurrent mints serialize through the lock and each re-reads the budget
-                // including prior winners, preventing over-grant. The daily all-grant guardrail uses
-                // observation time; the monthly free allowance uses the exact lease grant period.
-                const countLeaseMinutesSince = async (
-                    since: Date,
-                    options: Readonly<{
-                        freeGrantsOnly: boolean;
-                        grantPeriodKey?: string;
-                    }>,
-                ): Promise<number> => {
-                    const completedGrantFilter = options.freeGrantsOnly
-                        ? {
-                              OR: [
-                                  {
-                                      grantedBy: "free",
-                                      ...(options.grantPeriodKey
-                                          ? { grantPeriodKey: options.grantPeriodKey }
-                                          : {}),
-                                  },
-                                  // During a rolling deployment, an older completion writer can
-                                  // omit the additive field. Use the still-present lease only when
-                                  // it supplies exact provenance; a pruned NULL row remains unknown.
-                                  {
-                                      grantedBy: null,
-                                      ...(options.grantPeriodKey ? { grantPeriodKey: null } : {}),
-                                      lease: {
-                                          grantedBy: "free",
-                                          ...(options.grantPeriodKey
-                                              ? { periodKey: options.grantPeriodKey }
-                                              : {}),
-                                      },
-                                  },
-                              ],
-                          }
-                        : {};
-                    const pendingGrantFilter = options.freeGrantsOnly
-                        ? { grantedBy: "free" }
-                        : {};
-                    const [agg, pendingLeaseCount] = await Promise.all([
+                // Monthly sessions and minutes share the exact grant census. Keep the
+                // daily observation-time census distinct from monthly grant provenance.
+                const countUsage = async (monthly: boolean) => {
+                    const [completed, pending] = await Promise.all([
                         tx.voiceConversation.aggregate({
                             where: {
                                 accountId: userId,
-                                ...(options.grantPeriodKey
-                                    ? {}
-                                    : { createdAt: { gte: since } }),
-                                ...completedGrantFilter,
+                                ...(monthly ? {
+                                    OR: [
+                                        { grantedBy: "free", grantPeriodKey: periodKey },
+                                        { grantedBy: null, grantPeriodKey: null,
+                                            lease: { grantedBy: "free", periodKey } },
+                                    ],
+                                } : { createdAt: { gte: dayStart } }),
                             },
                             _sum: { durationSeconds: true },
+                            _count: { _all: true },
                         }),
-                        // Conservative accounting: count in-flight (uncompleted) sessions — including
-                        // the candidate lease created above — as full max duration. This prevents users
-                        // from bypassing minute caps by simply never reporting completion.
-                        tx.voiceSessionLease.count({
-                            where: {
-                                accountId: userId,
-                                ...(options.grantPeriodKey
-                                    ? { periodKey: options.grantPeriodKey }
-                                    : { createdAt: { gte: since } }),
-                                conversation: null,
-                                ...pendingGrantFilter,
-                            },
-                        }),
+                        tx.voiceSessionLease.count({ where: {
+                            accountId: userId,
+                            ...(monthly ? { periodKey, grantedBy: "free" } : { createdAt: { gte: dayStart } }),
+                            // Expiry releases concurrency, never reserved quota usage.
+                            conversation: null,
+                        } }),
                     ]);
-                    const usedSeconds = Number(agg._sum.durationSeconds ?? 0);
-                    const pendingSeconds = Math.max(0, Number(pendingLeaseCount ?? 0)) * maxSessionSeconds;
-                    return usedSeconds + pendingSeconds;
+                    return {
+                        seconds: Number(completed._sum.durationSeconds ?? 0) + pending * maxSessionSeconds,
+                        sessions: completed._count._all + pending,
+                    };
                 };
-
-                if (maxMinutesPerDay > 0) {
-                    const effectiveSeconds = await countLeaseMinutesSince(dayStart, { freeGrantsOnly: false });
-                    if (Number.isFinite(effectiveSeconds) && effectiveSeconds > maxMinutesPerDay * 60) {
-                        await tx.voiceSessionLease.delete({ where: { id: lease.id } }).catch(() => {});
-                        return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
-                    }
+                const [activeWinners, daily, monthly] = await Promise.all([
+                    tx.voiceSessionLease.findMany({
+                        where: { accountId: userId, expiresAt: { gt: now }, conversation: null },
+                        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                        take: maxConcurrentSessions,
+                        select: { id: true },
+                    }),
+                    maxMinutesPerDay > 0 ? countUsage(false) : null,
+                    enforceFreeMinutesPerMonth || freeSessionsPerMonth > 0 ? countUsage(true) : null,
+                ]);
+                if (!activeWinners.some((winner) => winner.id === lease.id)) {
+                    await tx.voiceSessionLease.delete({ where: { id: lease.id } }).catch(() => {});
+                    return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
                 }
-
-                if (enforceFreeMinutesPerMonth) {
-                    const effectiveSeconds = await countLeaseMinutesSince(monthStart, {
-                        freeGrantsOnly: true,
-                        grantPeriodKey: periodKey,
-                    });
-                    if (Number.isFinite(effectiveSeconds) && effectiveSeconds > freeMinutesPerMonth * 60) {
-                        await tx.voiceSessionLease.delete({ where: { id: lease.id } }).catch(() => {});
-                        return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
-                    }
-                }
-
-                if (freeSessionsPerMonth > 0) {
-                    // Count consumed free sessions independent of lease-cleanup timing.
-                    // Completed sessions persist as VoiceConversation rows (which survive the
-                    // 24h opportunistic cleanup and the retention rule that prune leases), so
-                    // a user can no longer reset the monthly quota by waiting for old leases
-                    // to be deleted. In-flight (not-yet-completed) free leases for the period
-                    // are added so concurrent pending sessions still count toward the quota.
-                    const [completedThisPeriod, pendingThisPeriod] = await Promise.all([
-                        tx.voiceConversation.count({
-                            where: {
-                                accountId: userId,
-                                OR: [
-                                    {
-                                        grantedBy: "free",
-                                        grantPeriodKey: periodKey,
-                                    },
-                                    {
-                                        grantedBy: null,
-                                        grantPeriodKey: null,
-                                        lease: {
-                                            grantedBy: "free",
-                                            periodKey,
-                                        },
-                                    },
-                                ],
-                            },
-                        }),
-                        tx.voiceSessionLease.count({
-                            where: { accountId: userId, periodKey, grantedBy: "free", conversation: null },
-                        }),
-                    ]);
-                    const consumedFreeSessions = completedThisPeriod + pendingThisPeriod;
-                    if (consumedFreeSessions > freeSessionsPerMonth) {
-                        await tx.voiceSessionLease.delete({ where: { id: lease.id } }).catch(() => {});
-                        return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
-                    }
+                if (
+                    (daily && Number.isFinite(daily.seconds) && daily.seconds > maxMinutesPerDay * 60) ||
+                    (enforceFreeMinutesPerMonth && monthly && Number.isFinite(monthly.seconds) && monthly.seconds > freeMinutesPerMonth * 60) ||
+                    (freeSessionsPerMonth > 0 && monthly && monthly.sessions > freeSessionsPerMonth)
+                ) {
+                    await tx.voiceSessionLease.delete({ where: { id: lease.id } }).catch(() => {});
+                    return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
                 }
 
                 return { ok: true as const, leaseId: lease.id, bindingNonce: lease.providerBindingNonce };

@@ -1,3 +1,5 @@
+import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx } from "@/storage/inTx";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
 
@@ -20,6 +22,9 @@ type PruneExpiredVoiceSessionLeasesParams = Readonly<{
 export async function pruneExpiredVoiceSessionLeases(
     params: PruneExpiredVoiceSessionLeasesParams,
 ): Promise<number> {
+    // PostgreSQL/Prisma permits 32,767 binds. Reserve one for the DELETE cutoff;
+    // the UPDATE uses one bind per lease. Retention resumes remaining rows next run.
+    const batchSize = 32_767 - 1;
     const { periodKey, dayStart } = resolveVoiceQuotaWindow(params.now ?? new Date());
     return await inTx(async (tx) => {
         const where = {
@@ -35,7 +40,7 @@ export async function pruneExpiredVoiceSessionLeases(
         const leases = await tx.voiceSessionLease.findMany({
             where,
             orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
-            ...(params.limit === undefined ? {} : { take: params.limit }),
+            take: Math.min(params.limit ?? batchSize, batchSize),
             select: { id: true },
         });
         if (params.dryRun || leases.length === 0) {
@@ -43,44 +48,26 @@ export async function pruneExpiredVoiceSessionLeases(
         }
 
         const leaseIds = leases.map((lease) => lease.id);
-        const completedWithoutGrant = await tx.voiceConversation.findMany({
-            where: {
-                leaseId: { in: leaseIds },
-                OR: [
-                    { grantedBy: null },
-                    { grantPeriodKey: null },
-                ],
-            },
-            select: {
-                id: true,
-                leaseId: true,
-                grantedBy: true,
-                grantPeriodKey: true,
-                lease: {
-                    select: {
-                        grantedBy: true,
-                        periodKey: true,
-                    },
-                },
-            },
-        });
-        for (const conversation of completedWithoutGrant) {
-            if (!conversation.leaseId || !conversation.lease) continue;
-            await tx.voiceConversation.updateMany({
-                where: {
-                    id: conversation.id,
-                    leaseId: conversation.leaseId,
-                    OR: [
-                        { grantedBy: null },
-                        { grantPeriodKey: null },
-                    ],
-                },
-                data: {
-                    grantedBy: conversation.grantedBy ?? conversation.lease.grantedBy,
-                    grantPeriodKey: conversation.grantPeriodKey ?? conversation.lease.periodKey,
-                },
-            });
-        }
+        // Transfer provenance as a set before the FK detaches leases. COALESCE
+        // preserves each already-attested field, including partial legacy rows.
+        const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+        const quote = (name: string) => prismaRuntime.raw(dialect === "mysql" ? `\`${name}\`` : `"${name}"`);
+        const conversation = quote("VoiceConversation");
+        const lease = quote("VoiceSessionLease");
+        const leaseId = quote("leaseId");
+        const grantedBy = quote("grantedBy");
+        const grantPeriodKey = quote("grantPeriodKey");
+        const period = quote("periodKey");
+        const id = quote("id");
+        await tx.$executeRaw(prismaRuntime.sql`
+            UPDATE ${conversation}
+            SET ${grantedBy} = COALESCE(${grantedBy},
+                    (SELECT ${lease}.${grantedBy} FROM ${lease} WHERE ${lease}.${id} = ${conversation}.${leaseId})),
+                ${grantPeriodKey} = COALESCE(${grantPeriodKey},
+                    (SELECT ${lease}.${period} FROM ${lease} WHERE ${lease}.${id} = ${conversation}.${leaseId}))
+            WHERE ${leaseId} IN (${prismaRuntime.join(leaseIds)})
+                AND (${grantedBy} IS NULL OR ${grantPeriodKey} IS NULL)
+        `);
 
         const result = await tx.voiceSessionLease.deleteMany({
             where: {

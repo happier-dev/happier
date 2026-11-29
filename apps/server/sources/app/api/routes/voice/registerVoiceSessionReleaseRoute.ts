@@ -1,11 +1,10 @@
 import { z } from "zod/mini";
 import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { db } from "@/storage/db";
 import { type VoiceSessionReleaseBody, voiceSessionReleaseBodySchema } from "./voiceSessionLifecycleSchemas";
 import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { completeVoiceSession } from "./voiceSessionComplete";
+import { completeVoiceSession, readVoiceSessionCompletionLease } from "./voiceSessionComplete";
 import { createVoiceRouteAbortScope } from "./voiceRouteAbortScope";
 
 export function registerVoiceSessionReleaseRoute(app: Fastify): void {
@@ -31,16 +30,14 @@ export function registerVoiceSessionReleaseRoute(app: Fastify): void {
 
         const { leaseId } = request.body as VoiceSessionReleaseBody;
         try {
-            const lease = await db.voiceSessionLease.findFirst({
-                where: { id: leaseId, accountId: request.userId },
-                select: { providerConversationId: true },
-            });
+            const lease = await readVoiceSessionCompletionLease(request.userId, leaseId);
             if (lease?.providerConversationId) {
                 const abortScope = createVoiceRouteAbortScope(reply);
                 const result = await completeVoiceSession({
                     requestHomeEnv,
                     userId: request.userId,
                     leaseId,
+                    lease,
                     providerConversationId: lease.providerConversationId,
                     signal: abortScope.signal,
                 }).finally(() => abortScope.dispose());
