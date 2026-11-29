@@ -1003,13 +1003,13 @@ export class SessionDraftRepository {
     private readonly exactMaterialized = new Map<string, RepositoryRuntime>();
     private readonly observedTombstoneRevisions = new Map<string, number>();
     /**
-     * Per scope, the exact addresses the last finished collection census (or gap retry) could not
+     * Per scope and collection, the exact addresses the last finished census (or gap retry) could not
      * open because their Session context was unavailable. Absent means the gap is unknown (no
      * census finished since the last one started), which only a full census can settle.
      */
     private readonly snapshotGaps = new Map<string, ReadonlyMap<string, SessionDraftAddressV2>>();
     /**
-     * Per scope, a collection census that stopped before its last page (failed request, hidden app):
+     * Per scope and collection, a census that stopped before its last page (failed request, hidden app):
      * its staged-but-unapplied pages and the cursor of the next page. The next census on the same
      * runtime resumes there instead of re-listing the Account. Nothing staged is applied until the
      * listing completes, so a cut-off census never advances local state. A run owns its progress
@@ -1118,6 +1118,10 @@ export class SessionDraftRepository {
 
     private replicaListenerKey(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): string {
         return `${this.scopeKey(scope)}:${canonicalSessionDraftAddressV2(address)}`;
+    }
+
+    private censusKey(scope: SessionDraftRepositoryScope, addressKind?: 'newSession'): string {
+        return JSON.stringify([this.scopeKey(scope), addressKind ?? null]);
     }
 
     private getScopeState(scope: SessionDraftRepositoryScope): ScopeState {
@@ -2716,7 +2720,11 @@ export class SessionDraftRepository {
         }
         const shouldFlush = this.reconcileStagedRead(params.scope, params.address, response, remoteDocument, requestedBaseRevision);
         // This read is newer than a held census's staged copy (an absence carries no revision guard).
-        this.censusProgress.get(this.scopeKey(params.scope))?.staged.delete(canonicalSessionDraftAddressV2(params.address));
+        const addressKey = canonicalSessionDraftAddressV2(params.address);
+        this.censusProgress.get(this.censusKey(params.scope))?.staged.delete(addressKey);
+        if (params.address.kind === 'newSession') {
+            this.censusProgress.get(this.censusKey(params.scope, 'newSession'))?.staged.delete(addressKey);
+        }
         await this.awaitDraftRemovalCleanup(params.scope, params.address);
         if (shouldFlush) await params.flushRebasedLocalMutations?.();
         if (!params.isCurrent()) return;
@@ -2911,16 +2919,18 @@ export class SessionDraftRepository {
         runtime: SessionDraftRepositoryScopedRuntime;
         isCurrent: () => boolean;
         gapOnly?: boolean;
+        addressKind?: 'newSession';
     }>): Promise<boolean> {
         if (this.storage.prepare) await this.storage.prepare();
         if (!params.isCurrent()) return false;
-        const { scope } = params;
-        const scopeKey = this.scopeKey(scope);
-        const knownGap = params.gapOnly ? this.snapshotGaps.get(scopeKey) : undefined;
+        const { scope, addressKind } = params;
+        const censusKey = this.censusKey(scope, addressKind);
+        const includesAddress = (address: SessionDraftAddressV2) => addressKind === undefined || address.kind === addressKind;
+        const knownGap = params.gapOnly ? this.snapshotGaps.get(censusKey) : undefined;
         // A census that does not finish leaves the gap unknown.
-        if (!knownGap) this.snapshotGaps.delete(scopeKey);
-        const resumable = knownGap ? undefined : this.censusProgress.get(scopeKey);
-        this.censusProgress.delete(scopeKey);
+        if (!knownGap) this.snapshotGaps.delete(censusKey);
+        const resumable = knownGap ? undefined : this.censusProgress.get(censusKey);
+        this.censusProgress.delete(censusKey);
         // Staged pages were opened by this runtime's transport and cipher; another runtime starts over.
         const progress: SessionDraftCensusProgress = resumable?.runtime === params.runtime ? resumable : {
             runtime: params.runtime,
@@ -2967,12 +2977,16 @@ export class SessionDraftRepository {
             try {
                 do {
                     const after = progress.after;
-                    const response = await params.runtime.transport.list({ ...(after ? { after } : {}), limit: 100 });
+                    const response = await params.runtime.transport.list({
+                        ...(after ? { after } : {}),
+                        limit: 100,
+                        ...(addressKind ? { addressKinds: [addressKind] } : {}),
+                    });
                     if (!params.isCurrent()) return false;
                     // The list page is the existing allocation boundary. Independent
                     // record opens share no mutable replica state; reconcile only once
                     // every page has staged successfully below.
-                    const reads = response.items.map((record) => {
+                    const reads = response.items.filter(record => includesAddress(record.address)).map((record) => {
                         const addressKey = canonicalSessionDraftAddressV2(record.address);
                         listedAddresses.add(addressKey);
                         return { address: record.address, response: { status: 'present' as const, record } };
@@ -2985,13 +2999,13 @@ export class SessionDraftRepository {
             } catch (error) {
                 // Staged records keep the revision/tombstone guards at reconcile, so a later
                 // change to an already-listed draft still wins over its staged copy.
-                if (params.isCurrent() && !this.censusProgress.has(scopeKey)) this.censusProgress.set(scopeKey, progress);
+                if (params.isCurrent() && !this.censusProgress.has(censusKey)) this.censusProgress.set(censusKey, progress);
                 throw error;
             }
         }
         const localAddressesMissingFromActiveList = knownGap ? [] : [...this.getScopeStateWithAllReplicas(scope).replicas.values()]
             .map((replica) => replica.address)
-            .filter((address) => !listedAddresses.has(canonicalSessionDraftAddressV2(address)));
+            .filter((address) => includesAddress(address) && !listedAddresses.has(canonicalSessionDraftAddressV2(address)));
         const missingReads = await Promise.all(localAddressesMissingFromActiveList.map(async (address) => {
             // A complete active census includes every Account-owned draft.
             // Its absence reconciles clean replicas without one exact read per
@@ -3054,7 +3068,7 @@ export class SessionDraftRepository {
             );
         }
         if (!params.isCurrent()) return false;
-        this.snapshotGaps.set(scopeKey, unopened);
+        this.snapshotGaps.set(censusKey, unopened);
         return unopened.size === 0;
     }
 

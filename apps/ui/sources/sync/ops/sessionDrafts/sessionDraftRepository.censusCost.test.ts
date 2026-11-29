@@ -135,6 +135,45 @@ describe('draft census request cost after remote cleanup', () => {
         expect(await repository.flushSessionDraft({ scope, address })).toEqual({ status: 'conflict' });
         expect(http.read()).toEqual({ '/v2/account/session-drafts/list': 1, '/v2/account/session-drafts/read': 1 });
     });
+
+    it('hydrates the New Session section without reopening or reconciling other draft kinds', async () => {
+        const getSessionContext = vi.fn(() => ({ mode: 'plain' as const }));
+        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+            getSessionContext, randomBytes: length => new Uint8Array(length) });
+        const draftId = '10000000-0000-4000-8000-000000000001';
+        const newSession = { kind: 'newSession' as const, draftId };
+        const session = { kind: 'session' as const, sessionId: 'existing-session' };
+        const author = createSessionDraftRepository({ storage: memoryStorage(), cipher, syncEnabled: false });
+        author.writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'new draft' } });
+        author.writeExistingSessionDraft({ scope, sessionId: session.sessionId, materializationIntent: 'userEdit', patch: { text: 'existing draft' } });
+        const records = [newSession, session].map(address => ({
+            address, revision: 1, createdAt: 1, updatedAt: 1,
+            content: { t: 'plain' as const, v: createSessionDraftPrivatePayloadV2(address, author.getSessionDraftSnapshot(scope, address)!.document) },
+        }));
+        let active = records;
+        const http = countTransportRequests(async (path: string, init?: RequestInit) => {
+            if (path.endsWith('/read')) return Response.json({ status: 'absent' });
+            if (!path.endsWith('/list')) throw new Error(`Unexpected request: ${path}`);
+            const request = SessionDraftListRequestV2Schema.parse(JSON.parse(String(init?.body)));
+            return Response.json({ items: active.filter(record => !request.addressKinds || request.addressKinds.includes(record.address.kind)) });
+        }, path => path);
+        const runtime = { cipher, transport: createApiSessionDraftsTransport({ request: http.request }) };
+        const repository = createSessionDraftRepository({ storage: memoryStorage(), scope, ...runtime, syncEnabled: true });
+
+        await repository.ensureSessionDraftRepositoryHydrated(scope);
+        expect(repository.getSessionDraftSnapshot(scope, session)?.document.composer.text?.value).toBe('existing draft');
+        active = [records[1]!];
+        http.reset();
+        getSessionContext.mockClear();
+
+        const demand = { scope, runtime, isCurrent: () => true, addressKind: 'newSession' as const };
+        await expect(repository.ensureSessionDraftRepositoryHydratedWithScopedRuntime(demand)).resolves.toBe(true);
+        expect(http.read()).toEqual({ '/v2/account/session-drafts/list': 1 });
+        expect(getSessionContext).not.toHaveBeenCalled();
+        expect(repository.listNewSessionDraftProjections(scope)).toEqual([]);
+        expect(repository.getSessionDraftSnapshot(scope, session)?.document.composer.text?.value).toBe('existing draft');
+    });
+
     it.each([false, true])('reconciles 7,232 acknowledged Account drafts without exact reads (read outage: %s)', async readOutage => {
         // QA-DRAFT-CLEANUP removed this many never-edited New Session drafts on
         // 2026-11-04. Seed retained bytes through the real document/census owners.

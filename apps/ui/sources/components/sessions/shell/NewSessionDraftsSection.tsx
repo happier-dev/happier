@@ -487,6 +487,7 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
             operation: ({ scope, runtime, isCurrent }) => ensureSessionDraftRepositoryHydratedWithScopedRuntime({
                 scope,
                 runtime,
+                addressKind: 'newSession',
                 isCurrent: () => active
                     && mountedRef.current
                     && isCurrent(),
