@@ -27,11 +27,10 @@ import { projectUsageQueryProfileEvidence } from './usageQueryProfileEvidence';
 export type HowYouWorkEvidenceSnapshot = Readonly<{
     query: UsageQuery; asOfMs?: number;
     sessions: readonly SessionInputEvidence['session'][];
-    sessionCoverage: NonNullable<UsageHowYouWorkSourceSnapshot['sessionCoverage']>;
     detail: ReturnType<typeof projectUsageQueryWorkEvidence>;
     errorCode?: string;
     updateRequired?: UsageHowYouWorkSourceSnapshot['updateRequired'];
-}>;
+}> & Pick<UsageHowYouWorkSourceSnapshot, 'sessionCoverage' | 'coachSessionCoverage'>;
 export type HowYouWorkReadSnapshot = HowYouWorkEvidenceSnapshot
     | Readonly<{ query: UsageQuery; errorCode: string; detail?: undefined; sessions?: undefined }>;
 

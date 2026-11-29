@@ -1227,11 +1227,11 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         // The projection admits only readable Sessions and marks their observed
         // subset partial. A failed sibling must not erase those witnessed facts;
         // sessionCoverage and the source status keep the missing population explicit.
-        const sessionCoverage = populationObserved
-            ? projectSelectedUsageSessionCoverage(selectedIds.length, sessions, selected) : undefined;
+        const coverage = populationObserved
+            ? projectSelectedUsageSessionCoverage(query, selectedIds.length, sessions, selected) : undefined;
         history?.coverage(selectedIdSet,
             [...selected.values()].filter(value => value && canReadUnconvertedSessionHistory(value)).length);
-        return { query, asOfMs: Date.now(), sessions, detail, opened, ...(sessionCoverage ? { sessionCoverage } : {}),
+        return { query, asOfMs: Date.now(), sessions, detail, opened, ...coverage,
             ...(updateRequired ? { errorCode: 'update_required', updateRequired }
                 : projectedReadFailure ? { errorCode: readUsageHistoryFailure(projectedReadFailure).errorCode } : {}) };
     });
@@ -1503,12 +1503,12 @@ function createUsageWorkTargetReader(context: UsageQueryAccountContext, signal?:
     };
 }
 
-function projectSelectedUsageSessionCoverage(selectedCount: number, sessions: readonly SessionInputEvidence['session'][],
+function projectSelectedUsageSessionCoverage(query: UsageQuery, selectedCount: number, sessions: readonly SessionInputEvidence['session'][],
     selected: ReadonlyMap<string, SessionInputEvidence | null>) {
-    return projectUsageSessionEvidenceCoverage(selectedCount, sessions, session => {
-        if (readUsageSessionInputAvailability(session) !== 'ready') return 'unavailable';
+    return projectUsageSessionEvidenceCoverage(query, selectedCount, sessions, session => {
+        if (readUsageSessionInputAvailability(session) !== 'ready') return null;
         const evidence = selected.get(session.id);
-        return evidence && (!evidence.completeMessageCoverage || evidence.workFactsPersisted === false) ? 'unread' : 'read';
+        return evidence?.completeMessageCoverage === true && evidence.workFactsPersisted !== false;
     });
 }
 
@@ -1527,10 +1527,10 @@ function readRetainedActivityAfterRefusal(context: UsageQueryAccountContext, sli
         scope: context.accountLifetime.scope, currentScope: context.accountLifetime.scope, isCurrent: true,
         contributions: slice.accounting?.contributions, sessionMembership: readUsageAccountingSessionMembership(slice.accounting),
     });
-    const sessionCoverage = projectSelectedUsageSessionCoverage(subjects.length, sessions, phase.selected);
-    const { admitted } = sessionCoverage;
+    const coverage = projectSelectedUsageSessionCoverage(query, subjects.length, sessions, phase.selected);
+    const { admitted } = coverage.sessionCoverage;
     const snapshot: HowYouWorkReadSnapshot = admitted ? { query, sessions, detail, asOfMs,
-        sessionCoverage } : { query, errorCode };
+        ...coverage } : { query, errorCode };
     const phases = phase.read()!.sources.map(source => source.source === 'how_you_work:sessions'
         ? { ...source, status: admitted ? 'partial' as const : 'error' as const, errorCode } : source);
     return { snapshot, phases, admission: { opened: remaining, asOfMs, subjects: sessions.map(session => session.id) } };

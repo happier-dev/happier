@@ -1057,17 +1057,35 @@ describe('usage query captured Resource adapter', () => {
           access: ownerSessionAccess.effectiveAccess }, records: [{ kind: 'work', content: { t: 'plain' as const, v: projectNativeJsonValueForTransport(
             status === 'malformed' ? { v: 999 } : { v: 1, kind: 'work', seq: status === 'stale' ? 1 : 2, evidence: { status: 'partial',
               facts: [{ workId: JSON.stringify([id, 'turn']), evidenceId: 'turn', agentId: 'codex', machineId: null,
-                kind: 'busy', startMs: 100, endMs: 400 }] } }) } }] } } : {
+                kind: 'busy', startMs: 120, endMs: 180 }] } }) } }] } } : {
           detail: { status: 200 as const, body: { session: record } },
           turns: { status: 200 as const, body: { v: 1 as const, sessionId: id, updatedAt: 900,
-            turns: [{ turnId: 'turn', agentId: 'codex', status: 'completed' as const, startedAt: 100, terminalAt: 400, updatedAt: 900 }] } },
+            turns: [{ turnId: 'turn', agentId: 'codex', status: 'completed' as const, startedAt: 120, terminalAt: 180, updatedAt: 900 }] } },
           ...(input.requests[0]!.query.includeTranscriptEvidence ? { messageEvidence: { acceptedInputs: [] }, messagesComplete: true } : {}),
         }) }] } satisfies UsageSessionEvidenceResponse);
     });
-    const batch = await readUiUsageQueryBatch(captured, { queries: [normalizeUsageQuery({ session: id,
-      period: { startMs: 0, endMs: 1000 }, includeCoach: false, includeWorkEvidence: false, includeTranscriptEvidence: false })] });
-    expect(batch.results[0]?.howYouWork?.intervals?.agentTimeMs).toBe(300);
-    expect(summaries).toBe(status === 'current' ? 0 : 1);
+    const query = normalizeUsageQuery({ session: id, period: { startMs: 100, endMs: 200 },
+      includeCoach: false, includeWorkEvidence: false, includeTranscriptEvidence: false });
+    const input = { queries: [query] };
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport(input) });
+    const release = entry.subscribe(() => {}, false);
+    try {
+      await entry.refresh();
+      const page = decodeUsageQueryResource(entry.getSnapshot().value!).results[0]!;
+      const action = await createDefaultActionExecutor().execute('usage.query', input, {
+        surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user',
+        serverId: captured.accountLifetime.scope.serverId, expectedAccountId: captured.accountLifetime.scope.accountId,
+      });
+      if (!action.ok) throw new Error(action.errorCode);
+      const mounted = UsageQueryBatchResultSchema.parse(action.result).results[0]!;
+      for (const slice of [page, mounted]) {
+        expect(slice.requestedQuery.period).toEqual(query.period);
+        expect(slice.howYouWork).toMatchObject({ intervals: { agentTimeMs: 60 },
+          sessionCoverage: { selected: 1, admitted: 1, notRead: 0 } });
+        expect(slice.sources).toContainEqual({ source: 'how_you_work:transcripts', status: 'not_loaded' });
+      }
+      expect(summaries).toBe(status === 'current' ? 0 : 1);
+    } finally { release(); }
   });
 
   it('isolates compact row opening failures while retaining readable all-time siblings', async () => {
@@ -1315,7 +1333,9 @@ describe('usage query captured Resource adapter', () => {
     expect(batch.results[0]?.howYouWork?.intervals?.agentTimeMs).toBe(300);
     if (notRead) {
       expect(batch.results[0]?.howYouWork?.inputs).toBeNull();
-      expect(batch.results[0]?.howYouWork?.sessionCoverage).toMatchObject({ selected: 1, admitted: 1, notRead: 1 });
+      expect(batch.results[0]?.howYouWork?.sessionCoverage).toMatchObject({
+        selected: 1, admitted: 1, notRead: includeTranscriptEvidence ? 1 : 0,
+      });
     } else expect(batch.results[0]?.howYouWork?.inputs).toMatchObject({ acceptedCount: 1, steeringCount: 1 });
     if (compact) expect(batch.results[0]?.coach?.findings).toEqual(expect.arrayContaining([
       expect.objectContaining({ detectorId: 'duplicated_instructions' }),
@@ -3066,9 +3086,9 @@ describe('usage query captured Resource adapter', () => {
     try {
       await entry.refresh();
       expect(slice().pending).toBe(false);
-      expect(slice().howYouWork?.sessionCoverage).toEqual({ selected: 5, admitted: scenario === 'recovery' ? 3 : 5,
+      expect(slice().howYouWork?.sessionCoverage).toEqual({ selected: 5, admitted: scenario === 'recovery' ? 3 : 5, notRead: 0 });
+      expect(slice().coach?.sessionCoverage).toEqual({ selected: 5, admitted: scenario === 'recovery' ? 3 : 5,
         notRead: scenario === 'recovery' ? 3 : 5 });
-      expect(slice().coach?.sessionCoverage).toEqual(slice().howYouWork?.sessionCoverage);
       if (scenario === 'recovery') {
         expect(slice().sources).toContainEqual({ source: 'how_you_work:sessions', status: 'partial', errorCode: 'http_error' });
         expect(slice().howYouWork).toMatchObject({ detailStatus: 'partial',
@@ -3090,7 +3110,7 @@ describe('usage query captured Resource adapter', () => {
       // No Session/store marker changes: Retry must reacquire only failed evidence.
       await entry.refresh();
       expect(slice().howYouWork?.intervals?.agentTimeMs).toBe(scenario === 'recovery' ? 1200 : 600);
-      expect(slice().howYouWork?.sessionCoverage).toEqual({ selected: 5, admitted: 5, notRead: 5 });
+      expect(slice().howYouWork?.sessionCoverage).toEqual({ selected: 5, admitted: 5, notRead: 0 });
       expect(slice().coach?.sessionCoverage).toEqual({ selected: 5, admitted: 5, notRead: 5 });
       expect(slice().sources).toContainEqual({ source: 'how_you_work:sessions', status: 'available' });
       expect(intervalReadsFor('healthy-turns')).toBe(1);
@@ -3161,8 +3181,8 @@ describe('usage query captured Resource adapter', () => {
       const intervals: readonly Readonly<{ pattern?: string }>[] = screen.findAllByType(IntervalTimeline)[0]?.props.intervals;
       expect(intervals.filter(interval => interval.pattern !== 'hatched')).toHaveLength(2);
       expect(intervals.filter(interval => interval.pattern === 'hatched')).toHaveLength(2);
-      // Active Sessions still lack durable compact facts and remain unread history.
-      expect(slice.coach?.sessionCoverage).toMatchObject({ admitted: 2, notRead: 2 });
+      expect(slice.howYouWork?.sessionCoverage).toEqual({ selected: 2, admitted: 2, notRead: 0 });
+      expect(slice.coach?.sessionCoverage).toEqual({ selected: 2, admitted: 2, notRead: 2 });
       expect(metric('batch-coach.summary.sessions')?.value).toBe(0);
       for (const testID of ['batch-loop', 'batch-parallel', 'batch-coach']) {
         expect(screen.findHostByTestId(`${testID}.loading`)).toBeNull();

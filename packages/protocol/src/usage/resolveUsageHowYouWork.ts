@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import type { UsageQuery } from '../inputs/usageQuery.js';
 import { UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { resolveUsageCalendarInstant } from './usageCalendar.js';
 import { projectUsageFootprint, UsageFootprintProjectionSchema } from './usageFootprint.js';
@@ -53,18 +54,27 @@ export const UsageSessionEvidenceCoverageSchema = lazyZodSchema(() => z.strictOb
     && (value.notRead === undefined || value.notRead <= value.admitted))));
 export type UsageSessionEvidenceCoverage = z.infer<typeof UsageSessionEvidenceCoverageSchema>;
 
-/** Project the opened evidence for one query after its selected Session census. */
-export function projectUsageSessionEvidenceCoverage<T>(selected: number, sessions: readonly T[],
-    readState: (session: T) => 'unavailable' | 'unread' | 'read'): UsageSessionEvidenceCoverage {
+/** The callback returns null for an unavailable summary, otherwise whether the transcript is complete. */
+export function projectUsageSessionEvidenceCoverage<T>(query: Pick<UsageQuery, 'includeTranscriptEvidence' | 'includeCoach'>,
+    selected: number, sessions: readonly T[], readTranscriptCoverage: (session: T) => boolean | null): Readonly<{
+        sessionCoverage: UsageSessionEvidenceCoverage;
+        coachSessionCoverage?: UsageSessionEvidenceCoverage;
+    }> {
     let admitted = 0;
-    let notRead = 0;
+    let unreadTranscripts = 0;
     for (const session of sessions) {
-        const state = readState(session);
-        if (state === 'unavailable') continue;
+        const transcriptComplete = readTranscriptCoverage(session);
+        if (transcriptComplete === null) continue;
         admitted++;
-        if (state === 'unread') notRead++;
+        if (!transcriptComplete) unreadTranscripts++;
     }
-    return { selected, admitted, notRead };
+    const forDemand = (requiresTranscript: boolean): UsageSessionEvidenceCoverage => ({
+        selected, admitted, notRead: requiresTranscript ? unreadTranscripts : 0,
+    });
+    return {
+        sessionCoverage: forDemand(query.includeTranscriptEvidence),
+        ...(query.includeCoach === false ? {} : { coachSessionCoverage: forDemand(true) }),
+    };
 }
 
 /** Admission permits a read; only observed private evidence counts as checked. */

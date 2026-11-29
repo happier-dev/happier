@@ -368,10 +368,10 @@ export async function readCliUsageDetail(input: Readonly<{
             : transcriptFailure?.updateRequired ? transcriptFailure : sessionFailure ?? transcriptFailure;
         const canPublishEvidence = admitted && !requestFailure && !failure?.updateRequired;
         const populationObserved = hasUsageActivitySessionPopulation(query, contributions, sessionMembership);
-        const sessionCoverage = canPublishEvidence && populationObserved
-            ? projectUsageSessionEvidenceCoverage(ids.length, opened,
-                row => query.includeTranscriptEvidence && row.messagesComplete ? 'read' : 'unread')
+        const coverage = canPublishEvidence && populationObserved
+            ? projectUsageSessionEvidenceCoverage(query, ids.length, opened, row => query.includeTranscriptEvidence && row.messagesComplete)
             : undefined;
+        const sessionCoverage = coverage?.sessionCoverage;
         if (canPublishEvidence) {
             const sessionsCovered = sessionCoverage !== undefined && sessionCoverage.admitted === sessionCoverage.selected;
             const transcriptsCovered = sessionsCovered && sessionCoverage.notRead === 0;
@@ -382,7 +382,7 @@ export async function readCliUsageDetail(input: Readonly<{
                     ...(transcriptFailure ? { errorCode: transcriptFailure.errorCode } : {}) },
             ] });
         }
-        return { query, asOfMs: input.nowMs, detail, ...(sessionCoverage ? { sessionCoverage } : {}),
+        return { query, asOfMs: input.nowMs, detail, ...coverage,
             ...(requestFailure ? { errorCode: requestFailure.errorCode, ...(requestFailure.updateRequired ? { updateRequired: requestFailure.updateRequired } : {}) }
                 : accountActivityFailure ?? (failure && (detail.status === 'unknown' || failure.updateRequired)
                     ? { errorCode: failure.errorCode, ...(failure.updateRequired ? { updateRequired: failure.updateRequired } : {}) }

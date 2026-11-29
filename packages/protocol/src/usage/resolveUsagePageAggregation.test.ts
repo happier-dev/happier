@@ -693,27 +693,30 @@ describe('resolveUsagePageAggregation', () => {
         { metric: 'permission_wait', value: 80, unit: 'milliseconds' }]));
     expect(UsageQueryBatchResultSchema.safeParse(result).success).toBe(true);
   });
-  it('carries admitted Session coverage independently of accounting and interval facts through retry and retirement', () => {
-    const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 } });
-    const project = (selected: number, admitted: number) => resolveUsagePageAggregation({ queries: [query],
+  it('carries separate Activity and Coach Session coverage through retry and retirement', () => {
+    const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, includeTranscriptEvidence: false });
+    const project = (selected: number, admitted: number, coachUnread = 0) => resolveUsagePageAggregation({ queries: [query],
       accounting: [{ query, status: 'available', value: accounting }],
-      howYouWork: [{ query, asOfMs: 200, sessionCoverage: { selected, admitted },
+      howYouWork: [{ query, asOfMs: 200, sessionCoverage: { selected, admitted, notRead: 0 },
+        coachSessionCoverage: { selected, admitted, notRead: coachUnread },
         detail: { status: admitted < selected ? 'partial' : 'available', facts: [] } }],
     }, bundledUsageModelPriceCatalog);
-    const partial = project(5, 3);
-    for (const value of [partial.results[0]?.howYouWork, partial.results[0]?.coach]) {
-      expect(value?.sessionCoverage).toEqual({ selected: 5, admitted: 3 });
-    }
+    const partial = project(5, 3, 2);
+    const activityCoverage = { selected: 5, admitted: 3, notRead: 0 };
+    const coachCoverage = { selected: 5, admitted: 3, notRead: 2 };
+    expect(partial.results[0]?.howYouWork?.sessionCoverage).toEqual(activityCoverage);
+    expect(partial.results[0]?.coach?.sessionCoverage).toEqual(coachCoverage);
     expect(partial.results[0]?.howYouWork?.detailStatus).toBe('partial');
     expect(UsageQueryBatchResultSchema.safeParse(partial).success).toBe(true);
     const pending = resolveUsagePageAggregation({ queries: [query], previous: partial,
       sources: [{ source: 'how_you_work', status: 'pending' }] }, bundledUsageModelPriceCatalog);
-    expect(pending.results[0]?.coach?.sessionCoverage).toEqual({ selected: 5, admitted: 3 });
+    expect(pending.results[0]?.howYouWork?.sessionCoverage).toEqual(activityCoverage);
+    expect(pending.results[0]?.coach?.sessionCoverage).toEqual(coachCoverage);
     const recovered = project(5, 5);
-    expect(recovered.results[0]?.howYouWork?.sessionCoverage).toEqual({ selected: 5, admitted: 5 });
-    expect(recovered.results[0]?.coach?.sessionCoverage).toEqual({ selected: 5, admitted: 5 });
+    expect(recovered.results[0]?.howYouWork?.sessionCoverage).toEqual({ selected: 5, admitted: 5, notRead: 0 });
+    expect(recovered.results[0]?.coach?.sessionCoverage).toEqual({ selected: 5, admitted: 5, notRead: 0 });
     expect(recovered.results[0]?.howYouWork?.intervals?.agentTimeMs).toBe(0);
-    expect(project(0, 0).results[0]?.coach?.sessionCoverage).toEqual({ selected: 0, admitted: 0 });
+    expect(project(0, 0).results[0]?.coach?.sessionCoverage).toEqual({ selected: 0, admitted: 0, notRead: 0 });
     const refused = resolveUsagePageAggregation({ queries: [query], previous: recovered,
       howYouWork: [{ query, detail: { status: 'unknown' } }] }, bundledUsageModelPriceCatalog);
     expect(refused.results[0]?.howYouWork?.sessionCoverage).toBeUndefined();

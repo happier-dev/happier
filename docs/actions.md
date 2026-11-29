@@ -4388,6 +4388,9 @@ cost basis recomputes it, while independent source progress reuses it.
 retained permission facts. `includeTranscriptEvidence` separately requests
 transcript-derived detail for those admitted Sessions; disabling it keeps the
 interval facts and explicit partial detail without reading message pages.
+Session coverage counts an opened summary as read unless the query also
+requests transcript evidence and that evidence is incomplete. Coach counts a
+Session as read only if its transcript evidence is complete.
 `includeWorkEvidence` controls native SCM outcomes. All three default to true
 for direct Usage Actions, and the accounting HTTP adapter removes all three.
 The optional host-only `includeCoach` clause controls Coach evaluation over

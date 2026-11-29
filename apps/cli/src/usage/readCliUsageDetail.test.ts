@@ -750,9 +750,9 @@ describe('CLI Usage Session evidence demand', () => {
         expect(projected[0]?.howYouWork?.sessionCoverage).toEqual(coverage);
         expect(projected[0]?.coach?.sessionCoverage).toEqual(coverage);
         const summaryOnly = project([withoutTranscript], await read([withoutTranscript]))[0];
-        const summaryCoverage = { selected: 1, admitted: 1, notRead: 1 };
+        const summaryCoverage = { selected: 1, admitted: 1, notRead: 0 };
         expect(summaryOnly?.howYouWork?.sessionCoverage).toEqual(summaryCoverage);
-        expect(summaryOnly?.coach?.sessionCoverage).toEqual(summaryCoverage);
+        expect(summaryOnly?.coach?.sessionCoverage).toEqual({ selected: 1, admitted: 1, notRead: 1 });
         expect(projected[1]?.howYouWork?.sessionCoverage).toEqual(summaryOnly?.howYouWork?.sessionCoverage);
         expect(projected[1]?.coach?.sessionCoverage).toEqual(summaryOnly?.coach?.sessionCoverage);
         const phaseSources = (index: number) => projected[index]?.sources.filter(({ source }) =>
@@ -802,7 +802,7 @@ describe('CLI Usage Session evidence demand', () => {
         const [summaryOnly] = await read([summary]);
         const [withTranscript, summarySibling] = await read([full, summary]);
         expect(summaryOnly?.howYouWork).toMatchObject({ intervals: { agentTimeMs: 60 },
-            sessionCoverage: { selected: 1, admitted: 1, notRead: 1 } });
+            sessionCoverage: { selected: 1, admitted: 1, notRead: 0 } });
         if (code === 'forbidden' || code === 'auth_failed') {
             expect(summarySibling?.howYouWork?.intervals).toBeNull();
             expect(summarySibling?.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work:sessions', errorCode: code }));

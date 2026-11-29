@@ -650,6 +650,7 @@ export type UsageHowYouWorkSourceSnapshot = Readonly<{
   errorCode?: string;
   updateRequired?: OperationUpdateRequiredV1;
   sessionCoverage?: UsageSessionEvidenceCoverage;
+  coachSessionCoverage?: UsageSessionEvidenceCoverage;
   asOfMs?: number;
   nightHours?: UsageWorkIntervalsInput['nightHours'];
 }>;
@@ -1199,11 +1200,13 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
       : snapshot?.status === 'available' || admittedDetail ? 'current' : 'unknown';
     // Source-only initial progress has no observed Coach evidence to retain.
     const retainedCoach = coachPreferences === null || retainedDetail?.coach?.asOfMs === null ? undefined : retainedDetail?.coach;
+    const coachSessionCoverage = (detailAuthorized ? detailSnapshot?.coachSessionCoverage : undefined) ?? retainedCoach?.sessionCoverage;
     const coachFacts = projectAdmittedUsageInputs(admitted?.coach, {
       accounting: snapshot?.value, evidence: coachEvidence, hasDetail: admittedDetail !== undefined,
       permissions: admittedDetail?.permissions, startMs, endMs: coachEndMs, asOfMs: coachAsOfMs,
       currentness: coachCurrentness, pricingOverrides, preferences: coachPreferences,
-      sessionCoverage: detailProjection?.sessionCoverage, retaining: retainedCoach !== undefined,
+      selectedSessions: coachSessionCoverage?.selected, admittedSessions: coachSessionCoverage?.admitted,
+      unreadSessions: coachSessionCoverage?.notRead, retaining: retainedCoach !== undefined,
       retained: retainedCoach === admitted?.coach.value && admitted?.coach.inputs.retaining
         ? admitted.coach.inputs.retained : retainedCoach,
     }, () => {
@@ -1232,7 +1235,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
         evaluations: retainedEvaluations, findings: retainedEvaluations.flatMap(evaluation => evaluation.status === 'finding' ? [evaluation.finding] : []) } : coach;
       const digestSuggestion = coachProjection && createUsageCoachDigestSuggestion(query, coachProjection.period);
       return coachProjection && { ...coachProjection,
-        ...(detailProjection?.sessionCoverage === undefined ? {} : { sessionCoverage: detailProjection.sessionCoverage }),
+        ...(coachSessionCoverage === undefined ? {} : { sessionCoverage: coachSessionCoverage }),
         ...(digestSuggestion === undefined ? {} : { digestSuggestion }),
       };
     });

@@ -942,6 +942,12 @@ describe('CLI and MCP personal usage Account transport', () => {
     if (detail === 'summary') {
       expect(opened.howYouWork).toMatchObject({ intervals: { agentTimeMs: 60, elapsedWaitMs: 10 }, detailStatus: 'partial',
         permissions: { requestCount: 1, pairedDecisionCount: 1, decisionLatencyMs: 10, byAnsweringClient: { web: 1 } } });
+      expect(opened.requestedQuery.period).toEqual(query.period);
+      const coverage = { selected: 1, admitted: 1, notRead: 0 };
+      expect(opened.howYouWork?.sessionCoverage).toEqual(coverage);
+      const coachCoverage = { selected: 1, admitted: 1, notRead: 1 };
+      expect(opened.coach?.sessionCoverage).toEqual(coachCoverage);
+      expect(opened.sources).toContainEqual({ source: 'how_you_work:transcripts', status: 'not_loaded' });
       expect(opened.howYouWork?.autopsy).toBeUndefined();
       expect(opened.howYouWork?.inputs).toBeNull();
       expect(opened.work?.allocations[0]?.reason).toBe('allocated');
@@ -952,7 +958,10 @@ describe('CLI and MCP personal usage Account transport', () => {
       const mixed = await executor.execute('usage.query', { queries: [query, fullQuery] }, { surface: 'cli', serverId: 'home' });
       expect(mixed.ok, JSON.stringify(mixed)).toBe(true);
       const slices = UsageQueryBatchResultSchema.parse(mixed.ok ? mixed.result : undefined).results;
-      expect(slices.find(slice => slice.key === getUsageQueryKey(query))?.howYouWork?.autopsy).toBeUndefined();
+      const summary = slices.find(slice => slice.key === getUsageQueryKey(query));
+      expect(summary?.howYouWork?.autopsy).toBeUndefined();
+      expect(summary?.howYouWork?.sessionCoverage).toEqual(coverage);
+      expect(summary?.coach?.sessionCoverage).toEqual(coachCoverage);
       expect(slices.find(slice => slice.key === getUsageQueryKey(fullQuery))?.howYouWork?.autopsy?.events)
         .toEqual(expect.arrayContaining([expect.objectContaining({ evidenceId: 'read' })]));
       reads.length = 0;
