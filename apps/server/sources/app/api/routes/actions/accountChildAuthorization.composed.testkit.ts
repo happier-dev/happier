@@ -39,7 +39,7 @@ import { plainPrivateLabel, storedPlainPrivateLabel } from '@/testkit/privateLab
 import { createCliTeamCredentialUsageExportAction } from '../../../../../../cli/src/session/actions/teamCredentialUsageExportAction';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { executeExternalAction } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction';
-import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { createActionSettingsProvider } from '../../../../../../cli/src/settings/actionsSettingsProvider';
 import { installAxiosFastifyAdapter } from '../../../../../../cli/src/testkit/http/axiosAdapter';
 import { createCaptureSqliteFixture } from '../../../../../../../packages/plugins/telemetry/src/testing/sqlite';
@@ -168,7 +168,7 @@ export function registerAccountChildAuthorizationComposedTests(): void {
         } finally { await app.close(); await f.app.close(); }
     });
 
-    it('mints the signed Usage collector child for the original scoped token and refuses other operands', async () => {
+    it('binds signed Usage and terminal saved-check collector reads to their original requester and Environment', async () => {
         let dispatch: ExternalActionDaemonDispatcher | undefined;
         const requests: Array<{ method: string; url: string; status: number }> = [];
         const f = await createReviewedChildAuthorizationFixture({
@@ -253,10 +253,11 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                         actionsSettingsProvider: createActionSettingsProvider({ scopeKey: `app-accounting-route:${host.machine.id}` }),
                         externalActionMachineRequestPrivateKey: privateKey, externalActionMachineInstallationId: installationId,
                     });
-                    return { installationId, privateKey, executor, accountId: host.account.id, machineId: host.machine.id };
+                    return { installationId, privateKey, executor, accountId: host.account.id, machineId: host.machine.id, token };
                 };
                 const ownerDaemon = await daemon(f);
                 const guestDaemon = await daemon(guest);
+                const collectorReads: string[] = [];
                 dispatch = createExternalActionDaemonDispatcher({ io: socket, resolveMachine: async () => 'available',
                     forwardRpc: async ({ callParams, cancellation, machineAdmission }) => {
                     const packet = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
@@ -276,7 +277,13 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                             expect(destination.machineId).toBe(ownerDaemon.machineId);
                             const admitted = context?.externalActionExecutionAuthorization?.binding;
                             expect(admitted).toMatchObject({ accountId, custodianAccountId: f.account.id,
-                                usageCollectorParent: { requestId: expect.any(String) }, deploymentTelemetryRead: [{ environmentId }] });
+                                machineId: ownerDaemon.machineId, deploymentTelemetryRead: [{ environmentId }] });
+                            if (admitted && 'authentication' in admitted) {
+                                expect(admitted.authentication.kind).toBe('terminal');
+                                collectorReads.push(accountId);
+                            } else {
+                                expect(admitted?.usageCollectorParent?.requestId).toEqual(expect.any(String));
+                            }
                             const read = DatabaseCaptureCostsReadInputV1Schema.parse((value as { input: unknown }).input);
                             expect(read.source).toEqual({ kind: 'environment', serverId, environmentId });
                             const reader = readers.get(environmentId);
@@ -324,6 +331,26 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                 } finally {
                     await auth.revokeApiToken({ accountId: guest.account.id, tokenId: guestTokenId });
                 }
+                const savedCheckRead = (token: string) => dispatchOriginalAccountAction({
+                    actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    input: { action: parseQualifiedPluginActionId(TELEMETRY_COSTS_READ_ACTION_ID_V1)!,
+                        input: { source: { kind: 'environment', serverId, environmentId: guestEnvironment.id },
+                            since: 100, until: 200, granularity: 'hour' } },
+                    target, credentials: { token, encryption: null }, requestId: crypto.randomUUID(),
+                    serverIdentityId: serverId, serverHttpBaseUrl: f.origin, authority: 'account_automation',
+                    invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' },
+                });
+                const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const outsiderToken = await auth.createToken(outsider.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' });
+                expect.soft(await savedCheckRead(guestDaemon.token)).toMatchObject({
+                    ok: true, result: { ok: true, source: { environmentId: guestEnvironment.id },
+                        items: [{ tokens: { input: 20, output: 2 } }] },
+                });
+                expect(await savedCheckRead(outsiderToken)).toMatchObject({
+                    ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
+                });
+                expect(collectorReads).toEqual([guest.account.id]);
             } finally { dispatch = undefined; restoreAxios(); sqlite.close(); }
             const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1);
             let credentialId: string | undefined;

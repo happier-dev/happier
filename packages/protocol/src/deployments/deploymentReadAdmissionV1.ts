@@ -17,7 +17,8 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
-  isDatabaseActionIdV1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
+  isDatabaseActionIdV1, telemetryCollectorActionSourceV1, TELEMETRY_COSTS_READ_ACTION_ID_V1,
+  TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import { databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -83,6 +84,13 @@ export const DeploymentReadAdmissionV1Schema = lazyZodSchema(() => z.union([z.di
 export type DeploymentReadAdmissionV1 = z.infer<typeof DeploymentReadAdmissionV1Schema>;
 
 export type DeploymentTelemetryReadAdmissionV1 = Extract<DeploymentReadAdmissionV1, { telemetryCollector: unknown }>;
+
+/** Terminal saved checks read only their selected Environment's metrics or spend. */
+export function isTerminalDeploymentTelemetryReadAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined): boolean {
+  if (!admission || !('telemetryCollector' in admission) || admission.telemetryCollector.environmentIds.length !== 1) return false;
+  const actionId = formatQualifiedPluginActionId(admission.action);
+  return actionId === TELEMETRY_METRICS_READ_ACTION_ID_V1 || actionId === TELEMETRY_COSTS_READ_ACTION_ID_V1;
+}
 
 /**
  * One decision for Machine Use: an admission that reads or writes an Environment's database

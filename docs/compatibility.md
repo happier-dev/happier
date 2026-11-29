@@ -11279,6 +11279,13 @@ In unreleased 0.3, the selected Worktree capture status reports
 holds its capture bindings. These optional fields describe independent launch
 facts. Load matching client and daemon sources for the closed result shape.
 
+Unreleased 0.3 terminal saved checks use the existing collector binding for a
+single Environment's metrics or spend read. Home binds the original requester,
+the selected Environment and its collector Machine. The collector reads under
+its Machine Account using that binding. The Home still requires the requester
+to be allowed to read the Environment. Match Home, Protocol and daemon sources
+for this admission. No stored data or wire fields change.
+
 In unreleased 0.3, Home's signed Environment capture-status input can include
 `assignmentStamped`, a boolean that does not expose the ingest token hash.
 The capture-status result can include `environmentReadiness` for the admitted

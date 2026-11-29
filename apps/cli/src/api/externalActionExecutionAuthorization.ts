@@ -52,7 +52,7 @@ import type { ManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machi
 import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkflowPlacement } from './managedPresetOrigination';
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -1234,10 +1234,13 @@ async function prepareOriginalAccountAction(
     if (result) return result;
   }
   const usageContext = input.usageCollectorParent;
-  // The signed Usage parent supplies requester authority on a terminal-authenticated daemon.
-  const telemetryRead = !workflow && !input.executeOnRequester && input.target.kind === 'machine' && !input.target.project
-    && (provenance?.provenance.kind === 'account' || usageContext && provenance?.provenance.kind === 'terminal')
-      ? projectDeploymentTelemetryReadAdmissionV1(input.actionId, input.input) : undefined;
+  // Terminal saved checks use the same finite collector carrier as Account reads.
+  // Usage instead takes its requester from the signed parent.
+  const collector = !workflow && !input.executeOnRequester && input.target.kind === 'machine' && !input.target.project
+    ? projectDeploymentTelemetryReadAdmissionV1(input.actionId, input.input) : undefined;
+  const telemetryRead = provenance?.provenance.kind === 'account'
+    || provenance?.provenance.kind === 'terminal' && (usageContext || isTerminalDeploymentTelemetryReadAdmissionV1(collector))
+    ? collector : undefined;
   const usageParent = usageContext?.externalActionExecutionAuthorization?.binding;
   if (usageContext && (!usageParent || 'authentication' in usageParent || !telemetryRead
     || usageParent.accountId !== accountId || usageParent.serverIdentityId !== input.serverIdentityId)) {

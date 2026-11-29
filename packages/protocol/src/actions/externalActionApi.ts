@@ -54,7 +54,7 @@ import { deploymentOperationForRootActionV1, isDeploymentDomainChildActionIdV1, 
   DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1,
   DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentNativeReadActionIdV1, isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentReviewedCandidateV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
-import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isDeploymentReadAdmissionActionIdV1, projectDeploymentReadAdmissionV1,
+import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isDeploymentReadAdmissionActionIdV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1,
   type DeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 export { DeploymentReadAdmissionV1Schema, isDeploymentNativeReadActionIdV1, isDeploymentReadActionIdV1, isDeploymentReadAdmissionActionIdV1, projectDeploymentReadAdmissionV1,
   type DeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
@@ -1782,7 +1782,8 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (telemetry && telemetry.serverId !== value.serverIdentityId
     || value.telemetryCollectorCodec && (!telemetry || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin
       || value.target.kind !== 'machine' || value.target.project
-      || !usageCollector && (!('authentication' in value) || value.authentication.kind !== 'account'))
+      || !usageCollector && (!('authentication' in value)
+        || value.authentication.kind === 'terminal' && !isTerminalDeploymentTelemetryReadAdmissionV1(value.deploymentReadAdmission)))
     || value.deploymentTelemetryRead && (!telemetry || !sameStrictJsonValue(
       value.deploymentTelemetryRead.map(environment => environment.environmentId), telemetry.environmentIds))) {
     context.addIssue({ code: 'custom', path: ['deploymentTelemetryRead'], message: 'Telemetry facts belong to their exact Home and Environment operands.' });
