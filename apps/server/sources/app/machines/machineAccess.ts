@@ -31,13 +31,13 @@ import type { MachineSerializationRow } from './machineSerialization';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { projectResourceGrantRows, resourceGrantArmWheres, validateResourceGrantPrincipalInTx } from '@/app/teams/resourceGrantAccess';
+import { projectResourceGrantRows, resolveValidatedResourceGrantPrincipalInTx, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { resolveAccountDisplayLabelV1, ACCOUNT_DISPLAY_PROFILE_SELECT } from '@/app/account/profile/accountDisplayProfile';
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { captureMachineAccessImpactsInTx, applyMachineAccessImpactsInTx } from './machineAccessEffects';
+import { captureMachineAccessImpactsInTx, applyMachineAccessImpactsWithPostStateInTx } from './machineAccessEffects';
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from './machineOperationSupport';
 import { isMachineRecipientWorkPending, projectMachineRecipientWork, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx } from './machineRecipientWork';
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
@@ -88,11 +88,15 @@ export function buildMachineAdmissionFactsSelect(actorAccountId: string) {
     return { ...MACHINE_RESOURCE_FACTS_SELECT, ...machineAccessGrantRelationsSelect(actorAccountId) } as const;
 }
 
-const MACHINE_OPENING_INCLUDE = {
+const MACHINE_OPENING_BASE_INCLUDE = {
     managedResource: true,
     account: MACHINE_RESOURCE_FACTS_SELECT.account,
+} as const;
+const MACHINE_OPENING_INCLUDE = {
+    ...MACHINE_OPENING_BASE_INCLUDE,
     grants: MACHINE_ACCESS_FACTS_SELECT.grants,
 } as const;
+type MachineOpeningBaseRow = Prisma.MachineGetPayload<{ include: typeof MACHINE_OPENING_BASE_INCLUDE }>;
 type MachineOpeningStorageRow = Prisma.MachineGetPayload<{ include: typeof MACHINE_OPENING_INCLUDE }>;
 type MachineOpeningRow = MachineOpeningStorageRow & ReturnType<typeof projectResourceGrantRows<MachineOpeningStorageRow['grants'][number]>>;
 
@@ -528,22 +532,57 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
 }>): Promise<ReadonlyMap<string, AccessibleMachineOpening>> {
     const result = new Map<string, AccessibleMachineOpening>();
     if (input.machineIds.length === 0) return result;
-    const rows: MachineOpeningRow[] = [];
-    // An owner's grants cannot change their role. Do not load their foreign grant graph.
-    const actorFacts = buildMachineAdmissionFactsSelect(input.actorAccountId);
     const discoveryWhere = input.discovery ? {
         ...(input.discovery.includeRevoked ? {} : { revokedAt: null }),
         ...(input.discovery.persistentOnly ? persistentMachineWhere : {}),
     } : {};
-    // Nine relation-projection bindings plus three custody and three actor predicates.
+    // An owner's grants cannot change their role; read base Machine rows first
+    // and load grants only for foreign Machines when role resolution is needed.
+    const baseRows: MachineOpeningBaseRow[] = [];
     for (const ids of portableQueryChunks({ values: [...new Set(input.machineIds)], bindingsPerValue: 1,
-        fixedBindings: input.discovery?.persistentOnly ? 16 : 15 })) {
-        const loaded = await tx.machine.findMany({ where: { id: { in: [...ids] }, ...discoveryWhere }, include: {
-            ...MACHINE_OPENING_INCLUDE,
-            grants: actorFacts.grants,
-        } }).then(decodeMachineStoredContent);
-        rows.push(...loaded.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) })));
+        fixedBindings: input.discovery?.persistentOnly ? 4 : 3 })) {
+        baseRows.push(...await tx.machine.findMany({
+            where: { id: { in: [...ids] }, ...discoveryWhere },
+            include: MACHINE_OPENING_BASE_INCLUDE,
+        }).then(decodeMachineStoredContent));
     }
+    const foreignIds = input.admission
+        ? []
+        : baseRows.filter(row => row.accountId !== input.actorAccountId).map(row => row.id);
+    const grantsByMachineId = new Map<string, MachineOpeningStorageRow['grants']>();
+    const fallbackForeignById = new Map<string, MachineOpeningStorageRow>();
+    if (foreignIds.length > 0) {
+        if (typeof tx.machineGrant?.findMany === 'function') {
+            const grantSelection = machineAccessGrantRelationsSelect(input.actorAccountId).grants;
+            for (const ids of portableQueryChunks({ values: foreignIds, bindingsPerValue: 1, fixedBindings: 15 })) {
+                const grants = await tx.machineGrant.findMany({
+                    where: { ...grantSelection.where, machineId: { in: [...ids] } },
+                    select: { ...grantSelection.select, machineId: true },
+                });
+                for (const grant of grants) {
+                    const { machineId, ...grantFacts } = grant;
+                    const list = grantsByMachineId.get(machineId);
+                    if (list) list.push(grantFacts);
+                    else grantsByMachineId.set(machineId, [grantFacts]);
+                }
+            }
+        } else {
+            const actorFacts = buildMachineAdmissionFactsSelect(input.actorAccountId);
+            for (const ids of portableQueryChunks({ values: foreignIds, bindingsPerValue: 1,
+                fixedBindings: input.discovery?.persistentOnly ? 16 : 15 })) {
+                const foreignRows = await tx.machine.findMany({
+                    where: { id: { in: [...ids] }, ...discoveryWhere },
+                    include: { ...MACHINE_OPENING_INCLUDE, grants: actorFacts.grants },
+                }).then(decodeMachineStoredContent);
+                for (const foreignRow of foreignRows) fallbackForeignById.set(foreignRow.id, foreignRow);
+            }
+        }
+    }
+    const rows: MachineOpeningRow[] = baseRows.map(baseRow => {
+        const storageRow: MachineOpeningStorageRow = fallbackForeignById.get(baseRow.id)
+            ?? { ...baseRow, grants: grantsByMachineId.get(baseRow.id) ?? [] };
+        return { ...storageRow, ...projectResourceGrantRows(storageRow.grants) };
+    });
     const foreignEncryptedIds = rows.filter(row => row.accountId !== input.actorAccountId && resourceMode(row) === 'e2ee').map(row => row.id);
     const material = foreignEncryptedIds.length > 0
         ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
@@ -822,10 +861,14 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor): 
     const candidates = [...new Set([input.actorAccountId, ...[...graph.values()].flatMap(machine =>
         [machine.accountId, ...contributions(machine).flatMap(source => source.accountIds)])])];
     const roles = projectMachineRoles(graph, candidates);
-    const access = await accessFromFactsInTx(tx, row, input.actorAccountId, undefined, roles.get(row.id)?.get(input.actorAccountId) ?? null);
-    if (!row || !access) return refusal('access_denied');
+    const actorRole = roles.get(row.id)?.get(input.actorAccountId) ?? null;
+    if (!actorRole) return refusal('access_denied');
+    const owned = row.accountId === input.actorAccountId;
+    if (!owned && classifyMachineAvailabilityState(row) !== 'available') return refusal('access_denied');
+    const encryptionMode = resourceMode(row);
+    if (encryptionMode === null) return refusal('access_denied');
     const sources = contributions(row);
-    const canManage = access.role === 'manage';
+    const canManage = actorRole === 'manage';
     const custodian = { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) ?? '' };
     // The existing effective audience owns identity disclosure. This is only a
     // safe display projection for the custodian/Manage roster, never Session
@@ -833,19 +876,81 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor): 
     const currentRequesterAccountIds = canManage
         ? candidates.filter(accountId => roles.get(row.id)?.get(accountId) !== null)
         : [];
+    const rosterRecipients = canManage
+        ? [...new Set(sources.flatMap(source => source.accountIds))].filter(accountId =>
+            accountId !== row.accountId && accountId !== input.actorAccountId)
+        : [];
+    const storedContentMatches = new Map<MachineFacts, boolean>([[row, resourceContentMatchesMode(row, encryptionMode)]]);
+    const needsEnvelopes = encryptionMode === 'e2ee'
+        && storedContentMatches.get(row) === true
+        && classifyMachineAvailabilityState(row) === 'available';
+    const envelopeAccountIds = needsEnvelopes
+        ? [...new Set([...(!owned ? [input.actorAccountId] : []), ...rosterRecipients])]
+        : [];
+    const allAccountIds = [...new Set([...currentRequesterAccountIds, ...envelopeAccountIds])];
+    const currentRequesterAccountIdSet = new Set(currentRequesterAccountIds);
     const currentRequesterDisplayIdentities: Array<{ accountId: string; displayName: string }> | undefined = canManage ? [] : undefined;
-    if (currentRequesterDisplayIdentities) for (const ids of portableQueryChunks({ values: currentRequesterAccountIds, bindingsPerValue: 1 })) {
-        const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: ACCOUNT_DISPLAY_PROFILE_SELECT });
-        currentRequesterDisplayIdentities.push(...accounts.map(account => ({ accountId: account.id, displayName: resolveAccountDisplayLabelV1(account) ?? '' })));
+    type AccountReadinessRow = NonNullable<Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>['recipient']>;
+    const recipientAccountsById = new Map<string, AccountReadinessRow>();
+    if (allAccountIds.length > 0) {
+        if (envelopeAccountIds.length > 0) {
+            const select = { ...ACCOUNT_DISPLAY_PROFILE_SELECT, ...RECIPIENT_READINESS_SELECT } as const;
+            for (const ids of portableQueryChunks({ values: allAccountIds, bindingsPerValue: 1 })) {
+                const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } }, select });
+                for (const account of accounts) {
+                    recipientAccountsById.set(account.id, account);
+                    if (currentRequesterDisplayIdentities && currentRequesterAccountIdSet.has(account.id)) {
+                        currentRequesterDisplayIdentities.push({
+                            accountId: account.id,
+                            displayName: resolveAccountDisplayLabelV1(account) ?? '',
+                        });
+                    }
+                }
+            }
+        } else {
+            for (const ids of portableQueryChunks({ values: allAccountIds, bindingsPerValue: 1 })) {
+                const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: ACCOUNT_DISPLAY_PROFILE_SELECT });
+                for (const account of accounts) {
+                    if (currentRequesterDisplayIdentities && currentRequesterAccountIdSet.has(account.id)) {
+                        currentRequesterDisplayIdentities.push({
+                            accountId: account.id,
+                            displayName: resolveAccountDisplayLabelV1(account) ?? '',
+                        });
+                    }
+                }
+            }
+        }
     }
+    const materials = new Map<string, Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>>();
+    const readyEnvelopeAccountIds: string[] = [];
+    for (const accountId of envelopeAccountIds) {
+        const recipient = recipientAccountsById.get(accountId) ?? null;
+        const readiness = recipient ? deriveAccountRecipientEnvelopeReadinessFromRow(recipient) : null;
+        materials.set(accountId, { recipient, readiness, envelopes: new Map() });
+        if (readiness?.status === 'available') readyEnvelopeAccountIds.push(accountId);
+    }
+    if (readyEnvelopeAccountIds.length > 0) {
+        for (const ids of portableQueryChunks({ values: readyEnvelopeAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const envelopes = await tx.machineKeyEnvelope.findMany({
+                where: { machineId: row.id, recipientAccountId: { in: [...ids] } },
+            });
+            for (const envelope of envelopes) {
+                materials.get(envelope.recipientAccountId)?.envelopes.set(envelope.machineId, envelope);
+            }
+        }
+    }
+    const access = await accessFromFactsInTx(tx, row, input.actorAccountId, materials.get(input.actorAccountId), actorRole, storedContentMatches);
+    if (!access) return refusal('access_denied');
     const displayNames = new Map(currentRequesterDisplayIdentities?.map(account => [account.accountId, account.displayName]));
     const projectGroupName = (source: typeof sources[number]) => source.principal.kind === 'group' && source.groupNameSerialized !== undefined
         ? projectTeamGroupNameForRecipient({ serialized: source.groupNameSerialized, recipientAccountId: input.actorAccountId })
         : undefined;
     const grants: MachineAccessGrantRowV1[] = [];
-    const rosterRecipients = canManage ? [...new Set(sources.flatMap(source => source.accountIds))].filter(accountId =>
-        accountId !== row.accountId && accountId !== input.actorAccountId) : [];
-    const rosterStates = await accessFromFactsForActorsInTx(tx, row, rosterRecipients, roles.get(row.id));
+    const rosterStates = new Map<string, MachineAccessFacts | null>();
+    for (const accountId of rosterRecipients) {
+        rosterStates.set(accountId, await accessFromFactsInTx(tx, row, accountId, materials.get(accountId),
+            roles.get(row.id)?.get(accountId) ?? null, storedContentMatches));
+    }
     rosterStates.set(input.actorAccountId, access);
     if (canManage) for (const source of sources) {
         const accountIds = source.accountIds.filter(accountId => accountId !== row.accountId);
@@ -896,7 +1001,7 @@ async function mutationImpactInTx(tx: Tx, machineId: string, accountIds: readonl
     return captureMachineAccessImpactsInTx(tx, { machineIds: [machineId], accountIds });
 }
 async function publishMutationInTx(tx: Tx, impacts: Awaited<ReturnType<typeof mutationImpactInTx>>) {
-    await applyMachineAccessImpactsInTx(tx, { impacts: impacts.values(), grantRosterChanged: true });
+    return applyMachineAccessImpactsWithPostStateInTx(tx, { impacts: impacts.values(), grantRosterChanged: true });
 }
 /** Stabilize Machine content after Account admission and before reading its CAS basis. */
 export async function lockMachinePublicationInTx(tx: Tx, machineId: string): Promise<void> {
@@ -956,35 +1061,34 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
         previous = row.groupGrants.find(grant => grant.teamGroupId === principal.groupId) ?? null;
         upsert = () => tx.machineGrant.upsert({ where: { ...where, principalKind: 'group' }, create: { principalKind: 'group', machineId: row.id, teamGroupId: principal.groupId, ...data }, update: data });
     }
-    const principalError = await validateResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
+    const validated = await resolveValidatedResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
         ownerAccountId: row.accountId, principal, hasExistingGrant: previous !== null });
-    if (principalError) return refusal(principalError === 'subject_not_found' ? 'principal_not_found' : 'principal_ineligible');
+    if (!validated.ok) return refusal(validated.error === 'subject_not_found' ? 'principal_not_found' : 'principal_ineligible');
     let targetAccountIds: string[] = [];
-    if (principal.kind === 'account') {
+    if (validated.details.kind === 'account') {
         if (resourceMode(row) === 'e2ee') {
-            const account = await tx.account.findUniqueOrThrow({ where: { id: principal.accountId }, select: RECIPIENT_READINESS_SELECT });
-            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(validated.details.account);
             if (readiness.status === 'unavailable' && readiness.reason === 'plain_account') return refusal('recipient_encryption_incompatible');
         }
-        targetAccountIds = [principal.accountId];
-    } else if (principal.kind === 'team') {
-        const team = await tx.team.findUniqueOrThrow({ where: { id: principal.teamId }, select: { memberships: { select: { accountId: true } } } });
-        targetAccountIds = team.memberships.map(member => member.accountId);
+        targetAccountIds = [validated.details.account.id];
     } else {
-        const group = await tx.teamGroup.findUniqueOrThrow({ where: { id: principal.groupId }, select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } });
-        targetAccountIds = group.memberships.map(member => member.teamMembership.accountId);
+        targetAccountIds = [...validated.details.memberAccountIds];
     }
     const changed = previous?.accessLevel !== input.level;
-    if (changed) {
-        const impacts = await mutationImpactInTx(tx, row.id, [...new Set([row.accountId, ...targetAccountIds])]);
-        await upsert();
-        await publishMutationInTx(tx, impacts);
-    }
-    const current = changed ? await readFactsInTx(tx, row.id) : row;
-    const source = current && contributions(current).find(candidate => isDeepStrictEqual(candidate.principal, principal));
+    const published = changed
+        ? await (async () => {
+            const impacts = await mutationImpactInTx(tx, row.id, [...new Set([row.accountId, ...targetAccountIds])]);
+            await upsert();
+            return publishMutationInTx(tx, impacts);
+        })()
+        : null;
+    const postSources = published ? (published.sources.get(row.id) ?? []) : contributions(row);
+    const source = postSources.find(candidate => isDeepStrictEqual(candidate.principal, principal));
     const recipients = source?.accountIds.filter(id => id !== row.accountId) ?? [];
-    const roles = current ? (await machineRolesInTx(tx, [current], recipients)).get(current.id) : undefined;
-    const states = current ? [...(await accessFromFactsForActorsInTx(tx, current, recipients, roles)).values()] : [];
+    const roles = published
+        ? published.roles.get(row.id)
+        : (recipients.length > 0 ? (await machineRolesInTx(tx, [row], recipients)).get(row.id) : undefined);
+    const states = [...(await accessFromFactsForActorsInTx(tx, row, recipients, roles)).values()];
     return { kind: 'saved', grant: { machineId: row.id, principal, level: input.level }, ...grantReadiness(states) };
 }
 
@@ -1003,12 +1107,16 @@ export async function removeMachineAccessGrantInTx(tx: Tx, input: MachineActor &
         if (!group || group.teamId !== principal.teamId) return refusal('principal_not_found');
     }
     const before = await resolveCurrentMachineRecipientAccountIdsInTx(tx, row.id);
-    const impacts = await mutationImpactInTx(tx, row.id, [...new Set([...before, ...(principal.kind === 'account' ? [principal.accountId] : [])])]);
+    const roleSubjectId = principal.kind === 'account' ? principal.accountId : input.actorAccountId;
+    const impacts = await mutationImpactInTx(tx, row.id, [...new Set([...before, roleSubjectId])]);
     const deleted = principal.kind === 'account' ? await tx.machineGrant.deleteMany({ where: { principalKind: 'account', machineId: row.id, accountId: principal.accountId } })
         : principal.kind === 'team' ? await tx.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: row.id, teamId: principal.teamId } })
             : await tx.machineGrant.deleteMany({ where: { principalKind: 'group', machineId: row.id, teamGroupId: principal.groupId } });
-    if (deleted.count) await publishMutationInTx(tx, impacts);
-    const role = await resolveEffectiveMachineRoleInTx(tx, { machineId: row.id, actorAccountId: principal.kind === 'account' ? principal.accountId : input.actorAccountId });
+    const published = deleted.count ? await publishMutationInTx(tx, impacts) : null;
+    const publishedMachineRoles = published?.roles.get(row.id);
+    const role = publishedMachineRoles?.has(roleSubjectId)
+        ? (publishedMachineRoles.get(roleSubjectId) ?? null)
+        : ((await machineRolesInTx(tx, [row], [roleSubjectId])).get(row.id)?.get(roleSubjectId) ?? null);
     if (self && role) return { kind: 'inherited_access_remains', role };
     return { kind: self ? 'left' : 'removed', effectiveAccess: role ?? 'none' };
 }

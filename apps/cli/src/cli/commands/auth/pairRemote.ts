@@ -168,16 +168,21 @@ export async function handleAuthPairRemote(
     signal: effectiveDeps.signal,
     approvePairingRequest: async (request) => {
       publicKey = request.publicKey;
-      const selectedIdentity = await readHomeIdentity(selectedHomeTarget, effectiveDeps);
+      const sameTarget = selectedHomeTarget === resolvedHomeTarget;
+      const [selectedIdentity, routeIdentity] = sameTarget
+        ? await readHomeIdentity(selectedHomeTarget, effectiveDeps).then((id) => [id, id] as const)
+        : await Promise.all([
+            readHomeIdentity(selectedHomeTarget, effectiveDeps),
+            readHomeIdentity(resolvedHomeTarget, effectiveDeps),
+          ]);
       if (!selectedIdentity) {
         throw new Error('Unable to verify the selected Home identity. No approval was sent.');
       }
-      const routeIdentity = await readHomeIdentity(resolvedHomeTarget, effectiveDeps);
       if (!routeIdentity) {
         throw new Error('Unable to verify the remote Home route identity. No approval was sent.');
       }
       assertResolvedHomeTargetIdentity(selectedHomeTarget, selectedIdentity);
-      assertResolvedHomeTargetIdentity(resolvedHomeTarget, routeIdentity);
+      if (!sameTarget) assertResolvedHomeTargetIdentity(resolvedHomeTarget, routeIdentity);
       if (routeIdentity !== selectedIdentity) {
         throw new Error(
           `The remote Home route resolves to ${routeIdentity}, but the selected Home is ${selectedIdentity}. `

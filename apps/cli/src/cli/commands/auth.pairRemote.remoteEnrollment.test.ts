@@ -133,4 +133,58 @@ describe('auth pair-remote Home enrollment', () => {
     await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
     expect(executorSignal?.aborted).toBe(true);
   });
+
+  it('fetches server features identity once (not twice) when selected and resolved Home targets match', async () => {
+    const target = {
+      kind: 'https_url' as const,
+      applicationUrl: 'https://home.example.test',
+      canonicalAuthUrl: 'https://home.example.test',
+      webappUrl: 'https://home.example.test',
+      localUrl: null,
+      homeServerIdentityId: null,
+      descriptor: null,
+    };
+    const fetchServerFeaturesSnapshot = vi.fn(async () => ({
+      status: 'ready' as const,
+      features: {
+        capabilities: {
+          serverIdentity: { serverIdentityId: 'srv_pair_remote_single_fetch' },
+        },
+      },
+    }));
+    const executor: HappierJsonExecutor = {
+      runHappierJson: async () => { throw new Error('split JSON command not allowed'); },
+      runHappierText: async (_args, options) => {
+        const request = JSON.stringify({
+          kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
+          publicKey: Buffer.alloc(32, 3).toString('base64'),
+          homeServerIdentityId: 'srv_pair_remote_single_fetch',
+          pairing: {
+            secretB64Url: Buffer.alloc(32, 4).toString('base64url'),
+            createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000,
+          },
+          supportsTokenOnly: true, pairingRequirement: 'v3',
+        });
+        const result = JSON.stringify({
+          kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
+          homeServerIdentityId: 'srv_pair_remote_single_fetch', machineId: 'machine-remote-2',
+          encryptionType: 'tokenOnly', pairingAuthentication: 'v3', remoteProfileId: 'remote-home-profile-2',
+        });
+        options?.onStdoutChunk?.(`${request}\n${result}\n`);
+        return { status: 0, stdout: `${request}\n${result}\n`, stderr: '' };
+      },
+    };
+
+    await handleAuthPairRemote(
+      ['--ssh', 'user@host', '--json', '--no-post-check'],
+      {
+        resolveHomeTarget: async () => target as never,
+        parseHomeTargetArgs: async (args) => ({ target: null, source: null, rest: args }),
+        fetchServerFeaturesSnapshot: fetchServerFeaturesSnapshot as never,
+        createEnrollmentExecutor: () => executor,
+      },
+    );
+
+    expect(fetchServerFeaturesSnapshot).toHaveBeenCalledTimes(1);
+  });
 });

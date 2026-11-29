@@ -14,7 +14,7 @@ import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, isEffectiveTeamMembership, type TeamMe
 import { EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE, isEffectiveTeamGroupMembership, type TeamGroupMembershipLifetimeContext } from './groups/effectiveGroupMembership';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveShareAccountSubjectsInTx, resolveShareSubjectInTx, resolveShareSubjectsInTx, type ShareSubjectError } from './shareEligibility';
+import { resolveShareAccountSubjectsInTx, resolveShareSubjectInTx, resolveShareSubjectWithDetailsInTx, resolveShareSubjectsInTx, type ShareSubjectError, type ShareSubjectValidatedDetails } from './shareEligibility';
 
 type Member = Readonly<{ accountId: string; status: TeamMembershipStatus; account: Readonly<{ status: AccountStatus }> }>;
 
@@ -520,6 +520,19 @@ export async function validateResourceGrantPrincipalInTx(tx: Tx, input: Readonly
     const resolution = await resolveShareSubjectInTx(tx, { actorAccountId: input.actorAccountId,
         resourceOwnerAccountId: input.ownerAccountId, subject: input.principal, hasExistingGrant: input.hasExistingGrant });
     return resolution.ok ? null : resourceGrantPrincipalError(resolution.error);
+}
+
+export type ValidatedResourceGrantPrincipal =
+    | Readonly<{ ok: true; details: ShareSubjectValidatedDetails }>
+    | Readonly<{ ok: false; error: ResourceGrantPrincipalError }>;
+
+/** Same subject admission as `validateResourceGrantPrincipalInTx`, retaining the validated row details. */
+export async function resolveValidatedResourceGrantPrincipalInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; ownerAccountId: string; principal: PrincipalRefV1; hasExistingGrant: boolean;
+}>): Promise<ValidatedResourceGrantPrincipal> {
+    const resolution = await resolveShareSubjectWithDetailsInTx(tx, { actorAccountId: input.actorAccountId,
+        resourceOwnerAccountId: input.ownerAccountId, subject: input.principal, hasExistingGrant: input.hasExistingGrant });
+    return resolution.ok ? { ok: true, details: resolution.details } : { ok: false, error: resourceGrantPrincipalError(resolution.error) };
 }
 
 export interface ResourceStoredRecipientEnvelope {

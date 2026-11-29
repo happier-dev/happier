@@ -80,6 +80,12 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
     let topologyCoreCount: number | undefined;
     let pageSize: number | undefined;
     const nvidiaNames = new Map<string, string>();
+    const NVIDIA_SAMPLE_TTL_MS = 15_000;
+    let resolvedNvidiaSmiPath: string | null | undefined;
+    let lastNvidiaQueryAt = -Infinity;
+    let lastNvidiaQueryKey = '';
+    let cachedNvidiaGpus: NonNullable<MachineVitalsSampleV1['gpu']> = [];
+    let currentMonotonicMs = -Infinity;
 
     async function kernelPageSize(): Promise<number> {
         try {
@@ -164,23 +170,30 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
     }
 
     async function volumes(mounts: Mount[]): Promise<MachineVitalsSampleV1['disk']> {
-        const seen = new Set<string>();
-        const result: Extract<MachineVitalsSampleV1['disk'], { reported: true }>['volumes'] = [];
-        for (const mount of [...mounts].sort((a, b) => a.mount.length - b.mount.length)) {
-            if (seen.has(mount.device) || mount.options.split(',').includes('ro')
-                || /^(?:proc|sysfs|devtmpfs|devpts|tmpfs|cgroup2?|securityfs|debugfs|tracefs|pstore|mqueue|hugetlbfs|configfs|fusectl|autofs|squashfs|iso9660|udf|nsfs|ramfs|rpc_pipefs|nfs4?|cifs|smb3)$/u.test(mount.kind)) continue;
-            if (mount.mount !== '/' && (!mount.source.startsWith('/dev/') || mount.mount.startsWith('/sys/') || mount.mount.startsWith('/proc/') || mount.mount.startsWith('/dev/'))) continue;
+        const candidates = [...mounts]
+            .sort((a, b) => a.mount.length - b.mount.length)
+            .filter((mount) => !mount.options.split(',').includes('ro')
+                && !/^(?:proc|sysfs|devtmpfs|devpts|tmpfs|cgroup2?|securityfs|debugfs|tracefs|pstore|mqueue|hugetlbfs|configfs|fusectl|autofs|squashfs|iso9660|udf|nsfs|ramfs|rpc_pipefs|nfs4?|cifs|smb3)$/u.test(mount.kind)
+                && (mount.mount === '/' || (mount.source.startsWith('/dev/') && !mount.mount.startsWith('/sys/') && !mount.mount.startsWith('/proc/') && !mount.mount.startsWith('/dev/'))));
+        const probed = await Promise.all(candidates.map(async (mount) => {
             try {
                 // Docker exposes files such as /etc/hosts as writable device-backed
                 // mounts. They have capacity facts, but they are not volumes and
                 // cannot own Storage roots such as .happier-trash-<uid>.
-                if (!(await lstat(at(mount.mount))).isDirectory()) continue;
+                if (!(await lstat(at(mount.mount))).isDirectory()) return null;
                 const stats = await statfs(at(mount.mount));
-                seen.add(mount.device);
-                result.push({ id: mount.device, label: mount.mount, mount: mount.mount, totalBytes: stats.blocks * stats.bsize,
-                    availableBytes: stats.bavail * stats.bsize, reservedBytes: Math.max(0, stats.bfree - stats.bavail) * stats.bsize,
-                    inodesExhausted: stats.files > 0 && stats.ffree === 0 });
-            } catch { /* A departed or inaccessible volume is not a zero-capacity disk. */ }
+                return { mount, stats };
+            } catch { /* A departed or inaccessible volume is not a zero-capacity disk. */ return null; }
+        }));
+        const seen = new Set<string>();
+        const result: Extract<MachineVitalsSampleV1['disk'], { reported: true }>['volumes'] = [];
+        for (const entry of probed) {
+            if (!entry || seen.has(entry.mount.device)) continue;
+            const { mount, stats } = entry;
+            seen.add(mount.device);
+            result.push({ id: mount.device, label: mount.mount, mount: mount.mount, totalBytes: stats.blocks * stats.bsize,
+                availableBytes: stats.bavail * stats.bsize, reservedBytes: Math.max(0, stats.bfree - stats.bavail) * stats.bsize,
+                inodesExhausted: stats.files > 0 && stats.ffree === 0 });
         }
         const home = posix.normalize(options.homePath ?? homedir());
         const homeMount = mounts.filter((mount) => home === mount.mount || home.startsWith(mount.mount === '/' ? '/' : `${mount.mount}/`))
@@ -191,19 +204,20 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
 
     async function network(raw: string | null, input: MachineVitalsReaderInput) {
         if (raw === null) return { sample: missing, counters: null };
-        const entries: { id: string; rx: number; tx: number; included: boolean }[] = [];
+        const parsed: { id: string; rx: number; tx: number }[] = [];
         for (const line of raw.split('\n')) {
             const match = /^\s*([^:]+):\s*(.*)$/u.exec(line);
             if (!match) continue;
             const values = match[2].trim().split(/\s+/u).map(Number);
             if (values.length < 16 || !Number.isFinite(values[0]) || !Number.isFinite(values[8])) continue;
-            const id = match[1].trim();
-            const names = await list(`/sys/class/net/${id}`);
-            const master = await text(`/sys/class/net/${id}/master/uevent`);
+            parsed.push({ id: match[1].trim(), rx: values[0], tx: values[8] });
+        }
+        const entries = await Promise.all(parsed.map(async ({ id, rx, tx }) => {
+            const [names, master] = await Promise.all([list(`/sys/class/net/${id}`), text(`/sys/class/net/${id}/master/uevent`)]);
             const included = !/^(?:lo$|docker|veth|br-|virbr|tun|tap|utun|wg|tailscale|ipsec)/u.test(id)
                 && master === null && !names.some((name) => name.startsWith('upper_'));
-            entries.push({ id, rx: values[0], tx: values[8], included });
-        }
+            return { id, rx, tx, included };
+        }));
         entries.sort((a, b) => a.id.localeCompare(b.id));
         const counted = entries.filter(entry => entry.included);
         const counters = (interfaces: typeof entries) => Object.fromEntries(interfaces.flatMap(entry => [[`${entry.id}:rx`, entry.rx], [`${entry.id}:tx`, entry.tx]]));
@@ -237,33 +251,65 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
         return Object.keys(result).length ? result : undefined;
     }
 
+    async function resolveNvidiaSmiExecutable(): Promise<string | null> {
+        if (resolvedNvidiaSmiPath !== undefined) return resolvedNvidiaSmiPath;
+        for (const directory of (options.toolPath ?? process.env.PATH ?? '').split(':')) {
+            if (!directory) continue;
+            const executable = at(posix.join(directory, 'nvidia-smi'));
+            try {
+                await access(executable, constants.X_OK);
+                resolvedNvidiaSmiPath = executable;
+                return executable;
+            } catch { /* Not executable in this PATH directory. */ }
+        }
+        resolvedNvidiaSmiPath = null;
+        return null;
+    }
+
     async function extras(container: boolean) {
+        const monotonicMs = currentMonotonicMs;
         const gpu: NonNullable<MachineVitalsSampleV1['gpu']> = [];
-        const cards = (await list('/sys/class/drm')).filter((name) => /^card\d+$/u.test(name));
-        const nvidiaIds = new Set(await list('/proc/driver/nvidia/gpus'));
+        const [drmEntries, driverNvidiaIds, thermalEntries, hwmonDevices] = await Promise.all([
+            list('/sys/class/drm'), list('/proc/driver/nvidia/gpus'), list('/sys/class/thermal'), list('/sys/class/hwmon'),
+        ]);
+        const cards = drmEntries.filter((name) => /^card\d+$/u.test(name));
+        const nvidiaIds = new Set(driverNvidiaIds);
         let nvidiaPresent = nvidiaIds.size > 0;
         let unaddressedNvidiaOff = false;
-        for (const card of cards) {
+        const cardResults = await Promise.all(cards.map(async (card) => {
             const nvidia = (await text(`/sys/class/drm/${card}/device/vendor`))?.trim().toLowerCase() === '0x10de';
             if (nvidia) {
-                nvidiaPresent = true;
                 try {
                     // The DRM slot may point at a different PCI device after hotplug.
                     const id = posix.basename(await readlink(at(`/sys/class/drm/${card}/device`)));
-                    if (/^[\da-f]+:[\da-f]{2}:[\da-f]{2}\.[\da-f]$/iu.test(id)) { nvidiaIds.add(id); continue; }
+                    if (/^[\da-f]+:[\da-f]{2}:[\da-f]{2}\.[\da-f]$/iu.test(id)) return { kind: 'nvidia_pci' as const, id };
                 } catch { /* A missing PCI identity does not prove the GPU is awake. */ }
             }
             if ((await text(`/sys/class/drm/${card}/device/power_state`))?.trim() === 'D3cold') {
-                gpu.push({ name: card, powerState: 'off' });
-                if (nvidia) unaddressedNvidiaOff = true;
-                continue;
+                return { kind: 'off' as const, card, nvidia };
             }
             const [busy, used, total] = await Promise.all([text(`/sys/class/drm/${card}/device/gpu_busy_percent`), text(`/sys/class/drm/${card}/device/mem_info_vram_used`), text(`/sys/class/drm/${card}/device/mem_info_vram_total`)]);
-            if (busy !== null && Number(busy) >= 0 && Number(busy) <= 100) gpu.push({ name: card, busyPct: Number(busy), ...(used !== null ? { memUsedBytes: Number(used) } : {}), ...(total !== null ? { memTotalBytes: Number(total) } : {}) });
+            return { kind: 'active' as const, card, nvidia, busy, used, total };
+        }));
+        for (const card of cardResults) {
+            if (card.kind === 'nvidia_pci') {
+                nvidiaPresent = true;
+                nvidiaIds.add(card.id);
+                continue;
+            }
+            if (card.nvidia) nvidiaPresent = true;
+            if (card.kind === 'off') {
+                gpu.push({ name: card.card, powerState: 'off' });
+                if (card.nvidia) unaddressedNvidiaOff = true;
+                continue;
+            }
+            if (card.busy !== null && Number(card.busy) >= 0 && Number(card.busy) <= 100) {
+                gpu.push({ name: card.card, busyPct: Number(card.busy), ...(card.used !== null ? { memUsedBytes: Number(card.used) } : {}), ...(card.total !== null ? { memTotalBytes: Number(card.total) } : {}) });
+            }
         }
         for (const id of nvidiaNames.keys()) if (!nvidiaIds.has(id)) nvidiaNames.delete(id);
         const nvidiaToQuery: string[] = [];
-        for (const id of nvidiaIds) {
+        const nvidiaStates = await Promise.all([...nvidiaIds].map(async (id) => {
             // The PCI kernel state is readable without asking the GPU to wake.
             if ((await text(`/sys/bus/pci/devices/${id}/power_state`))?.trim() === 'D3cold') {
                 let name = nvidiaNames.get(id);
@@ -271,44 +317,76 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
                     name = (await text(`/proc/driver/nvidia/gpus/${id}/information`))?.match(/^Model:\s*(.+)$/mu)?.[1].trim() || 'NVIDIA GPU';
                     nvidiaNames.set(id, name);
                 }
-                gpu.push({ name, powerState: 'off' });
-            } else nvidiaToQuery.push(id);
+                return { id, off: true as const, name };
+            }
+            return { id, off: false as const };
+        }));
+        for (const entry of nvidiaStates) {
+            if (entry.off) gpu.push({ name: entry.name, powerState: 'off' });
+            else nvidiaToQuery.push(entry.id);
         }
         // A global query can wake an off device. Select the remaining PCI ids in
         // the existing single spawn; without addressability keep telemetry absent.
         if (nvidiaPresent && !unaddressedNvidiaOff && (nvidiaIds.size === 0 || nvidiaToQuery.length > 0)) {
-            for (const directory of (options.toolPath ?? process.env.PATH ?? '').split(':')) {
-                if (!directory) continue;
-                const executable = at(posix.join(directory, 'nvidia-smi'));
-                try { await access(executable, constants.X_OK); } catch { continue; }
-                try {
-                    const run = options.execFile ?? (await import('@happier-dev/cli-common/process')).execFileWithDeadline;
-                    const args = nvidiaToQuery.length < nvidiaIds.size ? [...NVIDIA_VITALS_ARGS, `--id=${nvidiaToQuery.join(',')}`] : NVIDIA_VITALS_ARGS;
-                    const result = await run(executable, args, { encoding: 'utf8', signal: options.signal });
-                    gpu.push(...parseNvidiaVitalsGpu(String(result.stdout)));
-                } catch { /* Optional telemetry failure must not hide the base sample. */ }
-                break;
+            const queryKey = nvidiaToQuery.length < nvidiaIds.size ? nvidiaToQuery.join(',') : '*';
+            if (queryKey === lastNvidiaQueryKey && monotonicMs >= lastNvidiaQueryAt && monotonicMs - lastNvidiaQueryAt < NVIDIA_SAMPLE_TTL_MS) {
+                gpu.push(...cachedNvidiaGpus);
+            } else {
+                const executable = await resolveNvidiaSmiExecutable();
+                if (executable) {
+                    try {
+                        const run = options.execFile ?? (await import('@happier-dev/cli-common/process')).execFileWithDeadline;
+                        const args = nvidiaToQuery.length < nvidiaIds.size ? [...NVIDIA_VITALS_ARGS, `--id=${nvidiaToQuery.join(',')}`] : NVIDIA_VITALS_ARGS;
+                        const result = await run(executable, args, { encoding: 'utf8', signal: options.signal });
+                        const parsed = parseNvidiaVitalsGpu(String(result.stdout));
+                        cachedNvidiaGpus = parsed;
+                        lastNvidiaQueryAt = monotonicMs;
+                        lastNvidiaQueryKey = queryKey;
+                        gpu.push(...parsed);
+                    } catch { /* Optional telemetry failure must not hide the base sample. */ }
+                }
             }
+        } else {
+            cachedNvidiaGpus = [];
+            lastNvidiaQueryAt = -Infinity;
+            lastNvidiaQueryKey = '';
         }
+        const thermalZones = thermalEntries.filter((name) => name.startsWith('thermal_zone'));
+        const [zoneResults, hwmonResults] = await Promise.all([
+            Promise.all(thermalZones.map(async (zone) => {
+                const [raw, sensor] = await Promise.all([text(`/sys/class/thermal/${zone}/temp`), text(`/sys/class/thermal/${zone}/type`)]);
+                return { zone, raw, sensor };
+            })),
+            Promise.all(hwmonDevices.map(async (device) => {
+                const names = await list(`/sys/class/hwmon/${device}`);
+                const [temps, fans] = await Promise.all([
+                    Promise.all(names.filter((name) => /^temp\d+_input$/u.test(name)).map(async (input) => {
+                        const [raw, label] = await Promise.all([text(`/sys/class/hwmon/${device}/${input}`), text(`/sys/class/hwmon/${device}/${input.replace('_input', '_label')}`)]);
+                        return { raw, label };
+                    })),
+                    Promise.all(names.filter((name) => /^fan\d+_input$/u.test(name)).map(async (input) => {
+                        const [raw, maximum] = await Promise.all([text(`/sys/class/hwmon/${device}/${input}`), text(`/sys/class/hwmon/${device}/${input.replace('_input', '_max')}`)]);
+                        return { raw, maximum };
+                    })),
+                ]);
+                return { temps, fans };
+            })),
+        ]);
         let thermal: MachineVitalsSampleV1['thermal'];
-        for (const zone of (await list('/sys/class/thermal')).filter((name) => name.startsWith('thermal_zone'))) {
-            const [raw, sensor] = await Promise.all([text(`/sys/class/thermal/${zone}/temp`), text(`/sys/class/thermal/${zone}/type`)]);
+        for (const { zone, raw, sensor } of zoneResults) {
             if (raw === null) continue;
             const tempC = Number(raw) / 1000;
             if (tempC < 1 || tempC >= 110 || !Number.isFinite(tempC)) continue;
             if (!thermal || /(?:pkg|cpu|package)/iu.test(sensor ?? '')) thermal = { tempC, sensor: sensor?.trim() ?? zone };
             if (/(?:pkg|cpu|package)/iu.test(sensor ?? '')) break;
         }
-        for (const device of await list('/sys/class/hwmon')) {
-            const names = await list(`/sys/class/hwmon/${device}`);
-            for (const input of names.filter((name) => /^temp\d+_input$/u.test(name))) {
-                const [raw, label] = await Promise.all([text(`/sys/class/hwmon/${device}/${input}`), text(`/sys/class/hwmon/${device}/${input.replace('_input', '_label')}`)]);
+        for (const { temps, fans } of hwmonResults) {
+            for (const { raw, label } of temps) {
                 if (raw === null || !/(?:package|cpu|tctl|tdie)/iu.test(label ?? '')) continue;
                 const tempC = Number(raw) / 1000;
                 if (tempC >= 1 && tempC < 110) thermal = { ...thermal, tempC, sensor: label!.trim() };
             }
-            for (const input of names.filter((name) => /^fan\d+_input$/u.test(name))) {
-                const [raw, maximum] = await Promise.all([text(`/sys/class/hwmon/${device}/${input}`), text(`/sys/class/hwmon/${device}/${input.replace('_input', '_max')}`)]);
+            for (const { raw, maximum } of fans) {
                 if (raw !== null && maximum !== null && Number(raw) >= 0 && Number(maximum) > 0) {
                     thermal = { ...thermal, fanPct: clampPct(Number(raw) * 100 / Number(maximum)) };
                     break;
@@ -331,6 +409,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
                 text('/proc/stat'), text('/proc/meminfo'), text('/proc/vmstat'), text('/proc/pressure/memory'), text('/proc/zoneinfo'),
                 text('/proc/self/mountinfo'), text('/proc/net/dev'), text('/proc/loadavg'),
             ]);
+            currentMonotonicMs = input.monotonicMs;
             const cpus = parseCpu(cpuRaw), mem = keyedNumbers(memRaw, 1024), vm = keyedNumbers(vmRaw), mounts = parseMounts(mountsRaw);
             if (!cpus.cpu || mem.MemTotal === undefined || mem.MemAvailable === undefined) return { state: 'unavailable' as const, reason: 'reader_failed' as const };
             const logicalCores = Object.keys(cpus).filter((id) => id !== 'cpu').length;

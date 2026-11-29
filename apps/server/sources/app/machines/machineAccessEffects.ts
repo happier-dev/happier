@@ -90,6 +90,13 @@ export async function captureMachineAccessImpactsInTx(
     }]));
 }
 
+export interface AppliedMachineAccessImpactsWithPostState {
+    readonly changedAccountIds: readonly string[];
+    readonly revokedAccountIds: readonly string[];
+    readonly roles: ReadonlyMap<string, ReadonlyMap<string, MachineAccessRoleV1 | null>>;
+    readonly sources: ReadonlyMap<string, ReturnType<typeof contributions>>;
+}
+
 /**
  * One grant/membership transition producer. The canonical Machine access owner
  * supplies both unions; only their final difference can revoke sockets. Session
@@ -103,6 +110,18 @@ export async function applyMachineAccessImpactsInTx(
         grantRosterChanged?: boolean;
     }>,
 ): Promise<Readonly<{ changedAccountIds: readonly string[]; revokedAccountIds: readonly string[] }>> {
+    const { changedAccountIds, revokedAccountIds } = await applyMachineAccessImpactsWithPostStateInTx(tx, input);
+    return { changedAccountIds, revokedAccountIds };
+}
+
+/** Same canonical transition producer, also exposing its computed post-mutation role graph. */
+export async function applyMachineAccessImpactsWithPostStateInTx(
+    tx: Tx,
+    input: Readonly<{
+        impacts: Iterable<MachineAccessImpact>;
+        grantRosterChanged?: boolean;
+    }>,
+): Promise<AppliedMachineAccessImpactsWithPostState> {
     const beforeByMachine = new Map<string, Map<string, MachineAccessProjection>>();
     for (const wrapper of input.impacts) {
         const impact = wrapper[captured];
@@ -113,7 +132,7 @@ export async function applyMachineAccessImpactsInTx(
             beforeByMachine.set(machineId, before);
         }
     }
-    if (beforeByMachine.size === 0) return { changedAccountIds: [], revokedAccountIds: [] };
+    if (beforeByMachine.size === 0) return { changedAccountIds: [], revokedAccountIds: [], roles: new Map(), sources: new Map() };
 
     const machineIds = [...beforeByMachine.keys()];
     const accountIds = [...new Set([...beforeByMachine.values()].flatMap(before => [...before.keys()]))];
@@ -192,5 +211,5 @@ export async function applyMachineAccessImpactsInTx(
             });
         }
     }
-    return { changedAccountIds: [...changedAccountIds], revokedAccountIds: [...revokedAccountIds] };
+    return { changedAccountIds: [...changedAccountIds], revokedAccountIds: [...revokedAccountIds], roles, sources };
 }

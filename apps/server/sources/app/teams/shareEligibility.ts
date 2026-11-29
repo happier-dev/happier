@@ -4,6 +4,7 @@ import { AccountStatus, TeamMembershipStatus } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveGrantableTeamsForActorInTx } from '@/app/teams/queries';
 import { resolveGrantableTeamGroupsForActorInTx } from '@/app/teams/groups/grantableGroups';
+import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 /**
@@ -23,6 +24,15 @@ export type ShareSubjectError =
 
 export type ShareSubjectResolution =
   | Readonly<{ ok: true; subject: ShareSubject }>
+  | Readonly<{ ok: false; error: ShareSubjectError }>;
+
+export type ShareSubjectValidatedDetails =
+  | Readonly<{ kind: 'account'; account: RecipientReadinessRow }>
+  | Readonly<{ kind: 'team'; memberAccountIds: readonly string[] }>
+  | Readonly<{ kind: 'group'; memberAccountIds: readonly string[] }>;
+
+export type ShareSubjectDetailedResolution =
+  | Readonly<{ ok: true; subject: ShareSubject; details: ShareSubjectValidatedDetails }>
   | Readonly<{ ok: false; error: ShareSubjectError }>;
 
 /** Reject Account grant identities that can never be valid, even for an absent-row removal retry. */
@@ -202,6 +212,137 @@ export async function resolveShareSubjectInTx(
     subjects: [params.subject],
   });
   return resolved?.eligibility ?? { ok: false, error: 'subject_not_found' };
+}
+
+/**
+ * Resolve one grant subject inside the deciding transaction and return the
+ * already-queried Account readiness row or Team/Group member Account ids.
+ */
+export async function resolveShareSubjectWithDetailsInTx(
+  tx: Tx,
+  params: Readonly<{
+    actorAccountId: string;
+    resourceOwnerAccountId: string;
+    subject: ShareSubject;
+    hasExistingGrant: boolean;
+    removingExistingGrant?: boolean;
+  }>,
+): Promise<ShareSubjectDetailedResolution> {
+  const { subject } = params;
+  if (subject.kind === 'account') {
+    const identityError = validateShareAccountSubjectIdentity({
+      actorAccountId: params.actorAccountId,
+      resourceOwnerAccountId: params.resourceOwnerAccountId,
+      subjectAccountId: subject.accountId,
+    });
+    if (identityError) return { ok: false, error: identityError };
+    const account = await tx.account.findUnique({
+      where: { id: subject.accountId },
+      select: { ...RECIPIENT_READINESS_SELECT, status: true },
+    });
+    if (!account) return { ok: false, error: 'subject_not_found' };
+    if (params.removingExistingGrant) {
+      return { ok: true, subject, details: { kind: 'account', account } };
+    }
+    if (account.status !== AccountStatus.active) {
+      return { ok: false, error: 'subject_ineligible' };
+    }
+    if (!params.hasExistingGrant) {
+      const eligible = await tx.account.findFirst({
+        where: {
+          AND: [
+            { id: subject.accountId },
+            buildShareEligibleAccountWhere(params.actorAccountId),
+          ],
+        },
+        select: { id: true },
+      });
+      if (!eligible) return { ok: false, error: 'subject_ineligible' };
+    }
+    return { ok: true, subject, details: { kind: 'account', account } };
+  }
+  const needsDiscovery =
+    !params.removingExistingGrant && !params.hasExistingGrant;
+  if (subject.kind === 'team') {
+    const [team, grantableTeamIds] = await Promise.all([
+      tx.team.findUnique({
+        where: { id: subject.teamId },
+        select: {
+          id: true,
+          archivedAt: true,
+          memberships: { select: { accountId: true } },
+        },
+      }),
+      needsDiscovery
+        ? resolveGrantableTeamsForActorInTx(tx, {
+            actorAccountId: params.actorAccountId,
+            teamIds: [subject.teamId],
+          })
+        : Promise.resolve(new Set<string>()),
+    ]);
+    if (!team) return { ok: false, error: 'subject_not_found' };
+    if (
+      !params.removingExistingGrant &&
+      (team.archivedAt !== null ||
+        (!params.hasExistingGrant && !grantableTeamIds.has(subject.teamId)))
+    ) {
+      return { ok: false, error: 'subject_ineligible' };
+    }
+    return {
+      ok: true,
+      subject,
+      details: {
+        kind: 'team',
+        memberAccountIds: team.memberships.map((member) => member.accountId),
+      },
+    };
+  }
+  const [group, grantableTeamIds] = await Promise.all([
+    tx.teamGroup.findUnique({
+      where: { id: subject.groupId },
+      select: {
+        id: true,
+        teamId: true,
+        archivedAt: true,
+        team: { select: { archivedAt: true } },
+        memberships: { select: { teamMembership: { select: { accountId: true } } } },
+      },
+    }),
+    needsDiscovery
+      ? resolveGrantableTeamsForActorInTx(tx, {
+          actorAccountId: params.actorAccountId,
+          teamIds: [subject.teamId],
+        })
+      : Promise.resolve(new Set<string>()),
+  ]);
+  if (!group || group.teamId !== subject.teamId) {
+    return { ok: false, error: 'subject_not_found' };
+  }
+  if (!params.removingExistingGrant) {
+    if (group.archivedAt !== null || group.team.archivedAt !== null) {
+      return { ok: false, error: 'subject_ineligible' };
+    }
+    if (!params.hasExistingGrant) {
+      const grantableGroups = await resolveGrantableTeamGroupsForActorInTx(tx, {
+        actorAccountId: params.actorAccountId,
+        groups: [subject],
+        grantableTeamIds,
+      });
+      if (grantableGroups.get(subject.groupId)?.teamId !== subject.teamId) {
+        return { ok: false, error: 'subject_ineligible' };
+      }
+    }
+  }
+  return {
+    ok: true,
+    subject,
+    details: {
+      kind: 'group',
+      memberAccountIds: group.memberships.map(
+        (member) => member.teamMembership.accountId,
+      ),
+    },
+  };
 }
 
 /** Resolve roster subjects together, retaining the writer's distinct removal verdict. */

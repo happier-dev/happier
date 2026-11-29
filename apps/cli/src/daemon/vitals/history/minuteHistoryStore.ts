@@ -60,8 +60,15 @@ export async function createMinuteHistoryStore(input: Readonly<{
     else trimCache();
   }
   function minutes(sinceMs: number): readonly MachineVitalsMinuteRecordV1[] {
-    trimCache();
-    return records.filter((record) => record.t >= sinceMs);
+    if (records.length === 0 || records[records.length - 1]!.t < sinceMs) return [];
+    let lo = 0;
+    let hi = records.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (records[mid]!.t < sinceMs) lo = mid + 1;
+      else hi = mid;
+    }
+    return records.slice(lo);
   }
   await prune();
   return {
@@ -79,8 +86,8 @@ export async function createMinuteHistoryStore(input: Readonly<{
       transitions.push({ episode, since });
     }),
     minutes,
-    alerts: () => { trimCache(); return transitions.map(({ episode }) => episode); },
-    alertTransitions: () => { trimCache(); return transitions.slice(); },
+    alerts: () => transitions.map(({ episode }) => episode),
+    alertTransitions: () => transitions.slice(),
     read: (sinceMs) => serialize(async () => minutes(sinceMs)),
     prune: () => serialize(prune),
   };

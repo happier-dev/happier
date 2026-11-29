@@ -468,4 +468,40 @@ describe('Linux machine vitals reader', () => {
             if (result.state === 'reporting') expect(result.sample.limits?.inotify).toBeUndefined();
         } finally { links.mockRestore(); contents.mockRestore(); directories.mockRestore(); }
     });
+
+    it('caches nvidia-smi samples for 15s across 2s ticks while keeping D3cold PCI checks live', async () => {
+        const f = await fixture();
+        await f.put('/usr/bin/nvidia-smi', 'fixture');
+        await chmod(join(f.root, '/usr/bin/nvidia-smi'), 0o700);
+        await f.put('/proc/driver/nvidia/gpus/0000:01:00.0/information', 'Model: NVIDIA Active');
+        await f.put('/sys/bus/pci/devices/0000:01:00.0/power_state', 'D0\n');
+        let spawns = 0;
+        const reader = createLinuxMachineVitalsReader({
+            root: f.root,
+            toolPath: '/usr/bin',
+            execFile: async () => {
+                spawns += 1;
+                return { stdout: `NVIDIA Active, ${40 + spawns}, 100, 1000\n`, stderr: '' };
+            },
+        });
+        const tick1 = await reader.read(input(0, true));
+        const tick2 = await reader.read(input(2_000, true));
+        const tick3 = await reader.read(input(4_000, true));
+        expect(spawns).toBe(1);
+        if (tick1.state === 'reporting') expect(tick1.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 41 }]);
+        if (tick2.state === 'reporting') expect(tick2.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 41 }]);
+        if (tick3.state === 'reporting') expect(tick3.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 41 }]);
+
+        // D3cold transition inside the 15s TTL is observed immediately without waking the GPU.
+        await f.put('/sys/bus/pci/devices/0000:01:00.0/power_state', 'D3cold\n');
+        const offTick = await reader.read(input(6_000, true));
+        expect(spawns).toBe(1);
+        if (offTick.state === 'reporting') expect(offTick.sample.gpu).toEqual([{ name: 'NVIDIA Active', powerState: 'off' }]);
+
+        // Once 15s has elapsed and the GPU is awake again, nvidia-smi refreshes.
+        await f.put('/sys/bus/pci/devices/0000:01:00.0/power_state', 'D0\n');
+        const refreshed = await reader.read(input(15_000, true));
+        expect(spawns).toBe(2);
+        if (refreshed.state === 'reporting') expect(refreshed.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 42 }]);
+    });
 });

@@ -100,4 +100,29 @@ describe('minute history store', () => {
     expect(store.alerts()).toEqual([]);
     expect(await readdir(directory)).toEqual([]);
   });
+
+  it('does not invoke trimCache or nowMs on read accessors (minutes, alerts, alertTransitions)', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-minute-read-cost-'));
+    roots.push(directory);
+    const now = Date.UTC(2026, 9, 10, 12);
+    let nowCalls = 0;
+    const store = await createMinuteHistoryStore({
+      directory,
+      nowMs: () => {
+        nowCalls += 1;
+        return now;
+      },
+    });
+    for (let index = 0; index < 10; index += 1) {
+      await store.append(minute(now - (10 - index) * 60_000));
+    }
+    await store.appendAlert({ kind: 'alert', rule: 'memory', state: 'fired', at: now - 120_000 }, now - 180_000);
+    nowCalls = 0;
+
+    expect(store.minutes(0)).toHaveLength(10);
+    expect(store.minutes(now - 180_000)).toHaveLength(3);
+    expect(store.alerts()).toHaveLength(1);
+    expect(store.alertTransitions()).toHaveLength(1);
+    expect(nowCalls).toBe(0);
+  });
 });
