@@ -91,23 +91,21 @@ export function useTriageOffPageFixPullRequest(candidate: TriageFixPullRequestV1
   useEffect(() => {
     if (candidate?.sourceContext === undefined) return;
     const controller = new AbortController();
-    void readTriageExactFixPullRequest(host, candidate, { signal: controller.signal }).then(async (selected) => {
-      if (selected !== null && !controller.signal.aborted) {
-        try {
-          const status = TriagePullRequestStatusResultV1Schema.parse(await host.executeAction(
-            TRIAGE_READ_PULL_REQUEST_STATUS_ACTION_LOCAL_ID_V1,
-            { v: 1, entryRef: candidate.entryRef, ...candidate.sourceContext },
-            { signal: controller.signal },
-          ));
-          if (status.kind === 'status') {
-            const facts = new Map(selected.observation.snapshot.facts.map((fact) => [fact.id, fact]));
-            for (const fact of status.facts) facts.set(fact.id, fact);
-            selected = { ...selected, observation: { ...selected.observation,
-              snapshot: { ...selected.observation.snapshot, facts: [...facts.values()] } } };
-          }
-        } catch {
-          // An unavailable status summary does not erase the PR's answered snapshot.
-        }
+    const statusPromise = host.executeAction(
+      TRIAGE_READ_PULL_REQUEST_STATUS_ACTION_LOCAL_ID_V1,
+      { v: 1, entryRef: candidate.entryRef, ...candidate.sourceContext },
+      { signal: controller.signal },
+    ).then((raw) => TriagePullRequestStatusResultV1Schema.parse(raw)).catch(() => null);
+    void Promise.all([
+      readTriageExactFixPullRequest(host, candidate, { signal: controller.signal }),
+      statusPromise,
+    ]).then(([exactSelected, status]) => {
+      let selected = exactSelected;
+      if (selected !== null && !controller.signal.aborted && status?.kind === 'status') {
+        const facts = new Map(selected.observation.snapshot.facts.map((fact) => [fact.id, fact]));
+        for (const fact of status.facts) facts.set(fact.id, fact);
+        selected = { ...selected, observation: { ...selected.observation,
+          snapshot: { ...selected.observation.snapshot, facts: [...facts.values()] } } };
       }
       if (!controller.signal.aborted) setSettled({ owner, host, candidate, selected });
     }).catch(() => { if (!controller.signal.aborted) setSettled({ owner, host, candidate, selected: null }); });

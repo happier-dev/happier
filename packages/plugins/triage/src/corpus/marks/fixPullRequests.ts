@@ -65,17 +65,20 @@ export async function readFixPullRequestSources(input: Readonly<{
     const { collections, entryRef } = input;
     const options: PluginCancellationOptions | undefined = input.signal ? { signal: input.signal } : undefined;
 
-    const markTag = await deriveUserMarkTag(collections.userMarks, entryRef, options);
-    const stored = await collections.userMarks.get(markTag, options);
+    const [stored, sessionsOutcome] = await Promise.all([
+        deriveUserMarkTag(collections.userMarks, entryRef, options)
+            .then((markTag) => collections.userMarks.get(markTag, options)),
+        input.sourceRelations.read({ entryRef })
+            .then((value) => ({ ok: true as const, value }))
+            .catch(() => ({ ok: false as const })),
+    ]);
     const choice = stored ? fromCorpusStoredRow<CorpusUserMarkRowV1>(stored).value.fixPullRequests : undefined;
 
-    let sessions: Awaited<ReturnType<FixSessionRelations['read']>>;
-    try {
-        sessions = await input.sourceRelations.read({ entryRef });
-    } catch {
+    if (!sessionsOutcome.ok) {
         throwIfAborted(input.signal);
         return Object.freeze({ linked: choice?.linked ?? [], dismissed: choice?.dismissed ?? [], coLinked: [], incomplete: true });
     }
+    const sessions = sessionsOutcome.value;
     let incomplete = sessions.kind !== 'complete';
 
     const coLinked = new Map<string, TriageCoLinkedEntryV1>();

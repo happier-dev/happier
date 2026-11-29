@@ -12,6 +12,7 @@ import type { TriageBulkEntrySelectionV1 } from '../ui/list/bulkSessionPlan.js';
 import type { TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
 import type { TriageReviewWorkspacePreparationV1 } from '../ui/header/newSessionDestination.js';
 import type { TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
+import { observedReviewWorkspacePreparationFor } from './entrySessionWorkspace.js';
 
 export type TriageEntrySessionSourceFactsV1 = SurfaceContext['targetedContributions'] | Readonly<{
     kind: 'admittedSources';
@@ -74,25 +75,25 @@ export async function readTriageEntrySessionFactsV1(
     contributions: TriageEntrySessionSourceFactsV1,
     signal: AbortSignal,
 ): Promise<TriageEntrySessionFactsV1 | null> {
-    const observed = TriageReobserveEntryResultV1Schema.parse(await host.executeAction(
-        { pluginId: 'happier.triage', localId: TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 }, { v: 1, ...selected }, { signal },
-    ));
-    if (signal.aborted || observed.kind !== 'observed' || observed.observation.outcome.kind !== 'present') return null;
-    const detail = TriageReadEntryDetailResultV1Schema.parse(await host.executeAction(
-        { pluginId: 'happier.triage', localId: TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 },
-        { v: 1, entryRef: selected.entryRef, sourceInstanceId: selected.sourceInstanceId }, { signal },
-    ));
-    if (signal.aborted || detail.kind !== 'read') return null;
+    const [rawObserved, rawDetail] = await Promise.all([
+        host.executeAction(
+            { pluginId: 'happier.triage', localId: TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 }, { v: 1, ...selected }, { signal },
+        ),
+        host.executeAction(
+            { pluginId: 'happier.triage', localId: TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 },
+            { v: 1, entryRef: selected.entryRef, sourceInstanceId: selected.sourceInstanceId }, { signal },
+        ),
+    ]);
+    if (signal.aborted) return null;
+    const observed = TriageReobserveEntryResultV1Schema.parse(rawObserved);
+    if (observed.kind !== 'observed' || observed.observation.outcome.kind !== 'present') return null;
+    const detail = TriageReadEntryDetailResultV1Schema.parse(rawDetail);
+    if (detail.kind !== 'read') return null;
     const observation = observed.observation;
     const present = observed.observation.outcome;
     const facts = sourceFacts(contributions, selected.entryRef);
     const operation = facts.operation;
-    const reviewRevision = present.snapshot.reviewRevision;
-    const observedReviewWorkspace = reviewRevision === undefined ? undefined : {
-        entryRef: selected.entryRef, lastKnownLocator: present.locator,
-        observed: { ...reviewRevision, observedAtMs: observation.observedAtMs },
-    };
-    const preparation = observedReviewWorkspace === undefined ? undefined : { instance: detail.instance, ...observedReviewWorkspace };
+    const preparation = observedReviewWorkspacePreparationFor(detail.instance, selected.entryRef, observation);
     return {
         key: triageEntryRowKey(selected.entryRef), entryRef: selected.entryRef,
         sourceInstance: { source: selected.entryRef.source, sourceInstanceId: selected.sourceInstanceId },
@@ -106,8 +107,8 @@ export async function readTriageEntrySessionFactsV1(
         ...(facts.admittedOperation === undefined || preparation === undefined ? {} : {
             admittedReviewWorkspace: { operation: facts.admittedOperation, preparation },
         }),
-        ...(observedReviewWorkspace === undefined ? {} : operation === undefined
-            ? { reviewWorkspacePreparation: observedReviewWorkspace }
-            : { reviewWorkspace: { operation, preparation: { instance: detail.instance, ...observedReviewWorkspace } } }),
+        ...(preparation === undefined ? {} : operation === undefined ? { reviewWorkspacePreparation: {
+            entryRef: preparation.entryRef, lastKnownLocator: preparation.lastKnownLocator, observed: preparation.observed,
+        } } : { reviewWorkspace: { operation, preparation } }),
     };
 }

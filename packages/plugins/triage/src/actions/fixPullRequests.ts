@@ -192,19 +192,21 @@ export function createTriageReadFixPullRequestsActionHandler(): TriageDataAction
                 presentationOf: async (entryRef) => {
                     const rows = selected !== undefined && renderSourceQualifiedId(entryRef.source) !== renderSourceQualifiedId(input.entryRef.source)
                         ? (await sourceRelations.readSources({ entryRef })).configured.rows : configuredRows;
-                    for (const row of rows) {
-                        if (renderSourceQualifiedId(row.configured.instance.source) !== renderSourceQualifiedId(entryRef.source)) continue;
-                        const result = await reobserveTriageEntry({
-                            entryRef, sourceInstanceId: row.configured.instance.sourceInstanceId,
-                        }, {
-                            readConfiguredInstance: async (sourceInstanceId) =>
-                                (await sourceRelations.findConfiguredInstance(sourceInstanceId, entryRef))?.value.configured ?? null,
-                            readSourceSnapshot: async () => ({ contributions: admitted }),
-                            executeGet: async (operation, getInput, getOptions) => admitSourceFacts(await context.services.actions
-                                .executeAdmittedTargetedOperation(operation, getInput, getOptions ?? {})),
-                            nowMs: () => Date.now(),
-                            ...(context.signal ? { signal: context.signal } : {}),
-                        });
+                    const matchingRows = rows.filter(
+                        (row) => renderSourceQualifiedId(row.configured.instance.source) === renderSourceQualifiedId(entryRef.source),
+                    );
+                    const results = await Promise.all(matchingRows.map((row) => reobserveTriageEntry({
+                        entryRef, sourceInstanceId: row.configured.instance.sourceInstanceId,
+                    }, {
+                        readConfiguredInstance: async (sourceInstanceId) =>
+                            (await sourceRelations.findConfiguredInstance(sourceInstanceId, entryRef))?.value.configured ?? null,
+                        readSourceSnapshot: async () => ({ contributions: admitted }),
+                        executeGet: async (operation, getInput, getOptions) => admitSourceFacts(await context.services.actions
+                            .executeAdmittedTargetedOperation(operation, getInput, getOptions ?? {})),
+                        nowMs: () => Date.now(),
+                        ...(context.signal ? { signal: context.signal } : {}),
+                    })));
+                    for (const result of results) {
                         if (result.kind === 'observed' && result.observation.outcome.kind === 'present') {
                             return result.observation.outcome.snapshot.state.presentation;
                         }

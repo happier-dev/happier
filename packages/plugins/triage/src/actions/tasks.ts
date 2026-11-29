@@ -178,34 +178,36 @@ export function createTriageCreateTaskActionHandler(): TriageDataActionHandler<T
             }
         };
         const linkSession = input.linkSession;
-        const sessionLink = linkSession === undefined ? undefined : await attemptLink(async () => {
-            const result = TriageLinkEntryToSessionActionResultV1Schema.parse(await context.services.actions.execute({
-                pluginId: context.plugin.id, localId: TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
-            }, {
-                v: 1, sessionId: linkSession, sourceInstanceId: input.sourceInstanceId, entryRef,
-                display: { locator: creation.observation.locator, scopeLabel: creation.observation.snapshot.scopeLabel },
-            }, { signal: context.signal }));
-            return result.status;
-        });
         const originError = input.originError;
-        const originErrorLink = originError === undefined ? undefined : await attemptLink(async () => {
-            const result = TriageSetTaskOriginErrorResultV1Schema.parse(await context.services.actions.execute({
-                pluginId: context.plugin.id, localId: TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
-            }, {
-                v: 1, entryRef, originError,
-                displayAtMark: { title: creation.observation.snapshot.title, scopeLabel: creation.observation.snapshot.scopeLabel },
-            }, { signal: context.signal }));
-            return result.status === 'linked' ? 'linked' : 'failed';
-        });
         const originReview = input.originReview;
-        const reviewLink = originReview === undefined ? undefined : await attemptLink(async () => {
-            const result = await setTaskOriginReview({
-                collections: bindCorpusCollections(requireTriageAccountStorage(context)), entryRef,
-                displayAtMark: { title: creation.observation.snapshot.title, scopeLabel: creation.observation.snapshot.scopeLabel },
-                originReview, nowMs: context.invokedAtMs, signal: context.signal,
-            });
-            return result.status === 'linked' ? 'linked' : 'failed';
-        });
+        const [sessionLink, originErrorLink, reviewLink] = await Promise.all([
+            linkSession === undefined ? Promise.resolve(undefined) : attemptLink(async () => {
+                const result = TriageLinkEntryToSessionActionResultV1Schema.parse(await context.services.actions.execute({
+                    pluginId: context.plugin.id, localId: TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
+                }, {
+                    v: 1, sessionId: linkSession, sourceInstanceId: input.sourceInstanceId, entryRef,
+                    display: { locator: creation.observation.locator, scopeLabel: creation.observation.snapshot.scopeLabel },
+                }, { signal: context.signal }));
+                return result.status;
+            }),
+            originError === undefined ? Promise.resolve(undefined) : attemptLink(async () => {
+                const result = TriageSetTaskOriginErrorResultV1Schema.parse(await context.services.actions.execute({
+                    pluginId: context.plugin.id, localId: TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
+                }, {
+                    v: 1, entryRef, originError,
+                    displayAtMark: { title: creation.observation.snapshot.title, scopeLabel: creation.observation.snapshot.scopeLabel },
+                }, { signal: context.signal }));
+                return result.status === 'linked' ? 'linked' : 'failed';
+            }),
+            originReview === undefined ? Promise.resolve(undefined) : attemptLink(async () => {
+                const result = await setTaskOriginReview({
+                    collections: bindCorpusCollections(requireTriageAccountStorage(context)), entryRef,
+                    displayAtMark: { title: creation.observation.snapshot.title, scopeLabel: creation.observation.snapshot.scopeLabel },
+                    originReview, nowMs: context.invokedAtMs, signal: context.signal,
+                });
+                return result.status === 'linked' ? 'linked' : 'failed';
+            }),
+        ]);
         return { kind: 'createdAndLinkAttempted', creation,
             ...(sessionLink === undefined ? {} : { sessionLink: sessionLink.status,
                 ...(sessionLink.failure === undefined ? {} : { sessionLinkFailure: sessionLink.failure }) }),

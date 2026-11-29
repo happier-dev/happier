@@ -293,20 +293,41 @@ export function createTriageSourceSessionRelations(
                     links[index] = unqualified;
                 }
             }
-            for (const scope of scopes) {
-                if (scope.kind === 'diagnostic') { lanes.push({ ...scope.lane, health: scope.health }); continue; }
-                const { row, source, lane, roleKinds, fallbackKinds } = scope;
-                if (fallbackKinds.length > 0) {
-                    const corpusLane: TriageSourceSessionLinksLaneV1 = { ...lane, kindIds: fallbackKinds, health: { kind: 'complete' } };
-                    lanes.push(corpusLane); corpusLanes.push(corpusLane);
+            const needCorpusRead = corpusKindsBySource.size > 0 || hasUnscopedSessionDemand(input);
+            const corpusRelation = input.entryRef !== undefined ? { entryRef: input.entryRef }
+                : input.sessionId !== undefined ? { sessionId: input.sessionId } : undefined;
+            const corpusPrefetchPromise: Promise<
+                | Readonly<{ ok: true; selectedLinks: Awaited<ReturnType<NonNullable<NonNullable<typeof reads>['corpus']>>> | undefined; firstPage?: Awaited<ReturnType<typeof readTriageSessionLinksPageV1>> }>
+                | Readonly<{ ok: false; error: unknown }>
+            > | undefined = !needCorpusRead ? undefined : (async () => {
+                try {
+                    const selectedLinks = await reads?.corpus?.();
+                    if (selectedLinks !== undefined) return { ok: true as const, selectedLinks };
+                    const firstPage = await readTriageSessionLinksPageV1(
+                        collections.sessionLinks,
+                        { relation: corpusRelation, cursor: input.cursor },
+                        options,
+                    );
+                    return { ok: true as const, selectedLinks: undefined, firstPage };
+                } catch (error) {
+                    return { ok: false as const, error };
                 }
-                if (roleKinds.length === 0) continue;
+            })();
+
+            const scopeReadsPromise = Promise.all(scopes.map(async (scope) => {
+                if (scope.kind === 'diagnostic') return { kind: 'diagnostic' as const, scope };
+                const { row, source, lane, roleKinds, fallbackKinds } = scope;
+                if (roleKinds.length === 0) return { kind: 'fallbackOnly' as const, lane, fallbackKinds };
                 const roleLane = { ...lane, kindIds: roleKinds };
                 const operation = source?.operations?.readSessionLinks;
                 const nativeAccountRead = isInternalTaskConfiguredInstanceV1(row.configured);
                 if (!nativeAccountRead && (operation === undefined || source?.operations?.linkSession === undefined)) {
-                    lanes.push({ ...roleLane, health: { kind: 'failed', failure: { class: 'unsupportedContract', code: 'sessionLinksRolesUnsupported' } } });
-                    continue;
+                    return {
+                        kind: 'unsupported' as const,
+                        lane,
+                        fallbackKinds,
+                        roleLane,
+                    };
                 }
                 try {
                     const entry = input.entryRef;
@@ -328,60 +349,87 @@ export function createTriageSourceSessionRelations(
                     } else {
                         raw = await context.services.actions.executeAdmittedTargetedOperation(operation!, sourceInput, options);
                     }
-                    context.signal.throwIfAborted();
-                    const invalid: TriageSourceSessionLinksSliceV1 = { kind: 'failed',
-                        failure: { class: 'unsupportedContract', code: 'sessionLinksInvalidResult' } };
-                    const slices = entry === undefined && sessionIds !== undefined
-                        ? resolveTriageSourceSessionLinkSlicesV1([...sessionIds], raw).slices.map(slice => slice.result)
-                        : (() => {
-                            const parsed = TriageSourceReadSessionLinksResultV1Schema.safeParse(raw);
-                            return [parsed.success && parsed.data.kind !== 'sessionSet' ? parsed.data : invalid];
-                        })();
-                    const unavailableRefs = new Map<string, TriageEntryRefV1>();
-                    let failure: Extract<TriageSourceSessionLinksSliceV1, { kind: 'failed' }> | undefined;
-                    const allowed = (localRef: TriageEntryRefV1) => roleKinds.includes(localRef.kindId)
-                        && (entry === undefined || sameTriageEntryReference(entry, localRef));
-                    for (const result of slices) {
-                        if (result.kind === 'failed') { failure ??= result; continue; }
-                        const refs = result.kind === 'partial' ? result.unavailableRefs.map(ref => ({ source: lane.source, ...ref })) : [];
-                        if (refs.some(ref => !allowed(ref)) || result.links.some(link => !allowed({ source: lane.source, ...link.localRef }))) {
-                            failure ??= invalid;
-                            continue;
-                        }
-                        for (const ref of refs) unavailableRefs.set(JSON.stringify(entryReferenceComponents(ref)), ref);
-                        for (const link of result.links) {
-                            addLink({
-                                entryRef: { source: lane.source, ...link.localRef },
-                                sessionId: link.sessionId, sourceInstanceId: lane.sourceInstanceId,
-                                sourceInstanceRevision: instanceRevisions.get(lane.sourceInstanceId),
-                                sourceInstanceRowId: row.instanceTag,
-                                linkedAtMs: link.linkedAtMs, displayPath: link.displayPath,
-                                ...(link.locator === undefined ? {} : { locator: link.locator }),
-                            });
-                        }
-                    }
-                    lanes.push({ ...roleLane, health: failure ?? (unavailableRefs.size > 0
-                        ? { kind: 'partial', unavailableRefs: [...unavailableRefs.values()] } : { kind: 'complete' }) });
+                    return { kind: 'read' as const, row, lane, fallbackKinds, roleKinds, roleLane, raw };
                 } catch (error) {
-                    context.signal.throwIfAborted();
-                    lanes.push({ ...roleLane, health: failedRelationRead(error) });
+                    return { kind: 'error' as const, lane, fallbackKinds, roleLane, error };
                 }
+            }));
+
+            const [scopeResults, corpusPrefetch] = await Promise.all([scopeReadsPromise, corpusPrefetchPromise]);
+            context.signal.throwIfAborted();
+
+            for (const entryResult of scopeResults) {
+                if (entryResult.kind === 'diagnostic') {
+                    lanes.push({ ...entryResult.scope.lane, health: entryResult.scope.health });
+                    continue;
+                }
+                const { lane, fallbackKinds } = entryResult;
+                if (fallbackKinds.length > 0) {
+                    const corpusLane: TriageSourceSessionLinksLaneV1 = { ...lane, kindIds: fallbackKinds, health: { kind: 'complete' } };
+                    lanes.push(corpusLane); corpusLanes.push(corpusLane);
+                }
+                if (entryResult.kind === 'fallbackOnly') continue;
+                if (entryResult.kind === 'unsupported') {
+                    lanes.push({ ...entryResult.roleLane, health: { kind: 'failed', failure: { class: 'unsupportedContract', code: 'sessionLinksRolesUnsupported' } } });
+                    continue;
+                }
+                if (entryResult.kind === 'error') {
+                    lanes.push({ ...entryResult.roleLane, health: failedRelationRead(entryResult.error) });
+                    continue;
+                }
+                const { row, roleKinds, roleLane, raw } = entryResult;
+                const entry = input.entryRef;
+                const invalid: TriageSourceSessionLinksSliceV1 = { kind: 'failed',
+                    failure: { class: 'unsupportedContract', code: 'sessionLinksInvalidResult' } };
+                const slices = entry === undefined && sessionIds !== undefined
+                    ? resolveTriageSourceSessionLinkSlicesV1([...sessionIds], raw).slices.map(slice => slice.result)
+                    : (() => {
+                        const parsed = TriageSourceReadSessionLinksResultV1Schema.safeParse(raw);
+                        return [parsed.success && parsed.data.kind !== 'sessionSet' ? parsed.data : invalid];
+                    })();
+                const unavailableRefs = new Map<string, TriageEntryRefV1>();
+                let failure: Extract<TriageSourceSessionLinksSliceV1, { kind: 'failed' }> | undefined;
+                const allowed = (localRef: TriageEntryRefV1) => roleKinds.includes(localRef.kindId)
+                    && (entry === undefined || sameTriageEntryReference(entry, localRef));
+                for (const result of slices) {
+                    if (result.kind === 'failed') { failure ??= result; continue; }
+                    const refs = result.kind === 'partial' ? result.unavailableRefs.map(ref => ({ source: lane.source, ...ref })) : [];
+                    if (refs.some(ref => !allowed(ref)) || result.links.some(link => !allowed({ source: lane.source, ...link.localRef }))) {
+                        failure ??= invalid;
+                        continue;
+                    }
+                    for (const ref of refs) unavailableRefs.set(JSON.stringify(entryReferenceComponents(ref)), ref);
+                    for (const link of result.links) {
+                        addLink({
+                            entryRef: { source: lane.source, ...link.localRef },
+                            sessionId: link.sessionId, sourceInstanceId: lane.sourceInstanceId,
+                            sourceInstanceRevision: instanceRevisions.get(lane.sourceInstanceId),
+                            sourceInstanceRowId: row.instanceTag,
+                            linkedAtMs: link.linkedAtMs, displayPath: link.displayPath,
+                            ...(link.locator === undefined ? {} : { locator: link.locator }),
+                        });
+                    }
+                }
+                lanes.push({ ...roleLane, health: failure ?? (unavailableRefs.size > 0
+                    ? { kind: 'partial', unavailableRefs: [...unavailableRefs.values()] } : { kind: 'complete' }) });
             }
-            if (corpusKindsBySource.size > 0 || hasUnscopedSessionDemand(input)) {
+            if (needCorpusRead && corpusPrefetch !== undefined) {
                 try {
+                    if (!corpusPrefetch.ok) throw corpusPrefetch.error;
                     // The incumbent index selects the exact entry or Session;
                     // kind identity remains private. Decode its pages once and
                     // admit only corpus-owned kinds, never a scan per kind.
-                    const relation = input.entryRef !== undefined ? { entryRef: input.entryRef }
-                        : input.sessionId !== undefined ? { sessionId: input.sessionId } : undefined;
-                    const selectedLinks = await reads?.corpus?.();
+                    const selectedLinks = corpusPrefetch.selectedLinks;
                     unknownCorpusCoverage ||= selectedLinks?.incomplete === true;
                     let cursor = input.cursor;
+                    let pendingFirstPage = corpusPrefetch.firstPage;
                     const seen = new Set<string>();
                     do {
-                        const page = selectedLinks === undefined
-                            ? await readTriageSessionLinksPageV1(collections.sessionLinks, { relation, cursor }, options)
-                            : { links: selectedLinks.links, nextCursor: undefined };
+                        const page = selectedLinks !== undefined
+                            ? { links: selectedLinks.links, nextCursor: undefined }
+                            : pendingFirstPage !== undefined
+                                ? (() => { const first = pendingFirstPage; pendingFirstPage = undefined; return first; })()
+                                : await readTriageSessionLinksPageV1(collections.sessionLinks, { relation: corpusRelation, cursor }, options);
                         for (const link of page.links) {
                             if (input.entryRef !== undefined && !sameTriageEntryReference(input.entryRef, link.entryRef)) continue;
                             if (input.sessionId !== undefined && link.sessionId !== input.sessionId) continue;
@@ -468,11 +516,40 @@ export function createTriageSourceSessionRelations(
             const taskInstanceId = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId;
             const taskSelections = new Set(entries.filter(selection => isInternalTaskReferenceV1(selection.entryRef)
                 && (selection.sourceInstanceId === undefined || selection.sourceInstanceId === taskInstanceId)));
-            // The built-in source already owns an Account-wide task/link read.
-            // Admit it once for the set; never turn its rows into exact task reads.
-            const taskResult = taskSelections.size === 0 ? undefined
-                : await relations.read({ sourceInstanceId: taskInstanceId, kindId: 'task' }).catch((): TriageReadSourceSessionLinksResultV1 => ({ kind: 'failed', links: [] }));
             const entryKey = (entry: TriageEntryRefV1) => JSON.stringify(entryReferenceComponents(entry));
+            // The built-in source already owns an Account-wide task/link read.
+            // Admit it once for the set in parallel with non-task scope/corpus reads.
+            const taskResultPromise = taskSelections.size === 0 ? Promise.resolve(undefined)
+                : relations.read({ sourceInstanceId: taskInstanceId, kindId: 'task' })
+                    .catch((): TriageReadSourceSessionLinksResultV1 => ({ kind: 'failed', links: [] }));
+            const nonTaskEntries = entries.filter(selection => !taskSelections.has(selection));
+            const nonTaskResultsPromise = (async () => {
+                const demands = await Promise.all(nonTaskEntries.map(async selection => ({ selection,
+                    corpus: corpusKindsFor(selection, await readScopes(selection), sources).size > 0,
+                })));
+                // Other source-owned roles retain exact selected-entry demand;
+                // corpus-owned relations use their existing indexed set read.
+                let corpusRead: Promise<ReadonlyMap<string, readonly CorpusSessionLinkRowV1[]>> | undefined;
+                const readCorpus = () => corpusRead ??= readTriageSessionLinksForEntriesV1(collections.sessionLinks,
+                    demands.filter(demand => demand.corpus).map(demand => demand.selection.entryRef), options).then(links => {
+                        const byEntry = new Map<string, CorpusSessionLinkRowV1[]>();
+                        for (const link of links) {
+                            const key = entryKey(link.entryRef);
+                            const existing = byEntry.get(key);
+                            if (existing === undefined) byEntry.set(key, [link]);
+                            else existing.push(link);
+                        }
+                        return byEntry;
+                    });
+                const pairs = await Promise.all(nonTaskEntries.map(async selection => {
+                    let result: TriageReadSourceSessionLinksResultV1;
+                    try { result = await relations.read(selection, { corpus: async () => ({ links: (await readCorpus()).get(entryKey(selection.entryRef)) ?? [] }) }); }
+                    catch { result = { kind: 'failed', links: [] }; }
+                    return [selection, result] as const;
+                }));
+                return new Map(pairs);
+            })();
+            const [taskResult, nonTaskResults] = await Promise.all([taskResultPromise, nonTaskResultsPromise]);
             const taskLinks = new Map<string, TriageSourceSessionLinkV1[]>();
             for (const link of taskResult?.links ?? []) {
                 const key = entryKey(link.entryRef);
@@ -482,24 +559,7 @@ export function createTriageSourceSessionRelations(
             }
             const unavailableTasks = new Set(taskResult?.lanes?.flatMap(lane => lane.health.kind === 'partial'
                 ? lane.health.unavailableRefs.map(entryKey) : []));
-            const demands = await Promise.all(entries.filter(selection => !taskSelections.has(selection)).map(async selection => ({ selection,
-                corpus: corpusKindsFor(selection, await readScopes(selection), sources).size > 0,
-            })));
-            // Other source-owned roles retain exact selected-entry demand;
-            // corpus-owned relations use their existing indexed set read.
-            let corpusRead: Promise<ReadonlyMap<string, readonly CorpusSessionLinkRowV1[]>> | undefined;
-            const readCorpus = () => corpusRead ??= readTriageSessionLinksForEntriesV1(collections.sessionLinks,
-                demands.filter(demand => demand.corpus).map(demand => demand.selection.entryRef), options).then(links => {
-                    const byEntry = new Map<string, CorpusSessionLinkRowV1[]>();
-                    for (const link of links) {
-                        const key = entryKey(link.entryRef);
-                        const existing = byEntry.get(key);
-                        if (existing === undefined) byEntry.set(key, [link]);
-                        else existing.push(link);
-                    }
-                    return byEntry;
-                });
-            return await Promise.all(entries.map(async selection => {
+            return entries.map(selection => {
                 if (taskSelections.has(selection) && taskResult !== undefined) {
                     const key = entryKey(selection.entryRef);
                     const lanes = taskResult.lanes?.map(lane => lane.health.kind !== 'partial' ? lane : { ...lane,
@@ -510,11 +570,8 @@ export function createTriageSourceSessionRelations(
                         links: taskLinks.get(key) ?? [], ...(lanes === undefined ? {} : { lanes }) };
                     return { ...selection, result };
                 }
-                let result: TriageReadSourceSessionLinksResultV1;
-                try { result = await relations.read(selection, { corpus: async () => ({ links: (await readCorpus()).get(entryKey(selection.entryRef)) ?? [] }) }); }
-                catch { result = { kind: 'failed', links: [] }; }
-                return { ...selection, result };
-            }));
+                return { ...selection, result: nonTaskResults.get(selection) ?? { kind: 'failed', links: [] } };
+            });
         },
     };
 }

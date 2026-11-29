@@ -238,42 +238,48 @@ export async function assembleTriageListPass(
     const lanes: TriageScanLaneV1[] = [];
     let taskList: TaskList | null = null;
     let taskReadFailure: Readonly<{ error: unknown }> | undefined;
+    let taskListPromise: Promise<void> | undefined;
     const unknownCompletedCoverage = new Set<string>();
     const configurationBySourceInstanceId = new Map(configuredRecords.map((record) => [
         record.value.configured.instance.sourceInstanceId,
         record,
     ]));
     const configuredScopes = new Map<string, NonNullable<TriageListEntriesResultV1['configuredSources'][number]['scope']>>();
-    const configuredSourcesRead = Promise.all(configuredRows.map(async ({ row, contribution }) => {
-        if (contribution === undefined) return;
+    const scopeReadByInstanceId = new Map<string, Promise<void>>();
+    const configuredSourcesRead = Promise.all(configuredRows.map(({ row, contribution }) => {
+        if (contribution === undefined) return Promise.resolve();
         const sourceInstanceId = row.configured.instance.sourceInstanceId;
         const unit = contribution.descriptor.scopeUnit;
         const operation = contribution.operations.listScopeUnits;
-        if (unit === undefined || operation === undefined || deps.executeScopeUnits === undefined) return;
+        if (unit === undefined || operation === undefined || deps.executeScopeUnits === undefined) return Promise.resolve();
         const configured = row.configured;
-        let projection: TriageListScopeUnitsResultV1;
-        try {
-            // Decode only retained source-owned bytes. No fabricated discovery
-            // locator/stability, provider directory read or aggregate token parser.
-            const result = await deps.executeScopeUnits(operation, { v: 1, mode: 'configured', draft: {
-                v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
-                configuration: configured.configuration,
-                ...(configured.locator === undefined ? {} : { locator: configured.locator }),
-            } }, options);
-            const parsed = TriageListScopeUnitsResultV1Schema.safeParse(result);
-            projection = parsed.success ? parsed.data : { kind: 'failed',
-                failure: { class: 'unsupportedContract', code: 'scope_projection_invalid' } };
-        } catch (error) {
-            if (deps.signal?.aborted) throw error;
-            const requestId = readPluginErrorRequestIdV1(error);
-            const failure = isPluginError(error)
-                ? TriageSourceFailureV1Schema.safeParse({ class: 'unknown', code: error.code,
-                    ...(requestId === undefined ? {} : { requestId }) })
-                : undefined;
-            projection = { kind: 'failed', failure: failure?.success ? failure.data
-                : { class: 'unknown', code: 'scope_projection_unavailable' } };
-        }
-        configuredScopes.set(sourceInstanceId, { unit, projection });
+        const readPromise = (async () => {
+            let projection: TriageListScopeUnitsResultV1;
+            try {
+                // Decode only retained source-owned bytes. No fabricated discovery
+                // locator/stability, provider directory read or aggregate token parser.
+                const result = await deps.executeScopeUnits!(operation, { v: 1, mode: 'configured', draft: {
+                    v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
+                    configuration: configured.configuration,
+                    ...(configured.locator === undefined ? {} : { locator: configured.locator }),
+                } }, options);
+                const parsed = TriageListScopeUnitsResultV1Schema.safeParse(result);
+                projection = parsed.success ? parsed.data : { kind: 'failed',
+                    failure: { class: 'unsupportedContract', code: 'scope_projection_invalid' } };
+            } catch (error) {
+                if (deps.signal?.aborted) throw error;
+                const requestId = readPluginErrorRequestIdV1(error);
+                const failure = isPluginError(error)
+                    ? TriageSourceFailureV1Schema.safeParse({ class: 'unknown', code: error.code,
+                        ...(requestId === undefined ? {} : { requestId }) })
+                    : undefined;
+                projection = { kind: 'failed', failure: failure?.success ? failure.data
+                    : { class: 'unknown', code: 'scope_projection_unavailable' } };
+            }
+            configuredScopes.set(sourceInstanceId, { unit, projection });
+        })();
+        scopeReadByInstanceId.set(sourceInstanceId, readPromise);
+        return readPromise;
     })).then(() => configuredRows.map(({ row, contribution, available }): TriageListEntriesResultV1['configuredSources'][number] => {
         const source = {
             pluginId: row.configured.instance.source.pluginId,
@@ -341,21 +347,38 @@ export async function assembleTriageListPass(
             ...(resume === undefined
                 ? {}
                 : { resume: resume.continuation, retained: resume.retained, pageLimit: resume.pageLimit }),
-            scan: (scanInput, scanOptions) => {
+            scan: async (scanInput, scanOptions) => {
                 if (deps.readInternalTasks !== undefined && isInternalTaskConfiguredInstanceV1(scanInput.instance)) {
-                    return taskReadFailure === undefined ? Promise.resolve(projectInternalTaskScan(scanInput, taskList))
-                        : Promise.reject(taskReadFailure.error);
+                    if (taskListPromise !== undefined) await taskListPromise;
+                    if (taskReadFailure !== undefined) throw taskReadFailure.error;
+                    return projectInternalTaskScan(scanInput, taskList);
                 }
-                return deps.executeScan(contribution.operations.scan, scanInput, scanOptions);
+                return await deps.executeScan(contribution.operations.scan, scanInput, scanOptions);
             },
         });
     }
 
     // Admission owns the selected-source capability decision. An agent cannot
     // request a field that the same lens would not offer in the UI.
-    const sortSupported = input.sort === undefined || readTriageListSortFieldsV1((await configuredSourcesRead).filter(source =>
-        selectionAdmits(input, source.sourceInstanceId) && selectedSortSourceIds?.has(source.sourceInstanceId),
-    )).includes(input.sort.field);
+    // Only selected sort sources that declare listScopeUnits need to settle before scan.
+    let sortSupported = true;
+    if (input.sort !== undefined) {
+        const selectedForSort = configuredRows.filter(({ row }) =>
+            selectionAdmits(input, row.configured.instance.sourceInstanceId)
+            && selectedSortSourceIds?.has(row.configured.instance.sourceInstanceId),
+        );
+        const pendingSelectedScopes = selectedForSort.flatMap(({ row }) => {
+            const read = scopeReadByInstanceId.get(row.configured.instance.sourceInstanceId);
+            return read === undefined ? [] : [read];
+        });
+        if (pendingSelectedScopes.length > 0) await Promise.all(pendingSelectedScopes);
+        sortSupported = readTriageListSortFieldsV1(selectedForSort.map(({ row, contribution }) => {
+            const configuredScope = configuredScopes.get(row.configured.instance.sourceInstanceId);
+            const sortFields = configuredScope?.projection.kind === 'failed' ? undefined
+                : configuredScope?.projection.sortFields ?? contribution?.descriptor.sortFields;
+            return { sortFields };
+        })).includes(input.sort.field);
+    }
     const admittedLanes = sortSupported ? lanes : lanes.map(lane => ({ ...lane,
         scan: async (): Promise<TriageScanResultV1> => ({ kind: 'failed', failure: {
             class: 'unsupportedContract', code: 'triage/sortUnsupported',
@@ -383,16 +406,18 @@ export async function assembleTriageListPass(
     ];
     const taskLane = deps.readInternalTasks === undefined ? undefined
         : lanes.find(lane => isInternalTaskConfiguredInstanceV1(lane.configured));
+    if (taskLane !== undefined && lens.limit > 0) {
+        taskListPromise = (async () => {
+            try { taskList = await deps.readInternalTasks!(); }
+            catch (error) {
+                if (deps.signal?.aborted) throw error;
+                // The scan pass projects the native refusal on its lane while peers remain readable.
+                taskReadFailure = { error };
+            }
+        })();
+    }
     const [{ pass, loadedTaskList }, configuredSources] = await Promise.all([
         (async () => {
-            if (taskLane !== undefined && lens.limit > 0) {
-                try { taskList = await deps.readInternalTasks!(); }
-                catch (error) {
-                    if (deps.signal?.aborted) throw error;
-                    // The scan pass projects the native refusal on its lane while peers remain readable.
-                    taskReadFailure = { error };
-                }
-            }
             const pass = await runTriageScanPass({
                 lanes: orderedLanes,
                 pageLimit,
@@ -401,6 +426,7 @@ export async function assembleTriageListPass(
                 logger: deps.logger,
                 ...(deps.signal ? { signal: deps.signal } : {}),
             });
+            if (taskListPromise !== undefined) await taskListPromise;
             return { pass, loadedTaskList: taskList };
         })(),
         configuredSourcesRead,
