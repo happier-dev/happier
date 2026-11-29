@@ -2,6 +2,8 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
@@ -14,6 +16,51 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 describe('managed handoff target lifecycle', () => {
+  it.each(['requester', 'custodian', undefined])('binds a Use member’s standalone follow-up to the recorded Account %s', async recordedAccountId => {
+    const sessionId = 'requester-session';
+    const session = await createProjectSessionRuntimeFixture({
+      accountId: 'requester', boundSessionId: sessionId,
+      machineAccess: { custodianAccountId: 'custodian', role: 'use' },
+    });
+    const activeServerDir = session.directory;
+    const { accountId, machineId, installationId, serverId } = session.bootstrap.attribution;
+    const handoffId = 'recorded-handoff';
+    const jobId = 'prepare_recorded-handoff';
+    await createSessionHandoffSourceExportStore({ activeServerDir }).save({
+      handoffId, sessionId, sourceMachineId: 'source', targetMachineId: machineId, exportedAtMs: 1,
+      ...(recordedAccountId === undefined ? {} : { requesterSessionCredentialBinding: {
+        sessionId, attribution: { ...session.bootstrap.attribution, accountId: recordedAccountId },
+      } }),
+    });
+    const status = { handoffId, jobId, status: 'ready_for_cutover' as const, phase: 'staging_target' as const, recoveryActions: [] };
+    const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    await store.write({ handoffId, jobId, createdAtMs: 1, updatedAtMs: 1, status });
+    const manager = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain',
+      authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
+    registerMachineSessionHandoffRpcHandlers({ rpcHandlerManager: manager, runtimeConfig: { activeServerDir } });
+    const invoke = (
+      method: string,
+      actionId: 'session.handoff.status.get' | 'session.handoff.prepare_target.resume',
+      input: unknown,
+    ) => manager.invokeLocal(method, input, { signal: session.signal, rpcContext: {
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: 'custodian', machineId, installationId,
+        role: 'use', encryptionMode: 'plain' },
+      requesterSessionBootstrap: session.bootstrap,
+      callerInputAuthorization: { v: 1, token: 'fixture-root', binding: {
+        accountId, principalId: accountId, credentialId: '11111111-1111-4111-8111-111111111111', grant: API_TOKEN_FULL_GRANT_V1,
+        serverIdentityId: serverId, machineId, custodianAccountId: 'custodian', installationId, actionId,
+        requestId: 'fixture-root', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+      } },
+    } });
+    const refusal = { ok: false, errorCode: 'target_unavailable', failureCause: { phase: 'session.handoff.requester.binding' } };
+    const isRequesterRecord = recordedAccountId === accountId;
+    expect.soft(await invoke(RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3, 'session.handoff.status.get', { handoffId }))
+      .toMatchObject(isRequesterRecord ? { handoffId, status } : refusal);
+    expect(await invoke(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESUME_V3, 'session.handoff.prepare_target.resume', {
+      handoffId, jobId, expectedRevision: 0, attemptId: 'resume-attempt',
+    })).toMatchObject(isRequesterRecord ? { ok: false, error: { code: 'invalid_state' } } : refusal);
+  });
+
   it('refuses signed predecessor abort without widening legacy route authority or touching native runners', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-signed-predecessor-abort-'));
     try {

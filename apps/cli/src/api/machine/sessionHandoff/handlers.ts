@@ -479,13 +479,22 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
           rpcHandlerManager.registerHandler(method, async (input, context) => {
             const admission = context?.machineAdmission;
             const binding = context?.callerInputAuthorization?.binding;
-            if (admission && requiresRequesterWorkspaceCapture(admission) && binding?.handoffContinuation
+            if (admission && requiresRequesterWorkspaceCapture(admission)
               && !(input && typeof input === 'object' && Reflect.get(input, 'kind') === 'requester_session_handoff_bootstrap_v1')) {
-              // Phase inputs can contain only the ID. Match it to the locally admitted Session before reading or mutating the job.
-              const record = await sourceExportStore.load(binding.handoffContinuation.handoffId);
-              if (!binding.handoffAdmission || !record
-                || !matchesHandoffOwner(record, binding.handoffAdmission, admission.actorAccountId)) {
-                return sessionControlUnavailable('session.handoff.requester.binding');
+              if (binding?.handoffContinuation) {
+                // Signed phases bind the local record to the Session and peers admitted by Home.
+                const record = await sourceExportStore.load(binding.handoffContinuation.handoffId);
+                if (!binding.handoffAdmission || !record
+                  || !matchesHandoffOwner(record, binding.handoffAdmission, admission.actorAccountId)) {
+                  return sessionControlUnavailable('session.handoff.requester.binding');
+                }
+              } else if (method !== RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3) {
+                // Start creates a record. Standalone follow-ups need positive requester ownership of an existing record.
+                const handoffId = input && typeof input === 'object' ? Reflect.get(input, 'handoffId') : undefined;
+                const record = typeof handoffId === 'string' ? await sourceExportStore.load(handoffId).catch(() => null) : null;
+                if (record?.requesterSessionCredentialBinding?.attribution.accountId !== admission.actorAccountId) {
+                  return sessionControlUnavailable('session.handoff.requester.binding');
+                }
               }
             }
             return handler(input, context);
