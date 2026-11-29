@@ -2,6 +2,7 @@ import { normalizeSessionMessageContentForStorage } from "@/app/session/normaliz
 import type { SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { markPendingStateChangedParticipants } from "@/app/session/pending/markPendingStateChangedParticipants";
+import { markPendingDeliveryRowBlocked } from "@/app/session/pending/markPendingDeliveryRowBlocked";
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
 import { mapPendingMessageRow } from "@/app/session/pending/mapPendingMessageRow";
 import {
@@ -1097,47 +1098,6 @@ type PendingDeliveryResolutionInput = Readonly<{
     position: number;
 }>;
 
-type PendingDeliveryBlockRowInput = Readonly<{
-    localId: string;
-    status: string;
-    deliveryState: string | null;
-    deliveryBlockedReason?: string | null;
-    discardedReason?: string | null;
-}>;
-
-async function markPendingDeliveryRowsBlocked(
-    tx: PendingServiceTx,
-    params: Readonly<{
-        sessionId: string;
-        rows: readonly PendingDeliveryBlockRowInput[];
-        reason: PendingDeliveryBlockedReason;
-    }>,
-): Promise<Readonly<{ updatedCount: number; pendingBlockedCountDelta: number }>> {
-    const target = { status: "blocked", reason: params.reason } as const;
-    const rows = params.rows.filter((row) =>
-        readPendingLocalId(row.localId) !== null &&
-        isPendingDeliveryStatusTransitionAllowedV1(normalizePendingDeliveryStatusV1(row), target)
-    );
-    const localIds = [...new Set(rows.map((row) => row.localId))];
-    if (localIds.length === 0) return { updatedCount: 0, pendingBlockedCountDelta: 0 };
-
-    const pendingBlockedCountDelta = rows.filter((row) => normalizePendingDeliveryStatusV1(row).status !== "blocked").length;
-    const persisted = pendingDeliveryStatusV1ToPersistedFields(target);
-    const updated = await tx.sessionPendingMessage.updateMany({
-        where: {
-            sessionId: params.sessionId,
-            localId: { in: localIds },
-            status: "queued",
-        },
-        data: { deliveryState: persisted.deliveryState, deliveryBlockedReason: persisted.deliveryBlockedReason },
-    });
-
-    return {
-        updatedCount: updated.count,
-        pendingBlockedCountDelta,
-    };
-}
-
 async function retirePendingDelivery(
     tx: PendingServiceTx,
     params: Readonly<{
@@ -1238,21 +1198,21 @@ async function commitResolvedPendingDelivery(
         messageRole,
     });
     if (!committed.ok) {
-        const blocked = await markPendingDeliveryRowsBlocked(tx, {
+        const pendingBlockedCountDelta = await markPendingDeliveryRowBlocked(tx, {
             sessionId: params.sessionId,
-            rows: [{
+            row: {
                 localId: params.localId,
                 status: params.existing.status,
                 deliveryState: params.existing.deliveryState,
                 deliveryBlockedReason: params.existing.deliveryBlockedReason,
                 discardedReason: params.existing.discardedReason,
-            }],
+            },
             reason: "unknown",
         });
         const { pendingVersion, pendingCount, pendingBlockedCount, participantCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
             tx,
             sessionId: params.sessionId,
-            pendingBlockedCountDelta: blocked.pendingBlockedCountDelta,
+            pendingBlockedCountDelta: pendingBlockedCountDelta ?? 0,
         });
         return {
             ok: false,
@@ -1580,22 +1540,22 @@ export async function blockPendingDelivery(params: {
                 return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
             }
 
-            const blocked = await markPendingDeliveryRowsBlocked(tx, {
+            const pendingBlockedCountDelta = await markPendingDeliveryRowBlocked(tx, {
                 sessionId,
-                rows: [{
+                row: {
                     localId,
                     status: existing.status,
                     deliveryState: existing.deliveryState,
                     deliveryBlockedReason: existing.deliveryBlockedReason,
                     discardedReason: existing.discardedReason,
-                }],
+                },
                 reason,
             });
 
             const { pendingVersion, pendingCount, pendingBlockedCount, participantCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
-                pendingBlockedCountDelta: blocked.pendingBlockedCountDelta,
+                pendingBlockedCountDelta: pendingBlockedCountDelta ?? 0,
             });
             return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, participantCursors, badgeAttentionChanged, didUpdate: true };
         });
