@@ -1,3 +1,5 @@
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/database-protocol';
 import { PluginServiceListFieldResourceResultV1Schema } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -14,6 +16,8 @@ import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPa
 import { resolvePluginContextualResourceBinding } from '@/components/plugins/surfaces/pluginResourceBinding';
 import { PluginContextualResourceState, PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { Item } from '@/components/ui/lists/Item';
+import { SectionRowBleedContext } from '@/components/ui/lists/bareRowBleed';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
@@ -65,26 +69,30 @@ export function TelemetryExceptionSummary(props: Readonly<{
     const { retainedLastSeen } = props;
     const lastSeen = retainedLastSeen == null ? savedLastSeen
       : typeof savedLastSeen === 'number' ? Math.max(savedLastSeen, retainedLastSeen) : retainedLastSeen;
-    return <>
-      <Item testID="project-deployments.telemetry.exceptions.summary"
-        title={typeof count === 'number' ? t('deploymentTelemetry.exceptionSummary.openCount', { count }) : t('deploymentTelemetry.sheet.exceptions')}
-        subtitle={typeof lastSeen === 'number' ? t('deploymentTelemetry.exceptionSummary.lastSeen', {
-          time: formatWithCachedDateTimeFormatter(lastSeen, getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' }),
-        }) : undefined}
-        mode="info"
-        showChevron={false}
-        // The action is wider than a value: on a phone it moves beneath the summary (DESIGN "Phones recompose").
-        accessoryLayout="adaptive"
-        rightElementOutsidePressable
-        rightElement={entry ? <TextLinkButton testID="project-deployments.telemetry.exceptions.open-triage"
-          label={t('deploymentTelemetry.exceptionSummary.openTriage')}
-          onPress={() => router.push(buildPluginAppPageRoutePath(buildTriageEntryPageV1(entry)) as never)} /> : undefined}
-      />
-      {snapshot?.error || snapshot?.freshness === 'stale' ? <SurfaceFreshnessLine
-        reason={snapshot.error?.message ?? t('common.unavailable')}
-        action={refresh ? { label: t('common.retry'), onPress: refresh } : undefined}
-      /> : null}
-    </>;
+    // Getting ready owns the empty state until either source has seen an exception.
+    if (typeof lastSeen !== 'number') return null;
+    return <SectionRowBleedContext.Provider value={PAGE_LIST_METRICS.rowPaddingHorizontalPx}>
+      <View style={styles.edge}>
+        <Item testID="project-deployments.telemetry.exceptions.summary"
+          title={typeof count === 'number' ? t('deploymentTelemetry.exceptionSummary.openCount', { count }) : t('deploymentTelemetry.sheet.exceptions')}
+          subtitle={t('deploymentTelemetry.exceptionSummary.lastSeen', {
+            time: formatWithCachedDateTimeFormatter(lastSeen, getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' }),
+          })}
+          mode="info"
+          showChevron={false}
+          // The action is wider than a value: on a phone it moves beneath the summary (DESIGN "Phones recompose").
+          accessoryLayout="adaptive"
+          rightElementOutsidePressable
+          rightElement={entry ? <TextLinkButton testID="project-deployments.telemetry.exceptions.open-triage"
+            label={t('deploymentTelemetry.exceptionSummary.openTriage')}
+            onPress={() => router.push(buildPluginAppPageRoutePath(buildTriageEntryPageV1(entry)) as never)} /> : undefined}
+        />
+        {snapshot?.error || snapshot?.freshness === 'stale' ? <SurfaceFreshnessLine
+          reason={snapshot.error?.message ?? t('common.unavailable')}
+          action={refresh ? { label: t('common.retry'), onPress: refresh } : undefined}
+        /> : null}
+      </View>
+    </SectionRowBleedContext.Provider>;
   };
   // The Telemetry tab mounts no other contextual Resource consumer, so the summary brings the access boundary itself;
   // without it the store owner is missing and only the retained timestamp would ever show (R188).
@@ -94,3 +102,7 @@ export function TelemetryExceptionSummary(props: Readonly<{
     </PluginContextualResourceState>
   </PluginContextualResourceStoreProvider> : render(null);
 }
+
+const styles = StyleSheet.create({
+  edge: { paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
+});

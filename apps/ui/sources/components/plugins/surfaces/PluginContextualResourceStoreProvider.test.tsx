@@ -1197,7 +1197,7 @@ async function createPortableAccountResourceHarness(runtime?: PluginDynamicResou
     } catch (error) { unpublish(); await composition.invalidatePlugin(pluginId); throw error; }
 }
 
-it('offers the latest Account issue on the Telemetry tab, which mounts no other contextual Resource consumer (R188)', async () => {
+it.each(['retained sample', 'offline collector'] as const)('offers the latest Account issue on the Telemetry tab (%s)', async (scenario) => {
     const { TELEMETRY_LAST_ISSUE_SEEN_FACT_ID, TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID, TELEMETRY_OPEN_ISSUES_FIELD } =
         await import('@happier-dev/plugins-telemetry/capture-views');
     const { buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
@@ -1218,13 +1218,27 @@ it('offers the latest Account issue on the Telemetry tab, which mounts no other 
     const manifest = PluginManifestV2Schema.parse(definePlugin({ id: harness.pluginId, version: '1.0.0' }).manifest);
     const projection = { ...normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), undefined,
         widgetInstalledPackage(harness.pluginId, 'Telemetry')), resourcesById: harness.input.resourcesById };
+    let surface = <TelemetryExceptionSummary active environmentId="env-billing" lifetime={lifetime} retainedLastSeen={1_795_800_000_000} />;
+    if (scenario === 'offline collector') {
+        const { DeploymentTelemetryPanel } = await import('@/components/projects/deployments/DeploymentTelemetryPanel');
+        const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+        const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ id: 'env-billing' }) });
+        surface = <TelemetryCaptureFixtureProvider invoke={async () => {
+            throw Object.assign(new Error('machine_offline'), { code: 'machine_offline' });
+        }}>
+            <DeploymentTelemetryPanel active lifetime={lifetime} environmentName="Billing" onChanged={() => {}}
+                detail={{ ...detail, environment: { ...detail.environment, telemetryMachineId: 'offline-collector' },
+                    content: { ...detail.content, telemetry: { metrics: false, appLlmCost: false, exceptions: true } } }} />
+        </TelemetryCaptureFixtureProvider>;
+    }
     const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
     const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
         pluginUiProjection: projection, accountLifetime: lifetime,
         pluginBrowserProjection: null, phase: 'current', interactionEnabled: true, serverId: lifetime.scope.serverId, machineId: null,
         platform: 'web', clientExecutableActivation: { status: 'ready' }, reloadConnectedAccountProjection() {}, reloadClientExecutables() {},
     }}>
-        <TelemetryExceptionSummary active environmentId="env-billing" lifetime={lifetime} retainedLastSeen={1_795_800_000_000} />
+        {surface}
     </AppShellPluginUiProjectionValueProvider>);
     try {
         await vi.waitFor(() => expect(screen.findByTestId('project-deployments.telemetry.exceptions.open-triage')).not.toBeNull());
