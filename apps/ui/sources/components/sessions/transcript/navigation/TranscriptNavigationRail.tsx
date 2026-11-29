@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+
 import {
     useTranscriptNavigationCurrentAnchorId,
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore';
@@ -35,6 +37,7 @@ export type TranscriptNavigationRailJumpRequest = TranscriptNavigationJumpReques
 
 export type TranscriptNavigationRailProps = Readonly<{
     entries: readonly TranscriptNavigationRailEntry[];
+    onHistoryDemandChange?: (active: boolean) => void;
     onJumpToEntry: (entry: TranscriptNavigationRailEntry, request: TranscriptNavigationRailJumpRequest) => void;
     paneHeightPx: number;
     paneWidthPx: number;
@@ -158,9 +161,12 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
     const activeIndex = currentAnchorId !== null
         ? entryIndexById.get(currentAnchorId) ?? -1
         : -1;
-    const [focusedIndex, setFocusedIndex] = React.useState<number | null>(null);
+    // Earlier pages prepend markers while the reader is interacting with the rail.
+    // Keep the selected entry by identity and use positions only for layout.
+    const [focusedEntryId, setFocusedEntryId] = React.useState<string | null>(null);
+    const focusedIndex = focusedEntryId === null ? null : entryIndexById.get(focusedEntryId) ?? null;
     const [previewHeightPx, setPreviewHeightPx] = React.useState<number | null>(null);
-    const keyboardIndexRef = React.useRef(activeIndex >= 0 ? activeIndex : 0);
+    const keyboardEntryIdRef = React.useRef(props.entries[Math.max(0, activeIndex)]?.id);
     const pointerInsidePreviewRef = React.useRef(false);
     // Pointer presence drives both the chevron reveal (render) and the
     // auto-scroll yield (an effect), so it is state with a render-synced read
@@ -169,6 +175,30 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
     const railHoveredRef = React.useRef(railHovered);
     railHoveredRef.current = railHovered;
     const [railFocusWithin, setRailFocusWithin] = React.useState(false);
+    const presentation = useLayoutPresentationSignal();
+    const hasRailInteraction = railHovered || railFocusWithin;
+    const { onHistoryDemandChange } = props;
+    React.useEffect(() => {
+        if (!hasRailInteraction) return;
+        const clearInteraction = () => {
+            // A hidden rail can lose pointer and keyboard focus without a DOM event.
+            setRailHovered(false);
+            setRailFocusWithin(false);
+            setFocusedEntryId(null);
+        };
+        if (!layout.visible || !presentation.get()) {
+            clearInteraction();
+            return;
+        }
+        onHistoryDemandChange?.(true);
+        const unsubscribe = presentation.subscribe(() => {
+            if (!presentation.get()) clearInteraction();
+        });
+        return () => {
+            unsubscribe();
+            onHistoryDemandChange?.(false);
+        };
+    }, [hasRailInteraction, layout.visible, onHistoryDemandChange, presentation]);
     const railScrollRef = React.useRef<ScrollView | null>(null);
     const lastUserScrollAtMsRef = React.useRef(0);
     // The one owner of "is this scroll event mine?": the move this component
@@ -196,19 +226,6 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
         () => scrollCommandRef.current?.targetPx ?? committedScrollTopPxRef.current,
         [],
     );
-
-    const updateFocusedIndex = React.useCallback((nextIndex: number | null) => {
-        setFocusedIndex(nextIndex);
-    }, []);
-
-    React.useEffect(() => {
-        if (focusedIndex !== null && focusedIndex >= props.entries.length) {
-            updateFocusedIndex(props.entries.length > 0 ? props.entries.length - 1 : null);
-        }
-        if (keyboardIndexRef.current >= props.entries.length) {
-            keyboardIndexRef.current = Math.max(0, props.entries.length - 1);
-        }
-    }, [focusedIndex, props.entries.length, updateFocusedIndex]);
 
     const activateEntry = React.useCallback((entry: TranscriptNavigationRailEntry) => {
         const target = resolveJumpTarget(entry);
@@ -339,8 +356,10 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
     ]);
 
     const focusMarkerAtIndex = (nextIndex: number) => {
-        keyboardIndexRef.current = nextIndex;
-        updateFocusedIndex(nextIndex);
+        const entry = props.entries[nextIndex];
+        if (!entry) return;
+        keyboardEntryIdRef.current = entry.id;
+        setFocusedEntryId(entry.id);
         // Keyboard focus is a direct instruction, so it moves the rail even
         // inside the yield window the reader's own scrolling opened.
         const nextScrollTopPx = resolveMarkerScrollTopPx(nextIndex);
@@ -348,7 +367,9 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
     };
 
     const moveKeyboardFocus = (delta: number) => {
-        const baseIndex = focusedIndex ?? (activeIndex >= 0 ? activeIndex : keyboardIndexRef.current);
+        const keyboardEntryId = keyboardEntryIdRef.current;
+        const keyboardIndex = keyboardEntryId === undefined ? undefined : entryIndexById.get(keyboardEntryId);
+        const baseIndex = focusedIndex ?? (activeIndex >= 0 ? activeIndex : keyboardIndex ?? 0);
         focusMarkerAtIndex(Math.max(0, Math.min(props.entries.length - 1, baseIndex + delta)));
     };
 
@@ -368,19 +389,18 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
         // the rail's enter/leave handlers, and claiming the pointer had left
         // would let the rail auto-scroll out from under a resting cursor.
         pointerInsidePreviewRef.current = false;
-        updateFocusedIndex(null);
-    }, [updateFocusedIndex]);
+        setFocusedEntryId(null);
+    }, []);
 
     // WCAG 1.4.13: the hover preview must be dismissible without moving the
     // pointer, even when keyboard focus is not on the rail (web only).
     const previewOpen = focusedIndex !== null;
     const previewPresence = useTranscriptNavigationRailSoftPresence(previewOpen, reducedMotion);
-    // The last focused index anchors the preview while it fades out after
-    // focus clears.
-    const lastFocusedIndexRef = React.useRef<number | null>(null);
+    // The last focused entry anchors the preview while it fades out.
+    const lastFocusedEntryIdRef = React.useRef<string | null>(null);
     React.useEffect(() => {
-        if (focusedIndex !== null) lastFocusedIndexRef.current = focusedIndex;
-    }, [focusedIndex]);
+        if (focusedEntryId !== null) lastFocusedEntryIdRef.current = focusedEntryId;
+    }, [focusedEntryId]);
     React.useEffect(() => {
         if (!previewOpen) return;
         const doc = resolveDocumentKeydownHost();
@@ -424,18 +444,21 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
         }
         if (key === 'Enter' || key === ' ') {
             event?.preventDefault?.();
-            const targetIndex = focusedIndex ?? keyboardIndexRef.current;
-            const entry = props.entries[targetIndex];
+            const keyboardEntryId = keyboardEntryIdRef.current;
+            const targetIndex = keyboardEntryId === undefined ? undefined : entryIndexById.get(keyboardEntryId);
+            const entry = props.entries[targetIndex ?? Math.max(0, activeIndex)];
             if (entry) activateEntry(entry);
         }
     };
 
     const handleMarkerPointerEnter = React.useCallback((index: number, event: unknown) => {
         if (readPointerType(event) === 'touch') return;
+        const entry = entriesRef.current[index];
+        if (!entry) return;
         setRailHovered(true);
-        keyboardIndexRef.current = index;
-        updateFocusedIndex(index);
-    }, [updateFocusedIndex]);
+        keyboardEntryIdRef.current = entry.id;
+        setFocusedEntryId(entry.id);
+    }, []);
 
     // The rail root is the boundary the pointer must cross to reach any marker,
     // so it is the single place that has to stop the rail moving under it.
@@ -449,9 +472,9 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
         if (readPointerType(event) === 'touch') return;
         setRailHovered(false);
         if (!pointerInsidePreviewRef.current) {
-            updateFocusedIndex(null);
+            setFocusedEntryId(null);
         }
-    }, [updateFocusedIndex]);
+    }, []);
 
     const handleRailFocus = React.useCallback(() => {
         setRailFocusWithin(true);
@@ -470,9 +493,9 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
         if (readPointerType(event) === 'touch') return;
         pointerInsidePreviewRef.current = false;
         if (!railHoveredRef.current) {
-            updateFocusedIndex(null);
+            setFocusedEntryId(null);
         }
-    }, [updateFocusedIndex]);
+    }, []);
 
     const handleRailScroll = React.useCallback((event: unknown) => {
         const nowMs = Date.now();
@@ -501,7 +524,8 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
     // threshold crossings) — mounted through the exit fade, hidden instantly.
     const railPresence = useTranscriptNavigationRailSoftPresence(layout.visible, reducedMotion);
 
-    const previewIndex = focusedIndex ?? lastFocusedIndexRef.current;
+    const previewEntryId = focusedEntryId ?? lastFocusedEntryIdRef.current;
+    const previewIndex = previewEntryId === null ? null : entryIndexById.get(previewEntryId) ?? null;
     const previewEntry = previewPresence.mounted && previewIndex !== null
         ? props.entries[previewIndex] ?? null
         : null;

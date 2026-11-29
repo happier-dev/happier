@@ -176,6 +176,50 @@ describe('TranscriptNavigationRail', () => {
         expect(singleton.findByTestId('transcript-navigation-rail')).toBeNull();
     });
 
+    it('requests history only during hover or keyboard focus on the visible rail', async () => {
+        const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
+        const onHistoryDemandChange = vi.fn();
+        const props = { ...baseProps(), onHistoryDemandChange };
+        const screen = await renderScreen(<TranscriptNavigationRail {...props} />);
+        const rail = screen.findByTestId('transcript-navigation-rail');
+        const tabStop = screen.findByTestId('transcript-navigation-rail.roving-tabstop');
+        const pointer = (pointerType: 'touch' | 'mouse') => ({ nativeEvent: { pointerType } });
+
+        await act(async () => rail?.props.onPointerEnter(pointer('touch')));
+        expect(onHistoryDemandChange).not.toHaveBeenCalled();
+        await act(async () => rail?.props.onPointerEnter(pointer('mouse')));
+        expect(onHistoryDemandChange.mock.calls).toEqual([[true]]);
+
+        await act(async () => tabStop?.props.onFocus({}));
+        await act(async () => rail?.props.onPointerLeave(pointer('mouse')));
+        expect(onHistoryDemandChange.mock.calls).toEqual([[true]]);
+        await act(async () => tabStop?.props.onBlur({}));
+        expect(onHistoryDemandChange.mock.calls).toEqual([[true], [false]]);
+
+        await act(async () => tabStop?.props.onFocus({}));
+        await screen.update(<TranscriptNavigationRail {...props} paneWidthPx={700} />);
+        await screen.update(<TranscriptNavigationRail {...props} />);
+        expect(onHistoryDemandChange.mock.calls).toEqual([[true], [false], [true], [false]]);
+    });
+
+    it('keeps the keyboard jump on the selected entry when older history is prepended', async () => {
+        const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
+        const onJump = vi.fn();
+        const props = baseProps(onJump);
+        const screen = await renderScreen(<TranscriptNavigationRail {...props} />);
+        const key = async (name: string) => {
+            await act(async () => screen.findByTestId('transcript-navigation-rail.roving-tabstop')?.props.onKeyDown({
+                key: name, preventDefault: vi.fn(),
+            }));
+        };
+
+        await key('ArrowDown');
+        const older = entry({ id: 'older', kind: 'user-turn', label: 'Older prompt', seq: 1 });
+        await screen.update(<TranscriptNavigationRail {...props} entries={[older, ...entries]} />);
+        await key('Enter');
+        expect(onJump).toHaveBeenCalledWith(entries[1], expect.objectContaining({ source: 'rail' }));
+    });
+
     it('calls the jump callback with the selected entry and alignment when a marker is pressed', async () => {
         const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
         const onJump = vi.fn();

@@ -99,9 +99,11 @@ export type ChatListInternalProps = Readonly<{
     planSteps?: TranscriptPlanSteps | null;
     maxTurnEntriesPerListItem: number;
     transcriptNavigationEntries: readonly TranscriptNavigationEntry[];
+    onRailHistoryDemandChange: (active: boolean) => void;
     messagePins: readonly PersistedSessionMessagePinV1[];
     onToggleMessagePin: (pin: PersistedSessionMessagePinV1) => void;
     messagesById: Readonly<Record<string, Message>>;
+    messageIdsOldestFirst: readonly string[];
     eventEmphasisByMessageId: TranscriptEventEmphasisByMessageId;
     hostWakeCountByMessageId: TranscriptHostWakeCountByMessageId;
     forkMessageMetadataById: TranscriptForkMessageMetadataById | null;

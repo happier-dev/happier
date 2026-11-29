@@ -21,6 +21,7 @@ import {
 } from "@happier-dev/session-core/pins";
 import type { Message } from "@happier-dev/session-core/messages";
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { projectTranscriptTurnEnds, type TranscriptTurnEndFact } from '../markers/transcriptMarkers';
 import type { ForkAwareMessageDescriptors } from '../forkContext/buildForkAwareMessageDescriptors';
@@ -66,14 +67,11 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
     messagesById: Record<string, Message>;
     sessionId: string;
     turnEnds?: readonly TranscriptTurnEndFact[];
-    /**
-     * Whether a surface can display these entries. Defaults to true so the demand-opened
-     * navigation pane is unchanged; the always-mounted transcript host passes the rail's
-     * own platform rule, because on native the rail never appears.
-     */
+    /** The navigation pane is opened explicitly. The inline rail supplies its interaction demand. */
     remoteBackfillEnabled?: boolean;
 }>): SessionTranscriptNavigationEntriesState {
     const remoteBackfillEnabled = params.remoteBackfillEnabled !== false;
+    const presentation = useLayoutPresentationSignal();
     const transcriptHistory = useSessionTranscriptSource().history.useState();
     const {
         activeServerAccountScope,
@@ -193,9 +191,15 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
             remoteUserTurnCount: remoteUserRowCount,
             hasVisibleConsumer: remoteBackfillEnabled,
         })) return;
-        requestRemoteHistoryNextPage();
+        const requestWhilePresented = () => {
+            if (presentation.get()) requestRemoteHistoryNextPage();
+        };
+        const unsubscribe = presentation.subscribe(requestWhilePresented);
+        requestWhilePresented();
+        return unsubscribe;
     }, [
         loadedUserTurnCount,
+        presentation,
         remoteHistoryHasMore,
         remoteBackfillEnabled,
         remoteHistoryPagesLoaded,

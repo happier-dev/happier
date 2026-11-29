@@ -245,7 +245,10 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     // A Session can change Agent without changing identity, and every tool row
     // below this point needs to know which Agent produced it. Rows look the
     // answer up; they never rebuild the index.
-    const agentAttributionIndex = useSessionTranscriptAgentAttributionIndexForMessages(props.messagesById);
+    const agentAttributionIndex = useSessionTranscriptAgentAttributionIndexForMessages(
+        props.messagesById,
+        props.messageIdsOldestFirst,
+    );
 
     const transcriptMessageSelection = useOptionalTranscriptSelectionState();
     const transcriptContentMaxWidth = useLayoutMaxWidth();
@@ -2253,6 +2256,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                 />
                 <TranscriptNavigationRail
                     entries={props.transcriptNavigationEntries}
+                    onHistoryDemandChange={props.onRailHistoryDemandChange}
                     onJumpToEntry={handleTranscriptNavigationRailJump}
                     paneHeightPx={listLayoutHeight}
                     paneWidthPx={listLayoutWidthPx}

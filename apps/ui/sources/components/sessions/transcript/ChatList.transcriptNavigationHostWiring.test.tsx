@@ -32,6 +32,7 @@ const performTranscriptViewportCommandMock = vi.hoisted(() => vi.fn((_command: T
 
 let capturedNavigationRailProps: Array<{
     entries: readonly TranscriptNavigationEntry[];
+    onHistoryDemandChange: (active: boolean) => void;
     onJumpToEntry: (entry: TranscriptNavigationEntry, request: TranscriptNavigationRailJumpRequest) => void;
 }> = [];
 
@@ -84,6 +85,7 @@ vi.mock('@/components/sessions/chatListItems', async () => (
 vi.mock('./navigation/TranscriptNavigationRail', () => ({
     TranscriptNavigationRail: (props: {
         entries: readonly TranscriptNavigationEntry[];
+        onHistoryDemandChange: (active: boolean) => void;
         onJumpToEntry: (entry: TranscriptNavigationEntry, request: TranscriptNavigationRailJumpRequest) => void;
     }) => {
         capturedNavigationRailProps.push(props);
@@ -119,6 +121,7 @@ vi.mock('./navigation/TranscriptNavigationRail', () => ({
 vi.mock('@/components/sessions/transcript/navigation/TranscriptNavigationRail', () => ({
     TranscriptNavigationRail: (props: {
         entries: readonly TranscriptNavigationEntry[];
+        onHistoryDemandChange: (active: boolean) => void;
         onJumpToEntry: (entry: TranscriptNavigationEntry, request: TranscriptNavigationRailJumpRequest) => void;
     }) => {
         capturedNavigationRailProps.push(props);
@@ -299,7 +302,7 @@ function seedTranscriptMessages() {
     };
 }
 
-async function renderNavigationChatList() {
+async function renderNavigationChatList(hasOlder = false) {
     const { sync } = await import('@/sync/sync');
     const source = createTestSessionTranscriptSource({
         sessionId: 'session-1',
@@ -308,6 +311,7 @@ async function renderNavigationChatList() {
         metadata: chatListHarnessState.sessionState.metadata,
         authorship: { viewerScope: activeScope, hasOtherNamedCollaborator: false },
         history: {
+            useState: () => ({ isLoaded: true, hasOlder, isLoadingOlder: false }),
             loadOlder: (options) => sync.loadOlderMessages('session-1', options),
             loadTargetWindow: (target, options) => sync.loadTargetWindowMessages('session-1', target, options),
         },
@@ -571,7 +575,7 @@ describe('ChatList transcript navigation host wiring', () => {
         await screen.unmount();
     });
 
-    it('adds remote prior user turns from the shared history API to mounted navigation entries', async () => {
+    it('adds remote prior user turns on rail demand and jumps through the target window', async () => {
         seedTranscriptMessages();
         fetchUserMessageHistoryPageMock.mockResolvedValue({
             status: 'loaded',
@@ -595,10 +599,10 @@ describe('ChatList transcript navigation host wiring', () => {
             hasMoreNewer: true,
         });
 
-        const screen = await renderNavigationChatList();
+        const screen = await renderNavigationChatList(true);
+        expect(fetchUserMessageHistoryPageMock).not.toHaveBeenCalled();
         await act(async () => {
-            await Promise.resolve();
-            await Promise.resolve();
+            capturedNavigationRailProps.at(-1)!.onHistoryDemandChange(true);
         });
 
         // The history owner also passes its cancellation signal; this host test pins only the cursor.

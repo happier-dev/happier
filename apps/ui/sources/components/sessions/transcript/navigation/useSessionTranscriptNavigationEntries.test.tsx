@@ -3,9 +3,15 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderHook as renderBaseHook, standardCleanup, createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { Message } from "@happier-dev/session-core/messages";
 import type { SessionMessageHistoryRemoteRow } from '@/sync/engine/sessions/fetchUserMessageHistoryPage';
 import { resetUserMessageHistoryRemoteEntriesForTests } from '@/hooks/session/useUserMessageHistory';
+
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
 
 const persistedStorage = vi.hoisted(() => new Map<string, string>());
 
@@ -40,12 +46,19 @@ const transcriptState = vi.hoisted(() => ({
     messagesById: {} as Record<string, Message>,
 }));
 
-function renderHook<Result>(hook: () => Result) {
+function renderHook<Result>(hook: () => Result, readPresented = () => true) {
     const source = createTestSessionTranscriptSource({
         sessionId: 'session-1', messages: transcriptState.ids.flatMap((id) => transcriptState.messagesById[id] ?? []),
         history: { useState: () => ({ isLoaded: true, hasOlder: true, isLoadingOlder: false }) },
     });
-    return renderBaseHook(hook, { wrapper: ({ children }) => wrapWithSessionTranscriptSource(children as React.ReactElement, source) });
+    return renderBaseHook(hook, {
+        wrapper: ({ children }) => wrapWithSessionTranscriptSource(
+            <PluginSurfaceFocusEligibilityProvider active={readPresented()}>
+                {children}
+            </PluginSurfaceFocusEligibilityProvider>,
+            source,
+        ),
+    });
 }
 
 vi.mock('@/sync/store/hooks', () => ({
@@ -249,7 +262,70 @@ describe('useSessionTranscriptNavigationEntries', () => {
         ]);
     });
 
-    it('keeps the transcript-host entry point on one bounded page for a settled window', async () => {
+    it('makes zero history reads on a cold web transcript open and pages only while the rail has demand', async () => {
+        let finishFirstPage!: (page: ReturnType<typeof loadedPage>) => void;
+        fetchUserMessageHistoryPageMock
+            .mockImplementationOnce(() => new Promise<ReturnType<typeof loadedPage>>((resolve) => { finishFirstPage = resolve; }))
+            .mockResolvedValue(loadedPage([], null));
+        const { useTranscriptRootNavigationState } = await import('./useTranscriptRootNavigationState');
+        const messages = defaultTranscript().map((message, index) => ({ ...message, seq: 101 + index }));
+        seedTranscript(messages);
+        const params = {
+            activeServerAccountScope: null,
+            forkedTranscriptEnabled: false,
+            messageIdsOldestFirst: messages.map((message) => message.id),
+            messagesById: Object.fromEntries(messages.map((message) => [message.id, message])),
+            sessionId: 'session-1',
+            turnEnds: [],
+        };
+        const rendered = await renderHook(() => useTranscriptRootNavigationState(params));
+        await drainRemoteHistoryPaging();
+        const previews = () => rendered.getCurrent().transcriptNavigationEntries.map((entry) => entry.promptPreview);
+        expect(previews()).toEqual(['Set up the project', 'Run the tests']);
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledTimes(0);
+
+        await act(async () => rendered.getCurrent().setRailHistoryDemand(true));
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledTimes(1);
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenLastCalledWith('session-1', {
+            beforeSeq: 101, limit: 40, signal: expect.any(AbortSignal),
+        });
+
+        await act(async () => rendered.getCurrent().setRailHistoryDemand(false));
+        await act(async () => finishFirstPage(loadedPage([remoteRow(90, 'user', 'Older prompt')], 90)));
+        await drainRemoteHistoryPaging();
+        expect(previews()).toEqual(['Older prompt', 'Set up the project', 'Run the tests']);
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledTimes(1);
+
+        await act(async () => rendered.getCurrent().setRailHistoryDemand(true));
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledTimes(2);
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenNthCalledWith(2, 'session-1', {
+            beforeSeq: 90, limit: 40, signal: expect.any(AbortSignal),
+        });
+    });
+
+    it('stops automatic backfill when an opened navigation pane is retained out of view', async () => {
+        let presented = true;
+        let finishFirstPage!: (page: ReturnType<typeof loadedPage>) => void;
+        fetchUserMessageHistoryPageMock
+            .mockImplementationOnce(() => new Promise<ReturnType<typeof loadedPage>>((resolve) => { finishFirstPage = resolve; }))
+            .mockResolvedValue(loadedPage([], null));
+
+        const { useSessionTranscriptNavigationEntries } = await import('./useSessionTranscriptNavigationEntries');
+        const rendered = await renderHook(() => useSessionTranscriptNavigationEntries('session-1'), () => presented);
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledTimes(1);
+
+        presented = false;
+        await rendered.rerender();
+        await act(async () => finishFirstPage(loadedPage([], 0)));
+        await drainRemoteHistoryPaging();
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledTimes(1);
+
+        presented = true;
+        await rendered.rerender();
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('backfills one bounded page for an active navigation consumer with a settled window', async () => {
         fetchUserMessageHistoryPageMock.mockResolvedValue(loadedPage([
             remoteRow(0, 'user', 'Older prompt'),
         ], null));

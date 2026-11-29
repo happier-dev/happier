@@ -1402,11 +1402,33 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const sessionId = 'direct_loaded_empty';
         storage.getState().applySessions([createExternalSession(sessionId)]);
         storage.getState().applyMessagesLoaded(sessionId);
-        machineExternalSessionTranscriptPageMock.mockResolvedValueOnce({
-            ok: true,
-            items: [{ id: 'recovered-msg', createdAtMs: 1, raw: { role: 'user', content: { type: 'text', text: 'recovered' } } }],
-            nextCursor: null,
-            hasMore: false,
+        let cachedRecordEnumerations = 0;
+        storage.setState((state) => {
+            const transcript = state.sessionMessages[sessionId]!;
+            return {
+                sessionMessages: {
+                    ...state.sessionMessages,
+                    [sessionId]: {
+                        ...transcript,
+                        messagesById: new Proxy(transcript.messagesById, {
+                            ownKeys(target) {
+                                cachedRecordEnumerations += 1;
+                                return Reflect.ownKeys(target);
+                            },
+                        }),
+                    },
+                },
+            };
+        });
+        let cachedEnumerationsAtDispatch: number | undefined;
+        machineExternalSessionTranscriptPageMock.mockImplementationOnce(async () => {
+            cachedEnumerationsAtDispatch = cachedRecordEnumerations;
+            return {
+                ok: true,
+                items: [{ id: 'recovered-msg', createdAtMs: 1, raw: { role: 'user', content: { type: 'text', text: 'recovered' } } }],
+                nextCursor: null,
+                hasMore: false,
+            };
         });
         machineExternalSessionTranscriptReadAfterMock.mockResolvedValueOnce({ ok: true, items: [], nextCursor: 'tail', truncated: false });
         const { sync } = await import('./sync');
@@ -1416,6 +1438,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         await expect((sync as any).fetchMessages(sessionId)).resolves.toBeUndefined();
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalled();
+        expect(cachedEnumerationsAtDispatch).toBe(0);
         // The canonical normalizer keys a rebuilt external row by the derived
         // import identity, never by the raw source item id
         // (`normalizeExternalSessionTranscriptMessages` →

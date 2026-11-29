@@ -11298,7 +11298,7 @@ class Sync {
           const authorityKey = externalSessionTranscriptAuthorityKey(transcriptAuthority);
           const previousAuthorityKey = this.transcriptAuthorityKeyBySessionId.get(sessionId) ?? null;
           const loadedTranscript = storage.getState().sessionMessages[sessionId];
-          const hasMaterializedMessages = Object.keys(loadedTranscript?.messagesById ?? {}).length > 0;
+          const hasMaterializedMessages = (loadedTranscript?.messageIdsOldestFirst.length ?? 0) > 0;
           const pageOptions = read.pageOptions;
 
           if (this.isExternalSessionTranscriptAuthorityFenced(sessionId, authorityKey)) {

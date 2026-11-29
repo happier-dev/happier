@@ -45,8 +45,12 @@ export function useTranscriptRowSeq(): number | null {
  */
 export function useSessionTranscriptAgentAttributionIndexForMessages(
     messagesById: Readonly<Record<string, Message>>,
+    messageIdsOldestFirst: readonly string[],
 ): SessionTranscriptAgentAttributionIndex {
-    const messages = React.useMemo(() => Object.values(messagesById), [messagesById]);
+    const messages = React.useMemo(
+        () => messageIdsOldestFirst.map((id) => messagesById[id]),
+        [messageIdsOldestFirst, messagesById],
+    );
     const boundarySignature = React.useMemo(
         () => createSessionTranscriptAgentAttributionBoundarySignature(messages),
         [messages],

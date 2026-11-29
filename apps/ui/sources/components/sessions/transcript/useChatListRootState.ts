@@ -13,6 +13,7 @@ import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/stor
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
 import {
+    EMPTY_MESSAGE_IDS,
     EMPTY_MESSAGES_BY_ID,
 } from '@/components/sessions/transcript/chatListEmptyValues';
 import type {
@@ -126,6 +127,7 @@ export function useChatListRootState(props: ChatListProps) {
     const turnEnds = React.useMemo(() => projectTranscriptTurnEnds(sessionTurns), [sessionTurns]);
     const {
         sessionMessagePins,
+        setRailHistoryDemand,
         togglePersistedSessionMessagePin,
         transcriptNavigationEntries,
     } = useTranscriptRootNavigationState({
@@ -536,9 +538,11 @@ export function useChatListRootState(props: ChatListProps) {
             planSteps,
             maxTurnEntriesPerListItem: transcriptMaxTurnEntriesPerListItem,
             transcriptNavigationEntries,
+            onRailHistoryDemandChange: setRailHistoryDemand,
             messagePins: sessionMessagePins,
             onToggleMessagePin: togglePersistedSessionMessagePin,
             messagesById: internalMessagesById,
+            messageIdsOldestFirst: forkAwareMessageDescriptors?.messageIdsOldestFirst ?? EMPTY_MESSAGE_IDS,
             eventEmphasisByMessageId,
             hostWakeCountByMessageId,
             forkMessageMetadataById: forkAwareMessageDescriptors?.metadataByMessageId ?? null,
