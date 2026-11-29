@@ -59,7 +59,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     const projection = useTeamCredentialResources({ scope: context.scope, address: context.address, enabled: featureEnabled });
     const mayOffer = projection.viewer?.offerOwnCredential === true;
     const managesResources = projection.viewer?.manageCredentials === true;
-    const providerTarget = useProviderSettingsTarget();
+    const providerTarget = useProviderSettingsTarget({ rows: 'choices' });
     const machineAdministrationRows = useMachineAdministrationTargetPickerRows();
     // Every computer this Account administers under the selected server
     // identity, not only the one Provider Settings is pointed at: a connection

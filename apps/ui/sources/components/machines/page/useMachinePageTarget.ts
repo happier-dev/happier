@@ -38,6 +38,9 @@ export function resolveMachineServerIdFromList(params: Readonly<{
     return '';
 }
 
+const noopServerIdSubscribe = () => () => {};
+const readEmptyServerId = () => '';
+
 /**
  * The page's Home and on-screen name, read as strings from the machine inventory: another
  * Machine's daemon publication (each live resource sample) replaces the inventory lists but not
@@ -51,10 +54,11 @@ function useMachinePageNaming(input: Readonly<{ activeServerId: string; requeste
 }> {
     const { activeServerId, requestedServerId, machineId, language } = input;
     const selectServerId = React.useMemo(() => {
+        if (requestedServerId) return readEmptyServerId;
         let lastLists: StorageState['machineListByServerId'] | undefined;
         let serverId = '';
-        return (state: StorageState) => {
-            const lists = state.machineListByServerId ?? {};
+        return () => {
+            const lists = storage.getState().machineListByServerId ?? {};
             if (lists === lastLists) return serverId;
             lastLists = lists;
             const visible = Object.fromEntries(Object.entries(lists).map(([key, machines]) => [key,
@@ -62,8 +66,15 @@ function useMachinePageNaming(input: Readonly<{ activeServerId: string; requeste
             serverId = resolveMachineServerIdFromList({ activeServerId, machineId, machineListByServerId: visible });
             return serverId;
         };
-    }, [activeServerId, machineId]);
-    const listedServerId = storage(selectServerId);
+    }, [activeServerId, machineId, requestedServerId]);
+    const subscribeServerId = React.useCallback((listener: () => void) => (
+        storage.subscribe(listener, { machineListByServerId: true })
+    ), []);
+    const listedServerId = React.useSyncExternalStore(
+        requestedServerId ? noopServerIdSubscribe : subscribeServerId,
+        selectServerId,
+        selectServerId,
+    );
     const serverId = requestedServerId || listedServerId || activeServerId;
     const managedName = useManagedEnrolledMachine({ serverId, enrolledMachineId: machineId || undefined }).machine?.launch?.name;
     const listedName = useMachineListForServerSelection(serverId, React.useCallback((machines: readonly Machine[]) => (

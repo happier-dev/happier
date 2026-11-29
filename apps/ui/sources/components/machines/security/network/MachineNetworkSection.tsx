@@ -66,26 +66,42 @@ type ReviewControls = Readonly<{
   onOpenApproval: (artifactId: string) => void;
 }>;
 
+type MachineNetworkSectionProps = Readonly<{
+  serverId: string;
+  machineId: string;
+  machineName: string;
+  online: boolean | null;
+  refreshKey: number;
+  /** The viewer holds Use, not Manage, on this shared Machine. */
+  needsManage: boolean;
+  /** The owner's public name when the share carries one: who to ask for Manage. */
+  ownerName?: string | null;
+  /** Optional hoisted Network model from a parent page (avoids mounting two observation trees). */
+  network?: MachineNetworkModel;
+  /** Optional hoisted provider-title resolver paired with `network`. */
+  providerTitle?: MachineNetworkProviderTitle;
+  onOpenSecurity: () => void;
+}>;
+
 /**
  * Machine → Network (Plan 21 §4): how you reach the Machine, how people reach its services, and the private
  * networks it is on. Every fact comes from the Network adapters (posture, selections, observation); a change is
  * one reviewed `machines.reachability.configure`.
  */
-export function MachineNetworkSection(
-  props: Readonly<{
-    serverId: string;
-    machineId: string;
-    machineName: string;
-    online: boolean | null;
-    refreshKey: number;
-    /** The viewer holds Use, not Manage, on this shared Machine. */
-    needsManage: boolean;
-    /** The owner's public name when the share carries one: who to ask for Manage. */
-    ownerName?: string | null;
-    onOpenSecurity: () => void;
-  }>,
-) {
-  const router = useRouter();
+export function MachineNetworkSection(props: MachineNetworkSectionProps) {
+  if (props.network && props.providerTitle) {
+    return (
+      <MachineNetworkSectionBody
+        {...props}
+        network={props.network}
+        providerTitle={props.providerTitle}
+      />
+    );
+  }
+  return <MachineNetworkSectionOwned {...props} />;
+}
+
+function MachineNetworkSectionOwned(props: MachineNetworkSectionProps) {
   const network = useMachineNetwork({
     serverId: props.serverId,
     machineId: props.machineId,
@@ -93,6 +109,29 @@ export function MachineNetworkSection(
     reachable: props.online,
     needsManage: props.needsManage,
   });
+  const providerTitle = useMachineNetworkProviderTitle({
+    serverId: props.serverId,
+    machineId: props.machineId,
+    enabled: true,
+    facts: network.facts,
+  });
+  return (
+    <MachineNetworkSectionBody
+      {...props}
+      network={props.network ?? network}
+      providerTitle={props.providerTitle ?? providerTitle}
+    />
+  );
+}
+
+function MachineNetworkSectionBody(
+  props: Omit<MachineNetworkSectionProps, 'network' | 'providerTitle'> & Readonly<{
+    network: MachineNetworkModel;
+    providerTitle: MachineNetworkProviderTitle;
+  }>,
+) {
+  const router = useRouter();
+  const { network, providerTitle } = props;
   const controller = useMachineNetworkReview({
     serverId: props.serverId,
     machineId: props.machineId,
@@ -101,7 +140,6 @@ export function MachineNetworkSection(
     null,
   );
   const posture = network.facts.posture;
-  const providerTitle = useMachineNetworkProviderTitle({ serverId: props.serverId, machineId: props.machineId, enabled: true, facts: network.facts });
 
   // The page's pull to refresh asks the Machine again; the first render's read is the hook's own.
   const firstRefreshKey = React.useRef(props.refreshKey);

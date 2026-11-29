@@ -30,9 +30,8 @@ import { formatWorkflowInputValue, parseWorkflowInputText } from '@/sync/domains
 import { getPreferredLanguage, t } from '@/text';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { Modal } from '@/modal';
-import { useActiveMachineFacts, useMachineListForServer } from '@/sync/domains/state/storage';
+import { useMachineDisplayNamesById, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
-import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -189,9 +188,6 @@ type PendingStart = WorkflowTriggerIncomplete['pending'][number];
  * (constant inputs, Roles, Visible to) follows the triggers.
  */
 export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): React.ReactElement {
-    const activeMachines = useActiveMachineFacts(props.accountLifetime === undefined);
-    const addressedMachines = useMachineListForServer(props.accountLifetime?.scope.serverId ?? '', props.accountLifetime !== undefined);
-    const machines = props.accountLifetime === undefined ? activeMachines : addressedMachines ?? [];
     const rows = React.useMemo(() => projectWorkflowTriggerRows(props.set, props.draft), [props.draft, props.set]);
     const definitionIds = React.useMemo(() => props.workflowDefinitionId ? [props.workflowDefinitionId] : [], [props.workflowDefinitionId]);
     const shared = useWorkflowDefinitionLibrary({ enabled: definitionIds.length > 0, definitionIds, accountLifetime: props.accountLifetime });
@@ -237,11 +233,17 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const catalog = useWorkflowTriggerEventOptions({ ...placement, accountLifetime: props.accountLifetime, enabled: catalogDemanded || showsEvent });
     const startOptions = React.useMemo(() => buildWorkflowTriggerStartOptions(catalog.events, undefined, props.startContext),
         [catalog.events, props.startContext]);
+    const referencedMachineIds = React.useMemo(() => [
+        ...(placement.machineId ? [placement.machineId] : []),
+        ...(props.set?.placements ?? []).map((entry) => entry.machineId),
+        ...pending.flatMap((item) => item.nativeEvent?.machineId ? [item.nativeEvent.machineId] : []),
+    ], [pending, placement.machineId, props.set?.placements]);
+    const machineNamesById = useMachineDisplayNamesById(referencedMachineIds, { serverId: serverId ?? undefined });
     // The menu's foot says where plugin triggers come from: the trigger set's Machine.
     const catalogMachineName = placement.machineId === null ? null
-        : getMachineDisplayName(machines.find((machine) => machine.id === placement.machineId) ?? null) ?? t('machine.unnamedMachine');
+        : machineNamesById[placement.machineId] ?? t('machine.unnamedMachine');
     const legacy = props.set ? describeLegacyTriggerSet(props.set,
-        (id) => getMachineDisplayName(machines.find((machine) => machine.id === id) ?? { id, absence: 'unlisted' })) : null;
+        (id) => machineNamesById[id] ?? getMachineDisplayName({ id, absence: 'unlisted' })) : null;
     const readState = props.status === 'ready' ? null : rows.length > 0 || legacy ? (
         <SurfaceFreshnessLine testID={`${props.testIDPrefix}-triggers-read`} busy={props.status === 'loading'}
             tone={props.status === 'failed' ? 'warning' : 'neutral'}
@@ -328,8 +330,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 : t('workflows.triggers.card.pluginTriggersLoading', { machine: catalogMachineName });
     const pendingRows = pending.map(item => {
         const native = item.nativeEvent;
-        const machine = native === undefined ? null : machines.find(candidate => candidate.id === native.machineId) ?? null;
-        const name = getSettledMachineDisplayName(machine, machines);
+        const name = native === undefined ? null : machineNamesById[native.machineId] ?? null;
         const selected = readSelectedPluginStart(item.when);
         const reason = native !== undefined ? native.machineId === placement.machineId && name === null ? catalogReason : null
             : item.when.kind !== 'pluginEvent' ? null
@@ -495,7 +496,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             {blocks.map((block, index) => index === 0 ? block : <View key={`rule:${index}`} style={styles.rule}>{block}</View>)}
             {rows.length > 0 && runsOnDiffers ? (
                 <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
-                    runsOn={runsOn} whereTarget={props.whereTarget} machines={machines}
+                    runsOn={runsOn} whereTarget={props.whereTarget}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : null}
             {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} /> : null}
@@ -710,11 +711,13 @@ function WorkflowTriggerRunsOnRow(props: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     runsOn: WorkflowProjectTargetV1 | null;
     whereTarget: WorkflowProjectTargetV1 | null;
-    machines: NonNullable<React.ComponentProps<typeof WorkflowProjectTargetControl>['machines']>;
     onChange: (project: WorkflowProjectTargetV1) => void;
 }>) {
-    const runsOnMachine = props.runsOn === null ? null : props.machines.find((candidate) => candidate.id === props.runsOn?.machineId) ?? null;
-    const runsOnMachineName = getMachineDisplayName(runsOnMachine) ?? t('machine.unnamedMachine');
+    const runsOnMachineLabel = useServerScopedMachineLabel(
+        props.accountLifetime?.scope.serverId,
+        props.runsOn?.machineId ?? null,
+    );
+    const runsOnMachineName = runsOnMachineLabel ?? t('machine.unnamedMachine');
     return (
         <View style={[workflowEditorStyles.actionFieldRow, styles.runsOn]} testID={`${props.testIDPrefix}-trigger-runs-on`}>
             <WorkflowFieldPair label={t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
@@ -725,7 +728,7 @@ function WorkflowTriggerRunsOnRow(props: Readonly<{
                         presentation="value"
                         target={props.runsOn}
                         machineName={props.runsOn === null ? null : runsOnMachineName}
-                        machines={props.machines}
+                        machineEditable
                         onChange={(next) => { if (isWorkflowProjectTarget(next)) props.onChange(next); }}
                         testIDPrefix={`${props.testIDPrefix}-trigger-runs-on`}
                     />

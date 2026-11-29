@@ -12,7 +12,11 @@ import { useOpenAppSection, useRouter } from '@/components/appShell/workspace/de
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useActiveServerAccountScope, useActiveMachineFacts, useMachineListForServer } from '@/sync/domains/state/storage';
+import { getStorage, useActiveServerAccountScope, useActiveMachineFacts, useMachineListForServer } from '@/sync/domains/state/storage';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { exportWorkflowDocumentViaAction } from '@/sync/domains/workflows/workflowInterchange';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -84,16 +88,32 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
         : { kind: 'catalog' as const, workflow: props.plugin.id };
     const router = useRouter();
     const accountLifetime = useWorkflowAccountLifetime();
-    const focusedMachines = useActiveMachineFacts(accountLifetime === undefined);
+    const [open, setOpen] = React.useState(props.intent === 'run' && !sessionBound);
+    // Subscribe to the full fleet only while the Run composer is open.
+    const focusedMachines = useActiveMachineFacts(accountLifetime === undefined && open);
     const triggerRequest = React.useMemo(() => ({ workflow: plugin.workflow }), [plugin.workflow]);
     const triggerRead = useWorkflowTriggerSets(triggerRequest, accountLifetime);
-    const addressedMachines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', accountLifetime !== undefined);
+    const addressedMachines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', accountLifetime !== undefined && open);
     const machines = accountLifetime === undefined ? focusedMachines : addressedMachines ?? [];
     const { recentMachinePaths } = useWorkflowEditorAccountMemory(accountLifetime, { workspaceRefs: false });
     const [focusedLifetime] = React.useState(captureActiveServerAccountScopeLifetime);
     const lifetime = accountLifetime === undefined ? focusedLifetime : accountLifetime;
+    const serverIdForMachines = accountLifetime?.scope.serverId ?? props.serverId;
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget | null>(() => {
-        const target = resolveContextualWorkflowProjectTarget({ machines, recentMachinePaths,
+        const state = getStorage().getState();
+        const activeServerId = getActiveServerSnapshot().serverId;
+        const initialMachines = selectVisibleMachineInventory(
+            serverIdForMachines
+                ? resolveServerScopedMachines({
+                    serverId: serverIdForMachines,
+                    activeServerId,
+                    get activeMachines() { return Object.values(state.machines); },
+                    machineListByServerId: state.machineListByServerId,
+                    machineListStatusByServerId: state.machineListStatusByServerId,
+                }) ?? []
+                : Object.values(state.machines),
+        );
+        const target = resolveContextualWorkflowProjectTarget({ machines: initialMachines, recentMachinePaths,
             scope: lifetime?.isCurrent() ? lifetime.scope : null });
         const seed = takeWorkflowReviewDirectory(plugin.definition, {});
         return target && seed.directory !== undefined ? { ...target, directory: seed.directory } : target;
@@ -101,7 +121,6 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     const chooseSession = builtin?.startSessionInput;
     const mounted = useMountedRef();
     const isCurrent = React.useCallback(() => mounted.current && lifetime?.isCurrent() === true, [lifetime, mounted]);
-    const [open, setOpen] = React.useState(props.intent === 'run' && !sessionBound);
     const [values, setValues] = React.useState<Readonly<Record<string, JsonValue | undefined>>>({});
     const selectedSession = chooseSession ? ActionSessionAddressV1Schema.safeParse(values[chooseSession]).data : undefined;
     const selectedWorkspace = selectedSession && props.serverId
@@ -112,7 +131,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     // Run now anchors its composer under itself, as in the editor (convo-N7).
     const runAnchorRef = React.useRef<View | null>(null);
     const runNow = useWorkflowRunNowController(accountLifetime, `catalog:${plugin.workflow}:${plugin.version}`);
-    const machine = machines.find((entry) => entry.id === target?.machineId);
+    const machine = useServerScopedMachine(serverIdForMachines, target?.machineId ?? null);
     const draft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({
         draftId: `catalog:${plugin.workflow}:${plugin.version}`, name: plugin.title, definition: plugin.definition,
     }), [plugin.definition, plugin.title, plugin.version, plugin.workflow]);
@@ -153,7 +172,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     // While a start is unsettled, the review shows the Where it already sent, without a setter.
     const retained = runNow.retainedRequest;
     const shownTarget = retained?.project ?? runTarget;
-    const shownMachine = machines.find((entry) => entry.id === shownTarget?.machineId);
+    const shownMachine = useServerScopedMachine(serverIdForMachines, shownTarget?.machineId ?? null);
     const runComposer = useWorkflowRunComposerModal({ open, anchorRef: runAnchorRef, props: {
         inputs: plugin.definition.inputs, definition: plugin.definition, workflowName: plugin.title,
         optionsConsumer: { kind: 'workflow', workflow: catalogSource.workflow },

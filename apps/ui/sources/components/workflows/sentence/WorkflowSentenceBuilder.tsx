@@ -17,7 +17,8 @@ import { Popover } from '@/components/ui/popover/Popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useMachineListForServer, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { getStorage, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readWorkflowBlockShape } from '@/sync/domains/workflows/workflowAuthoring';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
@@ -132,7 +133,6 @@ function WorkflowSentenceBuilderBody(
     selectBlock(blockId);
   }, []);
   const machine = useServerScopedMachine(serverId, project?.machineId ?? null);
-  const machines = useMachineListForServer(serverId, true) ?? undefined;
   const machineName = machine ? getMachineDisplayName(machine) : null;
   const host = useWorkflowAuthoringHost({ projectTarget: project, serverId });
   useWorkflowSessionBinding({
@@ -140,7 +140,7 @@ function WorkflowSentenceBuilderBody(
       get draft() { return draftStore.get(); }, editable: true,
       whereMachineId: project?.machineId ?? null, candidates: host.sessionDropCandidates },
     onChange, whereName: machineName, machineName: id => {
-      const candidate = machines?.find(item => item.id === id);
+      const candidate = resolveServerScopedMachine(getStorage().getState(), serverId, id);
       return candidate ? getMachineDisplayName(candidate) : id;
     }, draftActions: sentence.draftActions,
   });
@@ -234,7 +234,6 @@ function WorkflowSentenceBuilderBody(
   const place = {
     target: project,
     machineName,
-    ...(machines === undefined ? {} : { machines }),
     onChange: changeProject,
     accountLifetime: lifetime,
   } satisfies NonNullable<React.ComponentProps<typeof WorkflowInspector>['place']>;

@@ -31,7 +31,7 @@ import {
   useSetting,
   useActiveServerAccountScope,
   useSessionOrganizationProjection,
-  useMachineListByServerId,
+  useServerScopedMachine,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -303,7 +303,6 @@ function SessionInfoContent({
   const sessionReplayEnabled = useSetting('sessionReplayEnabled') === true;
   const settings = useSettingsValues(['experiments', 'featureToggles']);
   const workspaceRefsV1 = useWorkspaceRefs();
-  const machineListByServerId = useMachineListByServerId();
   const workspaceDisplay = React.useMemo(
     () =>
       resolveSessionWorkspaceDisplayPresentation({
@@ -512,11 +511,10 @@ function SessionInfoContent({
     sessionServerId,
     currentExecutionMachineId,
   );
-  const currentExecutionMachine = currentExecutionMachineId
-    ? (machineListByServerId[sessionServerId] ?? []).find(
-        (machine) => machine.id === currentExecutionMachineId,
-      )
-    : null;
+  const currentExecutionMachine = useServerScopedMachine(
+    sessionServerId,
+    currentExecutionMachineId,
+  );
   const currentExecutionMachineLabel = currentExecutionMachineId
     ? getSessionMachineLabel({
         machineId: currentExecutionMachineId,
@@ -1444,7 +1442,6 @@ function SessionInfoContent({
           }
           executionMachineId={reachableMachineId}
           executionMachineLabel={currentExecutionMachineLabel}
-          machineList={machineListByServerId[sessionServerId] ?? undefined}
           showUsage
         />
       ) : null}

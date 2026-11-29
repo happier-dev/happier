@@ -254,7 +254,7 @@ const WorkflowSentencePlace = React.memo(function WorkflowSentencePlace(
       renderChip={renderChip}
       target={props.target}
       machineName={props.machineName}
-      {...(props.machines === undefined ? {} : { machines: props.machines })}
+      {...(props.machines === undefined ? (props.onChange !== undefined ? { machineEditable: true } : {}) : { machines: props.machines })}
       {...(props.onChange === undefined ? {} : { onChange: props.onChange })}
       testIDPrefix={`${props.testIDPrefix}-sentence`}
     />

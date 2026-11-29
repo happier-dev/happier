@@ -32,7 +32,10 @@ import {
     type MachineAdministrationExplicitSelectionPolicy,
     type MachineAdministrationTargetStateV1,
 } from '@/sync/domains/machines/administration/targetSelection';
-import type { MachineAdministrationTargetSelectionV1 } from '@/sync/domains/machines/administration/useTargetSelection';
+import {
+    useMachineAdministrationTargetSelection,
+    type MachineAdministrationTargetSelectionV1,
+} from '@/sync/domains/machines/administration/useTargetSelection';
 import { t } from '@/text';
 import { getMachineDisplayName, lockedMachineName, resolveMachineDisplayNames, unnamedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -299,6 +302,85 @@ function useTargetChange(intent: MachineAdministrationTargetSelectionV1['changeI
 }
 
 /**
+ * Acquire `choices` demand only while a chooser is actually open, through the canonical
+ * selection owner, and release it when the chooser closes. Callers that already supply
+ * `rows: 'choices'` or a custom selection object keep it without attaching a second hook.
+ */
+function useOpenTargetSelectionChoices(
+    selection: MachineAdministrationTargetSelectionV1,
+): MachineAdministrationTargetSelectionV1 {
+    const source = selection.choicesSource;
+    const opened = useMachineAdministrationTargetSelection(source?.selectionKey ?? '', {
+        enabled: source !== undefined,
+        rows: 'choices',
+        ...(source?.accountScope !== undefined ? { accountScope: source.accountScope } : {}),
+        ...(source?.explicitSelection !== undefined ? { explicitSelection: source.explicitSelection } : {}),
+        ...(source?.allowSoleCandidate !== undefined ? { allowSoleCandidate: source.allowSoleCandidate } : {}),
+        ...(source?.initialTarget !== undefined ? { initialTarget: source.initialTarget } : {}),
+    });
+    const onTargetCommitted = source?.onTargetCommitted;
+    const selectFromChoices = opened.selectTarget;
+    const selectTarget = React.useCallback((target: MachineAdministrationTargetV1) => {
+        const result = selectFromChoices(target) as unknown;
+        if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            void (result as PromiseLike<unknown>).then(() => onTargetCommitted?.());
+        } else {
+            onTargetCommitted?.();
+        }
+    }, [onTargetCommitted, selectFromChoices]);
+    return React.useMemo(() => (
+        source === undefined
+            ? selection
+            : {
+                ...opened,
+                selectTarget,
+            }
+    ), [opened, selectTarget, selection, source]);
+}
+
+function MachineTargetInlinePicker(props: Readonly<{
+    selection: MachineAdministrationTargetSelectionV1;
+    resolveCandidateAvailability: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'];
+    resolveCandidatePresentation: MachineAdministrationTargetSelectorProps['resolveCandidatePresentation'];
+    selectionPolicy: MachineAdministrationTargetSelectorProps['selectionPolicy'];
+    disabled?: boolean;
+    testIDPrefix: string;
+    onSelect: (commit: () => void) => void;
+}>) {
+    const activeSelection = useOpenTargetSelectionChoices(props.selection);
+    const groups = React.useMemo(
+        () => buildPickerGroups(activeSelection, props.resolveCandidateAvailability),
+        [activeSelection, props.resolveCandidateAvailability],
+    );
+    const selectedRow = activeSelection.selectedTarget
+        ? activeSelection.pickerRows.find((row) => machineAdministrationTargetsEqual(
+            row.candidate.target,
+            activeSelection.selectedTarget!,
+        ))
+        : undefined;
+    if (groups.length === 0) return null;
+    return (
+        <ServerScopedMachineSelector
+            groups={groups}
+            selectedMachineId={activeSelection.selectedTarget?.machineId ?? null}
+            selectedServerId={selectedRow?.serverId ?? null}
+            onSelect={(machine) => props.onSelect(() => {
+                activeSelection.selectTarget(machine.target);
+            })}
+            resolveMachineAvailability={(machine) => {
+                const availability = props.resolveCandidateAvailability?.(machine.candidate)
+                    ?? resolvePickerAvailability(machine, props.selectionPolicy);
+                return props.disabled ? { ...availability, selectable: false } : availability;
+            }}
+            resolveMachinePresentation={props.resolveCandidatePresentation
+                ? (machine) => props.resolveCandidatePresentation!(machine.candidate)
+                : undefined}
+            testIdPrefix={`${props.testIDPrefix}.picker`}
+        />
+    );
+}
+
+/**
  * Thin Administration adapter around the incumbent grouped machine picker.
  * The controller remains the sole settings/authority owner; this component
  * only presents its snapshot rows and returns their already-portable target.
@@ -326,15 +408,8 @@ export function MachineAdministrationTargetSelector(props: MachineAdministration
         compact,
         props.selection.pickerRows,
     );
-    const groups = pickerOpen ? buildPickerGroups(props.selection, props.resolveCandidateAvailability) : NO_PICKER_GROUPS;
     const canOpenPicker = hasPickerChoices(props.selection, props.resolveCandidateAvailability)
-        || (compact && props.selection.selectedTarget !== null);
-    const selectedRow = props.selection.selectedTarget
-        ? props.selection.pickerRows.find((row) => machineAdministrationTargetsEqual(
-            row.candidate.target,
-            props.selection.selectedTarget!,
-        ))
-        : undefined;
+        || ((compact || Boolean(props.selection.choicesSource)) && props.selection.selectedTarget !== null);
     const accessibilityLabel = [compact ? groupTitle : undefined, current.title, current.subtitle, current.detail]
         .filter((value): value is string => Boolean(value))
         .join(', ');
@@ -375,24 +450,18 @@ export function MachineAdministrationTargetSelector(props: MachineAdministration
                     />
                 ) : null}
             </ItemGroup>
-            {pickerOpen && groups.length > 0 ? (
-                <ServerScopedMachineSelector
-                    groups={groups}
-                    selectedMachineId={props.selection.selectedTarget?.machineId ?? null}
-                    selectedServerId={selectedRow?.serverId ?? null}
-                    onSelect={(machine) => changeTarget(() => {
-                        props.selection.selectTarget(machine.target);
+            {pickerOpen ? (
+                <MachineTargetInlinePicker
+                    selection={props.selection}
+                    resolveCandidateAvailability={props.resolveCandidateAvailability}
+                    resolveCandidatePresentation={props.resolveCandidatePresentation}
+                    selectionPolicy={props.selectionPolicy}
+                    disabled={props.disabled}
+                    testIDPrefix={testIDPrefix}
+                    onSelect={(commit) => changeTarget(() => {
+                        commit();
                         setPickerOpen(false);
                     })}
-                    resolveMachineAvailability={(machine) => {
-                        const availability = props.resolveCandidateAvailability?.(machine.candidate)
-                            ?? resolvePickerAvailability(machine, props.selectionPolicy);
-                        return props.disabled ? { ...availability, selectable: false } : availability;
-                    }}
-                    resolveMachinePresentation={props.resolveCandidatePresentation
-                        ? (machine) => props.resolveCandidatePresentation!(machine.candidate)
-                        : undefined}
-                    testIdPrefix={`${testIDPrefix}.picker`}
                 />
             ) : null}
         </>
@@ -458,8 +527,8 @@ export function useMachineAdministrationTargetFilter(
             maxHeight={maxHeight}
             onRequestClose={close}
             currentUiContextDraftCommandScope={currentUiContextDraftCommandScope}
-            onSelect={(machine) => changeTarget(() => {
-                selection.selectTarget(machine.target);
+            onSelect={(machine, activeSelection) => changeTarget(() => {
+                activeSelection.selectTarget(machine.target);
                 close();
             })}
         />
@@ -593,13 +662,14 @@ function MachineTargetChipList(props: Readonly<{
     maxHeight: number;
     onRequestClose: () => void;
     currentUiContextDraftCommandScope?: string;
-    onSelect: (machine: MachineAdministrationPickerMachine) => void;
+    onSelect: (machine: MachineAdministrationPickerMachine, activeSelection: MachineAdministrationTargetSelectionV1) => void;
 }>) {
     const { resolveCandidateAvailability, resolveCandidatePresentation, selectionPolicy } = props;
-    const selectedTarget = props.selection.selectedTarget;
+    const activeSelection = useOpenTargetSelectionChoices(props.selection);
+    const selectedTarget = activeSelection.selectedTarget;
     const groups = React.useMemo(
-        () => buildPickerGroups(props.selection, resolveCandidateAvailability),
-        [props.selection, resolveCandidateAvailability],
+        () => buildPickerGroups(activeSelection, resolveCandidateAvailability),
+        [activeSelection, resolveCandidateAvailability],
     );
     const selectedMachine = React.useMemo(() => {
         if (!selectedTarget) return null;
@@ -609,6 +679,11 @@ function MachineTargetChipList(props: Readonly<{
         }
         return null;
     }, [groups, selectedTarget]);
+    const resolvedSelectedServerId = selectedMachine?.serverId ?? props.selectedServerId;
+    const handleSelect = React.useCallback(
+        (machine: MachineAdministrationPickerMachine) => props.onSelect(machine, activeSelection),
+        [activeSelection, props.onSelect],
+    );
     const resolveMachineAvailability = React.useCallback(
         (machine: MachineAdministrationPickerMachine): MachineSelectionAvailability => (
             resolveCandidateAvailability?.(machine.candidate) ?? resolvePickerAvailability(machine, selectionPolicy)
@@ -630,11 +705,11 @@ function MachineTargetChipList(props: Readonly<{
             onRequestClose={props.onRequestClose}
             groups={groups}
             selectedMachine={selectedMachine}
-            selectedServerId={props.selectedServerId}
+            selectedServerId={resolvedSelectedServerId}
             recentMachines={NO_PINNED_MACHINES}
             favoriteMachines={NO_PINNED_MACHINES}
-            onSelectMachine={props.onSelect}
-            onSelectScopedMachine={props.onSelect}
+            onSelectMachine={handleSelect}
+            onSelectScopedMachine={handleSelect}
             resolveMachineAvailability={resolveMachineAvailability}
             resolveMachinePresentation={resolveMachinePresentation}
             showFavorites={false}

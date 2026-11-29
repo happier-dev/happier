@@ -122,6 +122,15 @@ export type MachineAdministrationTargetSelectionV1 = Readonly<{
     selectTarget: (target: MachineAdministrationTargetV1) => void;
     clearTarget: () => void;
     resolveExecutionTarget: (options?: MachineAdministrationExecutionTargetOptions) => FreshMachineAdministrationExecutionTargetV1 | null;
+    /** Owner-provided binding so an open chooser acquires `choices` demand and releases it on close. */
+    choicesSource?: Readonly<{
+        selectionKey: string;
+        accountScope?: ServerAccountScope;
+        explicitSelection?: MachineAdministrationExplicitSelectionPolicy;
+        allowSoleCandidate?: boolean;
+        initialTarget?: MachineAdministrationTargetV1 | null;
+        onTargetCommitted?: () => void;
+    }>;
 }>;
 
 export type MachineAdministrationTargetSelectionOptions = Readonly<{
@@ -144,11 +153,10 @@ export type MachineAdministrationTargetSelectionOptions = Readonly<{
      */
     explicitSelection?: MachineAdministrationExplicitSelectionPolicy;
     /**
-     * Which inventory rows this consumer reads (default `choices`). A consumer that only acts on
-     * the stored choice passes `selected`: once a target is stored, only that Machine's labels and
-     * eligibility are read, so the rest of the fleet does no work here. Its `candidates` and
-     * `pickerRows` then hold that one row and `selectTarget` cannot name another Machine; the
-     * chooser that renders the choices mounts its own `choices` selection.
+     * Which inventory rows this consumer reads (default `selected`). Once a target is stored, a
+     * `selected` reader observes only that Machine's labels and eligibility, so the rest of the
+     * fleet does no work while the chooser is closed. `MachineAdministrationTargetSelector` mounts
+     * its own `choices` selection when opened and releases it on close.
      */
     rows?: 'choices' | 'selected';
 }>;
@@ -298,15 +306,16 @@ export function useMachineAdministrationTargetSelection(
         activeAccountServerId: activeAccountScope?.serverId,
     });
     const accountScope = options.accountScope;
+    const rowsMode = options.rows ?? 'selected';
     // A selected-row reader reads its stored Machine's row; until one is stored, only every candidate's eligibility to initialize one.
-    const selectedRow = options.rows === 'selected' ? storedTarget : null;
+    const selectedRow = rowsMode === 'selected' ? storedTarget : null;
     const inventorySelection = React.useMemo(() => selectedRow
         ? { scope: { serverId: selectedRow.serverIdentityId }, machineId: selectedRow.machineId }
         : accountScope ? { scope: accountScope, machineId: null } : undefined,
     [selectedRow?.serverIdentityId, selectedRow?.machineId, accountScope?.serverId, accountScope?.accountId]);
     const inventorySnapshots = useAllProfileMachineInventorySnapshots(enabled, inventorySelection,
-        options.rows === 'selected' && !storedTarget ? MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND
-            : selectionKey === MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers || options.rows === 'selected'
+        rowsMode === 'selected' && !storedTarget ? MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND
+            : selectionKey === MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers || rowsMode === 'selected'
                 ? readMachineAdministrationTargetFacts : undefined);
     const activeAccountInventoryStatus = React.useMemo(() => activeAccountScope
         ? readMachineInventoryStatus(inventorySnapshots, activeAccountScope.serverId)
@@ -323,8 +332,8 @@ export function useMachineAdministrationTargetSelection(
                 && areServerProfileIdentifiersEquivalent(value.scope.serverId, accountScope.serverId)));
         return resolveFreshMachineAdministrationExecutionTarget(target, { ...options, accountScope: binding?.scope ?? null });
     }, [bindings, accountScope?.serverId, accountScope?.accountId]);
-    // A selected-row reader's snapshot already re-reads its demanded presence; per-row presence is the chooser's.
-    const inventoryRows = useMachineAdministrationInventoryRows(snapshots, true, options.rows !== 'selected');
+    // A selected-row reader's snapshot already re-reads its demanded presence; managed inventory and per-row presence belong to the open chooser.
+    const inventoryRows = useMachineAdministrationInventoryRows(snapshots, rowsMode !== 'selected', rowsMode !== 'selected');
     const pickerRows = React.useMemo(() => buildMachineAdministrationTargetPickerRows(inventoryRows), [inventoryRows]);
     const candidates = React.useMemo(
         () => Object.freeze(inventoryRows.map((row) => row.candidate)),
@@ -389,6 +398,27 @@ export function useMachineAdministrationTargetSelection(
             });
     }, [enabled, expectedSettingsScope, initialTarget, initialTargetKey, selectionKey, resolveScopedTarget]);
 
+    const choicesSource = React.useMemo(() => (
+        rowsMode === 'selected'
+            ? Object.freeze({
+                selectionKey,
+                accountScope,
+                explicitSelection,
+                allowSoleCandidate: options.allowSoleCandidate,
+                initialTarget: options.initialTarget,
+                onTargetCommitted: releaseInitialTarget,
+            })
+            : undefined
+    ), [
+        accountScope,
+        explicitSelection,
+        options.allowSoleCandidate,
+        options.initialTarget,
+        releaseInitialTarget,
+        rowsMode,
+        selectionKey,
+    ]);
+
     return React.useMemo(() => ({
         candidates,
         pickerRows,
@@ -400,10 +430,12 @@ export function useMachineAdministrationTargetSelection(
         selectTarget,
         clearTarget,
         resolveExecutionTarget,
+        ...(choicesSource ? { choicesSource } : {}),
     }), [
         enabled,
         activeAccountInventoryStatus,
         candidates,
+        choicesSource,
         clearTarget,
         pickerRows,
         resolveExecutionTarget,

@@ -1,7 +1,7 @@
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createRenderCommitCounter, renderHook, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 
 vi.mock('react-native-unistyles', async () => {
@@ -71,5 +71,62 @@ describe('connection health fleet readiness', () => {
         expect(hook.getCurrent().kind).toBe('healthy');
         expect(network.requests).toEqual([]);
         await hook.unmount();
+    });
+
+    it('does not re-render on unrelated Machine facts or heartbeat ticks when counts and primary label are unchanged', async () => {
+        const home = await network.addHome('https://connection-fleet-quiet.test', 'account-fleet');
+        setActiveServerId(home.id);
+        const serverId = home.id;
+        let machine = createMachineFixture({
+            id: 'studio',
+            activeAt: Date.now(),
+            daemonState: { status: 'running' },
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Studio Mac' },
+        });
+        storage.setState({
+            machines: {},
+            machineListByServerId: { [serverId]: [] },
+            machineListStatusByServerId: { [serverId]: 'idle' },
+            socketStatus: 'connected',
+            endpointStatus: 'online',
+            syncError: null,
+        });
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        captureMachinePresenceObservation({ serverId, accountId: 'account-fleet' })([machine.id]);
+        const counter = createRenderCommitCounter();
+        const hook = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            return useConnectionHealth();
+        });
+        try {
+            expect(hook.getCurrent()).toMatchObject({
+                kind: 'healthy',
+                machineCount: 1,
+                onlineCount: 1,
+                primaryMachineLabel: 'Studio Mac',
+            });
+            counter.reset();
+            for (let index = 1; index <= 10; index += 1) {
+                machine = {
+                    ...machine,
+                    metadataVersion: machine.metadataVersion + 1,
+                    updatedAt: machine.updatedAt + 1,
+                    activeAt: Date.now() + index,
+                    metadata: { ...machine.metadata!, happyCliVersion: `0.3.${index}` },
+                };
+                await act(async () => storage.getState().applyMachines([machine], false, { sourceServerId: serverId }));
+            }
+            expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+            machine = {
+                ...machine,
+                metadataVersion: machine.metadataVersion + 1,
+                metadata: { ...machine.metadata!, displayName: 'Renamed Studio' },
+            };
+            await act(async () => storage.getState().applyMachines([machine], false, { sourceServerId: serverId }));
+            expect(counter.read().renders).toBe(1);
+            expect(hook.getCurrent().primaryMachineLabel).toBe('Renamed Studio');
+        } finally {
+            await hook.unmount();
+        }
     });
 });

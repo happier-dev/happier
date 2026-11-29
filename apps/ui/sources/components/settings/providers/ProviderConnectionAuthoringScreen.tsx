@@ -190,7 +190,9 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
     // Managed gateway drafts author slots/placement, never Saved Secret credentials.
     const savedSecretCatalog = useSavedSecretCatalog(props.managedDeployment ? { scope: null } : undefined);
-    const providerTarget = useProviderSettingsTarget();
+    const providerTarget = useProviderSettingsTarget(
+        props.renderManagedDeployment ? { rows: 'choices' } : undefined,
+    );
     const {
         machineId,
         resolveCurrentTarget,

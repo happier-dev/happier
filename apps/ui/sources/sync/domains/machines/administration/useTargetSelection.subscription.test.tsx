@@ -195,7 +195,7 @@ describe('machine administration target demand', () => {
             storage.getState().markMachineListSettled(home.id);
             const hook = await renderHook(() => ({
                 managed: useManagedMachineInventory([home.id]),
-                selection: useMachineAdministrationTargetSelection('providers'),
+                selection: useMachineAdministrationTargetSelection('providers', { rows: 'choices' }),
                 choices: useMachineAdministrationTargetPickerRows(),
             }));
             try {
@@ -246,7 +246,7 @@ describe('machine administration target demand', () => {
                 settings: { ...state.settings, machineAdministrationTargetsLocalV1: { providers: target } } }));
             storage.getState().applyMachines(machines, true, { sourceServerId: home.id });
             storage.getState().markMachineListSettled(home.id);
-            const hook = await renderHook(() => useMachineAdministrationTargetSelection('providers'));
+            const hook = await renderHook(() => useMachineAdministrationTargetSelection('providers', { rows: 'choices' }));
             try {
                 const initial = hook.getCurrent();
                 expect(initial.pickerRows).toHaveLength(135);
@@ -456,7 +456,7 @@ describe('machine administration target demand', () => {
                 machineListByServerId: { [source.id]: [sourceMachine], [other.id]: [foreignMachine] },
                 machineListStatusByServerId: { [source.id]: 'idle', [other.id]: 'idle' },
                 settings: { ...state.settings, machineAdministrationTargetsLocalV1: { plugins: foreignTarget } } }));
-            const hook = await renderHook(() => useMachineAdministrationTargetSelection('plugins', { accountScope }));
+            const hook = await renderHook(() => useMachineAdministrationTargetSelection('plugins', { accountScope, rows: 'choices' }));
             try {
                 await vi.waitFor(() => expect(hook.getCurrent().pickerRows.map(row => row.candidate.target)).toEqual([sourceTarget]));
                 expect(hook.getCurrent().selectedTarget).toEqual(foreignTarget);
@@ -522,7 +522,7 @@ describe('machine administration target demand', () => {
                     }], false, { sourceServerId: profile.id }));
                 }
                 expect(hook.getCurrent().administration.selection.selectedTarget).toEqual(target);
-                expect(hook.getCurrent().administration.selection.pickerRows).toHaveLength(rows.length);
+                expect(hook.getCurrent().administration.selection.pickerRows).toHaveLength(1);
                 expect(hook.getCurrent().daemonTransportOnline).toBe(true);
                 expect(renders.read().renders).toBe(renders.read().commits);
             } finally { await hook.unmount(); }
@@ -583,7 +583,7 @@ describe('machine administration target demand', () => {
                     createPublishedMachineFixture({ id: 'other-machine', activeAt: Date.now() })] },
                 machineListStatusByServerId: { [scope.serverId]: 'idle' },
             });
-            const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', { initialTarget: requested }));
+            const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', { initialTarget: requested, rows: 'choices' }));
             expect(hook.getCurrent().selectedTarget).toEqual(requested);
             expect(hook.getCurrent().resolveExecutionTarget()).toBeNull();
             await act(async () => hook.getCurrent().selectTarget({ ...saved, serverIdentityId: 'srv_wrong_home' }));
@@ -640,7 +640,7 @@ describe('machine administration target demand', () => {
                     createPublishedMachineFixture({ id: target.machineId, activeAt: Date.now() })) },
                 machineListStatusByServerId: { [account.scope.serverId]: 'idle' },
             });
-            const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', { initialTarget: requested }));
+            const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', { initialTarget: requested, rows: 'choices' }));
             try {
                 expect(hook.getCurrent().selectedTarget).toEqual(requested);
                 expect(hook.getCurrent().resolveExecutionTarget()?.target).toEqual(requested);
@@ -702,7 +702,7 @@ describe('machine administration target demand', () => {
             let maxNameProjectionsPerRender = 0;
             const hook = await renderHook(() => {
                 const before = names.mock.calls.length;
-                const selection = useMachineAdministrationTargetSelection(selectionKey);
+                const selection = useMachineAdministrationTargetSelection(selectionKey, { rows: 'choices' });
                 maxNameProjectionsPerRender = Math.max(maxNameProjectionsPerRender, names.mock.calls.length - before);
                 return selection;
             });
@@ -915,6 +915,105 @@ describe('machine administration target demand', () => {
         } finally {
             storage.setState(previousState);
             await removeServerProfile(profile.id);
+        }
+    });
+
+    it('holds zero fleet, managed-inventory, and presence subscriptions while MachineAdministrationTargetSelector is closed, acquires choices on open, and releases on close', async () => {
+        const { createElement } = await import('react');
+        const { flushHookEffects } = await import('@/dev/testkit');
+        const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
+        const previous = storage.getState();
+        const home = await network.addHome('https://administration-closed-demand.example.test', 'closed-demand-owner', {
+            serverIdentityId: 'srv_closed_demand',
+        });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const now = Date.now();
+        const selected = createPublishedMachineFixture({
+            id: 'selected-box',
+            active: true,
+            activeAt: now,
+            presenceProtocolVersion: 1,
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Selected Box' },
+        });
+        const others = Array.from({ length: 10 }, (_, index) => createPublishedMachineFixture({
+            id: `other-box-${index}`,
+            active: true,
+            activeAt: now,
+            presenceProtocolVersion: 1,
+            metadata: { ...createMachineFixture().metadata!, displayName: `Other Box ${index}` },
+        }));
+        const target = { serverIdentityId: 'srv_closed_demand', machineId: selected.id };
+        let managedInventoryReads = 0;
+        network.setHttpResponder(async input => {
+            if (new URL(String(input)).pathname !== '/v1/machines/managed/actions/list') return null;
+            managedInventoryReads += 1;
+            return Response.json({ machines: [] });
+        });
+        try {
+            const scope = { serverId: home.id, accountId: home.accountId };
+            storage.setState(state => ({
+                profileScope: scope,
+                settingsScope: scope,
+                settings: { ...state.settings, machineAdministrationTargetsLocalV1: { providers: target } },
+            }));
+            storage.getState().applyMachines([selected, ...others], true, { sourceServerId: home.id });
+            storage.getState().markMachineListSettled(home.id);
+            const counter = createRenderCommitCounter();
+            let latestPickerRowCount = -1;
+            function SelectorHarness() {
+                useRenderCommitCounter(counter);
+                const selection = useMachineAdministrationTargetSelection('providers');
+                latestPickerRowCount = selection.pickerRows.length;
+                return createElement(MachineAdministrationTargetSelector, {
+                    selection,
+                    presentation: 'section',
+                    testIDPrefix: 'closed.demand',
+                });
+            }
+            const screen = await renderScreen(createElement(SelectorHarness));
+            try {
+                await flushHookEffects({ cycles: 10 });
+                // While closed: default rows === 'selected' holds only the selected row, 0 managed inventory reads, 0 fleet churn.
+                expect(latestPickerRowCount).toBe(1);
+                expect(managedInventoryReads).toBe(0);
+                counter.reset();
+                for (let index = 0; index < others.length; index += 1) {
+                    const other = others[index]!;
+                    await act(async () => storage.getState().applyMachines([{
+                        ...other,
+                        metadataVersion: other.metadataVersion + 1,
+                        metadata: { ...other.metadata!, displayName: `Renamed Other ${index}` },
+                    }], false, { sourceServerId: home.id }));
+                }
+                expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+                expect(managedInventoryReads).toBe(0);
+
+                // Open the chooser: acquires choices demand (1 managed inventory read, all 11 machines offered).
+                await screen.pressByTestIdAsync('closed.demand.current');
+                await flushHookEffects({ cycles: 15 });
+                expect(managedInventoryReads).toBe(1);
+                expect(screen.findHostByTestId('closed.demand.picker-option:other-box-0')).not.toBeNull();
+
+                // Close the chooser: releases choices demand; subsequent unrelated updates stay at 0 renders.
+                await screen.pressByTestIdAsync('closed.demand.current');
+                await flushHookEffects({ cycles: 5 });
+                counter.reset();
+                for (let index = 0; index < 5; index += 1) {
+                    const other = others[index]!;
+                    await act(async () => storage.getState().applyMachines([{
+                        ...other,
+                        metadataVersion: other.metadataVersion + 2,
+                        metadata: { ...other.metadata!, displayName: `Post-close Other ${index}` },
+                    }], false, { sourceServerId: home.id }));
+                }
+                expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            storage.setState(previous);
+            await removeServerProfile(home.id);
         }
     });
 });

@@ -13,6 +13,7 @@ import type { ProjectSessionDefaultsInheritance } from '@/hooks/projects/useProj
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useMachineListForServer, useMachineListForServerSelection } from '@/sync/domains/state/storage';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
@@ -45,12 +46,15 @@ export const TeamMemberMachineDefaultRow = React.memo(function TeamMemberMachine
     }>,
 ) {
     const { state } = props;
-    const machines = useMachineListForServer(state.serverId, state.editable) ?? EMPTY_MACHINES;
+    const [open, setOpen] = React.useState(false);
+    // Subscribe to the full fleet only while the dropdown is open; closed rows read only their selected Machine.
+    const machines = useMachineListForServer(state.serverId, state.editable && open) ?? EMPTY_MACHINES;
     // The accessible inventory supplies candidates; the server checks audience
     // usability when saving the default and returns a typed refusal if needed.
     const placement = state.defaults.placement;
     const selectedMachineId = placement?.kind === 'machine' && placement.target.serverId === state.serverId
         ? placement.target.machineId : null;
+    const closedSelectedMachine = useServerScopedMachine(state.serverId, state.editable && !open ? selectedMachineId : null);
     const selectReadOnlyMachineTitle = React.useCallback((inventory: readonly Machine[]) => {
         if (state.editable || !selectedMachineId) return null;
         const machine = inventory.find(candidate => candidate.id === selectedMachineId);
@@ -68,7 +72,6 @@ export const TeamMemberMachineDefaultRow = React.memo(function TeamMemberMachine
         return machine ? resolveMachineDisplayNames(inventory).get(machine.id) ?? getMachineDisplayName(machine) ?? machine.id : null;
     }, [inheritedMachineId]);
     const inheritedMachineTitle = useMachineListForServerSelection(state.serverId, selectInheritedMachineTitle);
-    const [open, setOpen] = React.useState(false);
     // Load selectable targets only while open; a closed field reads only its selected record.
     const serverIds = React.useMemo(() => open ? [state.serverId] : [],
         [open, state.serverId]);
@@ -100,7 +103,13 @@ export const TeamMemberMachineDefaultRow = React.memo(function TeamMemberMachine
     const selectedPresetTitle = placement?.kind === 'preset' ? offers.find(offer =>
         offer.homeId === placement.homeId && offer.presetId === placement.presetId)?.title
         ?? selectedRecord.state.value?.name : undefined;
-    const selectedMachine = machines.find(machine => machine.id === selectedMachineId) ?? null;
+    const selectedMachine = open
+        ? (machines.find(machine => machine.id === selectedMachineId) ?? null)
+        : closedSelectedMachine;
+    const selectorMachines = React.useMemo(
+        () => (open ? machines : selectedMachine ? [selectedMachine] : EMPTY_MACHINES),
+        [machines, open, selectedMachine],
+    );
     const unseen = placement === undefined || selectedMachine || readOnlyMachineTitle || selectedPresetTitle ? null : t(
         placement.kind === 'preset' ? 'teams.settings.memberDefaults.preset' : 'teams.settings.memberDefaults.unavailableMachine');
     const note = props.conflict ? state.conflictNote : null;
@@ -112,7 +121,7 @@ export const TeamMemberMachineDefaultRow = React.memo(function TeamMemberMachine
             presentation="dropdown"
             dropdownInCallerSection
             serverId={state.serverId}
-            machines={machines}
+            machines={selectorMachines}
             selectedMachine={selectedMachine}
             managedMachines={offers}
             managedPlacementPreset={placement?.kind === 'preset' ? placement : null}

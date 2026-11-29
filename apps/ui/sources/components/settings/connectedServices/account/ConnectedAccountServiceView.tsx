@@ -2019,14 +2019,15 @@ const ConnectedAccountServiceController = React.memo(
                 void beginIntent({ kind: 'connect', service, modeId: startableMode.id });
             },
         } : null;
-        // A browser sign-in leads with where it goes (lab journey-deploy A2b): the service's mark and
-        // "Continue on <service>", whose words the primary repeats; a code sign-in keeps its one line.
+        // A browser sign-in leads with where it goes (lab journey-deploy A2b): the service's mark and name, then what
+        // happens there; the primary alone says "Continue on <service>" (DR4 D22: the row never repeats its label).
+        // A code sign-in keeps its one line.
         const continueOn = t('connectedServicesSettings.setupContinueOn', { service: title });
         const methodStart = startPrimary && startableMode ? startableMode.kind === 'oauthAuthorizationCode' ? (
             <>
                 <ConnectedServiceBrowserHandoff
                     mark={<ConnectedServiceMark legacyServiceId={legacyServiceId} service={service} size="row" />}
-                    title={continueOn}
+                    title={title}
                     description={t(startableMode.allowRawAuthorizationCode === true
                         ? 'connectedServicesSettings.setupStartBrowserPaste' : 'connectedServicesSettings.setupStartBrowser')}
                 />
@@ -2222,7 +2223,7 @@ export function ConnectedAccountServiceView() {
         && !getConnectedAccountAuthentication(focusedRoute.service, connectedServicesRegistry)?.account;
     const targetSelection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
-        { enabled: machineRequired || needsNativeDescription },
+        { enabled: machineRequired || needsNativeDescription, rows: machineRequired ? 'choices' : 'selected' },
     );
     const controllerKey = [
         activeAccountScope

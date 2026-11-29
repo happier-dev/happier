@@ -19,7 +19,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { useMachinePoolOriginName } from '@/sync/engine/machines/useMachinePoolOriginName';
 import type { MachinePoolProjectionMachine } from '@/sync/engine/machines/useMachinePoolProjections';
 import { resolveProfileById } from '@/sync/domains/profiles/profileUtils';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useMachineListForServer, useSetting } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
@@ -70,7 +70,7 @@ export const SessionInfoAboutSection = React.memo(
       vendorResumeLabel: string | null;
       executionMachineId: string | null;
       executionMachineLabel: string | null;
-      machineList: readonly MachinePoolProjectionMachine[] | undefined;
+      machineList?: readonly MachinePoolProjectionMachine[] | undefined;
       showUsage: boolean;
     }>,
   ) {
@@ -579,7 +579,12 @@ function SessionMachinePoolOriginItem(
     machines?: readonly MachinePoolProjectionMachine[];
   }>,
 ) {
-  const name = useMachinePoolOriginName(props);
+  const serverMachines = useMachineListForServer(props.serverId, props.machines === undefined);
+  const name = useMachinePoolOriginName({
+    serverId: props.serverId,
+    poolId: props.poolId,
+    machines: props.machines ?? serverMachines ?? undefined,
+  });
   return (
     <Item
       testID="session-info-placement-origin"

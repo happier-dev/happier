@@ -15,7 +15,8 @@ import { buildManagedCreationScopeTriggerTarget } from '@/sync/domains/machines/
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
-import { useActiveServerAccountScope, useActiveMachineFacts, useMachineListForServer } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -278,12 +279,17 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
     read: ReturnType<typeof useWorkflowTriggerSets> }>) {
     const { sets, status, retry: refresh } = props.read;
     const { pending, open: openRow, toggle, popover, resolveWorkflowTitle } = useAccountWorkflowEditor(props);
-    const activeMachines = useActiveMachineFacts(props.accountLifetime === undefined);
-    const addressedMachines = useMachineListForServer(props.accountLifetime?.scope.serverId ?? '', props.accountLifetime !== undefined);
-    const machines = props.accountLifetime === undefined ? activeMachines : addressedMachines ?? [];
+    const triggerMachineIds = React.useMemo(
+        () => sets.flatMap((set) => [
+            ...(set.project?.machineId ? [set.project.machineId] : []),
+            ...(set.placements ?? []).map((placement) => placement.machineId),
+        ]),
+        [sets],
+    );
+    const machineNamesById = useMachineDisplayNamesById(triggerMachineIds, { serverId: props.accountLifetime?.scope.serverId });
     const rows = React.useMemo(() => projectAccountTriggerRows({ sets, resolveWorkflowTitle,
-        resolveMachineTitle: (id) => getMachineDisplayName(machines.find((machine) => machine.id === id) ?? { id, absence: 'unlisted' }) }),
-        [sets, resolveWorkflowTitle, machines]);
+        resolveMachineTitle: (id) => machineNamesById[id] ?? getMachineDisplayName({ id, absence: 'unlisted' }) }),
+        [sets, resolveWorkflowTitle, machineNamesById]);
     const params = useGlobalSearchParams<{ trigger?: string }>();
     if (rows.length === 0 && status === 'ready') return null;
     // Between other sections, a section whose existence is not yet known draws nothing: a "Triggers ·
@@ -385,15 +391,14 @@ function AccountTriggerPopover(props: Readonly<{
     initialEventSeed?: PluginUiOpenAutomationEventRequestV1;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
 }>) {
-    const activeMachines = useActiveMachineFacts(props.accountLifetime === undefined);
-    const addressedMachines = useMachineListForServer(props.accountLifetime?.scope.serverId ?? '', props.accountLifetime !== undefined);
-    const machines = props.accountLifetime === undefined ? activeMachines : addressedMachines ?? [];
     const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(props.set.project ?? null);
     const runNow = useAutomationRunNowController(props.accountLifetime);
     const form = readWorkflowTriggerSetForm(props.set, props.triggerId);
     const { set } = props;
     const needsReview = set.legacy?.lockedReason === 'review_required';
     const placements = set.placements ?? [];
+    const placementMachineIds = React.useMemo(() => placements.map((placement) => placement.machineId), [placements]);
+    const placementMachineNames = useMachineDisplayNamesById(placementMachineIds, { serverId: props.accountLifetime?.scope.serverId });
     const triggerId = props.triggerId;
     const savedTrigger = set.triggers.find(trigger => trigger.id === triggerId);
     const deploymentTrigger = set.context?.deploymentTriggers?.find(trigger => trigger.triggerId === triggerId);
@@ -436,8 +441,7 @@ function AccountTriggerPopover(props: Readonly<{
             setRows={<>
                 {needsReview && placements.length > 1 ? <Item mode="info"
                     title={t('workflows.triggers.row.machines', { count: placements.length })}
-                    subtitle={placements.map((placement) => `${getMachineDisplayName(machines.find((machine) => machine.id === placement.machineId)
-                        ?? { id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}
+                    subtitle={placements.map((placement) => `${placementMachineNames[placement.machineId] ?? getMachineDisplayName({ id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}
                     subtitleLines={0} showChevron={false} /> : null}
                 <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project} onChange={setProject} accountLifetime={props.accountLifetime}
                     description={t('workflows.triggers.editor.runsOnAccountDescription')} />

@@ -5,7 +5,7 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
 import {
-  presentNetworkHeadline, presentNetworkRowFacts, type MachineNetworkFacts, type MachineNetworkHeadline, type MachineNetworkRowFacts,
+  presentNetworkHeadline, presentNetworkRowFacts, type MachineNetworkFacts, type MachineNetworkHeadline, type MachineNetworkProviderTitle, type MachineNetworkRowFacts,
 } from './networkSurface';
 import { useMachineNetworkFacts } from './useMachineNetworkFacts';
 import { useMachineNetworkExposure } from './useMachineNetworkExposure';
@@ -44,6 +44,18 @@ export function useMachineNetworkRowFacts(input: NetworkHeadlineInput): MachineN
   const { facts, providerTitle } = useNetworkHeadlineFacts(input);
   return React.useMemo(() => input.needsManage ? null : presentNetworkRowFacts(facts, providerTitle),
     [facts, providerTitle, input.needsManage]);
+}
+
+/** Derive the Network page's lead directly from an already-mounted Network observation tree. */
+export function deriveMachineNetworkLead(input: Readonly<{
+  facts: MachineNetworkFacts;
+  providerTitle: MachineNetworkProviderTitle;
+  machineName: string;
+  needsManage: boolean;
+}>): MachinePageLead | null {
+  if (input.needsManage) return null;
+  const headline = presentNetworkHeadline(input.facts, input.providerTitle);
+  return headline ? describeNetworkHeadline(headline, input.machineName) : null;
 }
 
 /** The Network page's lead statement (lab `mc-acsay`). */

@@ -84,7 +84,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const view = useTeamCredentialResourceView({ context, resourceId, failureTestIDPrefix: 'team-credential-edit-resource' });
     const resource = view.resource;
     const readFailureAction = useTeamReadFailureAction(context.address);
-    const providerTarget = useProviderSettingsTarget();
+    const providerTarget = useProviderSettingsTarget({ rows: 'choices' });
     const providerMachines = providerTarget.selectedTargetServerMatchesActiveAccount
         && areServerProfileIdentifiersEquivalent(providerTarget.serverId, context.scope.serverId)
         ? providerTarget.machineRows

@@ -94,7 +94,7 @@ function machineAdministrationTargetsEqualOrBothNull(
  */
 export function useAgentsAdministrationTargetSelection(
     route?: MachineAdministrationTargetRouteParamsV1,
-    rows: 'choices' | 'selected' = 'choices',
+    rows: 'choices' | 'selected' = 'selected',
 ): MachineAdministrationTargetSelectionV1 {
     const initialTarget = React.useMemo(() => route ? readMachineAdministrationTargetRouteParams(route) : null,
         [route?.machineId, route?.serverIdentityId]);
@@ -129,7 +129,7 @@ export function resolveAgentsMachineCandidateAvailability(candidate: MachineAdmi
  */
 export function useAgentsMachineScope(
     targetSelection: MachineAdministrationTargetSelectionV1,
-    rows: 'choices' | 'selected' = 'choices',
+    rows: 'choices' | 'selected' = 'selected',
 ) {
     const executionTarget = React.useMemo(() => {
         const selectedTarget = targetSelection.selectedTarget;

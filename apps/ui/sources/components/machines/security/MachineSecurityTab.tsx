@@ -7,7 +7,9 @@ import type { MachinePageTabBodyProps } from '@/components/machines/page/machine
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
 import { describeMachineSetupRowSummary, describeMachineSharingSummary } from '@/components/machines/page/machineThisMachineSummaries';
 import { MachineNetworkSection } from '@/components/machines/security/network/MachineNetworkSection';
-import { describeNetworkRowSummary, useMachineNetworkLead, useMachineNetworkRowFacts } from '@/components/machines/security/network/useMachineNetworkLead';
+import { useMachineNetwork } from '@/components/machines/security/network/useMachineNetwork';
+import { useMachineNetworkProviderTitle } from '@/components/machines/security/network/useMachineNetworkProviderTitle';
+import { deriveMachineNetworkLead, describeNetworkRowSummary, useMachineNetworkRowFacts } from '@/components/machines/security/network/useMachineNetworkLead';
 import { MachineSecuritySection } from '@/components/machines/security/MachineSecuritySection';
 import { MachineSecurityGradeSummary, machineSecurityGradeView } from '@/components/machines/security/grade/MachineSecurityGradeSummary';
 import { useMachineSecurityObservation } from '@/components/machines/security/useMachineSecurityObservation';
@@ -191,13 +193,26 @@ type PushedPageProps = Readonly<{
 function MachineSecurityNetworkPage(
   props: PushedPageProps & Readonly<{ needsManage: boolean }>,
 ) {
-  const lead = useMachineNetworkLead({
+  // Share one Network observation tree between the page lead and MachineNetworkSection.
+  const network = useMachineNetwork({
     serverId: props.serverId,
     machineId: props.machine.id,
-    machineName: props.machineName,
     enabled: true,
+    reachable: props.online,
     needsManage: props.needsManage,
   });
+  const providerTitle = useMachineNetworkProviderTitle({
+    serverId: props.serverId,
+    machineId: props.machine.id,
+    enabled: true,
+    facts: network.facts,
+  });
+  const lead = React.useMemo(() => deriveMachineNetworkLead({
+    facts: network.facts,
+    providerTitle,
+    machineName: props.machineName,
+    needsManage: props.needsManage,
+  }), [network.facts, props.machineName, props.needsManage, providerTitle]);
   return (
     <View testID="machine-security-network-page">
       <MachineTabSubHead
@@ -220,6 +235,8 @@ function MachineSecurityNetworkPage(
         online={props.online}
         refreshKey={props.refreshKey}
         needsManage={props.needsManage}
+        network={network}
+        providerTitle={providerTitle}
         onOpenSecurity={props.back.onPress}
         ownerName={
           props.machine.isShared === true

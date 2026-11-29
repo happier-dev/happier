@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createRenderCommitCounter, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { SelectionList } from '@/components/ui/selectionList';
 import { storage } from '@/sync/domains/state/storage';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
@@ -68,5 +68,36 @@ describe('trigger Runs on', () => {
         expect(linux?.disabled).not.toBe(true);
         await act(async () => linux?.onSelect?.());
         expect(onChange).toHaveBeenCalledWith({ machineId: 'linux', directory: '/repo/service' });
+    });
+
+    it('does not re-render while closed when unrelated fleet Machines update', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const counter = createRenderCommitCounter();
+        const target = { machineId: 'studio', directory: '/repo' };
+        const onChange = vi.fn();
+        function Harness() {
+            useRenderCommitCounter(counter);
+            return <TriggerRunsOnRow testID="closed-runs-on" target={target} onChange={onChange} description="Where this trigger runs" />;
+        }
+        const screen = await renderScreen(<Harness />);
+        try {
+            counter.reset();
+            let other = machines[1]!;
+            for (let index = 1; index <= 10; index += 1) {
+                other = {
+                    ...other,
+                    metadataVersion: other.metadataVersion + 1,
+                    updatedAt: other.updatedAt + 1,
+                    metadata: { ...other.metadata!, displayName: `Renamed Linux ${index}`, happyCliVersion: `0.3.${index}` },
+                };
+                await act(async () => storage.getState().applyMachines([other], false, {
+                    sourceServerId: home!.home.id,
+                    sourceAccountId: 'artifact-account',
+                }));
+            }
+            expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+        } finally {
+            await screen.unmount();
+        }
     });
 });

@@ -600,7 +600,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const [bindings, setBindings] = React.useState<PreviewDestinationIntent['bindings']>(() => intent?.initialIntent?.bindings ?? []);
   const [prefix, setPrefix] = React.useState(() => intent?.initialIntent?.prefix ?? '');
   const serverId = props.lifetime?.scope.serverId ?? props.detail.environment.serverId;
-  const machines = useMachineListForServer(serverId);
+  const machines = useMachineListForServer(serverId, anotherMachine);
   // A receiver is set up by its installation: only Machines that report one can be chosen.
   const receiverMachines = React.useMemo(() => (machines ?? []).filter(machine => Boolean(machine.installationId)), [machines]);
   const receiverProjection = usePluginUiProjectionCurrentness({ serverId, machineId: destinationSetup?.machineId,

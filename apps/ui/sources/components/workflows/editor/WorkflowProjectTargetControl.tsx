@@ -168,8 +168,10 @@ type WorkflowProjectTargetControlProps = Readonly<{
     target: WorkflowAuthoringTarget | null | undefined;
     /** The display name of the target Machine; `null` stays visibly unresolved. */
     machineName: string | null;
-    /** Supplying both makes the target editable; a host that omits them shows it read-only. */
+    /** Supplying `machines` or `machineEditable` makes the Machine editable; omitting both shows it read-only. */
     machines?: readonly Machine[];
+    /** Allows choosing any Machine from the Home lazily when the picker opens, without subscribing to the full fleet while closed. */
+    machineEditable?: boolean;
     /** Home directory for a frozen/read-only target whose machine inventory is not editable. */
     machineHomeDir?: string | null;
     /** Allows a folder choice on an already fixed Machine without Machine/account-memory discovery. */
@@ -221,16 +223,18 @@ export const WorkflowProjectTargetControl = React.forwardRef<
         ? undefined
         : props.machines?.find((candidate) => candidate.id === target.machineId);
     const machineHomeDir = machine?.metadata?.homeDir ?? props.machineHomeDir ?? undefined;
-    const editable = props.onChange !== undefined && (props.machines !== undefined || props.directoryEditable === true);
+    const machineEditable = props.machines !== undefined || props.machineEditable === true;
+    const editable = props.onChange !== undefined && (machineEditable || props.directoryEditable === true);
     // Machine and folder are New Session's two chips and pickers (owner 2026-11-12); the checkout follows.
     const chipsRef = React.useRef<SessionPlacementChipsHandle | null>(null);
-    const editor = props.onChange !== undefined && (props.machines !== undefined || (props.directoryEditable === true && target)) ? (
+    const editor = props.onChange !== undefined && (machineEditable || (props.directoryEditable === true && target)) ? (
         <WorkflowWhereChips
             handleRef={chipsRef}
             currentUiContextCommandScope={props.currentUiContextCommandScope}
             accountLifetime={props.accountLifetime}
             target={target ?? null}
             machines={props.machines}
+            machineEditable={props.machineEditable}
             machineName={props.machineName}
             machineHomeDir={machineHomeDir ?? null}
             onChange={props.onChange}
@@ -251,7 +255,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
         />
     ) : null;
     const scope = props.currentUiContextCommandScope;
-    const firstPicker = props.machines !== undefined ? 'machine' as const : 'folder' as const;
+    const firstPicker = machineEditable ? 'machine' as const : 'folder' as const;
     const openPicker = React.useCallback(() => chipsRef.current?.open(firstPicker), [firstPicker]);
     useCurrentUiContextLocalCommands(scope === undefined || !editable ? [] : [
         { key: 'open', title: props.title ?? t('workflows.page.where.label'), description: `${scope}.open`, invoke: openPicker },
@@ -397,8 +401,9 @@ function WhereChipIcon(): React.ReactElement {
 type WorkflowWhereInput = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     target: WorkflowAuthoringTarget | null;
-    /** The host's eligible Machines; absent: the Machine is fixed and only its folder is chosen. */
+    /** The host's eligible Machines; absent with `machineEditable`: this Home's Machines resolved when opened. */
     machines?: readonly Machine[];
+    machineEditable?: boolean;
     machineName: string | null;
     machineHomeDir: string | null;
     /** Absent: the place is decided (an accepted Run) and only shown. */
@@ -434,8 +439,9 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
     const machineHomeDir = resolveMachineHomeDirectory({ machine, ownStatus: ownIsolation.status }) ?? props.machineHomeDir;
     const machinePlatform = machine?.metadata?.platform ?? null;
     const readOwnStatus = ownIsolation.readStatus;
+    const canChooseMachine = (machines !== undefined || props.machineEditable === true) && onChange !== undefined;
     const selectMachine = React.useCallback(async (selected: Machine) => {
-        if (!machines || !onChange) return;
+        if (!canChooseMachine || !onChange) return;
         const needsRequesterStatus = selected.isShared === true || hasUnresolvedRequesterDirectories({ machine: selected });
         const ownStatus = needsRequesterStatus ? await readOwnStatus(selected.id) : null;
         onChange(selectWorkflowProjectMachine({
@@ -443,14 +449,14 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
             machineId: selected.id,
             defaultDirectory: resolveDefaultDirectoryForMachine({
                 machineId: selected.id,
-                machines,
+                machines: machines ?? [selected],
                 recentPaths: resolveRecentPathsForMachine(selected.id),
                 ownStatus,
             }),
             serverId,
             workspaceRefs,
         }));
-    }, [machines, onChange, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
+    }, [canChooseMachine, machines, onChange, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
     const presetPlacement = target !== null && isWorkflowProjectTarget(target) && target.sessionPlacement?.kind === 'preset'
         ? target.sessionPlacement : null;
     const selectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft) => {
@@ -476,7 +482,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         machineHomeDir,
         recentPaths: target === null ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
-        ...(machines && onChange ? { machines, onSelectMachine: (selected: Machine) => { void selectMachine(selected); },
+        ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: (selected: Machine) => { void selectMachine(selected); },
             // New Session's preset offers and use callback (J6): a workflow saves the chosen preset as its placement.
             managedPlacementPreset: presetPlacement, onSelectManagedMachine: selectManagedMachine } : {}),
         onSelectPath: selectPath,
