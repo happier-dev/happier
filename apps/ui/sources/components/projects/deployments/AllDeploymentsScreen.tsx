@@ -64,10 +64,10 @@ export type AllDeploymentsRead = Pick<
 export const AllDeploymentsScreen = React.memo(function AllDeploymentsScreen() {
   const lifetime = useActiveServerAccountScopeLifetime();
   const demand = useDeploymentPresentationDemand(useIsFocused());
-  const read = useServicesDeploymentInventory(lifetime, demand);
   const router = useRouter();
   const params = useLocalSearchParams<Record<string, string | string[] | undefined>>();
   const view = readServicesView(typeof params.view === 'string' ? params.view : null);
+  const read = useServicesDeploymentInventory(lifetime, { ...demand, visible: demand.visible && view === 'apps' });
   const selectView = React.useCallback((next: ServicesView) => {
     router.setParams({ view: next === 'apps' ? undefined : next });
   }, [router]);
@@ -85,40 +85,64 @@ export const AllDeploymentsScreen = React.memo(function AllDeploymentsScreen() {
   );
 });
 
+type AllDeploymentsViewProps = Readonly<{
+  read: AllDeploymentsRead;
+  serverId: string | null;
+  lifetime?: ServerAccountScopeLifetime | null;
+  /** Whether the page is on screen and can demand reads for the active view. */
+  presented?: boolean;
+  /** The Account-wide read owner the other views (Databases, Domains) demand from; without it only Apps shows. */
+  controller?: DeploymentReadControllerV1 | null;
+  /** The page's presentation demand: a view reads only while the page is on screen. */
+  demand?: DeploymentReadDemandV1;
+  view?: ServicesView;
+  onSelectView?: (view: ServicesView) => void;
+}>;
+
 /** The page over one read; the dev specimen renders it over a fixture transport. */
-export const AllDeploymentsView = React.memo(function AllDeploymentsView(
-  props: Readonly<{
-    read: AllDeploymentsRead;
-    serverId: string | null;
-    lifetime?: ServerAccountScopeLifetime | null;
-    /** Whether the page is on screen and can demand reads for the active view. */
-    presented?: boolean;
-    /** The Account-wide read owner the other views (Databases, Domains) demand from; without it only Apps shows. */
-    controller?: DeploymentReadControllerV1 | null;
-    /** The page's presentation demand: a view reads only while the page is on screen. */
-    demand?: DeploymentReadDemandV1;
-    view?: ServicesView;
-    onSelectView?: (view: ServicesView) => void;
-  }>,
-) {
+export const AllDeploymentsView = React.memo(function AllDeploymentsView(props: AllDeploymentsViewProps) {
+  const view = props.controller && props.demand ? props.view ?? 'apps' : 'apps';
+  const besideColumn = useAppShellColumn().columnVisible;
+  const [query, setQuery] = React.useState('');
+  const [notBackedUpOnly, setNotBackedUpOnly] = React.useState(false);
+  const [viewNeedYou, setViewNeedYou] = React.useState<Partial<Record<ServicesView, ServicesViewNeedYou>>>({});
+  const content = { ...props, view, besideColumn, query, setQuery, notBackedUpOnly, setNotBackedUpOnly, viewNeedYou, setViewNeedYou };
+  return view === 'apps' ? <AllDeploymentsAppsView {...content} /> : <AllDeploymentsContent {...content} servicesView={null} />;
+});
+
+type AllDeploymentsContentProps = AllDeploymentsViewProps & Readonly<{
+  view: ServicesView;
+  besideColumn: boolean;
+  query: string;
+  setQuery: React.Dispatch<React.SetStateAction<string>>;
+  notBackedUpOnly: boolean;
+  setNotBackedUpOnly: React.Dispatch<React.SetStateAction<boolean>>;
+  viewNeedYou: Partial<Record<ServicesView, ServicesViewNeedYou>>;
+  setViewNeedYou: React.Dispatch<React.SetStateAction<Partial<Record<ServicesView, ServicesViewNeedYou>>>>;
+}>;
+
+function AllDeploymentsAppsView(props: AllDeploymentsContentProps) {
+  const servicesView = useServicesListView(props.read.snapshot.value?.items, props.presented !== false && !props.besideColumn);
+  return <AllDeploymentsContent {...props} servicesView={servicesView} />;
+}
+
+function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesView: ServicesListViewController | null }) {
   const { read, serverId } = props;
   const { snapshot } = read;
   const pageStateSize = usePageSurfaceStateSize();
   const items = snapshot.value?.items ?? NO_ITEMS;
-  const view = props.controller && props.demand ? props.view ?? 'apps' : 'apps';
-  // One header (owner D5): beside the Services column its header places the saved views and filters; the page only narrows.
-  const besideColumn = useAppShellColumn().columnVisible;
-  const placesSpaces = view === 'apps' && !besideColumn;
-  const servicesView = useServicesListView(items, props.presented !== false && placesSpaces);
-  const { isVisible, narrowing } = servicesView;
-  const [query, setQuery] = React.useState('');
+  const { view, besideColumn, servicesView, query, setQuery, notBackedUpOnly, setNotBackedUpOnly,
+    viewNeedYou, setViewNeedYou } = props;
+  // Beside the Services column its header places the saved views and filters.
+  const placesSpaces = servicesView !== null && !besideColumn;
+  const isVisible = servicesView?.isVisible;
+  const narrowing = servicesView?.narrowing ?? false;
   const needle = query.trim().toLocaleLowerCase();
-  const matchingItems = React.useMemo(() => !narrowing && needle === '' ? items : items.filter(item =>
-    isVisible(item.environment.id) && (needle === '' || item.title.toLocaleLowerCase().includes(needle)
+  const matchingItems = React.useMemo(() => view !== 'apps' ? NO_ITEMS : !narrowing && needle === '' ? items : items.filter(item =>
+    (isVisible?.(item.environment.id) ?? true) && (needle === '' || item.title.toLocaleLowerCase().includes(needle)
       || (item.projectSourceName ?? '').toLocaleLowerCase().includes(needle))),
-  [isVisible, items, narrowing, needle]);
-  const [notBackedUpOnly, setNotBackedUpOnly] = React.useState(false);
-  const toggleNotBackedUp = React.useCallback(() => setNotBackedUpOnly(on => !on), []);
+  [isVisible, items, narrowing, needle, view]);
+  const toggleNotBackedUp = React.useCallback(() => setNotBackedUpOnly(on => !on), [setNotBackedUpOnly]);
   const pagedRead = read.hasNextPage || read.hasPreviousPage;
   const showBackupFilter = view === 'apps' && !!props.lifetime && props.presented === true
     && (items.length > 0 || notBackedUpOnly && pagedRead);
@@ -178,7 +202,6 @@ export const AllDeploymentsView = React.memo(function AllDeploymentsView(
   const viewDemand = props.demand!;
   const phone = useDeviceType() === 'phone';
   // Each view's needs-you count marks its tab (lab "Apps • 3"): Apps from its own read, the others as they report.
-  const [viewNeedYou, setViewNeedYou] = React.useState<Partial<Record<ServicesView, ServicesViewNeedYou>>>({});
   const appsNeedYou = React.useMemo(() => countAppsNeedYou(items), [items]);
   const needYou = React.useMemo(() => ({ ...viewNeedYou, apps: appsNeedYou }), [appsNeedYou, viewNeedYou]);
   const viewTabs = props.controller && props.demand ? (
@@ -196,7 +219,7 @@ export const AllDeploymentsView = React.memo(function AllDeploymentsView(
     const tone = servicesCountTone(next.parts);
     setViewNeedYou((current) => current[next.view]?.count === count && current[next.view]?.tone === tone ? current
       : { ...current, [next.view]: { count, tone } });
-  }, []);
+  }, [setViewNeedYou]);
   const total = snapshot.value?.totalCount;
   // Opening Apps shares the column's first page. Once continuing, the page read can carry the exact total it displays.
   const showsAccountCount = !narrowing && !filtering && needle === '';
@@ -222,8 +245,8 @@ export const AllDeploymentsView = React.memo(function AllDeploymentsView(
     <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
       fittedIds={fittedColumnIds ?? null} testID="all-deployments.columns" />
   </> : null;
-  const header = (create: boolean) => (
-    <ServicesPageHeader servicesView={servicesView} placesSpaces={placesSpaces && create} header={{
+  const header = (create: boolean) => {
+    const headerProps: React.ComponentProps<typeof MainScreenHeader> = {
       testID: 'all-deployments.header',
       title: t('projects.deployments.services.title'),
       ...(phone ? {} : { description: t('projects.deployments.services.description') }),
@@ -234,8 +257,11 @@ export const AllDeploymentsView = React.memo(function AllDeploymentsView(
       ...(create && !besideColumn && !phone ? { createTrigger: <DeployAppButton onPress={openDeployApp} /> } : {}),
       band: viewTabs || (view === 'apps' && notBackedUpFilter) ? <>{viewTabs}{view === 'apps' ? notBackedUpFilter : null}</> : undefined,
       ...(create && count ? { count } : {}),
-    }} />
-  );
+    };
+    return create && placesSpaces && servicesView
+      ? <ServicesPageHeader servicesView={servicesView} header={headerProps} />
+      : <MainScreenHeader {...headerProps} />;
+  };
   // What stands right above every view's table: the head's band or count line, else its purpose line.
   const sheetAfter = viewTabs || (view === 'apps' && notBackedUpFilter) || count || placesSpaces ? 'line' as const : 'purpose' as const;
   const retry = React.useCallback(() => {
@@ -364,7 +390,7 @@ export const AllDeploymentsView = React.memo(function AllDeploymentsView(
     </ItemList>
     </>
   );
-});
+}
 
 /**
  * The Services page head with its saved views (owner D5). Where no Services column stands beside the page (a phone, or a
@@ -376,29 +402,24 @@ export const AllDeploymentsView = React.memo(function AllDeploymentsView(
 function ServicesPageHeader(props: Readonly<{
   header: React.ComponentProps<typeof MainScreenHeader>;
   servicesView: ServicesListViewController;
-  placesSpaces: boolean;
 }>) {
-  const { header, placesSpaces } = props;
+  const { header } = props;
   const spaceHeader = useServicesSpaceHeader(props.servicesView, 'services-page-space', 'section');
-  // One tree whether or not the page places them: the column opening or closing never remounts the head.
   return (
     <>
       <MainScreenHeader
         {...header}
-        {...(placesSpaces ? {
-          // The view's conditions end the field, as on My work and Workflows; the space menu also opens them.
-          search: header.search ? { ...header.search, trailing: spaceHeader.filterButton } : header.search,
-          band: <>
-            {header.band}
-            <View style={styles.spaceLine}>
-              {spaceHeader.titleControl}
-              <View style={styles.spaceStrip}>{spaceHeader.strip}</View>
-            </View>
-            {spaceHeader.conditionRow}
-          </>,
-        } : {})}
+        search={header.search ? { ...header.search, trailing: spaceHeader.filterButton } : header.search}
+        band={<>
+          {header.band}
+          <View style={styles.spaceLine}>
+            {spaceHeader.titleControl}
+            <View style={styles.spaceStrip}>{spaceHeader.strip}</View>
+          </View>
+          {spaceHeader.conditionRow}
+        </>}
       />
-      {placesSpaces ? spaceHeader.overlays : null}
+      {spaceHeader.overlays}
     </>
   );
 }

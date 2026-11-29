@@ -1,5 +1,6 @@
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { DeploymentRuntimeReinstallV1Schema } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { ActionActorV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 import { DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentHeaderV1Schema } from '../artifacts/deploymentEnvironmentContent.js';
 import { DeploymentTargetLinkContentV1Schema, DeploymentTargetLinkHeaderV1Schema } from '../targets/deploymentTargetContracts.js';
@@ -42,6 +43,8 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
         /** Current live health borrowed from the selected Environment read; omission means it is not observed. */
         healthAggregate: z.optional(DeploymentEnvironmentHealthAggregateV1Schema),
         currentDeployment: z.optional(z.nullable(z.extend(DeploymentReceiptHeaderV1Schema, {
+            /** Opened historical actor; null means the older receipt did not capture one. */
+            actor: z.optional(z.nullable(ActionActorV1Schema)),
             title: z.optional(z.string()),
             /** Latest-attempt source facts; omission means unreadable, null means not captured. */
             commitSubject: z.optional(z.nullable(z.string())),

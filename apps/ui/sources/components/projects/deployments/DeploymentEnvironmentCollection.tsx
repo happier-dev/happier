@@ -21,7 +21,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
-import { formatRelativeTime, formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { DeploymentEnvironmentMark, DeploymentEnvironmentStateMark, type DeploymentPlatformIdentity } from './rows/DeploymentEnvironmentRow';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -101,20 +101,8 @@ export const DeploymentEnvironmentCollection = React.memo(
     const previewRows = React.useMemo(() => rows.filter(row => row.preview && !row.removed), [rows]);
     const removedRows = React.useMemo(() => rows.filter(row => row.removed), [rows]);
     const renderRow = (row: typeof rows[number]) => (
-      <CollectionNavigationRow
-        surface="page"
-        key={row.environmentId}
-        testID={`project-deployments.rail.row.${row.environmentId}`}
-        title={row.title}
-        titleQualifier={row.titleQualifier}
-        subtitle={row.subtitle}
-        subtitleLeading={row.subtitleLeading}
-        needsYou={Boolean(row.state?.tone)}
-        detail={row.detail}
-        icon={<DeploymentEnvironmentMark platform={row.platformMark} />}
-        selected={!props.drafting && props.selectedId === row.environmentId}
-        onPress={row.onPress}
-      />
+      <DeploymentEnvironmentRailRow key={row.environmentId} row={row}
+        selected={!props.drafting && props.selectedId === row.environmentId} />
     );
     return (
       <CollectionList
@@ -185,6 +173,18 @@ export const DeploymentEnvironmentCollection = React.memo(
   },
 );
 
+const DeploymentEnvironmentRailRow = React.memo(function DeploymentEnvironmentRailRow(props: Readonly<{
+  row: ReturnType<typeof useDeploymentEnvironmentRowParts>[number] & { onPress(): void };
+  selected: boolean;
+}>) {
+  const { row, selected } = props;
+  const age = useRelativeTime(row.changedAtMs);
+  return <CollectionNavigationRow surface="page" testID={`project-deployments.rail.row.${row.environmentId}`}
+    title={row.title} titleQualifier={row.titleQualifier} subtitle={row.subtitle}
+    subtitleLeading={row.subtitleLeading} needsYou={Boolean(row.state?.tone)} detail={age}
+    icon={<DeploymentEnvironmentMark platform={row.platformMark} />} selected={selected} onPress={row.onPress} />;
+});
+
 /**
  * Which Environment the page opens once one is deleted: the nearest sibling of the same Project in the rail's
  * order (the next one, else the previous one), or none for the empty state. Never another Project's Environment.
@@ -227,113 +227,111 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
   }), [items]);
   const machineNames = useMachineDisplayNamesById(machineIds);
   // A platform Environment says which platform it runs on (lab d4), read once for every row.
-  const anyPlatform = items.some((item) => item.runtimeTargetLink?.source.kind === 'plugin');
+  const anyPlatform = React.useMemo(() => items.some(item => item.runtimeTargetLink?.source.kind === 'plugin'), [items]);
   const platformTitle = useDeploymentPlatformTargetTitles(lifetime, anyPlatform);
-  const nowMs = Date.now();
-  const incoming = items.map(item => {
-    const { environment, title, currentDeployment, projectSourceName, liveVersionTitle, runtimeTargetLink, liveAddress } = item;
-    // An unknown Machine drops out of the line rather than reading "a machine".
-    const member = selectDeploymentSingleDataMachineV1(runtimeTargetLink ?? null);
-    const name = member ? machineNames[member.machineId] ?? null : null;
-    // Machine names wrap between words, never at their own hyphens (lab K12-5).
-    const machine = name ? keepNamesWhole(name) : null;
-    const removed = isDeploymentEnvironmentRemoved(item);
-    // Live health and the latest attempt through the one Environment state rule the page also reads (D11). A removed
-    // Environment runs nothing: it never needs the person, and its state says when it went.
-    const latest = removed ? null : deploymentEnvironmentRowState(item);
-    // Compose and runtime Machine names belong to native runtime membership, never to its controller.
-    const compose = runtimeTargetLink?.targetKind === 'ownServer' ? t('projects.deployments.compose') : null;
-    const platform = runtimeTargetLink?.source.kind === 'plugin' ? platformTitle(runtimeTargetLink.source) : null;
-    const where = (platform ?? [machine, compose].filter(Boolean).join(' · ')) || undefined;
-    // While a deploy works, the step it waits on speaks: that step's own glyph, then "Deploying · Build · 48s".
-    // A glyph for every step is too fine to read at row size (lab d1 keeps the full strip for wider boxes).
-    const working = currentDeployment && (currentDeployment.state === 'queued' || currentDeployment.state === 'running')
-      && currentDeployment.steps && currentDeployment.steps.length > 0 ? currentDeployment.steps : null;
-    const caption = working ? deploymentStepCaption(working) : null;
-    // A failed deploy keeps its steps beside the row, so the step that stopped it shows (lab svcApps Staging).
-    const steps = working ?? (currentDeployment?.state === 'failed' && currentDeployment.steps && currentDeployment.steps.length > 0
-      ? currentDeployment.steps : null);
-    return {
-      environmentId: environment.id,
-      projectSourceId: environment.projectSourceId,
-      /** The admitted Source name the read carries; null when unavailable or withdrawn. */
-      projectName: projectSourceName ?? null,
-      title,
-      titleQualifier: productionQualifier(environment.protection, title),
-      // The table's facts, one per column (Services, a Machine's What runs here): where it runs, what was deployed
-      // last, the state word that needs the person and the steps of a deploy at work or stopped.
-      runsOn: platform ?? machine,
-      platform: platform !== null,
-      /** A pull request's preview of a template Environment: listed under the rail's Previews group. */
-      preview: environment.purpose === 'preview',
-      /** Removed, its page and Receipts kept: listed under the Removed group. */
-      removed,
-      /** A platform Environment's identity for its mark, known from the link before the platform's name is read. */
-      platformMark: runtimeTargetLink?.source.kind === 'plugin' ? { pluginId: runtimeTargetLink.source.contribution.pluginId,
-        title: platform ?? t('projects.deployments.platformLink.platform') } satisfies DeploymentPlatformIdentity : null,
-      /** How it runs on a Machine target ("Compose"); a platform names itself in Runs on. */
-      runtimeKind: compose,
-      /** Where it runs in one line ("Machine · Compose", or its platform): a chooser row's distinguishing fact. */
-      where: where ?? null,
-      /** The address it serves at (the collection's resolved live address); null when none or not known. */
-      liveAddress: liveAddress ?? null,
-      /** Who did the latest deploy (its captured actor) for the row's who-and-what line; null when none was captured. */
-      actor: currentDeployment?.actor ?? null,
-      // What was deployed last: its commit subject (the latest attempt's source facts), else its receipt's title, else
-      // what is live; never one that only repeats the row's name.
-      deploymentTitle: [currentDeployment?.commitSubject, currentDeployment?.title, liveVersionTitle]
-        .find((candidate): candidate is string => !!candidate && !isSameDeploymentName(candidate, title)) ?? null,
-      state: latest,
-      // The State column: the state that speaks, else the latest deploy's own settled word, quiet; never deployed says so,
-      // quietly, in the word its filter uses (PAGE-ACCEPT-176 R12-D8: it read "—").
-      stateWord: latest ?? { tone: 'quiet' as const, text: environment.deletedAtMs !== undefined
-        ? t('projects.deployments.removedOn', { when: formatRelativeTimeShort(environment.deletedAtMs, nowMs) })
-        : currentDeployment ? deploymentSettledStateLabel(currentDeployment.state)
-        : t('projects.deployments.services.filterNotDeployed') },
-      steps,
-      stepCaption: steps ? deploymentStepCaption(steps) : null,
-      // The state word is the leading state mark's (`subtitleLeading`), so the line never repeats it: a running deploy's
-      // line names the step it waits on.
-      subtitle: working
-        ? caption ?? undefined
-        // The state mark draws only beside text, so a state keeps where it runs after it (lab d1 `mixed`: "Failed", then
-        // "Vercel"): the rail names the target, a row its Machine or platform.
-        : latest ? latest.causeTitle ?? (presentation === 'row' ? platform ?? machine : where) ?? undefined
-        // Healthy says where it runs and, with room, what is live there (lab d1 `d1r`: the rail leaves that to the detail).
-        // A live version titled like its Environment (a Store app, a Compose service) would only repeat the row's name.
-        : liveVersionTitle && presentation === 'row' && !isSameDeploymentName(liveVersionTitle, title)
-          ? [platform ?? machine, liveVersionTitle].filter(Boolean).join(' · ')
-          // A preview names where it runs and the address it serves at (lab d5 `vps-1 · pr-142.preview…`).
-          : environment.purpose === 'preview' && liveAddress
-            ? [platform ?? machine, formatDeploymentLiveAddress(liveAddress)].filter(Boolean).join(' · ') : where,
-      leading: latest ? { state: latest, testID: `${testIDPrefix}.${environment.id}.state` } : null,
-      detail: formatRelativeTime(environment.deletedAtMs ?? environment.updatedAtMs, nowMs),
-      // Last deploy (Services → Apps): when the latest deploy happened; an Environment never deployed has none, whatever
-      // its own edits (QA-WAVE-1115).
-      // Lab envRow "ver · age": which version went live, then when (owner D4).
-      lastDeploy: currentDeployment ? [currentDeployment.source ? deploymentRevisionLabel(currentDeployment.source) : null,
-        // The compact age ("38m ago") keeps "ver · age" whole in its column (R14-D11).
-        formatRelativeTimeShort(deploymentReceiptAtMs(currentDeployment), nowMs)].filter(Boolean).join(' · ') : null,
-    };
-  });
+  const incoming = React.useMemo(() => items.map(item => {
+      const { environment, title, currentDeployment, projectSourceName, liveVersionTitle, runtimeTargetLink, liveAddress } = item;
+      // An unknown Machine drops out of the line rather than reading "a machine".
+      const member = selectDeploymentSingleDataMachineV1(runtimeTargetLink ?? null);
+      const name = member ? machineNames[member.machineId] ?? null : null;
+      // Machine names wrap between words, never at their own hyphens (lab K12-5).
+      const machine = name ? keepNamesWhole(name) : null;
+      const removed = isDeploymentEnvironmentRemoved(item);
+      // Live health and the latest attempt through the one Environment state rule the page also reads (D11). A removed
+      // Environment runs nothing: it never needs the person, and its state says when it went.
+      const latest = removed ? null : deploymentEnvironmentRowState(item);
+      // Compose and runtime Machine names belong to native runtime membership, never to its controller.
+      const compose = runtimeTargetLink?.targetKind === 'ownServer' ? t('projects.deployments.compose') : null;
+      const platform = runtimeTargetLink?.source.kind === 'plugin' ? platformTitle(runtimeTargetLink.source) : null;
+      const where = (platform ?? [machine, compose].filter(Boolean).join(' · ')) || undefined;
+      // While a deploy works, the step it waits on speaks: that step's own glyph, then "Deploying · Build · 48s".
+      // A glyph for every step is too fine to read at row size (lab d1 keeps the full strip for wider boxes).
+      const working = currentDeployment && (currentDeployment.state === 'queued' || currentDeployment.state === 'running')
+        && currentDeployment.steps && currentDeployment.steps.length > 0 ? currentDeployment.steps : null;
+      const caption = working ? deploymentStepCaption(working) : null;
+      // A failed deploy keeps its steps beside the row, so the step that stopped it shows (lab svcApps Staging).
+      const steps = working ?? (currentDeployment?.state === 'failed' && currentDeployment.steps && currentDeployment.steps.length > 0
+        ? currentDeployment.steps : null);
+      return {
+        environmentId: environment.id,
+        projectSourceId: environment.projectSourceId,
+        /** The admitted Source name the read carries; null when unavailable or withdrawn. */
+        projectName: projectSourceName ?? null,
+        title,
+        titleQualifier: productionQualifier(environment.protection, title),
+        // The table's facts, one per column (Services, a Machine's What runs here): where it runs, what was deployed
+        // last, the state word that needs the person and the steps of a deploy at work or stopped.
+        runsOn: platform ?? machine,
+        platform: platform !== null,
+        /** A pull request's preview of a template Environment: listed under the rail's Previews group. */
+        preview: environment.purpose === 'preview',
+        /** Removed, its page and Receipts kept: listed under the Removed group. */
+        removed,
+        /** A platform Environment's identity for its mark, known from the link before the platform's name is read. */
+        platformMark: runtimeTargetLink?.source.kind === 'plugin' ? { pluginId: runtimeTargetLink.source.contribution.pluginId,
+          title: platform ?? t('projects.deployments.platformLink.platform') } satisfies DeploymentPlatformIdentity : null,
+        /** How it runs on a Machine target ("Compose"); a platform names itself in Runs on. */
+        runtimeKind: compose,
+        /** Where it runs in one line ("Machine · Compose", or its platform): a chooser row's distinguishing fact. */
+        where: where ?? null,
+        /** The address it serves at (the collection's resolved live address); null when none or not known. */
+        liveAddress: liveAddress ?? null,
+        /** Who did the latest deploy (its captured actor) for the row's who-and-what line; null when none was captured. */
+        actor: currentDeployment?.actor ?? null,
+        // What was deployed last: its commit subject (the latest attempt's source facts), else its receipt's title, else
+        // what is live; never one that only repeats the row's name.
+        deploymentTitle: [currentDeployment?.commitSubject, currentDeployment?.title, liveVersionTitle]
+          .find((candidate): candidate is string => !!candidate && !isSameDeploymentName(candidate, title)) ?? null,
+        state: latest,
+        // The State column: the state that speaks, else the latest deploy's own settled word, quiet; never deployed says so,
+        // quietly, in the word its filter uses (PAGE-ACCEPT-176 R12-D8: it read "—").
+        stateWord: latest ?? (environment.deletedAtMs !== undefined ? null : {
+          tone: 'quiet' as const, text: currentDeployment ? deploymentSettledStateLabel(currentDeployment.state)
+            : t('projects.deployments.services.filterNotDeployed'),
+        }),
+        removedAtMs: environment.deletedAtMs,
+        steps,
+        stepCaption: steps ? deploymentStepCaption(steps) : null,
+        // The state word is the leading state mark's (`subtitleLeading`), so the line never repeats it: a running deploy's
+        // line names the step it waits on.
+        subtitle: working
+          ? caption ?? undefined
+          // The state mark draws only beside text, so a state keeps where it runs after it (lab d1 `mixed`: "Failed", then
+          // "Vercel"): the rail names the target, a row its Machine or platform.
+          : latest ? latest.causeTitle ?? (presentation === 'row' ? platform ?? machine : where) ?? undefined
+          // Healthy says where it runs and, with room, what is live there (lab d1 `d1r`: the rail leaves that to the detail).
+          // A live version titled like its Environment (a Store app, a Compose service) would only repeat the row's name.
+          : liveVersionTitle && presentation === 'row' && !isSameDeploymentName(liveVersionTitle, title)
+            ? [platform ?? machine, liveVersionTitle].filter(Boolean).join(' · ')
+            // A preview names where it runs and the address it serves at (lab d5 `vps-1 · pr-142.preview…`).
+            : environment.purpose === 'preview' && liveAddress
+              ? [platform ?? machine, formatDeploymentLiveAddress(liveAddress)].filter(Boolean).join(' · ') : where,
+        leading: latest ? { state: latest, testID: `${testIDPrefix}.${environment.id}.state` } : null,
+        changedAtMs: environment.deletedAtMs ?? environment.updatedAtMs,
+        lastDeployAtMs: currentDeployment ? deploymentReceiptAtMs(currentDeployment) : null,
+        lastDeployVersion: currentDeployment?.source ? deploymentRevisionLabel(currentDeployment.source) : null,
+      };
+  }), [items, machineNames, platformTitle, presentation, testIDPrefix]);
   type Fact = typeof incoming[number];
   type Row = Omit<Fact, 'leading'> & { subtitleLeading: React.ReactNode };
   const previous = React.useRef<{ facts: readonly Fact[]; rows: Row[] } | null>(null);
-  // Reconcile display facts before creating React elements, whose renderer-owned fields are not JSON data.
-  const facts = retainKeyedRows(previous.current?.facts, incoming, row => row.environmentId);
-  if (facts === previous.current?.facts) return previous.current.rows;
-  const byId = new Map(previous.current?.facts.map((fact, index) => [fact.environmentId, { fact, row: previous.current!.rows[index] }]));
-  const rows = facts.map(fact => {
-    const old = byId.get(fact.environmentId);
-    if (old?.fact === fact) return old.row;
-    const { leading, ...parts } = fact;
-    // The one Environment state mark (UI refinements ruling 2026-11-15 08:57Z) leads the line while a state speaks.
-    const subtitleLeading = old?.fact.leading === leading ? old.row.subtitleLeading
-      : leading ? <DeploymentEnvironmentStateMark state={leading.state} testID={leading.testID} /> : undefined;
-    return { ...parts, subtitleLeading };
-  });
-  previous.current = { facts, rows };
-  return rows;
+  return React.useMemo(() => {
+    // Reconcile display facts before creating React elements, whose renderer-owned fields are not JSON data.
+    const facts = retainKeyedRows(previous.current?.facts, incoming, row => row.environmentId);
+    if (facts === previous.current?.facts) return previous.current.rows;
+    const byId = new Map(previous.current?.facts.map((fact, index) => [fact.environmentId, { fact, row: previous.current!.rows[index] }]));
+    const rows = facts.map(fact => {
+      const old = byId.get(fact.environmentId);
+      if (old?.fact === fact) return old.row;
+      const { leading, ...parts } = fact;
+      // The one Environment state mark (UI refinements ruling 2026-11-15 08:57Z) leads the line while a state speaks.
+      const subtitleLeading = old?.fact.leading === leading ? old.row.subtitleLeading
+        : leading ? <DeploymentEnvironmentStateMark state={leading.state} testID={leading.testID} /> : undefined;
+      return { ...parts, subtitleLeading };
+    });
+    previous.current = { facts, rows };
+    return rows;
+  }, [incoming]);
 }
 
 /**

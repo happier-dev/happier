@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { waitForTestEvent } from '@/dev/testkit/hooks/waitForTestEvent';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1,
@@ -21,6 +22,35 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 describe('deployment ProjectSource scope', () => {
     beforeEach(() => homes.reset());
     afterEach(() => standardCleanup());
+
+    it('starts a cold inventory read in the mount commit and preserves the settled inventory across parent renders', async () => {
+        const serverId = await homes.addHome({ name: 'Mount cost', serverUrl: 'https://deployment-mount-cost.test', accountId: 'alice' });
+        const account = await captureLazyActionAccountContext(serverId);
+        const counter = createRenderCommitCounter();
+        const commitsAtRead: number[] = [];
+        // Count when the real transport starts. Its credential capture awaits before the resulting HTTP request.
+        const transportModule = await import('./deploymentReadTransport');
+        const createTransport = transportModule.createDeploymentReadTransport;
+        const probe = vi.spyOn(transportModule, 'createDeploymentReadTransport').mockImplementation(lifetime => {
+            const transport = createTransport(lifetime);
+            return { ...transport, listEnvironments: (...args) => {
+                commitsAtRead.push(counter.read().commits);
+                return transport.listEnvironments(...args);
+            } };
+        });
+        homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
+        const hook = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            return useDeploymentInventory(account.accountLifetime, { mounted: true, visible: true, focused: true });
+        });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().snapshot.status).toBe('ready'));
+            expect(commitsAtRead).toEqual([1]);
+            const result = hook.getCurrent();
+            expect(await hook.rerender()).toBe(result);
+            expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments')).toHaveLength(1);
+        } finally { await hook.unmount(); probe.mockRestore(); account.dispose(); }
+    });
 
     it.each([false, true])('opens one Environment header on a 500-Environment Home (serving Receipt: %s)', async serving => {
         const serverId = await homes.addHome({ name: 'Overview Home', serverUrl: 'https://deploy-overview.test', accountId: 'alice' });

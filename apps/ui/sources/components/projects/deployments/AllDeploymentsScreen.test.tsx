@@ -8,6 +8,7 @@ import {
   type DeploymentReadResultV1,
 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
 import {
   act,
@@ -143,6 +144,37 @@ describe('Projects → All deployments', () => {
         await screen.unmount();
       }
     } finally { controller.retire(); }
+  });
+
+  it('runs one page saved-view header only on Apps without a Services column', async () => {
+    const services = await import('./useServicesListView');
+    const listView = vi.spyOn(services, 'useServicesListView');
+    const spaceHeader = vi.spyOn(services, 'useServicesSpaceHeader');
+    const { controller } = controllerFor(() => page([environment('env-shop', 'source-shop', 'Production')]));
+    const screen = await renderScreen(<Page controller={controller} />);
+    try {
+      await act(async () => {
+        await waitForTestEvent(screen.subscribe, () => screen.findByTestId('services-page-space-title'), node => node !== null);
+      });
+      expect(new Set(spaceHeader.mock.calls.map(([, id]) => id))).toEqual(new Set(['services-page-space']));
+      listView.mockClear();
+      spaceHeader.mockClear();
+      await screen.update(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+        <Page controller={controller} />
+      </AppShellColumnContext.Provider>);
+      expect(screen.findByTestId('services-page-space-title')).toBeNull();
+      expect(spaceHeader).toHaveBeenCalledTimes(0);
+
+      listView.mockClear();
+      await screen.update(<Page controller={controller} view="domains" />);
+      expect(listView).toHaveBeenCalledTimes(0);
+      expect(spaceHeader).toHaveBeenCalledTimes(0);
+    } finally {
+      await screen.unmount();
+      controller.retire();
+      listView.mockRestore();
+      spaceHeader.mockRestore();
+    }
   });
 
   it('keeps other Services views reachable while Apps is loading', async () => {

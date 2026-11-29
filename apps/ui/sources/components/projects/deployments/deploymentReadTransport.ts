@@ -334,7 +334,6 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 const opened = await account.openArtifactContents(parsed.data.artifacts, { signal: options.signal });
                 byId = new Map(parsed.data.artifacts.map((artifact, index) => [artifact.id, opened[index]]));
             }
-            const items = [];
             let coverage = page.coverage;
             const sourceNames = new Map(page.projectSources?.map(source => [source.id, source.name]));
             const previousById = new Map(options.previousItems?.map(item => [item.environment.id, item]));
@@ -354,11 +353,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const metadataEnvironments = new Map(pageMetadata?.ok ? pageMetadata.value.items.map(environment => [environment.id, environment]) : []);
             const runtimeByEnvironment = new Map(pageMetadata?.ok
                 ? pageMetadata.value.runtimeTargetLinks?.map(link => [link.environmentId, link]) : []);
-            for (const item of rows) {
+            const measuredRows = await Promise.all(rows.map(async (item): Promise<DeploymentDataServiceReadItemV1 | Extract<DeploymentReadResultV1<never>, { ok: false }>> => {
                 const { environment, content } = item;
                 const previous = previousById.get(environment.id);
-                let databaseTargets: DatabaseTargetsListResultV1 | undefined;
-                let databaseSubjectFailure: Extract<DeploymentWorkbenchTargetReadV1, { ok: false }>['failure'] | undefined;
                 const templateData = content.template?.data ?? [];
                 const data = query.database === undefined ? templateData : templateData.filter(service => service.service === query.database);
                 const runtimeLink = runtimeByEnvironment.get(environment.id);
@@ -390,8 +387,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     };
                     selected = { detail, address };
                     if (!address || address.kind === 'detached') {
-                        items.push({ ...item, selected });
-                        continue;
+                        return { ...item, selected };
                     }
                 }
                 const databaseSubjects = new Map<string, AutomationDatabaseSubjectReadV1>();
@@ -415,23 +411,53 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     : selectedMetadata !== undefined && hasDeploymentManagedDataLink(selectedMetadata.targetLinks);
                 const selection = address?.kind === 'selfHosted' ? { kind: 'native_service' as const, service: address.data.service }
                     : address?.kind === 'managed' ? { kind: 'managed_link' as const, targetLinkId: address.link.targetLink.id } : undefined;
-                if (selectedMetadata && (hasManagedData || runtimeTargetLink?.activeDeploymentId && (selection === undefined || selection.kind === 'native_service'))) {
-                    if (environment.controllerMachineId) {
-                        try {
-                            databaseTargets = await readDeploymentDatabaseTargets(lifetime, environment.controllerMachineId, {
-                                scope: { kind: 'environment', environment: { serverId: environment.serverId,
-                                    projectSourceId: environment.projectSourceId, environmentId: environment.id },
-                                    ...(selection ? { selection } : {}) },
-                            }, options.signal);
-                        } catch (error) {
-                            databaseSubjectFailure = { ...failureFromError(error).failure,
-                                ...(error instanceof HappyError ? { details: error.details, failureCause: error.failureCause,
-                                    effectAttempted: error.effectAttempted } : {}) };
-                        }
-                    } else {
-                        databaseSubjectFailure = failure('machine_unavailable').failure;
+                // Size and Workbench discovery both consume the already admitted target.
+                const readTargets = async (): Promise<{
+                    targets?: DatabaseTargetsListResultV1;
+                    issue?: Extract<DeploymentWorkbenchTargetReadV1, { ok: false }>['failure'];
+                }> => {
+                    const readNative = runtimeTargetLink?.activeDeploymentId && (selection === undefined || selection.kind === 'native_service');
+                    if (!selectedMetadata || (!hasManagedData && !readNative)) return {};
+                    if (!environment.controllerMachineId) return { issue: failure('machine_unavailable').failure };
+                    try {
+                        const targets = await readDeploymentDatabaseTargets(lifetime, environment.controllerMachineId, {
+                            scope: { kind: 'environment', environment: { serverId: environment.serverId,
+                                projectSourceId: environment.projectSourceId, environmentId: environment.id },
+                                ...(selection ? { selection } : {}) },
+                        }, options.signal);
+                        return { targets };
+                    } catch (error) {
+                        options.signal.throwIfAborted();
+                        return { issue: { ...failureFromError(error).failure,
+                            ...(error instanceof HappyError ? { details: error.details, failureCause: error.failureCause,
+                                effectAttempted: error.effectAttempted } : {}) } };
                     }
-                }
+                };
+                const readSizes = () => {
+                    const nativeTarget = deploymentDataTargetOperands({ environment, runtimeTargetLink });
+                    const deploymentId = runtimeTargetLink?.activeDeploymentId;
+                    return Promise.all(data.map(async (service): Promise<DeploymentDatabaseSizeV1> => {
+                        const unavailable = (reason: string): DeploymentDatabaseSizeV1 => ({ service: service.service,
+                            size: { status: 'unavailable', reason }, growth: { status: 'unavailable', reason } });
+                        if (!nativeTarget || !deploymentId) {
+                            return unavailable(pageMetadata && !pageMetadata.ok ? pageMetadata.failure.code : 'active_deployment_required');
+                        }
+                        try {
+                            const measured = DeploymentDataSizeResultV1Schema.safeParse(await execute(DEPLOYMENT_DATA_SIZE_ACTION_ID_V1,
+                                { ...home, ...nativeTarget, deploymentId, service: service.service,
+                                    previous: previous?.databaseSizes?.find(size => size.service === service.service) },
+                                { signal: options.signal }));
+                            return measured.success && measured.data.ok ? measured.data.size
+                                : unavailable(measured.success ? measured.data.error : 'invalid_response');
+                        } catch (error) {
+                            options.signal.throwIfAborted();
+                            // Size telemetry can fail independently of the admitted Database subject.
+                            return unavailable(failureFromError(error).failure.code);
+                        }
+                    }));
+                };
+                const [databaseSizes, { targets: databaseTargets, issue }] = await Promise.all([readSizes(), readTargets()]);
+                let databaseSubjectFailure = issue;
                 const descriptor = databaseTargets?.completeness.complete && databaseTargets.targets.length === 1
                     ? databaseTargets.targets[0] : undefined;
                 const workbenchTarget: DeploymentWorkbenchTargetReadV1 | undefined = selection === undefined ? undefined
@@ -452,33 +478,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         }
                     }
                     if (selectedNative && selected && !descriptor && roster && !roster.includes(selectedNative)) {
-                        items.push({ ...item, selected: { ...selected, address: null } });
-                        continue;
+                        return { ...item, selected: { ...selected, address: null } };
                     }
                 }
                 if (databaseSubjectFailure) coverage = 'partial';
-                const databaseSizes: DeploymentDatabaseSizeV1[] = [];
-                const nativeTarget = deploymentDataTargetOperands({ environment,
-                    runtimeTargetLink });
-                for (const service of data) {
-                    const unavailable = (reason: string): DeploymentDatabaseSizeV1 => ({ service: service.service,
-                        size: { status: 'unavailable', reason }, growth: { status: 'unavailable', reason } });
-                    if (!nativeTarget || !runtimeTargetLink?.activeDeploymentId) {
-                        databaseSizes.push(unavailable(pageMetadata && !pageMetadata.ok ? pageMetadata.failure.code : 'active_deployment_required')); continue;
-                    }
-                    try {
-                        const measured = DeploymentDataSizeResultV1Schema.safeParse(await execute(DEPLOYMENT_DATA_SIZE_ACTION_ID_V1,
-                            { ...home, ...nativeTarget, deploymentId: runtimeTargetLink.activeDeploymentId,
-                                service: service.service, previous: previous?.databaseSizes?.find(size => size.service === service.service) },
-                            { signal: options.signal }));
-                        databaseSizes.push(measured.success && measured.data.ok ? measured.data.size
-                            : unavailable(measured.success ? measured.data.error : 'invalid_response'));
-                    } catch (error) {
-                        options.signal.throwIfAborted();
-                        // Size telemetry can fail independently of the admitted Database subject.
-                        databaseSizes.push(unavailable(failureFromError(error).failure.code));
-                    }
-                }
                 for (const descriptor of databaseTargets?.targets ?? []) {
                     const target = descriptor.target;
                     // Native deployment_service identity is fully determined by the target. Keep the section visible
@@ -492,12 +495,17 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     if (target.kind === 'deployment_service') databaseSubjects.set(target.serviceId, automationSubject);
                     if (target.kind === 'managed_deployment' && !automationSubject.ok) databaseSubjects.set(target.targetLinkId, automationSubject);
                 }
-                items.push({ ...item, databaseSizes, databaseSubjects: Object.fromEntries(databaseSubjects),
+                return { ...item, databaseSizes, databaseSubjects: Object.fromEntries(databaseSubjects),
                     ...(selected ? { selected } : {}),
                     ...(workbenchTarget ? { workbenchTarget } : {}),
-                    ...(databaseSubjectFailure ? { databaseSubjectFailure } : {}) });
+                    ...(databaseSubjectFailure ? { databaseSubjectFailure } : {}) };
+            }));
+            const dataItems: DeploymentDataServiceReadItemV1[] = [];
+            for (const item of measuredRows) {
+                if ('ok' in item) return item;
+                dataItems.push(item);
             }
-            return { ok: true, value: { items, nextCursor: page.nextCursor, ...(coverage === undefined ? {} : { coverage }) } };
+            return { ok: true, value: { items: dataItems, nextCursor: page.nextCursor, ...(coverage === undefined ? {} : { coverage }) } };
         }),
         listPublicCollectorDomains: (scope, input, options) => scoped(scope, options, async account => {
             const { machineId, serverId, cursor } = input;
@@ -623,9 +631,12 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     const projection = readDeploymentReceiptArtifactHeaderV1(current.receipt, artifact);
                     if (projection.ok) {
                         currentReceiptContent = readDeploymentReceiptArtifactV1(current.receipt, artifact);
-                        currentDeployment = { ...current.receipt, title: projection.title, steps: projection.steps,
-                            ...(currentReceiptContent.ok ? projectDeploymentReceiptSourceFactsV1(currentReceiptContent.content) : {}) };
-                        if (!currentReceiptContent.ok) coverage = 'partial';
+                        currentDeployment = { ...current.receipt, title: projection.title, steps: projection.steps };
+                        if (currentReceiptContent.ok) {
+                            const { commitSubject, source } = projectDeploymentReceiptSourceFactsV1(currentReceiptContent.content);
+                            const actor = currentReceiptContent.content.actor;
+                            currentDeployment = { ...currentDeployment, commitSubject, source, ...(actor ? { actor } : {}) };
+                        } else coverage = 'partial';
                     } else coverage = 'partial';
                 } else if (current) currentDeployment = current.receipt;
                 const runtimeTargetLink = runtimeByEnvironment.get(environment.id) ?? null;

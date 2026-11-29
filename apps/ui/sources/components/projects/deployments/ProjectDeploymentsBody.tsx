@@ -591,6 +591,7 @@ const ProjectDeploymentsPage = React.memo(
         <DeploymentEnvironmentDetail
           key={environmentId}
           workspaceRef={props.workspaceRef}
+          sourceRead={sourceRead}
           // Outside a Project page the meta line names the Project this route hosts (its Source) and opens it.
           project={props.workspaceRef == null && sourceRead.source
             ? { name: sourceRead.source.source.name, onOpen: openHostProject } : null}

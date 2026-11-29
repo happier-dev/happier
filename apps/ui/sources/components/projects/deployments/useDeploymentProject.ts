@@ -15,6 +15,7 @@ import { projectDeploymentEnvironmentTabResult, useDeploymentCollection } from '
 type ProjectOwner = Readonly<{
     controller: DeploymentReadControllerV1;
     actions: ReturnType<typeof createDeploymentActions> | null;
+    start(): void;
     acquireDemand(): () => void;
 }>;
 const projects = new WeakMap<ServerAccountScopeLifetime, Map<string | undefined, ProjectOwner>>();
@@ -34,7 +35,7 @@ function findProjectOwner(lifetime: ServerAccountScopeLifetime | null, sourceId:
     return lifetime?.isCurrent() ? projects.get(lifetime)?.get(sourceId) ?? null : null;
 }
 
-export function readDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, projectSourceId: string | undefined) {
+function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, projectSourceId: string | undefined) {
     lifetime = readServerAccountScopeOwnerLifetime(lifetime);
     let sources = projects.get(lifetime);
     if (!sources) { sources = new Map(); projects.set(lifetime, sources); }
@@ -45,16 +46,22 @@ export function readDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime,
         accountId: lifetime.scope.accountId, projectSourceId,
     }, transport: createDeploymentReadTransport(lifetime) });
     let retired = false;
+    let stopChanges: (() => void) | undefined;
     let presentedBorrowers = 0;
     function retire() {
         if (retired) return;
         retired = true;
-        stopChanges();
+        stopChanges?.();
         controller.retire();
         if (sources?.get(projectSourceId) === owner) sources.delete(projectSourceId);
     }
     const owner: ProjectOwner = {
         controller, actions: projectSourceId === undefined ? null : createDeploymentActions(lifetime, projectSourceId),
+        start() {
+            if (retired || stopChanges || !lifetime.isCurrent()) return;
+            stopChanges = subscribeHomeAccountChange(onChange);
+            lifetime.onRetire(retire);
+        },
         acquireDemand() {
             if (retired) return () => {};
             presentedBorrowers++;
@@ -76,13 +83,17 @@ export function readDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime,
     };
     // The focused Home's changes feed carries Deploy revisions and grant changes.
     // Runtime health has its own Machine watch and recovery.
-    let stopChanges = subscribeHomeAccountChange(onChange);
     function replaceChangeSubscription(demanded: boolean) {
-        stopChanges();
+        stopChanges?.();
         stopChanges = subscribeHomeAccountChange(onChange, demanded ? { serverIds: [lifetime.scope.serverId] } : undefined);
     }
     sources.set(projectSourceId, owner);
-    lifetime.onRetire(retire);
+    return owner;
+}
+
+export function readDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, projectSourceId: string | undefined) {
+    const owner = getDeploymentProjectOwner(lifetime, projectSourceId);
+    owner.start();
     return owner;
 }
 
@@ -90,14 +101,12 @@ export function readDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime,
 function useDeploymentOwner(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | undefined,
     enabled: boolean, demand: DeploymentReadDemandV1) {
     const scopeOwner = enabled && lifetime?.isCurrent() ? readServerAccountScopeOwnerLifetime(lifetime) : null;
-    const owner = findProjectOwner(scopeOwner, projectSourceId);
-    const [, publishOwner] = React.useState<ProjectOwner>();
-    React.useEffect(() => {
-        if (owner || !scopeOwner?.isCurrent()) return;
-        publishOwner(readDeploymentProjectOwner(scopeOwner, projectSourceId));
-    }, [owner, scopeOwner, projectSourceId]);
+    // Construct the shared controller before first commit. Only committed consumers
+    // bind it to Home changes or acquire any read demand.
+    const owner = scopeOwner ? getDeploymentProjectOwner(scopeOwner, projectSourceId) : null;
     const presented = isDeploymentReadDemandActiveV1(demand);
     React.useEffect(() => {
+        owner?.start();
         if (presented) return owner?.acquireDemand();
     }, [owner, presented]);
     return { controller: owner?.controller ?? null, actions: owner?.actions ?? null };
@@ -139,7 +148,7 @@ export function useDeploymentInventory(lifetime: ServerAccountScopeLifetime | nu
     const read = useDeploymentCollection(controller, demand, { machineId: query.machineId, cursor: query.cursor, environmentIds: query.environmentIds,
         previewRepositoryId: query.previewRepositoryId, previewPullRequestIds: query.previewPullRequestIds,
         previewTemplateEnvironmentId: query.previewTemplateEnvironmentId, includeDeleted: query.includeDeleted }, visibleHealthOnly);
-    return { ...read, controller };
+    return React.useMemo(() => ({ ...read, controller }), [read, controller]);
 }
 
 /** Services keeps Projects with retained removal history reachable in both the rail and the Apps list. */

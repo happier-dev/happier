@@ -22,6 +22,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
+import { useCompactRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { Typography } from '@/constants/Typography';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -198,12 +199,15 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
               ) : null}
             </View>
           ) : (
-            row.lastDeploy
+            row.lastDeployAtMs === null ? null : <DeploymentRowAge atMs={row.lastDeployAtMs}
+              prefix={row.lastDeployVersion} style={meta} />
           ),
       // A long Machine name keeps its end, the short id that tells same-named Machines apart.
       runsOn: (row) => row.runsOn ? <MiddleEllipsisText value={row.runsOn} style={meta} /> : null,
       state: (row) => row.stateWord ? <DeploymentEnvironmentStateMark state={row.stateWord}
-        testID={`${props.testID}.row.${row.environmentId}.stateWord`} /> : null,
+        testID={`${props.testID}.row.${row.environmentId}.stateWord`} />
+        : row.removedAtMs === undefined ? null : <DeploymentRemovedState atMs={row.removedAtMs}
+          testID={`${props.testID}.row.${row.environmentId}.stateWord`} />,
     };
     const fields: CollectionField<Row>[] = contributed.columns.map(column => ({ ...column, render: 'field' in column
       ? row => <ServiceColumnCell column={column} environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} />
@@ -219,15 +223,17 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       byline: (row, layout) => {
         const columns = layout?.fieldColumns === true;
         const line = deploymentEnvironmentRowLine(row, row.author, { columns, hereMachine });
+        const age = !columns && !row.steps && row.lastDeployAtMs !== null ? <DeploymentRowAge atMs={row.lastDeployAtMs}
+          prefix={[line, row.lastDeployVersion].filter(Boolean).join(' · ')} style={meta} /> : null;
         const facts = columns
           ? contributed.byline.filter(fact => !layout?.shownColumnKeys?.has(fact.field.id))
           : foldedByline;
-        if (facts.length === 0) return line;
+        if (facts.length === 0) return age ?? line;
         // Beside columns, a fact that no longer fits the Environment column moves beneath, whole, rather than running
         // under the next column (F21 at 1000 px). A phone row folds two facts and ellipsizes the deploy text instead.
         return <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1, columnGap: theme.space.s8,
           ...(columns ? { flexWrap: 'wrap' as const } : {}) }}>
-          {line ? <Text variant="meta" style={meta} numberOfLines={1}>{line}</Text> : null}
+          {age ?? (line ? <Text variant="meta" style={meta} numberOfLines={1}>{line}</Text> : null)}
           {facts.map(fact => <ServiceBylineFact key={fact.field.id} fact={fact}
             environmentId={row.environmentId} collectorMachineId={row.collectorMachineId}
             testID={`${props.testID}.row.${row.environmentId}:byline:${fact.field.id}`}
@@ -316,7 +322,25 @@ function useAuthoredRows(items: readonly EnvironmentItem[], parts: readonly RowP
   }, [accountId, items, parts, presentations]);
 }
 
-type LineRow = Pick<Row, 'deploymentTitle' | 'runsOn' | 'lastDeploy' | 'steps' | 'stepCaption' | 'liveAddress'>
+function DeploymentRowAge(props: Readonly<{
+  atMs: number;
+  prefix: string | null;
+  style: React.ComponentProps<typeof Text>['style'];
+}>) {
+  const age = useCompactRelativeTime(props.atMs);
+  return <Text variant="meta" style={props.style} numberOfLines={1}>
+    {props.prefix ? `${props.prefix} · ${age}` : age}
+  </Text>;
+}
+
+function DeploymentRemovedState(props: Readonly<{ atMs: number; testID: string }>) {
+  const when = useCompactRelativeTime(props.atMs);
+  return <DeploymentEnvironmentStateMark testID={props.testID}
+    state={{ tone: 'quiet', text: t('projects.deployments.removedOn', { when }) }} />;
+}
+
+type LineRow = Pick<Row, 'deploymentTitle' | 'runsOn' | 'steps' | 'stepCaption' | 'liveAddress'>
+  & { lastDeploy?: string | null }
   & Partial<Pick<Row, 'state'>>;
 
 /**

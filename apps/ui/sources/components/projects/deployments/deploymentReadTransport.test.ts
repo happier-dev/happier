@@ -4,6 +4,7 @@ import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/extern
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -287,11 +288,13 @@ describe('deployment scoped read transport', () => {
     });
 
     it.each(['deployment_service', 'managed_deployment', 'deployment_service_disabled', 'selected_environment', 'selected_environment_refused',
-        'selected_environment_cold'] as const)('reads %s database size and only discovers Workbench subjects for a selected Environment', async kind => {
+        'selected_environment_cold', 'parallel_sizes', 'parallel_selected_database'] as const)('reads %s database size and only discovers Workbench subjects for a selected Environment', async kind => {
+        const parallelSizes = kind === 'parallel_sizes';
+        const parallelSelected = kind === 'parallel_selected_database';
         const disabled = kind === 'deployment_service_disabled';
         const nativeKind = kind !== 'managed_deployment';
         const cold = kind === 'selected_environment_cold';
-        const exactEnvironment = kind === 'selected_environment' || kind === 'selected_environment_refused' || cold;
+        const exactEnvironment = kind === 'selected_environment' || kind === 'selected_environment_refused' || cold || parallelSelected;
         const subjectReadRefused = kind === 'selected_environment_refused';
         // QA-B E14: the native PostgreSQL template names its service database and its database happier.
         const service = exactEnvironment ? 'database' : 'postgres';
@@ -307,6 +310,10 @@ describe('deployment scoped read transport', () => {
             templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1', ref: { kind: 'version' as const, version: '1' } },
             definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: [service],
             data: kind === 'managed_deployment' ? [] : [{ service, engine: 'postgres' as const }] } };
+        if (parallelSizes) {
+            content.template.services.push('analytics');
+            content.template.data.push({ service: 'analytics', engine: 'postgres' });
+        }
         const environmentRef = { serverId, projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id };
         const runtimeLink = createDeploymentTargetLinkHeaderV1({ id: 'runtime-link', environmentId: detail.environment.id,
             activeDeploymentId: 'serving-receipt', machines: ['member'],
@@ -379,12 +386,16 @@ describe('deployment scoped read transport', () => {
             }) : null;
         const invocations: unknown[] = [];
         const sizeInputs: unknown[] = [];
+        const workbenchInputs: unknown[] = [];
+        const actionsMaySettle = createDeferred<void>();
         await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0,
             machineId: 'controller', installationId: 'controller-installation',
             additionalMachines: [{ machineId: runtimeMember.machineId, installationId: runtimeMember.installationId }],
             failure: () => subjectReadRefused ? { errorCode: 'target_unavailable', error: 'Target unavailable' } : null,
-            execute: (value, context) => {
+            execute: async (value, context) => {
                 invocations.push(context.envelope);
+                workbenchInputs.push(value);
+                if (parallelSelected) await actionsMaySettle.promise;
                 expect(context.requesterAccountContext.token).toBe(writer.credentials.token);
                 const input = value as { action: { localId: string } };
                 expect(input.action.localId).toBe(listLocalId);
@@ -393,9 +404,16 @@ describe('deployment scoped read transport', () => {
         await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.data.size', tokenEpoch: 0,
             machineId: runtimeMember.machineId, installationId: runtimeMember.installationId,
             additionalMachines: [{ machineId: 'controller', installationId: 'controller-installation' }],
-            execute: (value, context) => {
+            execute: async (value, context) => {
                 invocations.push(context.envelope);
                 sizeInputs.push(value);
+                if (parallelSelected || parallelSizes) {
+                    await actionsMaySettle.promise;
+                    if ((value as { service: string }).service === 'analytics') return {
+                        ok: false, error: 'machine_unavailable', role: 'target',
+                        machineIds: [runtimeMember.machineId], nextActions: ['start'],
+                    };
+                }
                 return { ok: true, size: { service, deploymentId: 'serving-receipt',
                     size: { status: 'available', bytes: 4096, measurement: 'database_bytes', observedAtMs: 1 },
                     growth: { status: 'unavailable', reason: 'previous_sample_required' } } };
@@ -403,13 +421,46 @@ describe('deployment scoped read transport', () => {
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'account-owner' },
             isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const transport = createDeploymentReadTransport(lifetime);
-        const controller = exactEnvironment ? createDeploymentReadControllerV1({ scope: lifetime.scope, transport }) : null;
+        const controller = exactEnvironment && !parallelSelected ? createDeploymentReadControllerV1({ scope: lifetime.scope, transport }) : null;
         const accountPage = controller?.acquireDataServicePage({}, { mounted: true, visible: true, focused: true });
         await accountPage?.refresh();
         const beforeExactRead = homes.requests.filter(request => request.path === '/v1/actions/action.invoke').length;
         const exactRead = controller ? await renderHook(() => useDeploymentDataServicePage(controller,
             { mounted: true, visible: true, focused: true }, { environmentId: detail.environment.id })) : null;
         try {
+            if (parallelSelected) {
+                const read = transport.listDataServicePage!(lifetime.scope, {
+                    environmentId: detail.environment.id, database: service,
+                }, { signal: new AbortController().signal });
+                try {
+                    // Neither Action may depend on the other response.
+                    await vi.waitFor(() => expect([sizeInputs.length, workbenchInputs.length]).toEqual([1, 1]));
+                } finally {
+                    actionsMaySettle.resolve();
+                    expect(await read).toMatchObject({ ok: true, value: { items: [{
+                        databaseSizes: [{ service, size: { status: 'available' } }],
+                        workbenchTarget: { ok: true, value: selected },
+                    }] } });
+                    expect([sizeInputs.length, workbenchInputs.length]).toEqual([1, 1]);
+                }
+                return;
+            }
+            if (parallelSizes) {
+                const read = transport.listDataServicePage!(lifetime.scope, {}, { signal: new AbortController().signal });
+                try {
+                    // Both requests must reach the Action boundary before either response is released.
+                    await vi.waitFor(() => expect(sizeInputs).toHaveLength(2));
+                } finally {
+                    actionsMaySettle.resolve();
+                    const page = await read;
+                    expect(page).toMatchObject({ ok: true, value: { items: [{ databaseSizes: [
+                        { service, size: { status: 'available' } },
+                        { service: 'analytics', size: { status: 'unavailable', reason: 'machine_unavailable' } },
+                    ] }] } });
+                    expect(sizeInputs).toHaveLength(2);
+                }
+                return;
+            }
             if (exactRead) await vi.waitFor(() => expect(exactRead.getCurrent().snapshot.status).toBe('ready'));
             const page = exactRead ? { ok: true as const, value: exactRead.getCurrent().snapshot.value! }
                 : await transport.listDataServicePage!(lifetime.scope, {}, { signal: new AbortController().signal });
@@ -432,13 +483,15 @@ describe('deployment scoped read transport', () => {
                     [service]: { ok: true, subject: { kind: 'database', serverId,
                         target: { kind: 'environment', environmentId: detail.environment.id, service } } },
                 } }] } });
-                expect(invocations).toMatchObject(exactEnvironment ? [
-                    { target: { kind: 'machine', machineId: 'controller' }, input: {
-                        action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: listLocalId } } },
-                    { target: { kind: 'machine', machineId: runtimeMember.machineId }, input: { service } },
-                ] : [
-                    { target: { kind: 'machine', machineId: runtimeMember.machineId }, input: { service } },
-                ]);
+                expect(invocations).toHaveLength(exactEnvironment ? 2 : 1);
+                expect(invocations).toContainEqual(expect.objectContaining({
+                    target: expect.objectContaining({ kind: 'machine', machineId: runtimeMember.machineId }),
+                    input: expect.objectContaining({ service }),
+                }));
+                if (exactEnvironment) expect(invocations).toContainEqual(expect.objectContaining({
+                    target: expect.objectContaining({ kind: 'machine', machineId: 'controller' }),
+                    input: expect.objectContaining({ action: expect.objectContaining({ pluginId: DATABASE_PLUGIN_ID_V1, localId: listLocalId }) }),
+                }));
             } else {
                 expect(page).toMatchObject({ ok: true, value: { items: inventory.map(({ environment }) => ({
                     environment: { id: environment.id }, databaseSizes: [],
@@ -475,6 +528,8 @@ describe('deployment scoped read transport', () => {
         const active = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
             id: 'serving-old', contentArtifactId: 'serving-artifact', state: 'succeeded' }) });
         active.content.commitSubject = 'Older serving commit';
+        const actor = { actorKind: 'agent', sessionId: 'deploy-session', onBehalfOf: { serverId, accountId: 'account-owner' } };
+        Object.assign(active.content, { actor });
         const latest = createDeploymentReceiptHeaderV1({ id: 'latest-failed', contentArtifactId: 'failed-artifact',
             state: 'failed', requestedByAccountId: 'latest-requester' });
         const withoutSubject = { ...latest, contentArtifactId: 'without-commit-subject' };
@@ -556,7 +611,7 @@ describe('deployment scoped read transport', () => {
         let bodyParses: number;
         try {
             expect(await readItem()).toMatchObject({ liveAddress: 'https://app.example.test/',
-                currentDeployment: { id: active.deployment.id, commitSubject: 'Older serving commit' } });
+                currentDeployment: { id: active.deployment.id, commitSubject: 'Older serving commit', actor } });
             bodyParses = parse.mock.calls.filter(([value]) => value === servingBody).length;
         } finally { parse.mockRestore(); }
         expect(bodyParses).toBe(1);

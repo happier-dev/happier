@@ -39,7 +39,7 @@ import {
 import { groupDeploymentRowsByProject } from './deploymentProjectGroups';
 import { buildDeploymentEnvironmentHref, buildDeploymentProjectHref, SERVICES_ROUTE } from './deploymentNavigation';
 import { useServicesDeploymentInventory } from './useDeploymentProject';
-import { useServicesListView, useServicesSpaceHeader } from './useServicesListView';
+import { useServicesListView, useServicesSpaceHeader, type ServicesListViewController } from './useServicesListView';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { DeploymentEnvironmentRowMenu, DeploymentEnvironmentStateMark, DeploymentTreeRow, deploymentRowStateNeedsYou } from './rows/DeploymentEnvironmentRow';
 import { usePinnedEnvironmentIds } from '@/sync/domains/workspaces/projectAccountRows';
@@ -143,16 +143,12 @@ export const ServicesColumn = React.memo(function ServicesColumn() {
   // Saved views and filters (owner D5, agreed with PFC-SERVICES 11:15Z): the column header places the one Services
   // header (title menu, funnel, strip); the Apps page beside it adds none, and both narrow through the same draft.
   const servicesView = useServicesListView(read.snapshot.value?.items, demand.visible);
-  const spaceHeader = useServicesSpaceHeader(servicesView, 'services-column-space');
-  const space: ServicesColumnSpace = {
+  const space = React.useMemo<ServicesColumnSpace>(() => ({
     isVisible: servicesView.isVisible,
     narrowing: servicesView.narrowing,
     matchedCount: servicesView.filterResult.matchedCount,
-    titleControl: spaceHeader.titleControl,
-    filterButton: spaceHeader.filterButton,
-    band: <>{spaceHeader.strip}{spaceHeader.overlays}</>,
-    conditions: spaceHeader.conditionRow,
-  };
+    view: servicesView,
+  }), [servicesView]);
   return (
     <ServicesColumnView
       space={space}
@@ -429,32 +425,23 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
     );
   };
 
-  return (
-    <View testID="services-column" style={styles.column}>
-      <CollectionList
-        testID="services-column:list"
-        surface="plane"
-        title={t('projects.deployments.services.title')}
-        // The grouping switch (owner 2026-11-16 10:20Z): the Session list's own control (SegmentedTabBar) in the title row.
-        titleAccessory={<ServicesColumnGroupingSwitch grouping={props.grouping} onChange={props.onGroupingChange} />}
-        {...(props.space ? { titleControl: props.space.titleControl, strip: props.space.band, conditions: props.space.conditions } : {})}
-        // A count speaks only once the whole list is known (no "0", no count of one page); a saved view counts what it keeps.
-        count={complete && items.length > 0 ? (props.space?.narrowing ? props.space.matchedCount : items.length) : undefined}
-        create={props.create}
-        search={
-          searchable
-            ? {
-                testID: 'services-column:search',
-                value: query,
-                onChangeText: setQuery,
-                ...(props.space ? { trailing: props.space.filterButton } : {}),
-                placeholder: t(
-                  'projects.deployments.services.searchPlaceholder',
-                ),
-              }
-            : null
-        }
-      >
+  const space = props.space;
+  const list = {
+    testID: 'services-column:list',
+    surface: 'plane',
+    title: t('projects.deployments.services.title'),
+    titleAccessory: <ServicesColumnGroupingSwitch grouping={props.grouping} onChange={props.onGroupingChange} />,
+    // A count speaks only once the whole list is known (no "0", no count of one page); a saved view counts what it keeps.
+    count: complete && items.length > 0 ? (space?.narrowing ? space.matchedCount : items.length) : undefined,
+    create: props.create,
+    search: searchable ? {
+      testID: 'services-column:search',
+      value: query,
+      onChangeText: setQuery,
+      placeholder: t('projects.deployments.services.searchPlaceholder'),
+    } : null,
+  } satisfies React.ComponentProps<typeof CollectionList>;
+  const listRows = <>
         <CollectionNavigationRow
           testID="services-column:all"
           href={SERVICES_ROUTE}
@@ -566,7 +553,12 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
           <ServicesColumnTypeSections controller={props.controller} demand={demand} scope={props.lifetime?.scope ?? null}
             serverId={serverId} needle={needle} onNavigate={onNavigate} />
         ) : null}
-      </CollectionList>
+  </>;
+  return (
+    <View testID="services-column" style={styles.column}>
+      {space?.view ? <ServicesColumnListWithSpace {...list} view={space.view}>{listRows}</ServicesColumnListWithSpace>
+        : <CollectionList {...list} titleControl={space?.titleControl} strip={space?.band} conditions={space?.conditions}
+          search={list.search && space ? { ...list.search, trailing: space.filterButton } : list.search}>{listRows}</CollectionList>}
     </View>
   );
 });
@@ -578,12 +570,18 @@ type ServicesColumnSpace = Readonly<{
   isVisible: (environmentId: string) => boolean;
   narrowing: boolean;
   matchedCount: number;
-  titleControl: React.ReactNode;
-  filterButton: React.ReactNode;
-  band: React.ReactNode;
-  /** The saved view's condition tokens, on a line of their own under the band. */
-  conditions: React.ReactNode;
+  view?: ServicesListViewController;
+  titleControl?: React.ReactNode;
+  filterButton?: React.ReactNode;
+  band?: React.ReactNode;
+  conditions?: React.ReactNode;
 }>;
+
+function ServicesColumnListWithSpace({ view, search, ...list }: React.ComponentProps<typeof CollectionList> & { view: ServicesListViewController }) {
+  const header = useServicesSpaceHeader(view, 'services-column-space');
+  return <CollectionList {...list} titleControl={header.titleControl} strip={<>{header.strip}{header.overlays}</>}
+    conditions={header.conditionRow} search={search ? { ...search, trailing: header.filterButton } : search} />;
+}
 
 /**
  * Named by its Project, the Environment beside it (lab "billing-api  Production"): the All and Pinned rows. An

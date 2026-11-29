@@ -1,6 +1,7 @@
 import * as React from 'react';
 import {
     formatRelativeTime,
+    formatRelativeTimeShort,
     formatShortRelativeTimeAt,
     readRelativeTimeShortRefreshAtMs,
     readShortRelativeTimeRefreshAtMs,
@@ -75,4 +76,9 @@ export function useWorkRelativeTime(timestamp: number, fixedNowMs?: number): str
 /** The full feed age ("just now", "5 minutes ago") on the same minute/hour/day deadlines. */
 export function useRelativeTime(timestamp: number): string {
     return formatRelativeTime(timestamp, useRelativeLabelClockMs(timestamp, readRelativeTimeShortRefreshAtMs));
+}
+
+/** Compact, localized age with the same deadline as the full feed label. */
+export function useCompactRelativeTime(timestamp: number): string {
+    return formatRelativeTimeShort(timestamp, useRelativeLabelClockMs(timestamp, readRelativeTimeShortRefreshAtMs));
 }

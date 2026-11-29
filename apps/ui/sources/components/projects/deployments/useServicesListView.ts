@@ -109,23 +109,25 @@ export function useServicesListView(
     (environmentId: string) => !narrowing || visible.has(environmentId),
     [narrowing, visible],
   );
-  return {
+  const { setFilters, spaces, selectedSpaceId, selectedSpace, activeSpace, spacesEnabled, spacesReady, spaceSettingsScope } = binding;
+  return React.useMemo(() => ({
     focused,
     items: held,
     filters,
     // The header's whole next filter from this registry: it replaces the draft, so a removed condition is gone.
-    setFilters: binding.setFilters,
+    setFilters,
     isVisible,
     narrowing,
     filterResult,
-    spaces: binding.spaces,
-    selectedSpaceId: binding.selectedSpaceId,
-    selectedSpace: binding.selectedSpace,
-    activeSpace: binding.activeSpace,
-    spacesEnabled: binding.spacesEnabled,
-    spacesReady: binding.spacesReady,
-    spaceSettingsScope: binding.spaceSettingsScope,
-  };
+    spaces,
+    selectedSpaceId,
+    selectedSpace,
+    activeSpace,
+    spacesEnabled,
+    spacesReady,
+    spaceSettingsScope,
+  }), [focused, held, filters, setFilters, isVisible, narrowing, filterResult, spaces, selectedSpaceId,
+    selectedSpace, activeSpace, spacesEnabled, spacesReady, spaceSettingsScope]);
 }
 
 export type ServicesListViewController = ReturnType<typeof useServicesListView>;

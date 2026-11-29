@@ -19,6 +19,7 @@ import type {
   DeploymentReadDemandV1,
 } from '@happier-dev/deployments';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -172,11 +173,11 @@ import { showDeploymentPromotionSheet } from './DeploymentPromotionSheet';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useDeploymentActorPresentations } from './useDeploymentActorPresentations';
 import {
-  useDeploymentAttemptHistory,
   useDeploymentEnvironment,
   useDeploymentHistory,
-  useDeploymentReceipt,
-  useEnvironmentBackupSummary,
+  useReceiptRead,
+  useDeploymentReceiptWithContext,
+  projectEnvironmentBackupSummary,
   useDeploymentEnvironmentDomains,
 } from './useDeploymentReads';
 import { useEnvironmentNavigation, selectEnvironmentNavigationItem } from './environmentNavigation';
@@ -252,6 +253,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       /** The captured Home/Account the Variables draft writes under; absent while it is not current. */
       lifetime?: ServerAccountScopeLifetime | null;
       workspaceRef?: WorkspaceRefV1 | null;
+      sourceRead?: ReturnType<typeof useProjectSource>;
       /** Outside a Project page, the Project the hosting route carries: named in the meta line and opened from it. */
       project?: Readonly<{ name: string; onOpen: () => void }> | null;
       /** The Environments list on this page already offers Prepare with an agent, so the Overview doesn't repeat it. */
@@ -298,7 +300,11 @@ export const DeploymentEnvironmentDetail = React.memo(
       props.environmentId,
       props.demand,
     );
-    const history = useDeploymentAttemptHistory(props.controller, props.environmentId, props.demand);
+    const [ownDestination, setOwnDestination] =
+      React.useState<DeploymentEnvironmentDestinationV1>(OVERVIEW);
+    const { tab, section: settingsSection, statefulService } =
+      props.destination ?? ownDestination;
+    const overview = tab === 'overview';
     // One stable handler for every receipt row; each row binds its own id, so a parent render redraws none of them.
     const openReceipt = useEventCallback(props.onOpenReceipt);
     const openAdminAddress = useEventCallback((url: string) => {
@@ -306,7 +312,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     });
     const detail = environment.snapshot.value;
     const definitionDocument = useStoredDefinitionDocument(props.environmentId, detail?.content.definition);
-    const projectSource = useProjectSource(props.lifetime ?? null, detail?.environment.projectSourceId ?? null);
+    const ownSourceRead = useProjectSource(props.sourceRead ? null : props.lifetime ?? null,
+      detail?.environment.projectSourceId ?? null);
+    const projectSource = props.sourceRead ?? ownSourceRead;
     // "Point at another service" offers this Environment's declared exports (L-C variables/refpick).
     const serviceExports = detail?.content.ownServer?.serviceExports;
     const detailEnvironmentId = detail?.environment.id ?? null;
@@ -326,19 +334,19 @@ export const DeploymentEnvironmentDetail = React.memo(
     const openRailpackSetup = useOpenDeploymentRailpackSetup();
     const runtime = detail?.runtimeTargetLink ?? null;
     const activeId = runtime?.activeDeploymentId ?? null;
-    const active = useDeploymentReceipt(
-      props.controller,
-      props.environmentId,
-      activeId,
-      props.demand,
-    );
-    // The serving deploy's pre-migration backup, from the same receipt lease: the restore entry on Settings → Backups.
-    const backupSummary = useEnvironmentBackupSummary(
-      props.controller,
-      props.environmentId,
-      activeId,
-      props.demand,
-    );
+    const settings = tab === 'settings';
+    // The header still uses recent attempts for Roll back, Build logs, removal review and first-deploy placement.
+    const needsHistory = overview || settings || activeId !== null || detail?.environment.deletedAtMs !== undefined
+      || !!props.readLogs || !!props.disposition || !!props.deploy;
+    // History's unfiltered page also serves the header. Other tabs read only actual attempts.
+    const history = useDeploymentHistory(needsHistory ? props.controller : null, props.environmentId, props.demand,
+      tab === 'history' ? undefined : { attemptsOnly: true });
+    const needsReceipt = overview || settings || tab === 'domains' || tab === 'telemetry'
+      || !!props.readLogs || !!props.disposition || !!props.deploy || runtime?.source.kind === 'plugin'
+      || (!!props.promote && detail?.environment.protection === 'nonProduction');
+    const receipt = useReceiptRead(needsReceipt ? props.controller : null, props.environmentId, activeId, props.demand);
+    const active = useDeploymentReceiptWithContext(receipt, environment, history);
+    const backupSummary = projectEnvironmentBackupSummary(receipt, Boolean(activeId));
     const machineIds = React.useMemo(
       () => runtime?.machines ?? [],
       [runtime?.machines],
@@ -418,11 +426,6 @@ export const DeploymentEnvironmentDetail = React.memo(
     const backupContext = React.useMemo(() => backupConfigured
       ? [{ kind: 'backup' as const, serverId: props.serverId, environmentId: props.environmentId }] : undefined,
     [backupConfigured, props.serverId, props.environmentId]);
-    const [ownDestination, setOwnDestination] =
-      React.useState<DeploymentEnvironmentDestinationV1>(OVERVIEW);
-    const { tab, section: settingsSection, statefulService } =
-      props.destination ?? ownDestination;
-    const overview = tab === 'overview';
     const catalogUpdate = useRegistryAppUpdate(detail,
       overview && props.demand.mounted && props.demand.visible && props.demand.focused);
     const onNavigate = props.onNavigate ?? setOwnDestination;
@@ -430,7 +433,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const automationsReveal = useSettingReveal(tab === ENVIRONMENT_AUTOMATIONS_DESTINATION.tab
       && settingsSection === ENVIRONMENT_AUTOMATIONS_DESTINATION.section ? settingsSection : null, REVEAL_DELAY_MS);
     const navigationScope = React.useMemo(() => ({ serverId: props.serverId, accountId: props.accountId }), [props.serverId, props.accountId]);
-    const buildDeploymentId = history.result.items[0]?.id ?? activeId;
+    const buildDeploymentId = history.result.items.find(receipt => receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1)?.id ?? activeId;
     const logsOffered = detail !== null && (buildDeploymentId !== null || (machineIds.length === 1 && runtime?.source.kind === 'host'));
     const navigation = useEnvironmentNavigation({ scope: navigationScope, environmentId: props.environmentId,
       companions: logsOffered ? LOGS_COMPANION : NO_COMPANION,
@@ -733,7 +736,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const knownHistory = historyPage;
     const hasNoDeploymentHistory = (targetLinkId: string | null) => knownHistory !== null && !knownHistory.hasNextPage
       && knownHistory.coverage !== 'partial' && !knownHistory.items.some(receipt => receipt.operation !== 'teardown'
-        && (!targetLinkId || receipt.targetLinkId === targetLinkId));
+        && receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1 && (!targetLinkId || receipt.targetLinkId === targetLinkId));
     const openDisposition = (targetLinkId: string | null, initialChoice?: 'detach') => {
       const links = disposition.review.retainedTargets;
       const subject = targetLinkId ? links.find((link) => link.id === targetLinkId) ?? null : null;

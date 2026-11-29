@@ -36,26 +36,30 @@ export function projectDeploymentEnvironmentTabResult<T>(snapshot: Pick<Deployme
 
 /** The controller spends private continuation state only for explicit navigation intent. */
 function useDeploymentPage<T extends DeploymentReadPageFactsV1, PageOption extends string>(
-    acquire: (() => DeploymentReadPageLeaseV1<T, PageOption>) | null, demand: DeploymentReadDemandV1,
+    acquire: ((initialDemand: DeploymentReadDemandV1) => DeploymentReadPageLeaseV1<T, PageOption>) | null, demand: DeploymentReadDemandV1,
     readRetained?: () => DeploymentReadSnapshotV1<T> | null,
 ) {
-    const lease = useDeploymentLeaseBinding(acquire);
+    const lease = useDeploymentLeaseBinding(acquire, demand);
     const read = useDeploymentSnapshot<T>(lease, demand, readRetained);
     // Button callers may pass a native press event. Only the explicit page option is navigation state.
     const nextPage = React.useCallback((option?: PageOption) => lease?.nextPage(typeof option === 'string' ? option : undefined), [lease]);
     const previousPage = React.useCallback(() => lease?.previousPage(), [lease]);
     const { snapshot } = read;
-    return { ...read, hasNextPage: snapshot.status === 'ready' && (snapshot.value?.hasNextPage ?? false),
-        hasPreviousPage: snapshot.value?.hasPreviousPage ?? false, nextPage, previousPage };
+    return React.useMemo(() => ({ ...read, hasNextPage: snapshot.status === 'ready' && (snapshot.value?.hasNextPage ?? false),
+        hasPreviousPage: snapshot.value?.hasPreviousPage ?? false, nextPage, previousPage }), [read, snapshot, nextPage, previousPage]);
 }
 
-function useDeploymentLeaseBinding<L extends DeploymentReadLeaseV1<unknown>>(acquire: (() => L) | null) {
+function useDeploymentLeaseBinding<L extends DeploymentReadLeaseV1<unknown>>(
+    acquire: ((initialDemand: DeploymentReadDemandV1) => L) | null, demand: DeploymentReadDemandV1,
+) {
+    const currentDemand = React.useRef(demand);
+    React.useLayoutEffect(() => { currentDemand.current = demand; }, [demand]);
     const [binding, setBinding] = React.useState<Readonly<{
         acquire: typeof acquire; lease: L | null;
     }> | null>(null);
     // Acquire only after commit: abandoned/StrictMode renders own no demand.
     React.useEffect(() => {
-        const lease = acquire?.() ?? null;
+        const lease = acquire?.(currentDemand.current) ?? null;
         setBinding({ acquire, lease });
         return () => { lease?.release(); };
     }, [acquire]);
@@ -74,11 +78,11 @@ function useDeploymentSnapshot<T>(lease: DeploymentReadLeaseV1<T> | null, demand
     const getSnapshot = React.useCallback(() => lease?.getSnapshot() ?? readRetained?.() ?? IDLE, [lease, readRetained]);
     const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const refresh = React.useCallback(() => lease?.refresh({ supersede: true }) ?? Promise.resolve(), [lease]);
-    return { snapshot, refresh };
+    return React.useMemo(() => ({ snapshot, refresh }), [snapshot, refresh]);
 }
 
-function useDeploymentLease<T>(acquire: (() => DeploymentReadLeaseV1<T>) | null, demand: DeploymentReadDemandV1) {
-    return useDeploymentSnapshot(useDeploymentLeaseBinding(acquire), demand);
+function useDeploymentLease<T>(acquire: ((initialDemand: DeploymentReadDemandV1) => DeploymentReadLeaseV1<T>) | null, demand: DeploymentReadDemandV1) {
+    return useDeploymentSnapshot(useDeploymentLeaseBinding(acquire, demand), demand);
 }
 
 export function useDeploymentCollection(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1,
@@ -99,7 +103,7 @@ export function useDeploymentCollection(controller: DeploymentReadControllerV1 |
             previewRepositoryId: query.previewRepositoryId, previewPullRequestIds,
             previewTemplateEnvironmentId: query.previewTemplateEnvironmentId };
         return {
-            acquire: () => controller.acquireCollection(position, INACTIVE),
+            acquire: (initialDemand: DeploymentReadDemandV1) => controller.acquireCollection(position, initialDemand),
             readRetained: () => controller.getCollectionSnapshot(position),
         };
         // The canonical set key preserves the lease across equivalent inline vectors.
@@ -108,33 +112,33 @@ export function useDeploymentCollection(controller: DeploymentReadControllerV1 |
         query.previewRepositoryId, previewPullRequestIdsKey, query.previewTemplateEnvironmentId]);
     const page = useDeploymentPage(read?.acquire ?? null,
         visibleHealthOnly ? { ...demand, healthEnvironmentIds } : demand, read?.readRetained);
-    return { ...page, setHealthEnvironmentIds };
+    return React.useMemo(() => ({ ...page, setHealthEnvironmentIds }), [page, setHealthEnvironmentIds]);
 }
 
 export function useDeploymentDomainPage(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1,
     query: DeploymentAccountPageQueryV1 = {}) {
-    const acquire = React.useMemo(() => controller ? () => controller.acquireDomainPage(query, INACTIVE) : null,
+    const acquire = React.useMemo(() => controller ? (initialDemand: DeploymentReadDemandV1) => controller.acquireDomainPage(query, initialDemand) : null,
         [controller, query.cursor, query.limit]);
     return useDeploymentPage(acquire, demand);
 }
 
 export function useDeploymentDataServicePage(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1,
     query: DeploymentDataServiceQueryV1 = {}) {
-    const acquire = React.useMemo(() => controller ? () => controller.acquireDataServicePage(query, INACTIVE) : null,
+    const acquire = React.useMemo(() => controller ? (initialDemand: DeploymentReadDemandV1) => controller.acquireDataServicePage(query, initialDemand) : null,
         [controller, query.cursor, query.limit, query.environmentId, query.database, query.operationalFacts]);
     return useDeploymentPage(acquire, demand);
 }
 
 /** Navigation consumes the owner's stable summary, never folds receipt rows itself. */
 export function useDeploymentActivity(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1) {
-    const acquire = React.useMemo(() => controller ? () => controller.acquireActivity(INACTIVE) : null, [controller]);
+    const acquire = React.useMemo(() => controller ? (initialDemand: DeploymentReadDemandV1) => controller.acquireActivity(initialDemand) : null, [controller]);
     return useDeploymentLease(acquire, demand);
 }
 
 export function useDeploymentChip(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
     deploymentId: string | null, demand: DeploymentReadDemandV1) {
     const acquire = React.useMemo(() => controller && environmentId && deploymentId
-        ? () => controller.acquireReceiptChip(environmentId, deploymentId, INACTIVE) : null,
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireReceiptChip(environmentId, deploymentId, initialDemand) : null,
     [controller, environmentId, deploymentId]);
     return useDeploymentLease(acquire, demand);
 }
@@ -161,7 +165,7 @@ export function useDeploymentEnvironmentHealthRecord(controller: DeploymentReadC
 function useEnvironmentRead(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
     demand: DeploymentReadDemandV1, health: boolean | string) {
     const acquire = React.useMemo(() => controller && environmentId
-        ? () => controller.acquireEnvironment(environmentId, INACTIVE, { health }) : null,
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireEnvironment(environmentId, initialDemand, { health }) : null,
     [controller, environmentId, health]);
     return useDeploymentLease(acquire, demand);
 }
@@ -207,13 +211,18 @@ export function useDeploymentEnvironmentName(controller: DeploymentReadControlle
 export function useEnvironmentBackupSummary(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
     receiptId: string | null, demand: DeploymentReadDemandV1, backupId?: string | null) {
     const read = useReceiptRead(controller, environmentId, receiptId, demand);
+    return projectEnvironmentBackupSummary(read, Boolean(controller && environmentId && receiptId), backupId);
+}
+
+export function projectEnvironmentBackupSummary(read: ReturnType<typeof useReceiptRead>, hasReceipt: boolean,
+    backupId?: string | null) {
     const receipt = read.snapshot.value;
     const capture = receipt?.content?.ownServer?.preMigrationBackup;
     const summary: DeploymentRetainedBackupSummary | null = receipt && capture
         && (backupId == null || capture.source.snapshot.snapshotId === backupId)
         ? { deploymentId: receipt.deployment.id, targetLinkId: receipt.deployment.targetLinkId,
             backupId: capture.source.snapshot.snapshotId, label: capture.source.snapshot.time, capture } : null;
-    const result: DeploymentReferenceResult<DeploymentRetainedBackupSummary> = !controller || !environmentId || !receiptId
+    const result: DeploymentReferenceResult<DeploymentRetainedBackupSummary> = !hasReceipt
         ? { status: 'unavailable', value: null, reason: 'backup_receipt_required', retryable: false }
         : referenceResult(read.snapshot, summary, 'backup_required');
     return { result, retry: read.refresh };
@@ -238,7 +247,7 @@ export function useDeploymentEnvironmentChecks(controller: DeploymentReadControl
 export function useDeploymentEnvironmentDomains(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
     demand: DeploymentReadDemandV1, query: Readonly<{ cursor?: string }> = {}) {
     const acquire = React.useMemo(() => controller && environmentId
-        ? () => controller.acquireDomains(environmentId, query, INACTIVE) : null,
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireDomains(environmentId, query, initialDemand) : null,
     [controller, environmentId, query.cursor]);
     const read = useDeploymentPage(acquire, demand);
     return { ...read, result: projectDeploymentEnvironmentTabResult(read.snapshot, read.snapshot.value?.items ?? NO_TAB_ITEMS,
@@ -271,9 +280,9 @@ export function useDeploymentHistory(controller: DeploymentReadControllerV1 | nu
     const { cursor, state, actorAccountId, operation, attemptsOnly } = query;
     // The read owner applies the narrowing before paging; each distinct query is its own keyed page lease.
     const acquire = React.useMemo(() => controller && environmentId
-        ? () => controller.acquireHistory(environmentId, { ...(cursor === undefined ? {} : { cursor }),
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireHistory(environmentId, { ...(cursor === undefined ? {} : { cursor }),
             ...(state === undefined ? {} : { state }), ...(actorAccountId === undefined ? {} : { actorAccountId }),
-            ...(operation === undefined ? {} : { operation }), ...(attemptsOnly ? { attemptsOnly } : {}) }, INACTIVE) : null,
+            ...(operation === undefined ? {} : { operation }), ...(attemptsOnly ? { attemptsOnly } : {}) }, initialDemand) : null,
     [controller, environmentId, cursor, state, actorAccountId, operation, attemptsOnly]);
     const read = useDeploymentPage(acquire, demand);
     return { ...read, result: projectDeploymentEnvironmentTabResult(read.snapshot, read.snapshot.value?.items ?? NO_TAB_ITEMS,
@@ -289,7 +298,7 @@ export function useDeploymentAttemptHistory(controller: DeploymentReadController
 export function useReceiptRead(controller: DeploymentReadControllerV1 | null, environmentId: string | null, deploymentId: string | null,
     demand: DeploymentReadDemandV1) {
     const acquire = React.useMemo(() => controller && environmentId && deploymentId
-        ? () => controller.acquireReceipt(environmentId, deploymentId, INACTIVE) : null,
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireReceipt(environmentId, deploymentId, initialDemand) : null,
     [controller, environmentId, deploymentId]);
     return useDeploymentLease(acquire, demand);
 }
@@ -299,6 +308,11 @@ export function useDeploymentReceipt(controller: DeploymentReadControllerV1 | nu
     const read = useReceiptRead(controller, environmentId, deploymentId, demand);
     const environment = useEnvironmentRead(controller, environmentId, demand, deploymentId ?? false);
     const history = useDeploymentAttemptHistory(controller, deploymentId ? environmentId : null, demand);
+    return useDeploymentReceiptWithContext(read, environment, history);
+}
+
+export function useDeploymentReceiptWithContext(read: ReturnType<typeof useReceiptRead>,
+    environment: ReturnType<typeof useEnvironmentRead>, history: ReturnType<typeof useDeploymentAttemptHistory>) {
     const detail = environment.snapshot.value;
     const runtime = detail?.runtimeTargetLink;
     const value = read.snapshot.value;

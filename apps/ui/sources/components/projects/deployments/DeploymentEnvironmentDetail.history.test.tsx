@@ -157,6 +157,19 @@ async function renderHistory(
 }
 
 describe('Environment → History', () => {
+  it('requests only the History tab page when opened directly', async () => {
+    const environmentId = createDeploymentEnvironmentDetailV1().environment.id;
+    const queries: DeploymentHistoryQueryV1[] = [];
+    const view = await renderHistory(query => {
+      queries.push(query);
+      return { items: receipts(environmentId), nextCursor: null };
+    });
+    try {
+      expect(await view.settle('project-deployments.environment.history')).not.toBeNull();
+      expect(queries.map(query => query.attemptsOnly === true)).toEqual([false]);
+    } finally { await view.screen.unmount(); view.controller.retire(); }
+  });
+
   it('a row older than a day says the same day count as its day group', async () => {
     const { t } = await import('@/text');
     const environmentId = createDeploymentEnvironmentDetailV1().environment.id;
