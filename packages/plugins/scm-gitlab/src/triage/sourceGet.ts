@@ -78,7 +78,9 @@ function unresolved(
 async function executeGitlabTriageEntry(
   input: GitlabGetOperationInput,
   captureDescription?: (description: string | null, entry: GitlabMappedEntry, readContext: GitlabOverviewReadContext,
-    native: Readonly<Record<string, unknown>>) => void,
+    native: Readonly<Record<string, unknown>>,
+    openingPipelines: Awaited<ReturnType<typeof readGitlabPipelineStatusesPage>> | null) => void,
+  options?: Readonly<{ includeOpeningChecks?: boolean }>,
 ): Promise<TriageGetResultV1> {
   const localRef = input.get.localRef;
   const identity = admitGitlabItemIdentity({
@@ -111,13 +113,29 @@ async function executeGitlabTriageEntry(
     route = routed.route;
   }
 
-  const item = await requestGitlabJson({
-    invocation,
-    url: buildGitlabItemUrl(route),
-    fetcher: input.fetcher,
-    signal: input.signal,
-    nowMs: input.nowMs,
-  });
+  const dependencies = { invocation, fetcher: input.fetcher, signal: input.signal, nowMs: input.nowMs };
+  const [item, viewer, openingPipelines] = await Promise.all([
+    requestGitlabJson({
+      invocation,
+      url: buildGitlabItemUrl(route),
+      fetcher: input.fetcher,
+      signal: input.signal,
+      nowMs: input.nowMs,
+    }),
+    readGitlabViewerIdentity({
+      invocation,
+      fetcher: input.fetcher,
+      signal: input.signal,
+      nowMs: input.nowMs,
+    }),
+    options?.includeOpeningChecks && kindId === 'merge-request' && 'repositoryKey' in route
+      ? readGitlabPipelineStatusesPage({
+        route: { origin, kindId, iid, repositoryKey: route.repositoryKey },
+        perPage: 1,
+        position: { kind: 'first' },
+      }, dependencies)
+      : Promise.resolve(null),
+  ]);
 
   if (item.kind === 'failed') {
     if (item.failure.code === 'not-found') {
@@ -161,16 +179,10 @@ async function executeGitlabTriageEntry(
     const body = item.response.body as Readonly<Record<string, unknown>>;
     captureDescription(typeof body.description === 'string' ? body.description : null, entry, {
       route: { origin, kindId, iid, repositoryKey: entry.locator.repositoryKey },
-      dependencies: { invocation, fetcher: input.fetcher, signal: input.signal, nowMs: input.nowMs },
-    }, body);
+      dependencies,
+    }, body, openingPipelines);
   }
 
-  const viewer = await readGitlabViewerIdentity({
-    invocation,
-    fetcher: input.fetcher,
-    signal: input.signal,
-    nowMs: input.nowMs,
-  });
   if (viewer.kind === 'failed') {
     return unresolved(localRef, projectGitlabSourceFailure(viewer.failure), input.requestId);
   }
@@ -199,19 +211,27 @@ export async function getGitlabTriageEntry(
   input: GitlabGetOperationInput,
 ): Promise<TriageGetResultV1> {
   let description: string | null = null;
-  const captured: { readContext?: GitlabOverviewReadContext } = {};
-  const observed = await executeGitlabTriageEntry(input, (value, _entry, readContext) => {
+  const captured: {
+    readContext?: GitlabOverviewReadContext;
+    openingPipelines?: Awaited<ReturnType<typeof readGitlabPipelineStatusesPage>> | null;
+  } = {};
+  const observed = await executeGitlabTriageEntry(input, (value, _entry, readContext, _native, openingPipelines) => {
     description = value;
     captured.readContext = readContext;
-  });
+    captured.openingPipelines = openingPipelines;
+  }, { includeOpeningChecks: true });
   if (observed.kind !== 'present') return observed;
   let result = observed;
   if (result.localRef.kindId === 'merge-request') {
-    const read = captured.readContext === undefined ? null : await readGitlabPipelineStatusesPage({
-      route: captured.readContext.route,
-      perPage: 1,
-      position: { kind: 'first' },
-    }, captured.readContext.dependencies);
+    const read = captured.openingPipelines !== undefined && captured.openingPipelines !== null
+      ? captured.openingPipelines
+      : captured.readContext === undefined
+        ? null
+        : await readGitlabPipelineStatusesPage({
+          route: captured.readContext.route,
+          perPage: 1,
+          position: { kind: 'first' },
+        }, captured.readContext.dependencies);
     const fact = projectGitlabOpeningChecksFact(read?.ok ? read.value : null, result.nativeRevision ?? null);
     result = { ...result, snapshot: { ...result.snapshot, facts: [...result.snapshot.facts, fact] } };
   }

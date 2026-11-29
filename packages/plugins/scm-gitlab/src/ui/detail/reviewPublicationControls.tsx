@@ -7,7 +7,6 @@ import {
   Banner,
   Button,
   Form,
-  MarkdownEditor,
   ReviewPublicationEntry,
   ReviewPublicationSheet,
   type ReviewPublicationBlockedCause,
@@ -481,8 +480,11 @@ export function GitlabMergeRequestPublicationControls({
           value: verdict,
           onChange: draft.setVerdict,
         }}
-        summary={<MarkdownEditor
-          accessibilityLabel={text('plugins.gitlab.ui.publication.summary', 'Summary')}
+        summary={<Form.TextField
+          presentation="field"
+          multiline
+          minLines={2}
+          label={text('plugins.gitlab.ui.publication.summary', 'Summary')}
           value={summary}
           onChange={setSummary}
         />}

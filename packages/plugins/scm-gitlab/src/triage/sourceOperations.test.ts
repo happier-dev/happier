@@ -806,6 +806,8 @@ describe('GitLab scan', () => {
       failure: { code: 'unknown-continuation' },
     });
     expect(resumed.requested.some((url) => !url.endsWith('/api/v4/user'))).toBe(true);
+    // Continuation already carries the verified viewerUserId, so /api/v4/user is skipped.
+    expect(resumed.requested.some((url) => url.endsWith('/api/v4/user'))).toBe(false);
   });
 
   it('refuses a continuation replayed through another configured source instance', async () => {
@@ -1035,6 +1037,7 @@ describe('GitLab get', () => {
     expect(throttled.seam.requested.map((url) => new URL(url).pathname)).toEqual([
       itemPath,
       '/api/v4/user',
+      `${itemPath}/pipelines`,
     ]);
     expect(throttled.result).toEqual({
       kind: 'unresolved',
@@ -1218,5 +1221,61 @@ describe('GitLab get', () => {
       failure: { class: 'unsupportedContract', code: 'unsupported-configuration' },
     });
     expect(seam.materializeListedAccount).not.toHaveBeenCalled();
+  });
+
+  it('overlaps item, viewer, and pipeline status reads for a merge request with a known locator while preserving item refusal precedence', async () => {
+    const itemPath = `/api/v4/projects/${ENCODED_REPOSITORY_KEY}/merge_requests/7`;
+    const pipelinesPath = `${itemPath}/pipelines`;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const seam = harness({});
+    seam.fetcher.mockImplementation(async (url: string) => {
+      seam.requested.push(url);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      const pathname = new URL(url).pathname;
+      if (pathname === itemPath) {
+        return { status: 200, statusText: '', headers: createGitlabResponseHeaders({}), text: async () => JSON.stringify(mergeRequestList[0]) };
+      }
+      if (pathname === '/api/v4/user') {
+        return { status: 200, statusText: '', headers: createGitlabResponseHeaders({}), text: async () => JSON.stringify(VIEWER) };
+      }
+      if (pathname === pipelinesPath) {
+        return { status: 200, statusText: '', headers: createGitlabResponseHeaders({}), text: async () => JSON.stringify([{ id: 91, status: 'success', sha: mergeRequestList[0]!.sha }]) };
+      }
+      return { status: 404, statusText: '', headers: createGitlabResponseHeaders({}), text: async () => '{"message":"404 Not found"}' };
+    });
+
+    const result = await getGitlabTriageEntry({
+      get: {
+        v: 1,
+        instance: configuredInstance(),
+        localRef,
+        lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY },
+      },
+      connectedAccounts: seam.connectedAccounts,
+      fetcher: seam.fetcher,
+      signal: new AbortController().signal,
+      nowMs: NOW_MS,
+    });
+    expect(result).toMatchObject({
+      kind: 'present',
+      snapshot: { facts: expect.arrayContaining([
+        { id: 'gitlab/checks', importance: 'primary', value: { kind: 'status', value: 'All passing', tone: 'success' } },
+      ]) },
+    });
+    expect(maxInFlight).toBe(3);
+
+    // Item failure must take precedence over viewer failure when both fail concurrently.
+    const failed = await get({
+      [itemPath]: { status: 404, body: { message: '404 Not found' } },
+      '/api/v4/user': { status: 429, headers: { 'Retry-After': '30' } },
+    });
+    expect(failed.result).toMatchObject({
+      kind: 'unresolved',
+      failure: { class: 'permission', code: 'item-unreadable' },
+    });
   });
 });

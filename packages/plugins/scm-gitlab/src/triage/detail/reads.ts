@@ -486,39 +486,48 @@ export type GitlabApprovalsReadV1 = Readonly<{
  * feature that account never had.
  */
 export async function readGitlabApprovalsSurface(
-  input: Readonly<{ route: GitlabDetailRouteInputV1 }>,
+  input: Readonly<{ route: GitlabDetailRouteInputV1; includeRules?: boolean }>,
   dependencies: GitlabDetailReadDependenciesV1,
 ): Promise<GitlabDetailReadResultV1<GitlabApprovalsReadV1>> {
+  const includeRules = input.includeRules !== false;
   let stateUrl: string;
-  let rulesUrl: string;
+  let rulesUrl: string | null = null;
   try {
     stateUrl = buildGitlabApprovalsUrl(input.route);
-    rulesUrl = buildGitlabApprovalRulesUrl(input.route);
+    if (includeRules) {
+      rulesUrl = buildGitlabApprovalRulesUrl(input.route);
+    }
   } catch {
     return failed(REQUEST_INVALID);
   }
 
-  const stateResponse = await requestGitlabJson({
-    invocation: dependencies.invocation,
-    url: stateUrl,
-    fetcher: dependencies.fetcher,
-    signal: dependencies.signal,
-    nowMs: dependencies.nowMs,
-  });
+  const [stateResponse, rulesResponse] = await Promise.all([
+    requestGitlabJson({
+      invocation: dependencies.invocation,
+      url: stateUrl,
+      fetcher: dependencies.fetcher,
+      signal: dependencies.signal,
+      nowMs: dependencies.nowMs,
+    }),
+    rulesUrl === null
+      ? Promise.resolve(null)
+      : requestGitlabJson({
+        invocation: dependencies.invocation,
+        url: rulesUrl,
+        fetcher: dependencies.fetcher,
+        signal: dependencies.signal,
+        nowMs: dependencies.nowMs,
+      }),
+  ]);
   if (stateResponse.kind === 'failed') return failed(stateResponse.failure);
   const state = projectGitlabApprovalState(stateResponse.response.body, GITLAB_DETAIL_BOUNDS_V1);
   if (state === null) return failed(RESPONSE_SHAPE_INVALID, stateResponse.response.requestId);
 
-  const rulesResponse = await requestGitlabJson({
-    invocation: dependencies.invocation,
-    url: rulesUrl,
-    fetcher: dependencies.fetcher,
-    signal: dependencies.signal,
-    nowMs: dependencies.nowMs,
-  });
   return succeeded(Object.freeze({
     state,
-    rules: projectApprovalRulesRead(rulesResponse),
+    rules: rulesResponse === null
+      ? Object.freeze({ kind: 'editionUnsupported' as const })
+      : projectApprovalRulesRead(rulesResponse),
   }));
 }
 

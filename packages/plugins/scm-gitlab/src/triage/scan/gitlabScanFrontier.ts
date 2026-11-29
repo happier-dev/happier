@@ -214,33 +214,101 @@ export async function runGitlabScan(input: GitlabScanInput): Promise<GitlabScanR
       laneInvolvement: lane.request.involvement,
       ...(lane.request.nativeRowFact ? { laneRowFact: lane.request.nativeRowFact } : {}),
     });
-    const lane = sort === undefined ? selectNextLane(frontier)
-      : frontier.lanes.find(candidate => !candidate.ended && candidate.pending.length === 0) ?? null;
-    if (sort !== undefined && lane === null) {
-      const candidates = frontier.lanes.filter(candidate => candidate.pending.length > 0);
-      const compare = (a: GitlabLaneFrontier, b: GitlabLaneFrontier): number => {
-        const left = decodeHead(a)?.entries[0]; const right = decodeHead(b)?.entries[0];
-        if (left === undefined || right === undefined) return left === undefined ? -1 : 1;
-        const leftValue = sort.field === 'created' ? left.snapshot.sourceCreatedAtMs : left.snapshot.sourceUpdatedAtMs;
-        const rightValue = sort.field === 'created' ? right.snapshot.sourceCreatedAtMs : right.snapshot.sourceUpdatedAtMs;
-        const difference = (leftValue ?? 0) - (rightValue ?? 0);
-        return difference === 0 ? `${left.identity.collisionScope}:${left.identity.kindId}:${left.identity.entryId}`.localeCompare(`${right.identity.collisionScope}:${right.identity.kindId}:${right.identity.entryId}`)
-          : sort.direction === 'asc' ? difference : -difference;
-      };
-      let head = candidates[0];
-      for (const candidate of candidates.slice(1)) if (head !== undefined && compare(candidate, head) < 0) head = candidate;
-      if (head === undefined) break;
-      const decoded = decodeHead(head);
-      head.pending.shift();
-      consumedItemCount += 1;
-      if (decoded === null || decoded.undecodableCount > 0) {
-        undecodableCount += 1;
-        frontier.walkHealth.add('undecodable-items');
-      } else entries.push(...decoded.entries);
+    if (sort !== undefined) {
+      const emptyLanes = frontier.lanes.filter((candidate) => !candidate.ended && candidate.pending.length === 0);
+      if (emptyLanes.length === 0) {
+        const candidates = frontier.lanes.filter((candidate) => candidate.pending.length > 0);
+        const compare = (a: GitlabLaneFrontier, b: GitlabLaneFrontier): number => {
+          const left = decodeHead(a)?.entries[0]; const right = decodeHead(b)?.entries[0];
+          if (left === undefined || right === undefined) return left === undefined ? -1 : 1;
+          const leftValue = sort.field === 'created' ? left.snapshot.sourceCreatedAtMs : left.snapshot.sourceUpdatedAtMs;
+          const rightValue = sort.field === 'created' ? right.snapshot.sourceCreatedAtMs : right.snapshot.sourceUpdatedAtMs;
+          const difference = (leftValue ?? 0) - (rightValue ?? 0);
+          return difference === 0 ? `${left.identity.collisionScope}:${left.identity.kindId}:${left.identity.entryId}`.localeCompare(`${right.identity.collisionScope}:${right.identity.kindId}:${right.identity.entryId}`)
+            : sort.direction === 'asc' ? difference : -difference;
+        };
+        let head = candidates[0];
+        for (const candidate of candidates.slice(1)) if (head !== undefined && compare(candidate, head) < 0) head = candidate;
+        if (head === undefined) break;
+        const decoded = decodeHead(head);
+        head.pending.shift();
+        consumedItemCount += 1;
+        if (decoded === null || decoded.undecodableCount > 0) {
+          undecodableCount += 1;
+          frontier.walkHealth.add('undecodable-items');
+        } else entries.push(...decoded.entries);
+        continue;
+      }
+      if (emptyLanes.some((candidate) => fetched.has(candidate))) {
+        budgetExhausted = true;
+        break;
+      }
+      for (const candidate of emptyLanes) fetched.add(candidate);
+      const results = await Promise.all(emptyLanes.map((candidate) => requestGitlabJson({
+        invocation: input.invocation,
+        url: candidate.nextUrl,
+        fetcher: input.fetcher,
+        signal: input.signal,
+        nowMs: input.nowMs,
+      })));
+      for (let index = 0; index < emptyLanes.length; index += 1) {
+        const candidate = emptyLanes[index]!;
+        const result = results[index]!;
+        if (result.kind === 'failed') {
+          return { kind: 'failed', failure: result.failure };
+        }
+        const rawItemCount = result.response.rawItemCount;
+        if (rawItemCount !== null && rawItemCount > frontier.nativePageSize) {
+          return {
+            kind: 'failed',
+            failure: { class: 'unsupportedContract', code: 'provider-overdelivery' },
+          };
+        }
+        const decoded = decodeGitlabPage({
+          kindId: candidate.request.kindId,
+          origin: input.invocation.origin,
+          body: result.response.body,
+          laneInvolvement: candidate.request.involvement,
+          ...(candidate.request.nativeRowFact ? { laneRowFact: candidate.request.nativeRowFact } : {}),
+        });
+        if (!decoded) {
+          return {
+            kind: 'failed',
+            failure: { class: 'unsupportedContract', code: 'unexpected-page-shape' },
+          };
+        }
+        if (Array.isArray(result.response.body)) {
+          candidate.pending.push(...result.response.body);
+        }
+        const selection = selectGitlabNextPageUrl(
+          result.response.headers,
+          input.invocation.origin.normalized,
+        );
+        const advanced = selection.kind === 'next' && isGitlabPageWithinResource(
+          selection.url,
+          buildGitlabScanLaneUrl(input.invocation.origin, candidate.request, frontier.nativePageSize),
+          true,
+        )
+          ? advanceCursorCycleWalkV1(
+            { cursor: candidate.nextUrl, probe: candidate.cycleProbe },
+            selection.url,
+          )
+          : null;
+        if (selection.kind === 'next' && advanced?.kind === 'advanced') {
+          candidate.nextUrl = advanced.walk.cursor;
+          candidate.cycleProbe = advanced.walk.probe;
+        } else {
+          candidate.ended = true;
+          if (selection.kind === 'refused' || selection.kind === 'malformed' || selection.kind === 'next') {
+            frontier.walkHealth.add('lane-unresolved');
+          }
+        }
+      }
       continue;
     }
+
+    const lane = selectNextLane(frontier);
     if (!lane) break;
-    if (sort !== undefined && fetched.has(lane)) { budgetExhausted = true; break; }
     fetched.add(lane);
 
     const result = await requestGitlabJson({

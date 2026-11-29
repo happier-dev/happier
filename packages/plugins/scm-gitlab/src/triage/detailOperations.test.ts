@@ -301,6 +301,7 @@ describe('GitLab shared pull request status', () => {
       merge: { state: 'blocked', blocker: 'not_approved' },
       branch: { head: 'feature/status', base: 'main' },
     });
+    expect(stub.requests.some((request) => pathOf(request).endsWith('/approval_rules'))).toBe(false);
   });
 
   it('keeps passing pipeline aggregates unknown when the jobs cannot be read', async () => {
@@ -793,6 +794,35 @@ describe('GitLab approvals plane', () => {
     expect(result.rules.rules).toEqual([
       { id: '4', name: 'Backend owners', approvalsRequired: 1, approved: false },
     ]);
+  });
+
+  it('fetches approvals state and approval rules concurrently in readGitlabApprovals', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const stub = createStubGitlabTransport({
+      respond: (request) => {
+        const path = pathOf(request);
+        if (path.endsWith('/merge_requests/7/approvals')) return ok(APPROVAL_STATE);
+        if (path.endsWith('/merge_requests/7/approval_rules')) {
+          return ok([{ id: 4, name: 'Backend owners', approvals_required: 1, approved: false }]);
+        }
+        return undefined;
+      },
+    });
+    const baseRequest = stub.context.services.http.request;
+    stub.context.services.http.request = async (request) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return baseRequest(request);
+    };
+
+    const result = GitlabApprovalsResultV1Schema.parse(
+      await readGitlabApprovals(itemInput(), stub.context),
+    );
+    expect(result.kind).toBe('approvals');
+    expect(maxInFlight).toBe(2);
   });
 
   it('preserves provider approvers and rules beyond the retired local count ceilings', async () => {

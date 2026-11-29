@@ -149,32 +149,39 @@ async function scanGitlabScope(
   }
   const { origin, invocation } = authorized.resolved;
 
-  const viewer = await readGitlabViewerIdentity({
-    invocation,
-    fetcher: input.fetcher,
-    signal: input.signal,
-    nowMs: input.nowMs,
-  });
-  if (viewer.kind === 'failed'
-    && (viewer.failure.class === 'authentication' || viewer.failure.class === 'permission')) {
-    // The credential cannot answer for its own account, so every lane below it
-    // would report the same thing less clearly.
-    return { kind: 'failed', failure: projectGitlabSourceFailure(viewer.failure) };
+  let viewerUserId: number | null | undefined;
+  if (input.scan.page.kind === 'continuation') {
+    const continuationViewerUserId = readGitlabScanContinuationViewerUserId(input.scan.page.continuation);
+    if (continuationViewerUserId === undefined) {
+      return {
+        kind: 'failed',
+        failure: {
+          class: 'unsupportedContract',
+          code: 'unknown-continuation',
+          detail: 'This source did not mint the continuation it was handed.',
+        },
+      };
+    }
+    if (continuationViewerUserId !== null) {
+      viewerUserId = continuationViewerUserId;
+    }
   }
-  const viewerUserId = viewer.kind === 'identified'
-    ? viewer.viewer.userId
-    : input.scan.page.kind === 'continuation'
-      ? readGitlabScanContinuationViewerUserId(input.scan.page.continuation)
-      : null;
   if (viewerUserId === undefined) {
-    return {
-      kind: 'failed',
-      failure: {
-        class: 'unsupportedContract',
-        code: 'unknown-continuation',
-        detail: 'This source did not mint the continuation it was handed.',
-      },
-    };
+    const viewer = await readGitlabViewerIdentity({
+      invocation,
+      fetcher: input.fetcher,
+      signal: input.signal,
+      nowMs: input.nowMs,
+    });
+    if (viewer.kind === 'failed'
+      && (viewer.failure.class === 'authentication' || viewer.failure.class === 'permission')) {
+      // The credential cannot answer for its own account, so every lane below it
+      // would report the same thing less clearly.
+      return { kind: 'failed', failure: projectGitlabSourceFailure(viewer.failure) };
+    }
+    viewerUserId = viewer.kind === 'identified'
+      ? viewer.viewer.userId
+      : null;
   }
 
   const requests: GitlabLaneRequest[] = [];

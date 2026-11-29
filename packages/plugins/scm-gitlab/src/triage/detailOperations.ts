@@ -148,7 +148,7 @@ export async function readGitlabPullRequestStatus(input: unknown, context: Plugi
   const { route, dependencies } = read.readContext;
   const [pipelines, approvals] = await Promise.all([
     readGitlabPipelinesPage({ route, perPage: GITLAB_MAX_DETAIL_PAGE_SIZE_V1, position: { kind: 'first' } }, dependencies),
-    readGitlabApprovalsSurface({ route }, dependencies),
+    readGitlabApprovalsSurface({ route, includeRules: false }, dependencies),
   ]);
   let checks: TriagePullRequestStatusV1['checks'] = null;
   if (pipelines.ok) {
