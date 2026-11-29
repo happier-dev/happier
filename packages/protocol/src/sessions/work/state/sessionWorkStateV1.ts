@@ -37,29 +37,41 @@ export const SessionWorkStateGoalCapabilitiesV1Schema = lazyZodSchema(() => z.lo
   }));
 export type SessionWorkStateGoalCapabilitiesV1 = z.infer<typeof SessionWorkStateGoalCapabilitiesV1Schema>;
 
+// The one field owner for work state. The private owner metadata envelope derives its strict
+// stored form from these shapes and only adds closure (no unknown keys), the private
+// `providerData` field and its storage item cap.
+export const SessionWorkStateIdentifierV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+const SessionWorkStateTimestampV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
+
 export const SessionWorkStateItemV1Schema = lazyZodSchema(() => z.looseObject({
-    id: z.string().check(z.minLength(1)),
+    id: SessionWorkStateIdentifierV1Schema,
     kind: SessionWorkStateItemKindV1Schema,
     origin: SessionWorkStateItemOriginV1Schema,
     status: SessionWorkStateStatusV1Schema,
     title: z.string().check(z.trim(), z.minLength(1), z.maxLength(4000)),
     summary: z.optional(z.string().check(z.trim(), z.maxLength(8000))),
-    backendId: z.optional(z.string().check(z.minLength(1))),
-    agentId: z.optional(z.string().check(z.minLength(1))),
-    vendorRef: z.optional(z.string().check(z.minLength(1))),
+    backendId: z.optional(SessionWorkStateIdentifierV1Schema),
+    agentId: z.optional(SessionWorkStateIdentifierV1Schema),
+    vendorRef: z.optional(SessionWorkStateIdentifierV1Schema),
     order: z.optional(z.number().check(z.int(), z.nonnegative())),
-    parentId: z.optional(z.string().check(z.minLength(1))),
-    priority: z.optional(z.string()),
+    parentId: z.optional(SessionWorkStateIdentifierV1Schema),
+    priority: z.optional(z.string().check(z.maxLength(256))),
     progress: z.optional(z.number().check(z.minimum(0), z.maximum(1))),
     statusReason: z.optional(SessionWorkStateStatusReasonV1Schema),
     goalCapabilities: z.optional(SessionWorkStateGoalCapabilitiesV1Schema),
     tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
     tokensUsed: z.optional(z.number().check(z.int(), z.nonnegative())),
     timeUsedSeconds: z.optional(z.number().check(z.nonnegative())),
-    createdAt: z.optional(z.number().check(z.int(), z.nonnegative())),
-    startedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
-    completedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
-    updatedAt: z.number().check(z.int(), z.nonnegative()),
+    createdAt: z.optional(SessionWorkStateTimestampV1Schema),
+    startedAt: z.optional(SessionWorkStateTimestampV1Schema),
+    completedAt: z.optional(SessionWorkStateTimestampV1Schema),
+    // Transcript boundaries of a task/todo step, stamped only by the CLI work-state owner:
+    // the last committed transcript message seq when the step became active / complete.
+    // Rows with startedSeq < seq <= completedSeq belong to the step. One span per step:
+    // a reopened step keeps its first startedSeq and loses completedSeq until it completes again.
+    startedSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
+    completedSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
+    updatedAt: SessionWorkStateTimestampV1Schema,
   }));
 export type SessionWorkStateItemV1 = z.infer<typeof SessionWorkStateItemV1Schema>;
 
@@ -72,16 +84,20 @@ export type SessionTasksSetInputV1 = z.infer<typeof SessionTasksSetInputV1Schema
 export const SessionWorkStateTruncationV1Schema = lazyZodSchema(() => z.looseObject({
     reason: z.enum(['item_limit', 'provider_limit']),
     omittedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
+    /** The source-local reason behind a provider_limit bucket. */
+    sourceReason: z.optional(z.enum(['providerLimit', 'byteLimit'])),
   }));
 export type SessionWorkStateTruncationV1 = z.infer<typeof SessionWorkStateTruncationV1Schema>;
 
 export const SessionWorkStateV1Schema = lazyZodSchema(() => z.looseObject({
     v: z.literal(1),
-    backendId: z.string().check(z.minLength(1)),
-    agentId: z.optional(z.string().check(z.minLength(1))),
-    updatedAt: z.number().check(z.int(), z.nonnegative()),
+    backendId: SessionWorkStateIdentifierV1Schema,
+    agentId: z.optional(SessionWorkStateIdentifierV1Schema),
+    updatedAt: SessionWorkStateTimestampV1Schema,
     items: z.array(SessionWorkStateItemV1Schema),
-    primaryItemId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+    primaryItemId: z.optional(z.nullable(SessionWorkStateIdentifierV1Schema)),
+    /** Per-source truncation bookkeeping; `truncated` is their aggregate. */
+    sourceTruncations: z.optional(z.record(z.string().check(z.minLength(1)), SessionWorkStateTruncationV1Schema)),
     truncated: z.optional(SessionWorkStateTruncationV1Schema),
   }));
 export type SessionWorkStateV1 = z.infer<typeof SessionWorkStateV1Schema>;

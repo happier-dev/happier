@@ -116,6 +116,75 @@ function normalizeItem(params: Readonly<{
     return parsed.success ? parsed.data : null;
 }
 
+type WorkStateItemV1 = SessionWorkStateV1['items'][number];
+
+function readStepSeq(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Pairs each published item with the same step in the source's previous snapshot.
+ * Identity: same id (position for checklist publishers) and title, then the same title
+ * (a re-plan inserted or reordered steps), then the same id (the step was renamed in place).
+ * A finished step is never renamed in place: a different title in its position is a new plan's step.
+ */
+function matchPreviousSteps(
+    items: readonly WorkStateItemV1[],
+    previous: readonly WorkStateItemV1[],
+): Array<WorkStateItemV1 | undefined> {
+    const unmatched = new Set(previous);
+    const matches: Array<WorkStateItemV1 | undefined> = items.map(() => undefined);
+    const rules: Array<(item: WorkStateItemV1, prior: WorkStateItemV1) => boolean> = [
+        (item, prior) => prior.id === item.id && prior.title === item.title,
+        (item, prior) => prior.title === item.title,
+        (item, prior) => prior.id === item.id && prior.status !== 'complete',
+    ];
+    for (const rule of rules) {
+        items.forEach((item, index) => {
+            if (matches[index]) return;
+            for (const prior of unmatched) {
+                if (prior.kind !== item.kind || !rule(item, prior)) continue;
+                matches[index] = prior;
+                unmatched.delete(prior);
+                return;
+            }
+        });
+    }
+    return matches;
+}
+
+/**
+ * Stamps task/todo steps with the transcript position current at publication: `startedSeq`
+ * when a step first becomes active, `completedSeq` when it completes. Stamps carry across
+ * replacement snapshots; an unchanged status is never restamped. One span per step: a step
+ * that returns to active keeps its first `startedSeq` and drops `completedSeq`. A pending step has not
+ * started, so it carries no span and owns no transcript rows.
+ */
+function stampStepBoundaries(params: Readonly<{
+    items: readonly WorkStateItemV1[];
+    previous: readonly WorkStateItemV1[];
+    transcriptSeq: number | undefined;
+}>): WorkStateItemV1[] {
+    const matches = matchPreviousSteps(params.items, params.previous);
+    return params.items.map((item, index) => {
+        if (item.kind !== 'task' && item.kind !== 'todo') return item;
+        if (item.status === 'pending') return item;
+        const prior = matches[index];
+        // Only a transition stamps; an unchanged status (including an old unstamped item) carries.
+        const transitionSeq = prior?.status === item.status ? undefined : params.transcriptSeq;
+        const startedSeq = readStepSeq(prior?.startedSeq)
+            ?? (item.status === 'active' ? transitionSeq : undefined);
+        const completedSeq = item.status !== 'complete'
+            ? undefined
+            : readStepSeq(prior?.completedSeq) ?? transitionSeq;
+        return {
+            ...item,
+            ...(startedSeq === undefined ? {} : { startedSeq }),
+            ...(completedSeq === undefined ? {} : { completedSeq }),
+        };
+    });
+}
+
 function validateAndNormalizePublication(params: Readonly<{
     request: Parameters<WorkStatePublisher['publish']>[0];
     declaration: WorkStateSourceDeclaration;
@@ -199,7 +268,8 @@ function unavailablePublisher(code: string): WorkStatePublisher {
 }
 
 export function createNativeAgentSessionWorkStateService(params: Readonly<{
-    session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'>;
+    session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'>
+        & Partial<Pick<ApiSessionClient, 'getLastObservedMessageSeq'>>;
     pluginId: string;
     contributionId: string;
     agentId: string;
@@ -243,6 +313,8 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                     request: Parameters<WorkStatePublisher['publish']>[0],
                     options?: Parameters<WorkStatePublisher['publish']>[1],
                 ) {
+                    // Order steps by the transcript position at publication, not by when the queued write lands.
+                    const transcriptSeq = readStepSeq(params.session.getLastObservedMessageSeq?.());
                     let resolveResult!: (result: Awaited<ReturnType<WorkStatePublisher['publish']>>) => void;
                     const result = new Promise<Awaited<ReturnType<WorkStatePublisher['publish']>>>((resolve) => {
                         resolveResult = resolve;
@@ -327,12 +399,19 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                                 };
                                 if (normalized.truncation) sourceTruncations[sourceKey] = normalized.truncation;
                                 else delete sourceTruncations[sourceKey];
+                                const ownedPrefixes = declaration.itemKinds.map((kind) => ownedItemPrefix(kind, sourceFamily));
+                                const items = stampStepBoundaries({
+                                    items: normalized.items,
+                                    previous: (current?.items ?? [])
+                                        .filter((item) => ownedPrefixes.some((prefix) => item.id.startsWith(prefix))),
+                                    transcriptSeq,
+                                });
                                 const nextOwned = {
                                     v: 1 as const,
                                     backendId: params.agentId,
                                     agentId: params.agentId,
                                     updatedAt: request.observedAtMs,
-                                    items: normalized.items,
+                                    items,
                                     primaryItemId: normalized.primaryItemId,
                                     sourceTruncations,
                                     ...(buildAggregateTruncation(sourceTruncations)
@@ -342,7 +421,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                                 const merged = mergeSessionWorkStateV1({
                                     existing: current,
                                     nextOwned,
-                                    ownedItemIdPrefixes: declaration.itemKinds.map((kind) => ownedItemPrefix(kind, sourceFamily)),
+                                    ownedItemIdPrefixes: ownedPrefixes,
                                 });
                                 params.recordRuntimeLimitMeasurement?.({
                                     family: 'native-work-state-aggregate',

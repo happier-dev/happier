@@ -4,7 +4,7 @@ import { projectSessionMetadataForWire } from './terminalMetadata.js';
 import { readSessionTitleInMetadata } from './sessionTitle.js';
 import { readSessionRoleIdV1, readSessionRolesV1, writeSessionRoleIdV1ToMetadata } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { z } from 'zod/mini';
-import { writeSessionWorkStateV1ToMetadata } from '../work/state/sessionWorkStateV1.js';
+import { SessionWorkStateItemV1Schema, writeSessionWorkStateV1ToMetadata, type SessionWorkStateItemV1 } from '../work/state/sessionWorkStateV1.js';
 import { SessionPublisherGenerationV1Schema } from '../control/machineSessionTerminalV1.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 
@@ -124,7 +124,7 @@ describe('metadata schema consumer contracts', () => {
     const metadata = writeSessionWorkStateV1ToMetadata({}, {
       v: 1, backendId: 'acme.native-runtime-proof/agent', updatedAt: 1,
       items: [{ id: 'task:fixture', kind: 'task', origin: 'vendor', status: 'active',
-        title: 'Fixture task', updatedAt: 1, providerData: { correlation: 'native-task' } }],
+        title: 'Fixture task', updatedAt: 1, startedSeq: 3, completedSeq: 8, providerData: { correlation: 'native-task' } }],
       sourceTruncations: { [source]: { reason: 'provider_limit', sourceReason: 'byteLimit' } },
       truncated: { reason: 'provider_limit', sourceReason: 'byteLimit' },
     });
@@ -138,6 +138,26 @@ describe('metadata schema consumer contracts', () => {
     expect(SessionOwnerMetadataV1Schema.safeParse({ ...created.ownerMetadata,
       work: { ...created.ownerMetadata.work,
         sessionWorkStateV1: { ...metadata.sessionWorkStateV1, undeclaredAuthority: true } } })).toMatchObject({ success: false });
+  });
+  it('stores every field of the work-state item shape through the private owner envelope', () => {
+    // Required<> makes this fixture stop compiling when the work-state owner gains a field, and
+    // the envelope must then accept it: the stored form may not drift from the item shape.
+    const item: Required<SessionWorkStateItemV1> = {
+      id: 'todo:fixture', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Fixture step',
+      summary: 'Summary', backendId: 'agent', agentId: 'agent', vendorRef: 'vendor-1', order: 0,
+      parentId: 'todo:parent', priority: 'high', progress: 1, statusReason: 'interrupted',
+      goalCapabilities: { canEdit: true, canStop: true, canClear: true }, tokenBudget: 10, tokensUsed: 2,
+      timeUsedSeconds: 3, createdAt: 1, startedAt: 2, completedAt: 3, startedSeq: 4, completedSeq: 9, updatedAt: 3,
+    };
+    const shapeKeys = Object.keys(SessionWorkStateItemV1Schema.shape).sort();
+    expect(Object.keys(item).sort()).toEqual(shapeKeys);
+    const metadata = writeSessionWorkStateV1ToMetadata({}, {
+      v: 1, backendId: 'agent', updatedAt: 3, items: [item], primaryItemId: item.id,
+    });
+    const created = createSessionOwnerMetadataV1({ metadata });
+    expect(created, created.ok ? '' : created.unsupportedFields.join(', ')).toMatchObject({ ok: true });
+    if (!created.ok) throw new Error('work-state item shape rejected');
+    expect(created.ownerMetadata.work?.sessionWorkStateV1?.items[0]).toEqual(item);
   });
   it('round-trips both selections and pending apply markers without a local item cap', () => {
     const selection = { v: 1 as const, managedServersEnabled: true,

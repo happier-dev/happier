@@ -3,6 +3,14 @@ import { SessionLifecycleStateReasonSchema } from './sessionDisplaySchemasV1.js'
 export { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from './sessionDisplaySchemasV1.js';
 import { UsageSessionTimingV1Schema } from '../../usage/usageTimingV1.js';
 import { SessionStatusProgressV1Schema } from '../work/state/sessionWorkStatePrimary.js';
+import {
+  SessionWorkStateGoalCapabilitiesV1Schema,
+  SessionWorkStateItemV1Schema,
+  SessionWorkStateStatusReasonV1Schema,
+  SessionWorkStateStatusV1Schema,
+  SessionWorkStateTruncationV1Schema,
+  SessionWorkStateV1Schema,
+} from '../work/state/sessionWorkStateV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfiles.js';
 import { BotTemplateDraftRefV1Schema } from '../../bots/templates/botTemplateV1.js';
@@ -1246,49 +1254,21 @@ const SessionOwnerHistoryV1Schema = lazyZodSchema(() => z.strictObject({
   })),
 }));
 
+// Stored (private, closed) form of the work-state owner's shapes. Only closure, the private
+// `providerData` field and the storage item cap are envelope-owned; every field comes from
+// sessions/work/state/sessionWorkStateV1.ts.
 const SessionOwnerWorkStateItemV1Schema = lazyZodSchema(() => z.strictObject({
-  id: BoundedIdentifierSchema,
-  kind: z.enum(['goal', 'task', 'todo']),
-  origin: z.enum(['vendor', 'happier', 'derived']),
-  status: z.enum(['pending', 'active', 'paused', 'blocked', 'complete', 'cancelled', 'unknown']),
-  title: z.string().check(z.trim(), z.minLength(1), z.maxLength(4_000)),
-  summary: z.optional(z.string().check(z.trim(), z.maxLength(8_000))),
-  backendId: z.optional(BoundedIdentifierSchema),
-  agentId: z.optional(BoundedIdentifierSchema),
-  vendorRef: z.optional(BoundedIdentifierSchema),
-  order: z.optional(z.number().check(z.int(), z.nonnegative())),
-  parentId: z.optional(BoundedIdentifierSchema),
-  priority: z.optional(z.string().check(z.maxLength(256))),
-  progress: z.optional(z.number().check(z.minimum(0), z.maximum(1))),
-  statusReason: z.optional(z.enum(['blocked', 'usageLimited', 'budgetLimited', 'interrupted'])),
-  goalCapabilities: z.optional(z.strictObject({
-    canEdit: z.optional(z.boolean()),
-    canStop: z.optional(z.boolean()),
-    canClear: z.optional(z.boolean()),
-  })),
-  tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
-  tokensUsed: z.optional(z.number().check(z.int(), z.nonnegative())),
-  timeUsedSeconds: z.optional(z.number().check(z.nonnegative())),
-  createdAt: z.optional(TimestampSchema),
-  startedAt: z.optional(TimestampSchema),
-  completedAt: z.optional(TimestampSchema),
-  updatedAt: TimestampSchema,
+  ...SessionWorkStateItemV1Schema.shape,
+  goalCapabilities: z.optional(z.strictObject(SessionWorkStateGoalCapabilitiesV1Schema.shape)),
   providerData: z.optional(PluginJsonValueV2Schema),
 }));
 
-const SessionOwnerWorkStateTruncationV1Schema = lazyZodSchema(() => z.strictObject({
-  reason: z.enum(['item_limit', 'provider_limit']),
-  omittedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
-  sourceReason: z.optional(z.enum(['providerLimit', 'byteLimit'])),
-}));
+const SessionOwnerWorkStateTruncationV1Schema =
+  lazyZodSchema(() => z.strictObject(SessionWorkStateTruncationV1Schema.shape));
 
 const SessionOwnerWorkStateV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  backendId: BoundedIdentifierSchema,
-  agentId: z.optional(BoundedIdentifierSchema),
-  updatedAt: TimestampSchema,
+  ...SessionWorkStateV1Schema.shape,
   items: z.array(SessionOwnerWorkStateItemV1Schema).check(z.maxLength(20_000)),
-  primaryItemId: z.optional(OptionalOwnerIdentifierSchema),
   sourceTruncations: z.optional(z.record(z.string().check(z.minLength(1)), SessionOwnerWorkStateTruncationV1Schema)),
   truncated: z.optional(SessionOwnerWorkStateTruncationV1Schema),
 }));
@@ -2576,21 +2556,9 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
       const legacyGoalSchema = z.strictObject({
         objective: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4_000))),
         title: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4_000))),
-        status: z.optional(z.enum([
-          'pending',
-          'active',
-          'paused',
-          'blocked',
-          'complete',
-          'cancelled',
-          'unknown',
-        ])),
-        statusReason: z.optional(z.enum([
-          'blocked',
-          'usageLimited',
-          'budgetLimited',
-          'interrupted',
-        ])),
+        // Legacy goal aliases carry the canonical work-state vocabulary; read it from its owner.
+        status: z.optional(SessionWorkStateStatusV1Schema),
+        statusReason: z.optional(SessionWorkStateStatusReasonV1Schema),
         createdAt: z.optional(TimestampSchema),
         startedAt: z.optional(TimestampSchema),
         completedAt: z.optional(TimestampSchema),

@@ -9,7 +9,11 @@ import type { Metadata } from '@/api/types';
 import type { HostRuntimeLimitMeasurementSample } from '@/agent/runtime/state/runtimeLimitMeasurement';
 import { deterministicStringify } from '@/utils/deterministicJson';
 
-import { createNativeAgentSessionWorkStateService } from './nativeAgentSessionWorkState';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { createSessionTaskSnapshotPublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
+
+import { bindHappierSessionTasks, createNativeAgentSessionWorkStateService } from './nativeAgentSessionWorkState';
 
 const MAX_SOURCE_JSON_BYTES = 256 * 1024;
 const SOURCE_FAMILY = 'plugin-agent/acme.agent/runtime/tasks';
@@ -195,5 +199,222 @@ describe('native Agent work-state measurement boundary', () => {
             decodedBytes: Buffer.byteLength(JSON.stringify(aggregate), 'utf8'),
             itemCount: 2,
         });
+    });
+});
+
+describe('native Agent work-state transcript step boundaries', () => {
+    type Step = Readonly<{ title: string; status: 'pending' | 'active' | 'complete' }>;
+    type StampedItem = Readonly<{ title: string; status: string; startedSeq?: number; completedSeq?: number }>;
+
+    function createStepHarness(initialMetadata?: Record<string, unknown>) {
+        let metadata: Metadata = {
+            path: '/repo',
+            host: 'test-host',
+            homeDir: '/home/test',
+            happyHomeDir: '/home/test/.happier',
+            happyLibDir: '/home/test/.happier/lib',
+            happyToolsDir: '/home/test/.happier/tools',
+            ...initialMetadata,
+        };
+        let transcriptSeq = 0;
+        const session = {
+            sessionId: 'session-steps',
+            getLastObservedMessageSeq: () => transcriptSeq,
+            async updateMetadata(updater: (current: Metadata) => Metadata) {
+                metadata = updater(metadata);
+            },
+        };
+        const service = createNativeAgentSessionWorkStateService({
+            session,
+            pluginId: 'acme.agent',
+            contributionId: 'runtime',
+            agentId: 'runtime',
+            occurrenceId: 'occurrence-1',
+            declarations: [{ id: 'todos', itemKinds: ['todo'] }],
+            isCurrent: () => true,
+        });
+        const publishPlan = createSessionTaskSnapshotPublisher(service.publisher('todos'), { kind: 'todo', origin: 'vendor' });
+        const publishHappierTasks = bindHappierSessionTasks({
+            session, agentId: 'runtime', occurrenceId: 'occurrence-1', isCurrent: () => true,
+        });
+        const items = (kind: 'todo' | 'task' = 'todo'): StampedItem[] =>
+            (readSessionWorkStateV1FromMetadata(metadata)?.items ?? [])
+                .filter((item) => item.kind === kind)
+                .sort((left, right) => (left.order ?? 0) - (right.order ?? 0))
+                .map((item) => {
+                    const record = item as Record<string, unknown>;
+                    return {
+                        title: item.title,
+                        status: item.status,
+                        ...(typeof record.startedSeq === 'number' ? { startedSeq: record.startedSeq } : {}),
+                        ...(typeof record.completedSeq === 'number' ? { completedSeq: record.completedSeq } : {}),
+                    };
+                });
+        return {
+            setTranscriptSeq: (seq: number) => { transcriptSeq = seq; },
+            publishPlan: (steps: readonly Step[]) => publishPlan(steps),
+            publishHappierTasks: (steps: readonly Step[]) => publishHappierTasks(steps),
+            items,
+            readMetadata: () => metadata,
+        };
+    }
+
+    it('stamps the transcript position when a step becomes active and when it completes', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(4);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'active' }, { title: 'Fix', status: 'pending' }]);
+        expect(harness.items()).toEqual([
+            { title: 'Reproduce', status: 'active', startedSeq: 4 },
+            { title: 'Fix', status: 'pending' },
+        ]);
+
+        harness.setTranscriptSeq(9);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'complete' }, { title: 'Fix', status: 'active' }]);
+        expect(harness.items()).toEqual([
+            { title: 'Reproduce', status: 'complete', startedSeq: 4, completedSeq: 9 },
+            { title: 'Fix', status: 'active', startedSeq: 9 },
+        ]);
+    });
+
+    it('keeps stamps across replacement snapshots and never restamps an unchanged status', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(2);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'active' }, { title: 'Fix', status: 'pending' }]);
+        harness.setTranscriptSeq(5);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'complete' }, { title: 'Fix', status: 'pending' }]);
+        harness.setTranscriptSeq(11);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'complete' }, { title: 'Fix', status: 'active' }]);
+        harness.setTranscriptSeq(20);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'complete' }, { title: 'Fix', status: 'active' },
+            { title: 'Verify', status: 'pending' }]);
+        expect(harness.items()).toEqual([
+            { title: 'Reproduce', status: 'complete', startedSeq: 2, completedSeq: 5 },
+            { title: 'Fix', status: 'active', startedSeq: 11 },
+            { title: 'Verify', status: 'pending' },
+        ]);
+    });
+
+    it('stamps several steps that change in one update with the same publication position', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(3);
+        await harness.publishPlan([{ title: 'A', status: 'active' }, { title: 'B', status: 'pending' },
+            { title: 'C', status: 'pending' }]);
+        harness.setTranscriptSeq(8);
+        await harness.publishPlan([{ title: 'A', status: 'complete' }, { title: 'B', status: 'complete' },
+            { title: 'C', status: 'active' }]);
+        expect(harness.items()).toEqual([
+            { title: 'A', status: 'complete', startedSeq: 3, completedSeq: 8 },
+            { title: 'B', status: 'complete', completedSeq: 8 },
+            { title: 'C', status: 'active', startedSeq: 8 },
+        ]);
+    });
+
+    it('follows a step by title when a re-plan inserts or reorders steps, and by position when it is renamed', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(1);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'complete' }, { title: 'Fix', status: 'active' }]);
+        harness.setTranscriptSeq(6);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'complete' }, { title: 'Write test', status: 'active' },
+            { title: 'Fix', status: 'active' }]);
+        expect(harness.items()).toEqual([
+            { title: 'Reproduce', status: 'complete', completedSeq: 1 },
+            { title: 'Write test', status: 'active', startedSeq: 6 },
+            { title: 'Fix', status: 'active', startedSeq: 1 },
+        ]);
+
+        harness.setTranscriptSeq(9);
+        await harness.publishPlan([{ title: 'Fix', status: 'active' }, { title: 'Reproduce', status: 'complete' },
+            { title: 'Write test', status: 'active' }]);
+        expect(harness.items()).toEqual([
+            { title: 'Fix', status: 'active', startedSeq: 1 },
+            { title: 'Reproduce', status: 'complete', completedSeq: 1 },
+            { title: 'Write test', status: 'active', startedSeq: 6 },
+        ]);
+
+        harness.setTranscriptSeq(12);
+        await harness.publishPlan([{ title: 'Fix', status: 'active' }, { title: 'Reproduce', status: 'complete' },
+            { title: 'Write a failing test', status: 'active' }]);
+        expect(harness.items()).toEqual([
+            { title: 'Fix', status: 'active', startedSeq: 1 },
+            { title: 'Reproduce', status: 'complete', completedSeq: 1 },
+            { title: 'Write a failing test', status: 'active', startedSeq: 6 },
+        ]);
+    });
+
+    // Live QA 2026-11-29 (Codex on Muse, session_tasks_set): a second turn's new two-step plan reused the finished
+    // plan's positional ids, so its first step kept the old span from the previous turn and its pending second step
+    // kept a start and took the new rows.
+    it('starts a new plan in the finished plan\'s positions as new steps, and never lets a pending step own rows', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(5);
+        await harness.publishHappierTasks([{ title: 'Review repo', status: 'active' }, { title: 'Add capitalize', status: 'pending' }]);
+        harness.setTranscriptSeq(16);
+        await harness.publishHappierTasks([{ title: 'Review repo', status: 'complete' }, { title: 'Add capitalize', status: 'active' }]);
+        harness.setTranscriptSeq(21);
+        await harness.publishHappierTasks([{ title: 'Review repo', status: 'complete' }, { title: 'Add capitalize', status: 'complete' }]);
+        harness.setTranscriptSeq(31);
+        await harness.publishHappierTasks([{ title: 'Read 5 files', status: 'active' }, { title: 'Add a README section', status: 'pending' }]);
+        expect(harness.items('task')).toEqual([
+            { title: 'Read 5 files', status: 'active', startedSeq: 31 },
+            { title: 'Add a README section', status: 'pending' },
+        ]);
+    });
+
+    it('keeps the first start and clears the completion when a step goes back to active', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(2);
+        await harness.publishPlan([{ title: 'Fix', status: 'active' }]);
+        harness.setTranscriptSeq(7);
+        await harness.publishPlan([{ title: 'Fix', status: 'complete' }]);
+        harness.setTranscriptSeq(12);
+        await harness.publishPlan([{ title: 'Fix', status: 'active' }]);
+        expect(harness.items()).toEqual([{ title: 'Fix', status: 'active', startedSeq: 2 }]);
+        harness.setTranscriptSeq(15);
+        await harness.publishPlan([{ title: 'Fix', status: 'complete' }]);
+        expect(harness.items()).toEqual([{ title: 'Fix', status: 'complete', startedSeq: 2, completedSeq: 15 }]);
+    });
+
+    it('stamps old stored items without positions only from their next transition', async () => {
+        const harness = createStepHarness();
+        await harness.publishPlan([{ title: 'Reproduce', status: 'complete' }, { title: 'Fix', status: 'active' }]);
+        const legacy = harness.readMetadata() as Record<string, unknown> & {
+            sessionWorkStateV1: { items: Record<string, unknown>[] };
+        };
+        const strippedItems = legacy.sessionWorkStateV1.items.map(({ startedSeq: _s, completedSeq: _c, ...rest }) => rest);
+        const restored = createStepHarness({ sessionWorkStateV1: { ...legacy.sessionWorkStateV1, items: strippedItems } });
+        expect(restored.items()).toEqual([
+            { title: 'Reproduce', status: 'complete' },
+            { title: 'Fix', status: 'active' },
+        ]);
+        restored.setTranscriptSeq(30);
+        await restored.publishPlan([{ title: 'Reproduce', status: 'complete' }, { title: 'Fix', status: 'complete' }]);
+        expect(restored.items()).toEqual([
+            { title: 'Reproduce', status: 'complete' },
+            { title: 'Fix', status: 'complete', completedSeq: 30 },
+        ]);
+    });
+
+    it('stamps the Happier session task checklist through the same owner', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(5);
+        await harness.publishHappierTasks([{ title: 'Read', status: 'active' }]);
+        harness.setTranscriptSeq(13);
+        await harness.publishHappierTasks([{ title: 'Read', status: 'complete' }, { title: 'Edit', status: 'active' }]);
+        expect(harness.items('task')).toEqual([
+            { title: 'Read', status: 'complete', startedSeq: 5, completedSeq: 13 },
+            { title: 'Edit', status: 'active', startedSeq: 13 },
+        ]);
+    });
+
+    it('produces stamped work state that the strict private owner envelope accepts', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(4);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'active' }]);
+        harness.setTranscriptSeq(6);
+        await harness.publishPlan([{ title: 'Reproduce', status: 'complete' }]);
+        const created = createSessionOwnerMetadataV1({ metadata: harness.readMetadata() });
+        expect(created, created.ok ? '' : created.unsupportedFields.join(', ')).toMatchObject({ ok: true });
+        if (!created.ok) throw new Error('stamped work state rejected');
+        expect(created.ownerMetadata.work?.sessionWorkStateV1?.items[0]).toMatchObject({ startedSeq: 4, completedSeq: 6 });
     });
 });
