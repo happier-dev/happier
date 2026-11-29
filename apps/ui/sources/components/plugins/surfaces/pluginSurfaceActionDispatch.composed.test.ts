@@ -7836,7 +7836,7 @@ describe('plugin-surface action branch selection', () => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
         const { createTriageReadTaskOriginErrorActionHandler } = await import('../../../../../../packages/plugins/triage/src/actions/taskOrigin');
         const { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1, TriageReadTaskOriginErrorInputV1Schema } = await import('../../../../../../packages/plugins/triage/src/actions/taskOriginProtocol');
-        const { createInMemoryAccountCollection } = await import('../../../../../../packages/plugins/triage/src/corpus/collections/inMemoryAccountCollection');
+        const { createInMemoryAccountCollection } = await import('../../../../../../packages/plugin-sdk/src/collections/inMemoryAccountCollection');
         const { testkitEntryRef } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
         const lifetime = clientAccountLifetime();
         const previous = getStorage().getState();
@@ -7870,7 +7870,7 @@ describe('plugin-surface action branch selection', () => {
                 return createTriageReadTaskOriginErrorActionHandler()(TriageReadTaskOriginErrorInputV1Schema.parse(request.input), {
                     signal: context.signal ?? new AbortController().signal, invokedAtMs: 1,
                     services: { storage: { account: { collection: (definition: Parameters<typeof createInMemoryAccountCollection>[0]['definition']) => createInMemoryAccountCollection({
-                        definition, accountEncryptionMode: 'plain', material: null,
+                        definition, pluginId: manifest.id,
                     }).collection } } },
                 } as unknown as import('../../../../../../packages/plugins/triage/src/actions/dataContext').TriageDataActionContext);
             } });
