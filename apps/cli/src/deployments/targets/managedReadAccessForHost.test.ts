@@ -20,7 +20,8 @@ function fixture() {
         readEndpoint: vi.fn(async () => endpoint),
         readBinding: vi.fn(async (role: 'readOnlyPassword' | 'write') => role === 'write' ? writeLogin : undefined),
         readSavedSecret: vi.fn(async () => readLogin), saveSecret: vi.fn(async () => secretRef),
-        setBinding: vi.fn(async () => {}), open: vi.fn(async () => connection) };
+        setBinding: vi.fn(async () => {}),
+        open: vi.fn(async (..._args: Parameters<Parameters<typeof createManagedReadAccessForHost>[0]['open']>) => connection) };
     return { connection, ports, access: createManagedReadAccessForHost(ports) };
 }
 
@@ -36,8 +37,8 @@ describe('managed read-access setup', () => {
         const { access, connection, ports } = fixture();
         await expect(access.attach(secretRef)).resolves.toEqual({ ok: true, status: 'configured' });
         expect(ports.open).toHaveBeenCalledWith('postgresql', 'postgresql://reader:fixture-password@db.example.test/app',
-            { ca: 'provider-ca' }, ports.signal);
-        expect(connection.verifyReadRole).toHaveBeenCalled();
+            { ca: 'provider-ca' }, ports.signal, 'read');
+        expect(connection.verifyReadRole).toHaveBeenCalledOnce();
         expect(ports.setBinding).toHaveBeenCalledWith(secretRef);
         expect(ports.saveSecret).not.toHaveBeenCalled();
     });
@@ -77,6 +78,7 @@ describe('managed read-access setup', () => {
         await expect(access.create({ mode: 'apply', role: plan.role, statements: plan.statements }))
             .resolves.toEqual({ ok: true, status: 'configured', endpointTrust: 'encrypted_unverified' });
         expect(ports.open.mock.calls.map(call => call[2])).toEqual([unverified, unverified, unverified]);
+        expect(ports.open.mock.calls.map(call => call.at(4))).toEqual(['read', 'write', 'write']);
     });
 
     it('names the saved login and the binding refusal when the created role cannot be bound', async () => {

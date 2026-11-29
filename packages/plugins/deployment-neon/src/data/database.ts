@@ -3,7 +3,7 @@ import type { DatabaseDescriptorV1, DatabaseFailureV1 } from '@happier-dev/plugi
 import {
   executePostgresqlOperation, PostgresqlInputError, PostgresqlOperationError, postgresqlFailureCause,
   compilePostgresqlSetupV1, decodePostgresqlSetupV1, postgresqlStatsExecutionOptions,
-  type PostgresqlNativeResult, type PostgresqlQuery,
+  type PostgresqlNativeResult, type PostgresqlQuery, type PostgresqlSetupFactsV1,
 } from '@happier-dev/databases/postgresql';
 import { record, request } from './provider.js';
 import { openNeonReadOnlyTransport } from './transport.js';
@@ -73,6 +73,7 @@ export const neonDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
     }
     // Capture the admitted read login while OPEN owns credential custody.
     const selected = await openNeonReadOnlyTransport({ ...preparation, database: target.database }, context);
+    let setup: PostgresqlSetupFactsV1 | undefined;
     return { descriptor: description, connection: {
       engine: 'postgresql',
       async execute(input, signal) {
@@ -92,7 +93,7 @@ export const neonDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
             return nativeResult(response.native);
           };
           const options = input.operation === 'stats.read'
-            ? postgresqlStatsExecutionOptions(decodePostgresqlSetupV1(await query(compilePostgresqlSetupV1())), input)
+            ? postgresqlStatsExecutionOptions(setup ??= decodePostgresqlSetupV1(await query(compilePostgresqlSetupV1())), input)
             : undefined;
           return await executePostgresqlOperation(input, query, options);
         } catch (error) {

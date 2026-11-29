@@ -260,8 +260,6 @@ describe('managed database attachment at the deployment owner', () => {
             ];
             const client = {
                 async execute(sql: string, values: readonly string[] = []) {
-                    if (sql.startsWith('SELECT VERSION()')) return frame(['8.4.7', '', address.pathname.slice(1), address.username, address.hostname, '3306'],
-                        ['version', 'sql_mode', 'database', 'current_user', 'hostname', 'port']);
                     if (sql === 'SELECT label FROM items') return frame([committed], ['label']);
                     if (sql === 'UPDATE items SET label=?' && address.username === 'writer') {
                         pending = values[0]!;
@@ -270,6 +268,8 @@ describe('managed database attachment at the deployment owner', () => {
                     throw new Error('Unexpected MySQL statement');
                 },
                 async query(sql: string) {
+                    if (sql.startsWith('SELECT VERSION()')) return frame(['8.4.7', '', address.pathname.slice(1), address.username, address.hostname, '3306', '1', '0'],
+                        ['version', 'sql_mode', 'database', 'current_user', 'hostname', 'port', 'autocommit', 'read_only']);
                     if (sql === 'COMMIT') committed = pending;
                     if (sql === 'SELECT @@GLOBAL.partial_revokes, @@GLOBAL.mandatory_roles') {
                         return frame(['0', ''], ['partial_revokes', 'mandatory_roles']);

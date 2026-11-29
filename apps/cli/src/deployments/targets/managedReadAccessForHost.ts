@@ -29,7 +29,7 @@ type Ports = Readonly<{
     readSavedSecret(secret: Secret): Promise<string>;
     saveSecret(value: string): Promise<Secret>;
     setBinding(secret: Secret): Promise<void>;
-    open(engine: Engine, privateUrl: string, tls: DatabaseTls, signal: AbortSignal): Promise<Connection>;
+    open(engine: Engine, privateUrl: string, tls: DatabaseTls, signal: AbortSignal, access: 'read' | 'write'): Promise<Connection>;
 }>;
 
 const refuse = (code: string): never => { throw new PluginError({ code }); };
@@ -76,7 +76,7 @@ export function createManagedReadAccessForHost(ports: Ports) {
         if (!supplied.username || !supplied.password) return refuse(unavailable);
         try {
             return await ports.open(ports.engine, withDatabaseConnectionLogin(connectionString, supplied.username, supplied.password),
-                tls, ports.signal);
+                tls, ports.signal, role === 'readOnlyPassword' ? 'read' : 'write');
         } catch {
             ports.signal.throwIfAborted();
             return refuse(unavailable);

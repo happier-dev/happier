@@ -320,10 +320,10 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 const saved = DeploymentBindingsSetResultV1Schema.parse(result.result);
                 if (!saved.ok) return refuse(saved.error);
             },
-            async open(engine, privateUrl, tls, signal) {
+            async open(engine, privateUrl, tls, signal, access) {
                 if (engine === 'postgresql') {
                     const { openPostgresqlConnection } = await import('@happier-dev/databases/connection/postgresql');
-                    return { engine, ...await openPostgresqlConnection(privateUrl, signal, { tls }) };
+                    return { engine, ...await openPostgresqlConnection(privateUrl, signal, { tls, access }) };
                 }
                 const { openMysqlConnection } = await import('@happier-dev/databases/connection/mysql');
                 return { engine, ...await openMysqlConnection(privateUrl, signal, { tls }) };

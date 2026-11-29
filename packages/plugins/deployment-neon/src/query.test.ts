@@ -58,7 +58,7 @@ async function host(options: { status?: number; body?: unknown; endpoint?: typeo
 
 // Real SDK activation/context underneath the HTTP and custody boundary fixtures.
 async function invokeManaged(h: Awaited<ReturnType<typeof host>>, operand: DatabaseOperationInputV1,
-  options: Readonly<{ access?: 'read' | 'write'; afterOpen?: () => void }> = {}) {
+  options: Readonly<{ access?: 'read' | 'write'; afterOpen?: () => void; repeat?: boolean }> = {}) {
   const runtime = h.kit.registration('deploymentTargets', 'database');
   if (!runtime) throw new Error('Managed database runtime is missing');
   if (operand.target.kind !== 'managed_deployment') throw new Error('Expected managed target fixture');
@@ -70,7 +70,13 @@ async function invokeManaged(h: Awaited<ReturnType<typeof host>>, operand: Datab
           const resolved = await runtime.open({ preparation: input, target, access: options.access ?? 'read',
             placement: { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' } }, context);
           options.afterOpen?.();
-          try { return await resolved.connection.execute(operand, context.signal); }
+          try {
+            const result = await resolved.connection.execute(operand, context.signal);
+            if (!options.repeat) return result;
+            const repeated = await resolved.connection.execute(operand, context.signal);
+            expect(repeated).toMatchObject(result.ok ? { ok: true, operation: result.operation } : { ok: false, code: result.code });
+            return repeated;
+          }
           finally { await resolved.connection.close(); }
         },
       } } });
@@ -98,8 +104,9 @@ describe('Neon qualified read-only SQL', () => {
         { operation: 'stats.read', available: true }, { operation: 'stats.enable', available: true },
       ]) } });
       expect(await invokeManaged(h, { operation: 'stats.read', target,
-        request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' } } }))
+        request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' } } }, { repeat: true }))
         .toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'unavailable', reason: 'extension_missing' } });
+      expect(h.requests.filter(request => new URL(request.url).pathname === '/sql')).toHaveLength(1);
     } finally { await h.kit.dispose(); }
   });
 
