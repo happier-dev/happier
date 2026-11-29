@@ -1,6 +1,6 @@
 import * as React from 'react';
 import {
-  Banner, Button, Form, MarkdownEditor, ReviewPublicationEntry, ReviewPublicationSheet, reviewPublicationFindingTitle, reviewPublicationPublish, Stack, Status,
+  Banner, Button, Form, ReviewPublicationEntry, ReviewPublicationSheet, reviewPublicationFindingTitle, reviewPublicationPublish, Stack, Status,
   useHappierReviewPublicationEvidence, usePluginTranslation, useReviewPublicationSelection, type ReviewCommentProposalReadV1,
   type ReviewPublicationBlockedCause,
 } from '@happier-dev/plugin-ui';
@@ -297,10 +297,13 @@ export function PullRequestReviewPublicationWrite({
         value: verdict,
         onChange: draft.setVerdict,
       }}
-      summary={<MarkdownEditor
-        accessibilityLabel={text('plugins.github.ui.mutations.review.summary', 'Summary')}
+      summary={<Form.TextField
+        presentation="field"
+        label={text('plugins.github.ui.mutations.review.summary', 'Summary')}
         value={verdictBody}
         onChange={setVerdictBody}
+        multiline
+        minLines={2}
       />}
       notices={<>
         {proposalRead === 'loading' ? (

@@ -16,6 +16,7 @@ export function GithubEntryPropertyPicker(props: Readonly<{
   feedback: React.ReactNode;
   onChange(member: string, mode: 'add' | 'remove'): Promise<void>;
   refresh: () => unknown;
+  onDemandChoices?: () => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const [open, setOpen] = React.useState(false);
@@ -40,10 +41,12 @@ export function GithubEntryPropertyPicker(props: Readonly<{
     ? text('plugins.github.ui.parity.assignees', 'Assignees')
     : text('plugins.github.ui.parity.labels', 'Labels');
   const value = current.length === 0 ? text('plugins.github.ui.parity.none', 'None') : current.join(', ');
-  const select = choices === undefined || props.disabledReason !== null ? null : (
+  const canOpenChoices = choices !== undefined || (directory === undefined && props.onDemandChoices !== undefined);
+  const select = !canOpenChoices || props.disabledReason !== null ? null : (
     <Menu
       open={open && !props.pending}
       onOpenChange={(next) => {
+        if (next && directory === undefined) props.onDemandChoices?.();
         setQuery('');
         setOpen(next && !props.pending);
       }}
@@ -58,7 +61,7 @@ export function GithubEntryPropertyPicker(props: Readonly<{
         : {})}
       triggerAccessibilityLabel={`${label}, ${value}`}
       sheet={{ title: label }}
-      items={choices}
+      items={choices ?? []}
       search={{ value: query, onValueChange: setQuery }}
       testID={`github-pr-${property}.value`}
       onSelect={(member) => {

@@ -45,6 +45,7 @@ async function mountOverview(
   settlement?: PluginUiActionControlExecution,
   admittedReview?: Readonly<{ reviewId: string }>,
   beforePreviewRead?: (signal?: AbortSignal) => Promise<void>,
+  environmentsResourcePayload?: Record<string, unknown>,
 ) {
   const transportOptions = {
     pullRequestState: 'open',
@@ -149,7 +150,7 @@ async function mountOverview(
               rows: [{ rowId: comment.id, finding, comment }],
             })), digest };
           }
-          return { contentType: 'application/json', bytes: new TextEncoder().encode(JSON.stringify({ digest })), digest };
+          return { contentType: 'application/json', bytes: new TextEncoder().encode(JSON.stringify(environmentsResourcePayload ?? { digest })), digest };
         },
         watchResource: async ({ resource }) => {
           if (typeof resource !== 'string' && 'readAuthority' in resource)
@@ -486,6 +487,20 @@ describe('the PR Overview Preview step', () => {
     const { detail, previewReads } = await mountOverview(
       { operation: 'deploy', domainState: 'active' },
       null,
+    );
+    await vi.waitFor(() => detail.getByText('The ask'));
+    expect(previewReads).toHaveLength(0);
+  });
+
+  it('skips readPreview when the UI environments collection is already complete and empty', async () => {
+    const { detail, previewReads } = await mountOverview(
+      { operation: 'deploy', domainState: 'active' },
+      'srv_preview',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      { ok: true, items: [], coverage: 'complete', nextCursor: null },
     );
     await vi.waitFor(() => detail.getByText('The ask'));
     expect(previewReads).toHaveLength(0);

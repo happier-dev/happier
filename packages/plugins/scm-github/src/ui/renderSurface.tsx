@@ -196,7 +196,7 @@ import {
   GITHUB_REVIEW_VERDICTS_V1,
 } from '../triage/mutations/contracts.js';
 import { GithubRelationshipMutationResultV1Schema } from '../triage/mutations/relationshipContracts.js';
-import { ScmSuggestionApplyResponseSchema, type ScmSuggestionV1 } from '@happier-dev/protocol/scm';
+import { ScmSuggestionApplyResponseSchema, type ScmSuggestionV1 } from '@happier-dev/plugin-sdk/scm';
 import type { GithubTriageKindIdV1 } from '../triage/types.js';
 import type { GithubRepositoryCapabilitiesV1 } from '../triage/capabilities.js';
 
@@ -1191,13 +1191,14 @@ function GithubPullRequestContentEditor({ input, overview, onObserved, capabilit
   );
 }
 
-function GithubEntryMemberProperty({ input, property, overview, onObserved, capabilities, refresh }: Readonly<{
+function GithubEntryMemberProperty({ input, property, overview, onObserved, capabilities, refresh, onDemandChoices }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   property: 'assignees' | 'labels';
   overview: GithubOverviewValueV1;
   onObserved: GithubObservedEntryHandlerV1;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
   refresh: () => unknown;
+  onDemandChoices?: () => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const addOperation = property === 'assignees' ? 'issueAssigneeAdd' : 'issueLabelAdd';
@@ -1209,6 +1210,7 @@ function GithubEntryMemberProperty({ input, property, overview, onObserved, capa
   const disabledReason = githubOperationCapabilityReason(text, capabilities, addOperation)
     ?? githubOperationCapabilityReason(text, capabilities, removeOperation);
   return <GithubEntryPropertyPicker property={property} overview={overview} refresh={refresh}
+    onDemandChoices={onDemandChoices}
     pending={add.pending || remove.pending} disabledReason={disabledReason}
     feedback={outcome === null ? null : <WriteOutcome outcome={outcome} />}
     onChange={async (member, mode) => {
@@ -1223,13 +1225,14 @@ function GithubEntryMemberProperty({ input, property, overview, onObserved, capa
 }
 
 /** The sidebar of one issue or pull request (github.com's right column): people, labels, milestone, type, base. */
-function GithubEntryProperties({ input, kindId, overview, onObserved, capabilities, refreshOverview }: Readonly<{
+function GithubEntryProperties({ input, kindId, overview, onObserved, capabilities, refreshOverview, onDemandPropertyChoices }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   kindId: GithubTriageKindIdV1;
   overview: GithubOverviewValueV1 | null;
   onObserved: GithubObservedEntryHandlerV1;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
   refreshOverview: () => unknown;
+  onDemandPropertyChoices?: () => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const [milestoneValue, setMilestoneValue] = React.useState('');
@@ -1251,7 +1254,7 @@ function GithubEntryProperties({ input, kindId, overview, onObserved, capabiliti
       ) : null}
       {kindId === 'pull-request' && overview !== null ? <GithubEntryMemberProperty
         input={input} property="assignees" overview={overview} onObserved={onObserved}
-        capabilities={capabilities} refresh={refreshOverview} /> : null}
+        capabilities={capabilities} refresh={refreshOverview} onDemandChoices={onDemandPropertyChoices} /> : null}
       {kindId === 'pull-request' && active ? (
         <GithubPropertyRow title={text('plugins.github.ui.parity.reviewers', 'Reviewers')}
           {...(reviewers === undefined ? {} : { value: reviewers.length === 0 ? none : reviewers.join(', ') })}>
@@ -1260,7 +1263,7 @@ function GithubEntryProperties({ input, kindId, overview, onObserved, capabiliti
       ) : null}
       {kindId === 'pull-request' && overview !== null ? <GithubEntryMemberProperty
         input={input} property="labels" overview={overview} onObserved={onObserved}
-        capabilities={capabilities} refresh={refreshOverview} /> : null}
+        capabilities={capabilities} refresh={refreshOverview} onDemandChoices={onDemandPropertyChoices} /> : null}
       {kindId === 'issue' ? (
         <GithubPropertyRow title={text('plugins.github.ui.parity.type', 'Type')}
           {...(overview === null || overview.issueType === undefined ? {} : { value: overview.issueType ?? none })}>
@@ -1770,6 +1773,7 @@ function GithubActionsPanel(props: Readonly<{
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
   overview: GithubOverviewControllerV1;
   primaryWrite: TriageDetailPrimaryWriteV1 | null;
+  onDemandPropertyChoices?: () => void;
 }>): React.ReactElement | null {
   const primaryHost = useTriageEvidenceDisclosure().primaryWrite;
   return (
@@ -1783,6 +1787,7 @@ function GithubActionsPanel(props: Readonly<{
       overview={props.overview.value}
       refreshOverview={props.overview.refresh}
       primaryWrite={primaryHost === undefined ? props.primaryWrite : null}
+      onDemandPropertyChoices={props.onDemandPropertyChoices}
     />
   );
 }
@@ -1801,6 +1806,7 @@ function WritesSection({
   overview,
   primaryWrite,
   refreshOverview,
+  onDemandPropertyChoices,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   kindId: GithubTriageKindIdV1;
@@ -1811,6 +1817,7 @@ function WritesSection({
   overview: Extract<GithubOverviewResultV1, { kind: 'overview' }> | null;
   primaryWrite: TriageDetailPrimaryWriteV1 | null;
   refreshOverview: () => unknown;
+  onDemandPropertyChoices?: () => void;
 }>): React.ReactElement | null {
   const offered = githubOfferedMutationsV1({
     kindId,
@@ -1937,7 +1944,7 @@ function WritesSection({
               <>
             {/* Subscribing is this panel's quickest change; it leads the longer property and relationship cards. */}
             <GithubNotifications input={input} overview={overview} onObserved={onObserved} capabilities={capabilities} />
-            <GithubEntryProperties input={input} kindId="pull-request" overview={overview} onObserved={onObserved} capabilities={capabilities} refreshOverview={refreshOverview} />
+            <GithubEntryProperties input={input} kindId="pull-request" overview={overview} onObserved={onObserved} capabilities={capabilities} refreshOverview={refreshOverview} onDemandPropertyChoices={onDemandPropertyChoices} />
             <GithubEntryRelationships input={input} kindId="pull-request" onObserved={onObserved} capabilities={capabilities} />
               </>
             )}
@@ -4587,9 +4594,15 @@ function GithubDetailBody({
   // A shown checks consumer reads the checks this Overview read states.
   const checksDemanded = useGithubChecksDemanded();
   const propertiesDemanded = kindId === 'pull-request' && input.panel === 'actions';
+  const entryIdentity = `${input.observation.entryRef.kindId}:${input.observation.entryRef.collisionScope}:${input.observation.entryRef.entryId}`;
+  const [propertyChoicesDemandedFor, setPropertyChoicesDemandedFor] = React.useState<string | null>(null);
+  const propertyChoicesDemanded = propertyChoicesDemandedFor === entryIdentity;
+  const demandPropertyChoices = React.useCallback(() => {
+    setPropertyChoicesDemandedFor(entryIdentity);
+  }, [entryIdentity]);
   const overview = useGithubOverview(input, { readWhenActive: readWhenActive || checksDemanded || propertiesDemanded,
-    includePropertyChoices: propertiesDemanded, activity, initialOverview: openingDetail?.overview });
-  const capabilities = useGithubCapabilities(input, activity, kindId === 'pull-request' && readWhenActive ? overview : undefined,
+    includePropertyChoices: propertiesDemanded && propertyChoicesDemanded, activity, initialOverview: openingDetail?.overview });
+  const capabilities = useGithubCapabilities(input, activity, kindId === 'pull-request' && (readWhenActive || propertiesDemanded) ? overview : undefined,
     openingDetail?.capabilities);
   const primaryController = useGithubPrimaryWrite(input, overview, onObserved, activity);
   const primaryWrite = primaryController.value;
@@ -4704,6 +4717,7 @@ function GithubDetailBody({
                 capabilities={capabilities}
                 overview={overview}
                 primaryWrite={primaryWrite}
+                onDemandPropertyChoices={demandPropertyChoices}
               />
             ),
           }}

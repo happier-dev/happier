@@ -19,6 +19,7 @@ import {
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import { useTriageDetailRequest } from '@happier-dev/triage-sources/ui';
 import { useLivePluginResourceProjection, type PluginUiResourceProjection, type PluginUiResourceProjectionSnapshot } from '@happier-dev/plugin-ui/hostApi';
+import { selectCurrentPreviewEnvironmentsV1 } from '@happier-dev/plugin-sdk/protocol';
 import { buildGithubPreviewEnvironmentQueryV1 } from '../triage/previewQuery.js';
 import { parseGithubRoutingToken } from '../triage/locator.js';
 
@@ -39,8 +40,40 @@ import { GithubReadFailureDetails } from './detail/readFailure.js';
 type PreviewResult = Extract<GithubPreviewResultV1, { kind: 'preview' }>;
 type PreviewChild = PreviewResult['previews'][number];
 type PreviewItem = Extract<PreviewChild, { kind: 'preview' }>;
-const previewCollectionProjection: PluginUiResourceProjection<string> = { decode: content => content.digest };
-const selectPreviewCollection = (snapshot: PluginUiResourceProjectionSnapshot<string>) =>
+type PreviewCollectionSnapshot = Readonly<{
+  digest: string;
+  environmentIds?: readonly string[];
+}>;
+const previewCollectionProjection: PluginUiResourceProjection<PreviewCollectionSnapshot> = {
+  decode: (content) => {
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(content.bytes)) as {
+        ok?: unknown;
+        coverage?: unknown;
+        nextCursor?: unknown;
+        items?: unknown;
+      };
+      if (
+        parsed?.ok === true
+        && parsed.coverage === 'complete'
+        && (parsed.nextCursor === null || parsed.nextCursor === undefined)
+        && Array.isArray(parsed.items)
+      ) {
+        const current = selectCurrentPreviewEnvironmentsV1(
+          parsed.items as Parameters<typeof selectCurrentPreviewEnvironmentsV1>[0],
+        );
+        return Object.freeze({
+          digest: content.digest,
+          environmentIds: Object.freeze(current.map((item) => item.id)),
+        });
+      }
+    } catch {
+      // Fall back to digest-only wake semantics when resource bytes do not carry a complete page.
+    }
+    return Object.freeze({ digest: content.digest });
+  },
+};
+const selectPreviewCollection = (snapshot: PluginUiResourceProjectionSnapshot<PreviewCollectionSnapshot>) =>
   snapshot.value ?? (snapshot.error ? 'unavailable' : undefined);
 
 function failureText(
@@ -93,6 +126,11 @@ function useGithubPullRequestPreview(
   const observedCollection = useLivePluginResourceProjection({ hostRead: 'deployments.environments.list', input: query ?? { serverId: serverId ?? '' } },
     previewCollectionProjection, selectPreviewCollection, { enabled: pullRequest && query !== null && active }).value;
   const collection = query === null ? 'unavailable' : observedCollection;
+  const collectionDigest = collection === 'unavailable' ? 'unavailable' : collection?.digest;
+  const knownEnvironmentIds = collection !== 'unavailable' && collection !== undefined
+    ? collection.environmentIds
+    : undefined;
+  const knownEmpty = knownEnvironmentIds !== undefined && knownEnvironmentIds.length === 0 && observedHead !== null;
   const authority = React.useMemo(
     () => ({
       instance,
@@ -101,9 +139,9 @@ function useGithubPullRequestPreview(
       serverId,
       observedHead,
       attempt,
-      collection,
+      collectionDigest,
     }),
-    [instance, localRef, routingToken, serverId, observedHead, attempt, collection],
+    [instance, localRef, routingToken, serverId, observedHead, attempt, collectionDigest],
   );
   const [settled, setSettled] = React.useState<Readonly<{
     authority: typeof authority;
@@ -115,6 +153,7 @@ function useGithubPullRequestPreview(
     if (
       !readable ||
       collection === undefined ||
+      knownEmpty ||
       !active ||
       activeSignal.aborted ||
       settledAuthority === authority
@@ -124,7 +163,14 @@ function useGithubPullRequestPreview(
     const abort = () => controller.abort();
     activeSignal.addEventListener('abort', abort);
     void execute(
-      { v: 1, instance, localRef, routingToken, serverId },
+      {
+        v: 1,
+        instance,
+        localRef,
+        routingToken,
+        serverId,
+        ...(knownEnvironmentIds !== undefined ? { environmentIds: knownEnvironmentIds } : {}),
+      },
       { signal: controller.signal },
     ).then((execution: ExecuteResult) => {
       if (controller.signal.aborted) return;
@@ -160,6 +206,8 @@ function useGithubPullRequestPreview(
   }, [
     readable,
     collection,
+    knownEmpty,
+    knownEnvironmentIds,
     active,
     activeSignal,
     authority,
@@ -171,9 +219,13 @@ function useGithubPullRequestPreview(
     serverId,
   ]);
   const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
+  const emptyResult = React.useMemo<GithubPreviewResultV1 | null>(
+    () => (knownEmpty && observedHead !== null ? { kind: 'preview', headSha: observedHead, previews: [] } : null),
+    [knownEmpty, observedHead],
+  );
   // The last settled previews stay in place while a read for a newer head settles.
   return {
-    result: readable ? (settled?.result ?? null) : null,
+    result: readable ? (emptyResult ?? settled?.result ?? null) : null,
     serverId,
     retry,
   };

@@ -340,7 +340,29 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
           }
           if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readCapabilities && options.readCapabilities !== undefined) return await options.readCapabilities(signal);
           if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback && options.feedback !== undefined) {
-            return options.feedback((input as { connection: string }).connection);
+            const connection = (input as { connection: string }).connection;
+            if (connection === 'all') {
+              const slice = (value: JsonValue) => {
+                const record = value as Record<string, JsonValue>;
+                if (record.kind === 'unavailable') return record;
+                const { kind: _kind, ...rest } = record;
+                return rest;
+              };
+              const [comments, threads, reviews, requests] = await Promise.all([
+                options.feedback('comments'),
+                options.feedback('threads'),
+                options.feedback('reviews'),
+                options.feedback('requests'),
+              ]);
+              return {
+                kind: 'all',
+                comments: slice(comments),
+                threads: slice(threads),
+                reviews: slice(reviews),
+                requests: slice(requests),
+              } as JsonValue;
+            }
+            return options.feedback(connection);
           }
           if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listTimeline && options.timeline !== undefined) {
             return options.timeline((input as { continuation?: string }).continuation);
@@ -1138,5 +1160,56 @@ describe('the GitHub detail as Triage panels', () => {
     await expect(detail.getByText('1 failing so far')).resolves.toBeDefined();
     await expect(detail.getByText('· more checks not read')).resolves.toBeDefined();
     await expect(detail.getByText('build')).resolves.toBeDefined();
+  });
+
+  it('reuses overview capabilities on the PR actions panel and defers includePropertyChoices until a member picker opens', async () => {
+    const capabilityCalls: unknown[] = [];
+    const overviewInputs: Array<Record<string, unknown>> = [];
+    const detail = await mountPanel('actions', {
+      onAction: (localId, input) => {
+        if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readCapabilities) {
+          capabilityCalls.push(input);
+          return undefined;
+        }
+        if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {
+          overviewInputs.push((input ?? {}) as Record<string, unknown>);
+          return withNativeOverviewStatus(
+            {
+              ...overviewAnswer(),
+              assignees: ['ada'],
+              labels: ['bug'],
+              capabilities: {
+                kind: 'capabilities',
+                operations: Object.fromEntries(
+                  Object.keys(GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1).map((key) => [key, { kind: 'available' }]),
+                ),
+                mergeMethods: {
+                  merge: { kind: 'available' },
+                  squash: { kind: 'available' },
+                  rebase: { kind: 'available' },
+                },
+              },
+              ...((input as { includePropertyChoices?: boolean })?.includePropertyChoices === true
+                ? {
+                  propertyChoices: {
+                    assignees: { kind: 'available', choices: [{ login: 'ada' }, { login: 'grace' }] },
+                    labels: { kind: 'available', choices: ['bug', 'perf'] },
+                  },
+                }
+                : {}),
+            } as JsonValue,
+            failingChecksAnswer(),
+          );
+        }
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect(overviewInputs.length).toBeGreaterThanOrEqual(1));
+    expect(capabilityCalls).toHaveLength(0);
+    expect(overviewInputs[0]?.includePropertyChoices).not.toBe(true);
+    // Opening the Assignees picker demands property choices on demand.
+    const trigger = await detail.getByRole('button', { name: 'Assignees, ada' });
+    await act(async () => { await detail.press(trigger); });
+    await vi.waitFor(() => expect(overviewInputs.some((entry) => entry.includePropertyChoices === true)).toBe(true));
   });
 });

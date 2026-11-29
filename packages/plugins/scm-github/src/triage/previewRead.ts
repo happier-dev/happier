@@ -1,3 +1,4 @@
+import { withActionFailureDiagnostic, readActionOutputDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { admitGithubEntryInvocation } from './admission.js';
 import { GithubPreviewInputV1Schema, type GithubPreviewResultV1 } from './detail/contracts.js';
 import { readGithubPreviewEnvironments } from './previewEnvironments.js';
@@ -9,7 +10,11 @@ import type { GithubTriageInvocationContext } from './invocation.js';
 import { readGithubPullRequestPreviewPublication } from './mutations/previewStatus.js';
 import { GithubPullRequestPreviewStatusInputV1Schema } from './mutations/contracts.js';
 
-const unavailable = (code: string, requestId?: string, cause?: unknown): GithubPreviewResultV1 => ({ kind: 'unavailable', failure: classifyGithubPreviewReadFailure(code, requestId, cause) });
+const unavailable = (code: string, requestId?: string, cause?: unknown): GithubPreviewResultV1 => {
+  const result: GithubPreviewResultV1 = { kind: 'unavailable', failure: classifyGithubPreviewReadFailure(code, requestId, cause) };
+  return code === 'deployment_unavailable' ? withActionFailureDiagnostic(result, { phase: 'deployment.github.preview.read',
+    causeKind: cause === undefined ? 'not_found' : 'native_failure', error: cause }) : result;
+};
 
 /** One public read; the list query selects this PR before private readiness is opened. */
 export async function readGithubPreview(input: unknown, context: GithubTriageInvocationContext): Promise<GithubPreviewResultV1> {
@@ -27,14 +32,23 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
     const headSha = current.facts.headRevision;
     const pullRequestId = current.facts.pullRequestId;
     if (headSha === null || pullRequestId === null) return unavailable('github_entry_not_observed', context.requestId);
-    const environments = await readGithubPreviewEnvironments(request.serverId, admitted.route, pullRequestId, context);
-    if (!environments.ok) return unavailable(environments.error, context.requestId);
+    const environments = request.environmentIds !== undefined
+      ? { ok: true as const, items: request.environmentIds.map((id) => ({ id })) }
+      : await readGithubPreviewEnvironments(request.serverId, admitted.route, pullRequestId, context);
+    if (!environments.ok) return unavailable(environments.error, context.requestId, environments);
+    const recordDiagnostic: NonNullable<Parameters<typeof withActionFailureDiagnostic>[2]> = diagnostic =>
+      context.services.logger?.warn('Deployment preview unavailable', diagnostic);
     const previews = await Promise.all(environments.items.map(async ({ id: environmentId }) => {
       try {
         const preview = await readGithubPreviewDeployment({ serverId: request.serverId, environmentId }, admitted, context);
-        if (preview.kind !== 'deployment') return { kind: 'unavailable' as const, environmentId,
-          ...(preview.controller ? { controller: preview.controller } : {}),
-          failure: preview.kind === 'failed' ? preview.failure : classifyGithubPreviewReadFailure(preview.reason, context.requestId) };
+        if (preview.kind !== 'deployment') {
+          const result = { kind: 'unavailable' as const, environmentId,
+            ...(preview.controller ? { controller: preview.controller } : {}),
+            failure: preview.kind === 'failed' ? preview.failure : classifyGithubPreviewReadFailure(preview.reason, context.requestId) };
+          return readActionOutputDiagnostic(preview) ? withActionFailureDiagnostic(result,
+            { phase: 'deployment.github.preview.read', causeKind: 'native_failure', error: preview },
+            recordDiagnostic) : result;
+        }
         const { state, targetUrl } = applyDeploymentPreviewHeadV1(preview, headSha);
         const status = state === 'outdated' ? null : readGithubPreviewPublicationStatus(preview);
         let publication;
@@ -54,9 +68,14 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
           ...(preview.controller ? { controller: preview.controller } : {}),
           servingSha: preview.servingSha, targetUrl,
           ...(publication ? { publication } : {}) };
-      } catch (error) { context.signal.throwIfAborted(); return { kind: 'unavailable' as const, environmentId,
-        failure: classifyGithubPreviewReadFailure('deployment_unavailable', context.requestId, error) }; }
+      } catch (error) { context.signal.throwIfAborted(); return withActionFailureDiagnostic({ kind: 'unavailable' as const, environmentId,
+        failure: classifyGithubPreviewReadFailure('deployment_unavailable', context.requestId, error) },
+        { phase: 'deployment.github.preview.read', causeKind: 'native_failure', error },
+        recordDiagnostic); }
     }));
-    return { kind: 'preview', headSha, previews };
+    const result: GithubPreviewResultV1 = { kind: 'preview', headSha, previews };
+    const unavailablePreview = previews.find(preview => readActionOutputDiagnostic(preview));
+    return unavailablePreview ? withActionFailureDiagnostic(result,
+      { phase: 'deployment.github.preview.read', causeKind: 'native_failure', error: unavailablePreview }) : result;
   } catch (error) { context.signal.throwIfAborted(); return unavailable('deployment_unavailable', context.requestId, error); }
 }
