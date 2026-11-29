@@ -1339,6 +1339,7 @@ describe('Database workbench surfaces', () => {
   it('opens a cold place from the root it has reached, then follows the host back to it', async () => {
     let deliver: (subPath: string) => Promise<void> = async () => undefined;
     let delivering = false;
+    const executeAction = daemonAnswers([descriptor]);
     const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => {
       if (delivering) queueMicrotask(() => { void deliver(subPath); });
       return subPath;
@@ -1349,7 +1350,7 @@ describe('Database workbench surfaces', () => {
       subPath: `${savedDatabasePath}/data/public/invoices`,
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation },
+      handlers: { ...connectionResourceHandlers(), executeAction, replacePageLocation },
     });
     deliver = (subPath) => fixture.updatePageLocation(subPath);
     const writes = () => replacePageLocation.mock.calls.map(([request]) => request);
@@ -1366,6 +1367,9 @@ describe('Database workbench surfaces', () => {
         expect.objectContaining({ subPath: `${savedDatabasePath}/data/public/invoices`, backLocation: savedDatabasePath }),
       ]);
       expect(await fixture.findByRole('button', { name: '48212' })).toBeTruthy();
+      expect(executeAction.mock.calls.map(([call]) => call.action)).not.toContain(
+        databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1),
+      );
       // The host's Back delivers the root; the page follows it rather than keeping the table, and writes nothing.
       delivering = false;
       await fixture.updatePageLocation(savedDatabasePath);

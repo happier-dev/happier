@@ -193,14 +193,16 @@ function MountedWorkbenchPage({ context, launch, place, root, client }: Readonly
   const options = React.useMemo(() => ({ pageLocation: true }), []);
   const instance = useWorkbenchMount(context, launch, initial, options, client);
   useMountedWorkbenchAddress(context, instance, targetKey);
-  // The host's Back, Forward or a link moves the page: the workbench takes that place, never writing it back.
-  React.useEffect(() => { instance?.adopt(place); }, [instance, place]);
   // A link straight to a place goes to the root first and opens the place from there once the page has reached it,
   // exactly as picking it on the rail does, so a phone's Back returns to the rail (lab tablesp). Only the address
   // the page opened at decides this; a page whose navigation already goes back has its way back and writes nothing.
   const hasWayBack = useHappierPageChrome()?.renderBack != null;
   const coldPlace = React.useRef<WorkbenchPlace | null>(root || hasWayBack ? null : place);
   const leftForRoot = React.useRef<typeof instance>(null);
+  // Keep the requested detail active while the host establishes its Back entry. Subsequent host navigation is authoritative.
+  React.useEffect(() => {
+    if (!coldPlace.current) instance?.adopt(place);
+  }, [instance, place]);
   React.useEffect(() => {
     if (!instance || !coldPlace.current || leftForRoot.current === instance) return;
     leftForRoot.current = instance;
