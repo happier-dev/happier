@@ -893,6 +893,27 @@ describe('GitHub changed-files plane', () => {
     expect(stub.materializations.every((read) => read.account.accountId === CONFIGURED_ACCOUNT.accountId)).toBe(true);
   });
 
+  it('reads the first comparison file page while the merge-base response is pending', async () => {
+    const mergeBase = Promise.withResolvers<StubHttpResponse>();
+    const stub = createStubGithubTransport({ respond: request => {
+      const { pathname } = new URL(request.url);
+      if (pathname.includes('/compare/')) return mergeBase.promise;
+      if (pathname.endsWith('/pulls/1284')) return jsonResponse({ ...GITHUB_PULL_REQUEST_RESPONSE, changed_files: 1 });
+      if (pathname.endsWith('/files')) return jsonResponse([githubChangedFile({ filename: 'first.ts' })]);
+      return undefined;
+    } });
+    const opening = listGithubChangedFiles(planeInput({ comparison: true }), stub.context);
+    try {
+      await vi.waitFor(() => expect(stub.requests.map(request => new URL(request.url).pathname.split('/').at(-1)))
+        .toEqual([GITHUB_FIXTURE_REPOSITORY, '1284', `${BASE_SHA}...${HEAD_SHA}`, 'files']));
+    } finally {
+      mergeBase.resolve(jsonResponse({ base_commit: { sha: BASE_SHA }, merge_base_commit: { sha: 'c'.repeat(40) } }));
+    }
+    expect(await opening).toMatchObject({ kind: 'changedFiles', rows: [{ path: 'first.ts' }],
+      comparison: { beforeOid: 'c'.repeat(40), freshness: 'current', inventory: 'complete' } });
+    expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/pulls/1284'))).toHaveLength(2);
+  });
+
   it('keeps usable evidence when the metadata reread fails and refuses exact completeness', async () => {
     let metadataReads = 0;
     const stub = createStubGithubTransport({ respond: (request) => {

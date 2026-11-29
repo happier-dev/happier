@@ -406,22 +406,26 @@ export async function listGithubChangedFiles(
     });
   }
 
-  const before = captured?.ok
-    ? previous !== undefined ? { ok: true as const, value: previous.beforeOid }
-      : await readGithubPullRequestComparisonBeforeOid({ route: admitted.route, ...captured.value }, dependencies)
-    : null;
+  // Both reads depend on the captured endpoints. The settlement read below
+  // still verifies the live endpoints after the mutable file page completes.
+  const [before, page] = await Promise.all([
+    captured?.ok
+      ? previous !== undefined ? { ok: true as const, value: previous.beforeOid }
+        : readGithubPullRequestComparisonBeforeOid({ route: admitted.route, ...captured.value }, dependencies)
+      : null,
+    readGithubChangedFilesPage({
+      route: admitted.route,
+      repositoryId: admitted.repository.repositoryId,
+      entryNumber: admitted.entryNumber,
+      perPage: request.limit,
+      page: position.page,
+      ...(request.comparison === true ? { comparison: true as const } : {}),
+      ...(request.filePath === undefined ? {} : { filePath: request.filePath }),
+    }, dependencies),
+  ]);
   if (before !== null && !before.ok) return unavailable(toTriageFailure(before.failure));
   const endpoints = captured?.ok && before?.ok ? { ...captured.value, beforeOid: before.value } : null;
 
-  const page = await readGithubChangedFilesPage({
-    route: admitted.route,
-    repositoryId: admitted.repository.repositoryId,
-    entryNumber: admitted.entryNumber,
-    perPage: request.limit,
-    page: position.page,
-    ...(request.comparison === true ? { comparison: true as const } : {}),
-    ...(request.filePath === undefined ? {} : { filePath: request.filePath }),
-  }, dependencies);
   if (!page.ok) {
     if (endpoints) return Object.freeze({ kind: 'changedFiles', rows: Object.freeze([]), omittedRowCount: 0, projectionTruncated: false,
       comparison: Object.freeze({ ...endpoints, locator, enumeratedFileCount: previous?.enumeratedFileCount ?? 0,
