@@ -332,8 +332,8 @@ async function readPendingAccountEncryptionCurrentness(
     // preparation. An opaque request can only share within its own lifetime.
     const transportKey = readTransport?.key;
     const revision = getAccountEncryptionModeCacheRevision(readTransport?.serverId);
-    const physicalRequest: ServerFetch | undefined = readTransport
-        ? (path, init?: RequestInit, options?: ServerFetchOptions) => readTransport.read(path, init, { ...options, recoveryRead: false }, async response =>
+    const physicalRequest: AccountEncryptionCurrentnessReadOptions['request'] = readTransport
+        ? (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, async response =>
             new Response(response.body === null ? null : await response.arrayBuffer(), {
                 status: response.status, statusText: response.statusText, headers: response.headers,
             }))
