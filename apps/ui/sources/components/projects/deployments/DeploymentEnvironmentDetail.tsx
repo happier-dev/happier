@@ -187,7 +187,7 @@ import { EnvironmentPageNavigation } from './EnvironmentNavigationViews';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { deploymentOverviewArrival } from './deploymentOverviewArrival';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
-import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { Collection, ListSelectionActionBar, useHappierCollection, useListMultiSelectionController, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { MachineServiceStateWord, machineServiceColumnFields, machineServiceStateField } from '@/components/machines/services/machineServiceColumns';
 import { machineServiceIcon, machineServiceStateLabel } from '@/components/machines/services/machineServicesPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
@@ -2605,7 +2605,7 @@ function EnvironmentServersSection(
   );
 }
 
-type ServiceRestartState = 'idle' | 'running' | 'approval' | 'failed' | 'unknown' | 'unsupported';
+type ServiceRestartState = 'running' | 'accepted' | 'observed' | 'approval' | 'failed' | 'unknown' | 'unsupported';
 
 /**
  * What runs (lab `envOv`, P1 §3): the serving services as the shared Collection's list with columns, each with its
@@ -2651,9 +2651,38 @@ function EnvironmentServiceRows(
   const [feedback, setFeedback] = React.useState(NO_RESTART_FEEDBACK);
   const onFeedback = useEventCallback((service: string, next: ServiceRestartFeedback) => setFeedback((current) => {
     const copy = new Map(current);
-    if (next.state === 'idle' || next.state === 'running') copy.delete(service); else copy.set(service, next);
+    copy.set(service, next);
     return copy;
   }));
+  const [bulkRestarting, setBulkRestarting] = React.useState(false);
+  const selection = useListMultiSelectionController({ scopeKey: JSON.stringify([props.serverId, props.environmentId, 'services']),
+    rows: 'collection', enabled: props.restart !== null });
+  // The row menu and selection use the same serving identity and admitted capability.
+  const restartInput = useEventCallback((item: EnvironmentServiceItem) => {
+    const { row } = item;
+    return row?.deployment && row.generation && props.machineId && props.targetLinkId && row.capabilities.restart ? {
+      environmentId: props.environmentId, deploymentId: row.deployment.deploymentId, targetLinkId: props.targetLinkId,
+      machineId: props.machineId, installationId: row.deployment.installationId, service: row.deployment.service,
+      expectedGeneration: row.generation,
+    } : null;
+  });
+  const canRestart = useEventCallback((item: EnvironmentServiceItem) => props.restart !== null && restartInput(item) !== null);
+  const restartService = useEventCallback(async (item: EnvironmentServiceItem) => {
+    const input = restartInput(item);
+    if (!input || !props.restart) return;
+    onFeedback(item.service.name, { state: 'running', code: null });
+    try {
+      const result = await props.restart(input);
+      onFeedback(item.service.name, { state: result.kind === 'unsupported' ? 'unsupported'
+        : result.kind === 'outcome_unknown' ? 'unknown' : result.kind, code: null });
+      if (result.kind === 'observed' || result.kind === 'accepted') void list.refresh();
+    } catch (error) {
+      const outcome = readDeploymentActionError(error);
+      if (outcome.kind === 'approval') props.review.request(outcome.artifactId);
+      onFeedback(item.service.name, { state: outcome.kind === 'approval' ? 'approval' : 'failed',
+        code: outcome.kind === 'refused' ? outcome.code : null });
+    }
+  });
   const items = React.useMemo((): readonly EnvironmentServiceItem[] => props.services.map((service) => ({
     service,
     row: rows?.find((row) => row.deployment?.service.composeService === service.name) ?? null,
@@ -2690,15 +2719,15 @@ function EnvironmentServiceRows(
     ],
     action: (item) => (
       <EnvironmentServiceMenu item={item} serverId={props.serverId} environmentId={props.environmentId} machineId={props.machineId}
-        machineName={props.machineName} place={props.place} targetLinkId={props.targetLinkId} restart={props.restart}
-        review={props.review} onRestarted={list.refresh} onOpenLogs={props.onOpenLogs} openOnMachine={openOnMachine(item)}
-        onFeedback={onFeedback} />
+        machineName={props.machineName} place={props.place}
+        onRestart={!bulkRestarting && canRestart(item) ? () => { void restartService(item); } : null}
+        onOpenLogs={props.onOpenLogs} openOnMachine={openOnMachine(item)} />
     ),
     accessibilityLabel: (item) => item.row ? `${item.service.name}, ${machineServiceStateLabel(item.row)}` : item.service.name,
     testID: (item) => `project-deployments.environment.services.${item.service.name}`,
     columnTitles: { title: t('machineServices.columns.service') },
-  }), [list.refresh, onFeedback, openOnMachine, props.environmentId, props.machineId, props.machineName, props.onOpenLogs,
-    props.place, props.restart, props.review, props.serverId, props.targetLinkId, theme.colors.text.secondary]);
+  }), [bulkRestarting, canRestart, restartService, openOnMachine, props.environmentId, props.machineId, props.machineName, props.onOpenLogs,
+    props.place, props.serverId, theme.colors.text.secondary]);
   return (
     <>
       <CoreCollectionScope>
@@ -2713,17 +2742,37 @@ function EnvironmentServiceRows(
             minListWidth={0}
             minDetailWidth={0}
             preferredListRatio={1}
+            selection={{ multiple: { store: selection, isItemSelectable: canRestart } }}
+            footer={<ListSelectionActionBar testID="project-deployments.environment.services.selection"
+              actions={[{ id: 'restart', label: t('machineServices.control.restart'), busy: bulkRestarting,
+                disabled: bulkRestarting || props.restart === null, testID: 'project-deployments.environment.services.restart-selected' }]}
+              onAction={(_id, keys) => {
+                const selected = new Set(keys);
+                const targets = items.filter(item => selected.has(item.service.name));
+                if (targets.length === 0) return;
+                setBulkRestarting(true);
+                void (async () => {
+                  try {
+                    const confirmed = await Modal.confirm(`${t('machineServices.control.restart')} · ${t('projects.deployments.selectionCount', { count: targets.length })}`,
+                      t('localServices.effectReview.restartBody', { service: targets.map(item => item.service.name).join(', ') }),
+                      { confirmText: t('machineServices.control.restart'), destructive: true });
+                    if (confirmed) for (const item of targets) await restartService(item);
+                  } finally { setBulkRestarting(false); }
+                })();
+              }} />}
           />
       </CoreCollectionScope>
-      {[...feedback].map(([service, { state, code }]) => (
+      {[...feedback].filter(([, result]) => result.state !== 'running').map(([service, { state, code }]) => (
         <SurfaceStateCard
           key={service}
           testID={`project-deployments.environment.services.${service}.restart.${state}`}
           size="line"
-          kind={state === 'approval' ? 'loading' : 'warning'}
+          kind={state === 'approval' || state === 'accepted' ? 'loading' : state === 'observed' ? 'success' : 'warning'}
           diagnosticCode={state === 'failed' ? code : null}
-          title={state === 'approval' ? t('machineServices.control.approval')
-            : state === 'unknown' ? t('machineServices.control.unknown', { machine: props.machineName })
+          title={state === 'accepted' ? t('projects.deployments.serviceRestartAccepted', { service })
+            : state === 'observed' ? t('projects.deployments.serviceRestartObserved', { service })
+            : state === 'approval' ? `${service} · ${t('machineServices.control.approval')}`
+            : state === 'unknown' ? `${service} · ${t('machineServices.control.unknown', { machine: props.machineName })}`
               : state === 'unsupported' ? t('machineServices.control.unsupported', { machine: props.machineName, service })
                 : t('machineServices.control.failed', { service })}
         />
@@ -2767,43 +2816,17 @@ function EnvironmentServiceMenu(
     machineId: string | null;
     machineName: string;
     place: string;
-    targetLinkId: string | null;
-    restart: ReturnType<typeof createDeploymentActions>['restart'] | null;
-    review: DeploymentReviewHandle;
-    onRestarted: () => Promise<void>;
+    onRestart: (() => void) | null;
     onOpenLogs: ((service: string) => void) | null;
     openOnMachine: (() => void) | null;
-    /** The restart's outcome line lives under the list, keyed by service; the sentence says what it left. */
-    onFeedback: (service: string, feedback: ServiceRestartFeedback) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
-  const { machineId, onFeedback } = props;
+  const { machineId } = props;
   const { row, service } = props.item;
-  // The refusal's typed code stays behind Details.
-  const setRestartState = (state: ServiceRestartState, code: string | null = null) => onFeedback(service.name, { state, code });
   const generation = row?.generation ?? null;
-  const restartInput = row?.deployment && generation && machineId && props.targetLinkId && row.capabilities.restart ? {
-    environmentId: props.environmentId, deploymentId: row.deployment.deploymentId, targetLinkId: props.targetLinkId,
-    machineId, installationId: row.deployment.installationId, service: row.deployment.service, expectedGeneration: generation,
-  } : null;
-  const { restart, review, onRestarted } = props;
-  const pressRestart = restart && restartInput ? () => {
-    setRestartState('running');
-    void restart(restartInput).then((result) => {
-      setRestartState(result.kind === 'unsupported' ? 'unsupported' : result.kind === 'outcome_unknown' ? 'unknown' : 'idle');
-      if (result.kind === 'observed' || result.kind === 'accepted') void onRestarted();
-    }, (error: unknown) => {
-      const outcome = readDeploymentActionError(error);
-      if (outcome.kind === 'approval') {
-        review.request(outcome.artifactId);
-        setRestartState('approval');
-      } else {
-        setRestartState('failed', outcome.kind === 'refused' ? outcome.code : null);
-      }
-    });
-  } : null;
+  const pressRestart = props.onRestart;
   // The row's admitted exec capability decides, the same fact the Machine service page reads.
   const runCommand = row?.capabilities.exec === true && generation && machineId ? () => showServiceCommandSheet({
     serverId: props.serverId, machineId, machineName: props.machineName, serviceName: service.name, place: props.place,

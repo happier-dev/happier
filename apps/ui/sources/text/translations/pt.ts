@@ -19733,6 +19733,9 @@ settingsSession: {
         unavailable: "Esta página ainda não está disponível para este checkout.",
     },
     deployments: {
+        selectionCount: ({ count }: { count: number }) => `${count} selecionados`,
+        serviceRestartAccepted: ({ service }: { service: string }) => `Reinício de ${service} solicitado.`,
+        serviceRestartObserved: ({ service }: { service: string }) => `${service} reiniciado.`,
         title: "Implantações",
         creationDefaults: 'Predefinições para novas implantações',
         pushSetupDescription: 'Escolha o repositório a observar. Cada push ou merge nele implanta este ambiente.',

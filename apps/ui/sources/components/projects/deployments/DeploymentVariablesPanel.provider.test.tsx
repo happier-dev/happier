@@ -3,6 +3,8 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
+import { environmentSecretBindingIdentityV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -39,6 +41,71 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 let restoreLocks: (() => void) | null = null;
 beforeEach(async () => { restoreLocks = installBrowserStorageLockBoundary(); await homes.reset(); resetSavedSecretCatalogEngineForTests(); resetSavedSecretCatalogSnapshotsForTests(); });
 afterEach(async () => { await standardCleanup(); restoreLocks?.(); restoreLocks = null; });
+
+it.each(['allowed', 'managed'] as const)('removes selected variables through the atomic draft editor with %s outcome and shared keyboard selection', async outcome => {
+  const serverId = await homes.addHome({ name: 'Variables', serverUrl: 'https://variables-selection.test',
+    serverIdentityId: `srv_${'d'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+  const base = createDeploymentEnvironmentDetailV1();
+  const source = { kind: 'value' as const, value: 'production' };
+  const bindings = (['build', 'runtime'] as const).map(phase => ({ purpose: 'variable' as const, name: 'MODE', phase, source }));
+  const detail = { ...base, environment: { ...base.environment, serverId }, content: { ...base.content,
+    bindings: [...bindings, { purpose: 'variable' as const, name: 'TOKEN', phase: 'runtime' as const, source },
+      { purpose: 'variable' as const, name: 'KEEP', phase: 'runtime' as const, source }] } };
+  const lifetime = { scope: { serverId, accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  let current: readonly EnvironmentSecretBindingV1[] = detail.content.bindings;
+  function Page() {
+    const draft = useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id, lifetime,
+      snapshot: { status: 'ready', value: detail, failure: null }, setBindings: null,
+      managedIdentities: outcome === 'managed' ? new Set([environmentSecretBindingIdentityV1(bindings[0]!)]) : undefined });
+    current = draft.editor.rows.map(row => row.binding);
+    return <DeploymentVariablesPanel draft={draft} phone={false} environmentName={() => null} sealedOn={null}
+      review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id}
+      scope={lifetime.scope} lifetime={lifetime} />;
+  }
+  const screen = await renderScreen(<ListPresentationProvider value="page"><Page /></ListPresentationProvider>);
+  await measureMountedCollections(screen);
+  const { Collection } = await import('@happier-dev/plugin-ui');
+  const collection = screen.findAllByType(Collection).find(node => node.props.testID === 'project-deployments.environment.variables.table')!;
+  const store = collection.props.selection?.multiple?.store;
+  expect(store, 'Variables opts into shared selection').toBeDefined();
+  const pressKey = async (name: string, key: string, modifiers = {}) => {
+    const id = `project-deployments.environment.variable.${name}`;
+    await act(async () => screen.findHostByTestId(id)!.props.onFocus?.({}));
+    await act(async () => screen.findHostByTestId(id)!.props.onKeyDown({
+      key, preventDefault() {}, stopPropagation() {}, ...modifiers,
+    }));
+  };
+  await pressKey('MODE', 'x');
+  expect([...store.getSnapshot().selectedKeys]).toEqual([collection.props.model.keys[0]]);
+  await pressKey('MODE', 'ArrowDown', { shiftKey: true });
+  expect(store.getSnapshot().selectedKeys.size).toBe(2);
+  await pressKey('TOKEN', ' ');
+  expect(store.getSnapshot().selectedKeys.size).toBe(1);
+  await pressKey('MODE', 'a', { ctrlKey: true });
+  expect(store.getSnapshot().selectedKeys.size).toBe(3);
+  await pressKey('MODE', 'Escape');
+  expect(store.getSnapshot().selectedKeys.size).toBe(0);
+  await pressKey('MODE', 'x');
+  await pressKey('MODE', 'ArrowDown', { shiftKey: true });
+  expect(screen.findAllHostsByTestId('project-deployments.environment.variables.selection')).toHaveLength(1);
+  expect(screen.findByTestId('happier-list-selection-bar')).toBeNull();
+  const { Modal } = await import('@/modal');
+  vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+  await screen.pressByTestIdAsync('project-deployments.environment.variables.remove-selected');
+  expect(current).toHaveLength(4);
+  expect(Modal.confirm).toHaveBeenLastCalledWith(expect.stringContaining('2'), expect.stringContaining('MODE'), expect.anything());
+  vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+  await screen.pressByTestIdAsync('project-deployments.environment.variables.remove-selected');
+  if (outcome === 'allowed') {
+    expect(current.map(binding => binding.purpose === 'variable' ? binding.name : '')).toEqual(['KEEP']);
+    expect(screen.findByTestId('project-deployments.environment.variables.save')).not.toBeNull();
+  } else {
+    expect(current).toHaveLength(4);
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    for (const name of ['MODE', 'TOKEN']) expect(screen.findAllByType(SurfaceStateCard)
+      .find(node => node.props.testID === `project-deployments.environment.variable.${name}.remove.failed`)?.props.diagnosticCode).toBe('managed');
+  }
+});
 
 it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choice: 'keepTheirs' },
   { settlement: 'storage conflict', choice: 'useOurs' }] as const)('reads masked provider metadata and saves $choice with $settlement visible through the public Variables owner', async ({ settlement, choice }) => {

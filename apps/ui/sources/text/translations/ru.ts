@@ -19581,6 +19581,9 @@ settingsSession: {
         unavailable: "Эта страница пока недоступна для этого checkout’а.",
     },
     deployments: {
+        selectionCount: ({ count }: { count: number }) => `Выбрано: ${count}`,
+        serviceRestartAccepted: ({ service }: { service: string }) => `Запрошен перезапуск ${service}.`,
+        serviceRestartObserved: ({ service }: { service: string }) => `${service} перезапущен.`,
         title: "Развёртывания",
         creationDefaults: 'Настройки новых развёртываний по умолчанию',
         pushSetupDescription: 'Выберите репозиторий для наблюдения. Каждый push или merge в него развёртывает это окружение.',

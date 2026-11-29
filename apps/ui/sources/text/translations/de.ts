@@ -19716,6 +19716,9 @@ settingsSession: {
             unavailable: "Diese Seite ist für diesen Checkout noch nicht verfügbar.",
         },
         deployments: {
+            selectionCount: ({ count }: { count: number }) => `${count} ausgewählt`,
+            serviceRestartAccepted: ({ service }: { service: string }) => `Neustart für ${service} angefordert.`,
+            serviceRestartObserved: ({ service }: { service: string }) => `${service} neu gestartet.`,
             title: "Deployments",
             creationDefaults: 'Standardwerte für neue Deployments',
             pushSetupDescription: 'Wähle das Repository, das beobachtet wird. Jeder Push oder Merge darauf deployt diese Umgebung.',

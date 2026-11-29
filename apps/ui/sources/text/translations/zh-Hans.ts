@@ -19247,6 +19247,9 @@ settingsSession: {
         unavailable: "此检出暂时无法使用此页面。",
     },
     deployments: {
+        selectionCount: ({ count }: { count: number }) => `已选择 ${count} 项`,
+        serviceRestartAccepted: ({ service }: { service: string }) => `已请求重启 ${service}。`,
+        serviceRestartObserved: ({ service }: { service: string }) => `${service} 已重启。`,
         title: "部署",
         creationDefaults: '新建部署的默认设置',
         pushSetupDescription: '选择要监视的仓库。每次推送或合并到该仓库都会部署此环境。',

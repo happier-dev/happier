@@ -200,7 +200,7 @@ afterEach(async () => {
   await homes.reset();
 });
 
-function environment(declared: Readonly<{ domains?: readonly unknown[];
+function environment(declared: Readonly<{ domains?: readonly unknown[]; services?: readonly string[];
   template?: ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']['template'] }> = {}) {
   const base = createDeploymentEnvironmentDetailV1();
   const detail = {
@@ -214,11 +214,17 @@ function environment(declared: Readonly<{ domains?: readonly unknown[];
   const servingId = detail.targetLinks.find(
     (row) => row.targetLink.id === detail.environment.runtimeTargetLinkId,
   )!.targetLink.activeDeploymentId!;
+  const receipt = createDeploymentReceiptDetailV1();
   const serving = createDeploymentReceiptDetailV1({
     deployment: createDeploymentReceiptHeaderV1({
       id: servingId,
       state: 'succeeded',
     }),
+    ...(declared.services ? { content: { ...receipt.content,
+      images: declared.services.map(service => ({ ...receipt.content.images[0]!, service })),
+      ...(receipt.content.ownServer ? { ownServer: { ...receipt.content.ownServer,
+        approvedInputBasis: { ...receipt.content.ownServer.approvedInputBasis, services: [...declared.services] } } } : {}),
+    } } : {}),
   });
   const transport: DeploymentReadTransportV1 = {
     listDomains: async () => ({
@@ -251,6 +257,85 @@ function environment(declared: Readonly<{ domains?: readonly unknown[];
 }
 
 describe('Environment service row ⋯ (P1 §3)', () => {
+  it.each(['refused', 'unknown'] as const)('restarts eligible selected services through the existing Action and keeps mixed typed %s outcomes per service', async workerOutcome => {
+    const { detail, serving, controller, scope } = environment({ services: ['app', 'worker', 'locked'] });
+    const rows = ['app', 'worker', 'locked'].map(service => MachineServiceRowV1Schema.parse({
+      serviceId: `instance-a/${service}`, name: service, authority: 'project', lifecyclePurpose: 'deployment',
+      generation: `generation-${service}`, state: 'running', environmentId: detail.environment.id,
+      deployment: { deploymentId: serving.deployment.id, installationId: 'installation-a', service: {
+        kind: 'deployment', machineId, environmentId: detail.environment.id, environmentInstanceId: 'instance-a',
+        composeService: service, serviceId: `instance-a/${service}`,
+      } }, capabilities: { start: true, stop: true, restart: service !== 'locked', logs: true, accounting: false },
+    }));
+    answerServices(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: rows }));
+    homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {
+      ok: true, environment: { ...detail.environment, serverId: serverIdentityId }, targetLinks: detail.targetLinks.map(row => row.targetLink),
+    } });
+    const calls: unknown[] = [];
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    await answerExternalActionAccountForHome(homes, serverId, {
+      actionId: 'deployments.restart', machineId, installationId: 'installation-a', tokenEpoch: 0,
+      execute: input => {
+        calls.push(input);
+        return JSON.stringify(input).includes('instance-a/worker') ? workerOutcome === 'refused'
+          ? { refusal: 'deployment_conflict' } : { kind: 'outcome_unknown', operation: { operationId: 'restart-worker' } }
+          : { kind: 'accepted', operation: { operationId: 'restart-app' } };
+      },
+      failure: result => result && typeof result === 'object' && 'refusal' in result
+        ? { error: 'deployment_conflict', errorCode: 'deployment_conflict' } : null,
+    });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const { ModalProvider, Modal } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+      environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
+      serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request() {}, open() {} }}
+      onOpenReceipt={() => {}} lifetime={lifetime} restart={createDeploymentActions(lifetime, 'source-app').restart} /></ModalProvider>);
+    try {
+      const { Collection } = await import('@happier-dev/plugin-ui');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.services.app.menu')).not.toBeNull());
+      const collection = screen.findAllByType(Collection).find(node => node.props.testID === 'project-deployments.environment.services.table')!;
+      const store = collection.props.selection?.multiple?.store;
+      expect(store, 'Services opts into shared selection').toBeDefined();
+      const pressKey = async (service: string, key: string, modifiers = {}) => {
+        const id = `project-deployments.environment.services.${service}`;
+        await act(async () => screen.findHostByTestId(id)!.props.onFocus?.({}));
+        await act(async () => screen.findHostByTestId(id)!.props.onKeyDown({
+          key, preventDefault() {}, stopPropagation() {}, ...modifiers,
+        }));
+      };
+      await pressKey('app', 'x');
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app']);
+      await pressKey('app', 'ArrowDown', { shiftKey: true });
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app', 'worker']);
+      await pressKey('worker', ' ');
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app']);
+      await pressKey('app', 'a', { ctrlKey: true });
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app', 'worker']);
+      await pressKey('app', 'Escape');
+      expect([...store.getSnapshot().selectedKeys]).toEqual([]);
+      await pressKey('app', 'a', { ctrlKey: true });
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app', 'worker']);
+      expect(screen.findAllHostsByTestId('project-deployments.environment.services.selection')).toHaveLength(1);
+      expect(screen.findByTestId('happier-list-selection-bar')).toBeNull();
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+      await screen.pressByTestIdAsync('project-deployments.environment.services.restart-selected');
+      expect(calls).toHaveLength(0);
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+      await screen.pressByTestIdAsync('project-deployments.environment.services.restart-selected');
+      await waitForHomeGovernance(() => expect(calls).toHaveLength(2));
+      const workerState = workerOutcome === 'refused' ? 'failed' : 'unknown';
+      await waitForHomeGovernance(() => expect(screen.findByTestId(`project-deployments.environment.services.worker.restart.${workerState}`)).not.toBeNull());
+      expect(screen.findByTestId('project-deployments.environment.services.app.restart.accepted')).not.toBeNull();
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      const workerFeedback = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === `project-deployments.environment.services.worker.restart.${workerState}`)!;
+      if (workerOutcome === 'refused') expect(workerFeedback.props.diagnosticCode).toBe('deployment_conflict');
+      else expect(workerFeedback.props.title).toContain('worker');
+      expect(calls.map(input => JSON.stringify(input))).toEqual([
+        expect.stringContaining('generation-app'), expect.stringContaining('generation-worker'),
+      ]);
+    } finally { await act(async () => controller.retire()); }
+  });
+
   it('restarts the exact serving service through deployments.restart, and opens Run a command on its running container', async () => {
     const { detail, serving, controller, scope } = environment();
     const service =

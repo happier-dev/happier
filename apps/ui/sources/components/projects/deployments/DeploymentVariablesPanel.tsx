@@ -3,7 +3,9 @@ import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   Collection,
+  ListSelectionActionBar,
   useHappierCollection,
+  useListMultiSelectionController,
   type CollectionAnatomy,
 } from '@happier-dev/plugin-ui';
 import { DeploymentVariableFactOptionsV1, type DeploymentVariableFactV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -40,6 +42,7 @@ import { StatusWord } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { Modal } from '@/modal';
 
 import {
   readDeploymentActionError,
@@ -258,6 +261,11 @@ export const DeploymentVariablesPanel = React.memo(
       openKey: null,
       onOpenChange: noop,
     });
+    const selection = useListMultiSelectionController({
+      scopeKey: JSON.stringify([props.scope?.serverId, props.scope?.accountId, props.environmentId, 'variables']),
+      rows: 'collection', enabled: editable && mode === 'table',
+    });
+    const [removalFailure, setRemovalFailure] = React.useState<Readonly<{ rows: readonly VariableRow[]; code: string }> | null>(null);
 
     const setPhase = React.useCallback(
       (row: VariableRow, phase: Phase) => {
@@ -272,8 +280,10 @@ export const DeploymentVariablesPanel = React.memo(
       [editor],
     );
     const remove = React.useCallback(
-      (row: VariableRow) => {
-        editor.putMany([], row.identities);
+      (targets: readonly VariableRow[]) => {
+        // One editor edit preserves its atomic validation and removes both identities of a Both row.
+        const result = editor.putMany([], targets.flatMap(row => row.identities));
+        setRemovalFailure(result.ok ? null : { rows: targets, code: result.error });
       },
       [editor],
     );
@@ -298,7 +308,7 @@ export const DeploymentVariablesPanel = React.memo(
           disabled={!editable}
           withPhase={withPhase}
           onPhase={(phase) => setPhase(row, phase)}
-          onRemove={() => remove(row)}
+          onRemove={() => remove([row])}
           onReveal={entry && props.scope
             ? () => setDisclosedKey(JSON.stringify([props.environmentId, row.key])) : undefined}
           onRotate={source.kind === 'secret' && entry?.capabilities.rotate
@@ -733,9 +743,25 @@ export const DeploymentVariablesPanel = React.memo(
               minListWidth={TABLE_MIN_WIDTH_PX}
               minDetailWidth={TABLE_MIN_WIDTH_PX}
               preferredListRatio={1}
+              selection={{ multiple: { store: selection } }}
+              footer={<ListSelectionActionBar testID="project-deployments.environment.variables.selection"
+                actions={[{ id: 'remove', label: t('common.remove'), disabled: !editable,
+                  testID: 'project-deployments.environment.variables.remove-selected' }]}
+                onAction={(_id, keys) => {
+                  const selected = new Set(keys);
+                  const targets = rows.filter(row => selected.has(row.key));
+                  if (targets.length === 0) return;
+                  void Modal.confirm(`${t('common.remove')} · ${t('projects.deployments.selectionCount', { count: targets.length })}`,
+                    targets.map(row => row.name).join(', '), { confirmText: t('common.remove'), destructive: true })
+                    .then(confirmed => { if (confirmed) remove(targets); });
+                }} />}
             />
           </CoreCollectionScope>
         )}
+        {removalFailure?.rows.map(row => <SurfaceStateCard key={row.key}
+          testID={`project-deployments.environment.variable.${row.name}.remove.failed`}
+          kind="warning" size="line" title={`${row.name} · ${t('common.remove')}`}
+          reason={t('projects.deployments.nothingChanged')} diagnosticCode={removalFailure.code} />)}
         {mode === 'table' ? <DeploymentSecretBindingsNotice
           secretScope={props.secretScope} canManageBindings={draft.canEdit} refresh={props.refreshSecretScope}
           useNewRevision={revisionRefused ? rebindRotated : undefined} controlTarget={props.controlTarget} /> : null}

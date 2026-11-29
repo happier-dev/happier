@@ -19541,6 +19541,9 @@ settingsSession: {
         unavailable: "このチェックアウトではこのページはまだ利用できません。",
     },
     deployments: {
+        selectionCount: ({ count }: { count: number }) => `${count} 件選択中`,
+        serviceRestartAccepted: ({ service }: { service: string }) => `${service} の再起動をリクエストしました。`,
+        serviceRestartObserved: ({ service }: { service: string }) => `${service} が再起動しました。`,
         title: "デプロイ",
         creationDefaults: '新しいデプロイの既定値',
         pushSetupDescription: '監視するリポジトリを選びます。そこへの push やマージのたびに、この環境がデプロイされます。',

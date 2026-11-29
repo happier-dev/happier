@@ -233,6 +233,13 @@ health; use **Logs** to inspect build or runtime output. **Variables** holds
 values, Saved Secret bindings, and references used by the Environment. Changes
 to variables apply on the next deployment.
 
+In 0.3 development, select services in **What runs** and choose **Restart** to
+confirm the selected count. Each service shows its own result, so a refusal
+does not hide a restart accepted for another service. In **Variables**, select
+rows and choose **Remove** to confirm their removal from the draft, then choose
+**Save** to persist it. Removing a row used at **Both** phases removes its build
+and runtime bindings together.
+
 <Callout title="A partial installation can keep a working deployment">
 A Store installation can create the Environment and deploy the app while its
 Domain step fails. Read the completed steps and choose **Open environment**.

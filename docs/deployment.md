@@ -6683,6 +6683,16 @@ Stop is an explicit service control. Start controls the same generation without 
 pushes decide when Start becomes available after Stop. The existing service Action owns
 Environment approval and current-generation admission.
 
+In 0.3 development, the Environment service collection and Variables collection
+use the shared multiple-selection owner and one selection action bar each.
+Selected service Restart uses the same `createDeploymentActions.restart` input
+and outcome presenter as the row menu, retaining each service's accepted,
+observed, approval, unknown, unsupported, or typed refusal result. The selected
+count is confirmed before effects. Variable removal uses the existing editor's
+atomic `putMany` edit; a Both row contributes both binding identities. This
+changes only the binding draft until Save, and a refused edit retains its typed
+cause. Environment teardown, cancellation, and deletion remain individual actions.
+
 At deploy review, the native Compose normalizer supplies interpolation names from its merged
 source model. The host compares those names with admitted Environment variable bindings and
 projects optional name-only `variableUseWarnings`: bindings without an interpolation

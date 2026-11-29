@@ -19629,6 +19629,9 @@ settingsSession: {
         unavailable: "Questa pagina non è ancora disponibile per questo checkout.",
     },
     deployments: {
+        selectionCount: ({ count }: { count: number }) => `${count} selezionati`,
+        serviceRestartAccepted: ({ service }: { service: string }) => `Riavvio di ${service} richiesto.`,
+        serviceRestartObserved: ({ service }: { service: string }) => `${service} riavviato.`,
         title: "Deployment",
         creationDefaults: 'Impostazioni predefinite per nuovi deployment',
         pushSetupDescription: 'Scegli il repository da osservare. Ogni push o merge su di esso distribuisce questo ambiente.',

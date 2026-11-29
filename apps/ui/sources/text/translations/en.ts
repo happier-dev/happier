@@ -22986,6 +22986,9 @@ const enProjects = {
       unavailable: "This page isn’t available for this checkout yet.",
   },
   deployments: {
+      selectionCount: ({ count }: { count: number }) => `${count} selected`,
+      serviceRestartAccepted: ({ service }: { service: string }) => `Restart requested for ${service}.`,
+      serviceRestartObserved: ({ service }: { service: string }) => `${service} restarted.`,
             pushDelivery: {
                 title: 'Delivery',
                 saved: 'Trigger saved',
