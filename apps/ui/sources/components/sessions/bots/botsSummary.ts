@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { shallow } from 'zustand/shallow';
 
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
 import type { SessionListBotRowsByServerId } from '@/sync/store/domains/sessionListBotSelection';
@@ -163,19 +164,13 @@ export function useBotsSummary(enabled = true): BotsSummary {
 }
 
 /**
- * The Bots' names in roster order, read from the loaded Bot rows. The selection is one joined string, so
- * the reader renders again only when a name changes.
+ * The Bots' names in roster order, subscribed to the Homes represented in the row.
  */
 export function useOrderedBotNames(bots: readonly OrderedBot[]): readonly string[] {
-  const joined = storage((state) =>
-    bots
-      .map((bot) => {
-        const session = state.sessionListBotRowsByServerId[bot.serverId]?.[bot.sessionId];
-        return session ? getSessionName(session, bot.serverId, { snapshotOnly: true }) : '';
-      })
-      .join('\u0000'),
-  );
-  return React.useMemo(() => joined.split('\u0000'), [joined]);
+  return storage((state) => bots.map((bot) => {
+    const session = state.sessionListBotRowsByServerId[bot.serverId]?.[bot.sessionId];
+    return session ? getSessionName(session, bot.serverId, { snapshotOnly: true }) : '';
+  }), { sessionListBotRowsByServerId: [...new Set(bots.map(bot => bot.serverId))] }, shallow);
 }
 
 /** What a Bot's face says to a screen reader: its name, and that it needs you or is working. */

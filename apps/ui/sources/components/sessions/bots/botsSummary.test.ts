@@ -11,7 +11,43 @@ import { buildAppRailEntries } from '@/components/navigation/shell/appRail/appRa
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { readSessionStatusNextRefreshAtMs } from '@/utils/sessions/sessionUtils';
 
-import { createBotsPresentationReader, createBotsSummaryReader, useOrderedBots, useBotsSummary } from './botsSummary';
+import { orderBots } from './botActivity';
+import { createBotsPresentationReader, createBotsSummaryReader, useOrderedBotNames, useOrderedBots, useBotsSummary } from './botsSummary';
+
+it('reads Bot names only when a Home represented in the row changes', async () => {
+  const previous = storage.getState();
+  let nameReads = 0;
+  const first = createSessionListRenderableSessionFixture({ id: 'bot', metadata: { path: '/repo', name: 'First name' } });
+  const countReads = (row: typeof first) => new Proxy(row, {
+    get(target, key, receiver) {
+      if (key === 'metadata') nameReads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const home = { bot: countReads(first) };
+  const ordered = orderBots([{ serverId: 'home-a', sessionId: first.id, session: first }], 0);
+  storage.setState({ sessionListBotRowsByServerId: { 'home-a': home } });
+  const hook = await renderHook(() => useOrderedBotNames(ordered));
+  try {
+    expect(hook.getCurrent()).toEqual(['First name']);
+    expect(nameReads).toBeGreaterThan(0);
+    nameReads = 0;
+    await act(async () => {
+      for (let index = 0; index < 12; index++) {
+        storage.setState({ sessionListBotRowsByServerId: { 'home-a': home, 'home-b': { [index]: first } } });
+      }
+    });
+    expect(nameReads).toBe(0);
+    await act(async () => {
+      const renamed = { ...first, metadata: { path: '/repo', name: 'Renamed Bot' } };
+      storage.setState({ sessionListBotRowsByServerId: { 'home-a': { bot: countReads(renamed) } } });
+    });
+    expect(hook.getCurrent()).toEqual(['Renamed Bot']);
+  } finally {
+    await hook.unmount();
+    storage.setState(previous, true);
+  }
+});
 
 describe('closed Bots entries summary', () => {
   const now = 1_800_000_000_000;
