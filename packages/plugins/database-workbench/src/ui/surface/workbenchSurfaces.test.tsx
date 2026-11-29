@@ -2086,7 +2086,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Connection name')).toBeTruthy();
       const name = document.querySelector<HTMLInputElement>('input[aria-label="Connection name"]')!;
       expect(name).toBeTruthy();
-      expect(control.presentation('Test and connect')?.disabled).toBe(false);
+      expect(control.presentation('Test and connect')).toMatchObject({ disabled: false, variant: 'primary' });
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Database with a Saved Secret');
         name.dispatchEvent(new Event('input', { bubbles: true }));

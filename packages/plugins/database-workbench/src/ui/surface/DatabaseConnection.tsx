@@ -80,6 +80,7 @@ function SavedSecretConnection({ scope, onConnected, onForgot, onCancel }: Reado
     {awaitingApproval ? <Text tone="secondary" value={t('plugins.database.connect.pending', 'Waiting for approval.')} /> : null}
     <ConnectActions onCancel={onCancel} footnote={t('plugins.database.connect.footnote', 'The address stays in your Saved Secrets.')}>
     <Action.Control action={connectAction}
+      variant="primary"
       title={failed ? t('plugins.database.retry', 'Try again') : t('plugins.database.connect.test', 'Test and connect')}
       disabled={!ref || awaitingApproval}
       controller={{

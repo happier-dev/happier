@@ -51,7 +51,7 @@ const databaseActionDeclarations = {
         description: 'List the database destinations visible from the selected worktree or Deployment Environment.' },
     [database.DATABASE_TARGETS_CONNECT_ACTION_ID_V1]: {
         ...write, dangerLevel: 'writesLocal', title: 'Connect database', placementBindings: ['primary'],
-        confirmation: { title: 'Connect this database?' },
+        confirmation: { title: 'Connect this database?', inputFields: [{ path: 'label', title: 'Connection name' }] },
     },
     [database.DATABASE_TARGETS_FORGET_ACTION_ID_V1]: {
         ...targetWrite, dangerLevel: 'writesLocal', title: 'Forget database', placementBindings: ['contextMenu'],
