@@ -238,12 +238,28 @@ export async function initializeBackendRunSession(
   const startupSideEffectsOrder = opts.startupSideEffectsOrder ?? 'report-first'
   const pendingFirstInputCommitter = createPendingFirstInputCommitter()
   let currentSession: ApiSessionClient | undefined
+  // Set when an offline start reconnected but its first-input commit failed; the next
+  // successful admission completes the startup that the reconnect path had to skip.
+  let completeStartupAfterAdmission: (() => Promise<void>) | null = null
+  let runtimeReadyAdmission: Promise<void> | null = null
   const commitPendingFirstInputAfterRuntimeReady = opts.deferPendingFirstInputCommitUntilRuntimeReady
     && pendingFirstInputCommitter.hasPendingInput
-    ? (signal?: AbortSignal) => {
+    ? (signal?: AbortSignal): Promise<void> => {
+        // Concurrent callers share one admission, including the skipped-startup completion.
+        if (runtimeReadyAdmission) return runtimeReadyAdmission
         const session = currentSession
         if (!session || !readOnlineSessionId(session)) return Promise.resolve()
-        return pendingFirstInputCommitter.commit(session, signal)
+        const admission = pendingFirstInputCommitter.commit(session, signal).then(async () => {
+          const completeStartup = completeStartupAfterAdmission
+          completeStartupAfterAdmission = null
+          await completeStartup?.()
+        })
+        runtimeReadyAdmission = admission
+        const clear = () => {
+          if (runtimeReadyAdmission === admission) runtimeReadyAdmission = null
+        }
+        admission.then(clear, clear)
+        return admission
       }
     : null
 
@@ -433,11 +449,17 @@ export async function initializeBackendRunSession(
       if (!nextId) return
 
       primeAgentStateForUiFn(newSession, opts.uiLogPrefix)
-      await pendingFirstInputCommitter.commit(newSession)
-        .then(() => runStartupSideEffectsOnce(newSession, nextId))
-        .catch((error) => {
-          logger.warnFile(`${opts.uiLogPrefix} offline session startup failed after reconnect`, serializeAxiosErrorForLog(error))
-        })
+      const completeStartup = () => runStartupSideEffectsOnce(newSession, nextId)
+      try {
+        await pendingFirstInputCommitter.commit(newSession)
+      } catch (error) {
+        logger.warnFile(`${opts.uiLogPrefix} first input commit failed after reconnect; retrying on runtime ready`, serializeAxiosErrorForLog(error))
+        completeStartupAfterAdmission = completeStartup
+        return
+      }
+      await completeStartup().catch((error) => {
+        logger.warnFile(`${opts.uiLogPrefix} offline session startup failed after reconnect`, serializeAxiosErrorForLog(error))
+      })
     },
   })
   currentSession ??= session
