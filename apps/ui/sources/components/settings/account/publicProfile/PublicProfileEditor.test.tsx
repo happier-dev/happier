@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PUBLIC_PROFILE_POLICY_V1,
   PUBLIC_PROFILE_FIELDS_V1,
+  PublicProfilePolicyV1Schema,
   PublicProfileSnapshotV1Schema,
 } from '@happier-dev/protocol/account/publicProfile';
 import { projectPublicProfile } from '@happier-dev/protocol/account/projectPublicProfile';
@@ -187,8 +188,8 @@ describe('PublicProfileEditor', () => {
       metadata: { projects: [{ label: 'Public project', url: 'https://example.com/project' }] },
       layout: PublicProfileLayoutV1Schema.parse({ v: 1, items: chartItems }),
       appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
-      policy: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1,
-        fields: Object.fromEntries(PUBLIC_PROFILE_FIELDS_V1.map(field => [field, true])) },
+      policy: PublicProfilePolicyV1Schema.parse({ ...DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+        fields: Object.fromEntries(PUBLIC_PROFILE_FIELDS_V1.map(field => [field, true])) }),
     });
     expect(visitorView?.layout.items.map(item => item.id)).toEqual(chartItems.map(item => item.id));
     function Preview() {
