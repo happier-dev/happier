@@ -3129,13 +3129,14 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(authenticationCommands).toContainEqual({ operation: 'continueConnect', attemptId: 'attempt-1', expectedConfigurationRevision: 'config-2' });
     });
 
-    it('leads a browser sign-in with where it goes, the primary repeating it', async () => {
+    it('leads a browser sign-in with where it goes, and only the primary says Continue on', async () => {
         installDescription({ ...described, descriptor: { ...described.descriptor, authentication: { defaultModeId: 'oauth', modes: [
             { id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'http://127.0.0.1:4000/auth/callback', pkce: 'required', outcomeReconciliation: 'none' },
         ] } } });
         const screen = await renderScreen(element());
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:browser-handoff')).not.toBeNull());
-        expect(screen.getTextContent()).toContain('connectedServicesSettings.setupContinueOn');
+        // The handoff row names the service; its label is said once, by the primary.
+        expect(screen.getTextContent().split('connectedServicesSettings.setupContinueOn')).toHaveLength(2);
         expect(screen.getTextContent()).toContain('connectedServicesSettings.setupStartBrowser');
         expect(authenticationCommands).toEqual([]);
         await screen.unmount();

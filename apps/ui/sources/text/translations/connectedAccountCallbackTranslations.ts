@@ -20,10 +20,10 @@ export function callbackCopy(locale: Locale, overrides: Overrides): CallbackCopy
 /** Same callback slots as MCP, with connection-screen recovery for generic accounts. */
 export const connectedAccountCallbackTranslations = {
     en: callbackCopy('en', {
-        connectedBody: 'Taking you back to your connected accounts…',
+        connectedBody: 'Taking you back to Credentials…',
         pasteBody: 'To finish connecting, paste this code on the connection screen for the same Happier account.',
         invalidBody: 'Start signing in again from the connection screen.',
         unfinishedBody: 'Return to the connection screen to continue signing in, or paste this code there.',
-        openConnections: 'Open connected accounts',
+        openConnections: 'Open Credentials',
     }),
 } satisfies Pick<Record<Locale, CallbackCopy>, 'en'>;

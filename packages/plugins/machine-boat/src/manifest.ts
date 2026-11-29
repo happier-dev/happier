@@ -143,6 +143,8 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
   displayName: 'Boat Machines',
   description: 'Create and manage Boat sandboxes as ordinary Happier Machines.',
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+  // The provider's own mark beside its name: Boat's site icon (boat.dev/icon.svg), monochrome so the host draws it in ink.
+  brand: { iconResourceId: 'brand-icon', monochrome: true },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Operate the exact reviewed Boat sandbox.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://boat.dev' }], methods: BOAT_NATIVE_HTTP_METHODS } },
@@ -368,6 +370,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
     { locale: "ja", resourceId: "i18n-ja" },
   ] },
   resources: {
+    'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
     "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
     "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
     "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
