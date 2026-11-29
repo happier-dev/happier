@@ -284,8 +284,9 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
   }
 
   function ready(): Promise<void> {
-    reconciliation ??= reconcilePendingPromotions().finally(() => {
+    reconciliation ??= reconcilePendingPromotions().catch(error => {
       reconciliation = null;
+      throw error;
     });
     return reconciliation;
   }
@@ -334,7 +335,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         }
       }
     }
-    const entries: DaemonPublicVoiceModelPackEntry[] = [];
+    const entries: Promise<DaemonPublicVoiceModelPackEntry>[] = [];
     const activeIdentityKeys = new Set<string>();
     for (const descriptor of descriptors) {
       if (!descriptor.identity || !descriptor.directoryKey || !descriptor.contribution) continue;
@@ -350,7 +351,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       });
       // Read installed manifests only for the caller's requested packs.
       if (requestedKeys && !requestedKeys.has(key)) continue;
-      entries.push(Object.freeze({
+      entries.push((async () => Object.freeze({
         key,
         identity: descriptor.identity,
         directoryKey: descriptor.directoryKey,
@@ -365,7 +366,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
           : null,
         runtimeDescriptor: descriptor.contribution.manifest.runtime,
         supportArtifacts: Object.freeze([...(descriptor.contribution.manifest.supportArtifacts ?? [])]),
-      }));
+      }))());
     }
     for (const metadata of durable.installed) {
       const identityKey = JSON.stringify([metadata.identity.pluginId, metadata.identity.packId]);
@@ -375,7 +376,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         localId: metadata.identity.packId,
       });
       if (requestedKeys && !requestedKeys.has(key)) continue;
-      entries.push(Object.freeze({
+      entries.push((async () => Object.freeze({
         key,
         identity: metadata.identity,
         directoryKey: metadata.directoryKey,
@@ -388,7 +389,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         }),
         runtimeDescriptor: null,
         supportArtifacts: Object.freeze([]),
-      }));
+      }))());
     }
     for (const cleanupOnly of durable.unboundInstalled) {
       const identityKey = JSON.stringify([
@@ -401,7 +402,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         localId: cleanupOnly.identity.packId,
       });
       if (requestedKeys && !requestedKeys.has(key)) continue;
-      entries.push(Object.freeze({
+      entries.push((async () => Object.freeze({
         key,
         identity: cleanupOnly.identity,
         directoryKey: cleanupOnly.directoryKey,
@@ -410,9 +411,9 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         installedManifest: null,
         runtimeDescriptor: null,
         supportArtifacts: Object.freeze([]),
-      }));
+      }))());
     }
-    return Object.freeze(entries.sort((left, right) => left.key.localeCompare(right.key)));
+    return Object.freeze((await Promise.all(entries)).sort((left, right) => left.key.localeCompare(right.key)));
   }
 
   const resolve = async (key: string): Promise<DaemonPublicVoiceModelPackEntry | null> => (
@@ -559,6 +560,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
           },
         });
       } catch (error) {
+        reconciliation = null;
         if (signal.aborted) throw createVoiceInferenceError('cancelled');
         throw error;
       }

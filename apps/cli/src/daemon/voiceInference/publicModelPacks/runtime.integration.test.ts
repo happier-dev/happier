@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, open, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -14,7 +14,7 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readFile: vi.fn(actual.readFile) };
+  return { ...actual, readFile: vi.fn(actual.readFile), readdir: vi.fn(actual.readdir), open: vi.fn(actual.open) };
 });
 
 import { reloadConfiguration } from '@/configuration';
@@ -216,6 +216,22 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     envScope.restore();
     reloadConfiguration();
     await Promise.all(roots.splice(0).map(async (root) => await rm(root, { recursive: true, force: true })));
+  });
+
+  it('reconciles the pack directory once after successful startup', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-public-pack-reconciliation-'));
+    roots.push(happyHomeDir);
+    envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir });
+    reloadConfiguration();
+    const paths = resolveVoiceInferencePaths();
+    const runtime = createDaemonPublicVoiceModelPackRuntime({ happyHomeDir, paths,
+      accountId: 'account', machineId: 'machine' });
+    vi.mocked(readdir).mockClear();
+    await runtime.ready();
+    const startupScans = vi.mocked(readdir).mock.calls.filter(([path]) => String(path) === paths.packsRootDir).length;
+    expect(startupScans).toBeGreaterThan(0);
+    for (let i = 0; i < 10; i++) await runtime.ready();
+    expect(vi.mocked(readdir).mock.calls.filter(([path]) => String(path) === paths.packsRootDir)).toHaveLength(startupScans);
   });
 
   it('reads only requested installed packs for exact resolution and targeted worker status', async () => {
@@ -448,9 +464,15 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       descriptor: expect.objectContaining({ status: 'available' }),
     });
 
+    // The fixture injects applied policy and a no-op registry lifecycle. Deliver its
+    // corresponding invalidation signal at the same boundary as the production reload.
+    const invalidations = new Set<(ids: readonly string[]) => void>();
     const runtimeInputs: string[] = [];
     const worker = await startVoiceInferenceWorker({
-      publicModelPacks,
+      publicModelPacks: { ...publicModelPacks, subscribeInvalidations: listener => {
+        invalidations.add(listener);
+        return () => { invalidations.delete(listener); };
+      } },
       runtimeLoader: async () => ({
         warmModel: async ({ packId, runtimeDescriptor }) => {
           runtimeInputs.push(`${packId}:${runtimeDescriptor?.family ?? 'missing'}`);
@@ -519,6 +541,7 @@ describe('daemon public Voice model-pack consumed vertical', () => {
         },
       },
     }));
+    for (const invalidate of invalidations) invalidate([ZIPFORMER_VOICE_MODEL_PACK_FIXTURE_PLUGIN_ID]);
     await expect(worker.listModels()).resolves.toEqual([
       expect.objectContaining({
         packId: qualifiedPackId,
@@ -918,10 +941,23 @@ describe('daemon public Voice model-pack consumed vertical', () => {
         value: { accountId: 'account-rollback-retry', machineId: 'machine-rollback-retry', before, after: installed.installedMetadata },
       },
     }), 'utf8');
-    await rename(stateFilePath, savedStatePath);
-    await mkdir(stateFilePath);
+    const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    // Keep the real read handle valid, then fail the real atomic metadata write.
+    vi.mocked(open).mockImplementation(async (...args) => {
+      const handle = await actualFs.open(...args);
+      if (String(args[0]) === stateFilePath) {
+        await rename(stateFilePath, savedStatePath);
+        await mkdir(stateFilePath);
+      }
+      return handle;
+    });
 
-    await expect(runtime.ready()).rejects.toThrow();
+    // A crash-created intent belongs to startup reconciliation, not an already-ready instance.
+    const recovering = createDaemonPublicVoiceModelPackRuntime({
+      accountId: 'account-rollback-retry', machineId: 'machine-rollback-retry', happyHomeDir, paths, stateFilePath,
+    });
+    try { await expect(recovering.ready()).rejects.toThrow(); }
+    finally { vi.mocked(open).mockImplementation(actualFs.open); }
     expect(JSON.parse(await readFile(join(liveDir, 'pack.json'), 'utf8')).version).toBe('prior-version');
     await expect(readFile(intentPath, 'utf8')).resolves.toContain('rollback_pending');
 

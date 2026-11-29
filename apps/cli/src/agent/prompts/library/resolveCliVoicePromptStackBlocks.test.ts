@@ -151,6 +151,7 @@ describe('resolveCliVoicePromptStackBlocks', () => {
     await installExactHomeIdentity(configuration.activeServerId, 'srv_control_home');
     const credentials = { token: 'exact-session-reader', encryption: null };
     const hidden = buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
+    let currentnessReads = 0;
     let markdown = 'FIRST_TARGET';
     let retireOnBody = false;
     let retired = false;
@@ -162,8 +163,8 @@ describe('resolveCliVoicePromptStackBlocks', () => {
         transcriptMode: 'native_session', targetSessionId: retired ? null : 'exact-target', targetServerId: 'srv_control_home', updatedAt: 1 } });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 0,
-        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
+      if (path === '/v1/account/encryption/currentness') { currentnessReads++; return { status: 200, data: { mode: 'plain', version: 0,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } }; }
       const id = path.slice('/v2/sessions/'.length);
       sessionReads.push(id);
       const metadata = id === 'history-session' ? (controlRetired ? {} : controlMetadata())
@@ -184,9 +185,14 @@ describe('resolveCliVoicePromptStackBlocks', () => {
         return doc(ref.artifactId, markdown);
       } };
     expect(await resolveCliVoicePromptStackBlocks(args)).toEqual(['FIRST_TARGET']);
+    currentnessReads = 0;
+    sessionReads.length = 0;
     expect(await resolveCliVoicePromptPreparation(args)).toHaveProperty('preparedInstructionsFor', {
       serverId: 'srv_control_home', sessionId: 'exact-target',
     });
+    expect(currentnessReads).toBe(1);
+    // Keep the tested post-read binding witness when preparation retires its carrier.
+    expect(sessionReads).toEqual(['history-session', 'exact-target', 'history-session']);
     markdown = 'EDITED_TARGET';
     expect(await resolveCliVoicePromptStackBlocks(args)).toEqual(['EDITED_TARGET']);
     expect([...new Set(sessionReads)]).toEqual(['history-session', 'exact-target']);

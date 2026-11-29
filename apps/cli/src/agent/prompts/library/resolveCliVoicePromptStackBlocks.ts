@@ -40,6 +40,10 @@ import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePro
 import { recordPromptPreparationFailure, type PromptPreparationStep } from './homeReadPreparationError';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
+const StoredVoiceBindingSchema = createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.voiceConversationBindingV1);
+const StoredSessionPromptStackSchema = createStoredReadSchema(SessionPromptStackV1Schema);
+const StoredDisabledInheritedEntryIdsSchema = createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema);
+
 export type CliVoicePromptStackInput = Omit<CliPromptStackSystemAppendInput, 'surface'> & Readonly<{
   sessionMetadata?: unknown;
   machineId?: string;
@@ -71,7 +75,7 @@ function bindingUnavailable(code: VoicePromptTargetBindingCode, cause?: unknown)
 }
 
 function readTargetBinding(value: unknown) {
-  const binding = createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.voiceConversationBindingV1).safeParse(value);
+  const binding = StoredVoiceBindingSchema.safeParse(value);
   if (!binding.success) throw bindingUnavailable('voice_target_binding_invalid', binding.error);
   if (!binding.data) throw bindingUnavailable('voice_target_binding_missing');
   return binding.data;
@@ -97,16 +101,29 @@ async function prepareTarget(input?: CliVoicePromptStackInput) {
     if (capturedAccount && (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey
       || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)) throw unavailable('lifetime');
   };
+  // Reuse admission currentness only within this preparation and exact Account/Home.
+  const currentnessByScope = new Map<string, ReturnType<typeof fetchAccountEncryptionCurrentness>>();
+  const getCurrentness = (args: CliVoicePromptStackInput) => {
+    const key = JSON.stringify([resolveAccountSettingsScopeKey(args.credentials!), args.serverUrl ?? null]);
+    let currentness = currentnessByScope.get(key);
+    if (!currentness) {
+      currentness = fetchAccountEncryptionCurrentness({ credentials: args.credentials!, token: args.credentials!.token,
+        serverBaseUrl: args.serverUrl, signal: args.signal });
+      currentnessByScope.set(key, currentness);
+    }
+    return currentness;
+  };
   const read = async (sessionId: string, args: CliVoicePromptStackInput) => {
     if (!args.credentials) throw unavailable('target.credentials');
     assertAccountCurrent();
     let step: PromptPreparationStep = 'target.currentness';
     try {
-      const currentness = await fetchAccountEncryptionCurrentness({ credentials: args.credentials, token: args.credentials.token,
-        serverBaseUrl: args.serverUrl, signal: args.signal });
+      const [currentness, rawSession] = await Promise.all([
+        observePreparation('target.currentness', () => getCurrentness(args)),
+        observePreparation('target.session', () => fetchSessionById({ reason: 'session-content', token: args.credentials!.token, sessionId,
+          serverUrl: args.serverUrl, signal: args.signal })),
+      ]);
       step = 'target.session';
-      const rawSession = await fetchSessionById({ reason: 'session-content', token: args.credentials.token, sessionId,
-        serverUrl: args.serverUrl, signal: args.signal });
       if (!rawSession || rawSession.id !== sessionId) throw unavailable('target.session');
       step = 'target.metadata';
       const metadata = tryDecryptSessionOwnerMetadataView({ credentials: args.credentials,
@@ -116,7 +133,7 @@ async function prepareTarget(input?: CliVoicePromptStackInput) {
       assertAccountCurrent();
       return { metadata, rawSession };
     } catch (error) {
-      recordPromptPreparationFailure(step, error);
+      if (step !== 'target.currentness') recordPromptPreparationFailure(step, error);
       assertAccountCurrent();
       if (error instanceof PromptStackPreparationError) throw error;
       throw new PromptStackPreparationError('unavailable');
@@ -217,8 +234,8 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
     preparedInput = { ...input, profileId: typeof profileId === 'string' ? profileId : null, projectEntries: project.entries,
       scope: input.scope && input.projectEntries === undefined && project.projectKey
         ? { ...input.scope, projectKey: project.projectKey } : input.scope,
-      sessionEntries: createStoredReadSchema(SessionPromptStackV1Schema).parse(work.promptStack ?? []),
-      disabledInheritedEntryIds: createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema).parse(work.disabledInheritedEntryIds ?? []),
+      sessionEntries: StoredSessionPromptStackSchema.parse(work.promptStack ?? []),
+      disabledInheritedEntryIds: StoredDisabledInheritedEntryIdsSchema.parse(work.disabledInheritedEntryIds ?? []),
       memoryEnabled: readSessionMemoryEnabledV1(metadata) };
   }
   const args = preparedInput;

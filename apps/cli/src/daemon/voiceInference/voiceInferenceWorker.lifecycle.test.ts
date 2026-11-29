@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { DaemonVoiceInferenceModelStatusSchema, getModelPackCatalogEntry, type ModelPackManifest } from '@happier-dev/protocol';
+import { DaemonVoiceInferenceModelStatusSchema, getModelPackCatalogEntry, listModelPackCatalogEntries, type ModelPackManifest } from '@happier-dev/protocol';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,7 +17,7 @@ vi.mock('node:fs', async (importOriginal) => {
 // Count real manifest reads, one per installed-plugin catalog projection.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readFile: vi.fn(actual.readFile) };
+  return { ...actual, readFile: vi.fn(actual.readFile), stat: vi.fn(actual.stat) };
 });
 
 import { reloadConfiguration } from '@/configuration';
@@ -765,6 +765,35 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     await lifecycle.stop();
   });
 
+  it.each(['warm', 'status'])('bounds disk reads for %s operations', async mode => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest } = createZipformerCatalogManifest();
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, manifest.packId);
+    await mkdir(packDir, { recursive: true });
+    await writeFile(join(packDir, 'pack.json'), JSON.stringify(manifest), 'utf8');
+    const lifecycle = createVoiceInferenceWorkerLifecycle({ runtimeLoader: async () => ({
+      warmModel: async () => {}, synthesizeTts: async () => { throw new Error('unused'); },
+      transcribeAudio: async () => { throw new Error('unused'); },
+    }) });
+    try {
+      vi.mocked(readFile).mockClear();
+      await lifecycle.warmRuntimeForPack(manifest.packId);
+      if (mode === 'warm') for (let i = 0; i < 10; i++) {
+        const warm = lifecycle.warmRuntimeForPack(manifest.packId);
+        expect(lifecycle.getDiagnostics().runtimeState).toBe('ready');
+        await warm;
+      }
+      if (mode === 'warm') expect(vi.mocked(readFile).mock.calls.filter(([path]) => String(path) === join(packDir, 'pack.json'))).toHaveLength(1);
+      vi.mocked(readFile).mockClear();
+      vi.mocked(stat).mockClear();
+      const status = await lifecycle.getStatus();
+      expect(status.serviceState).toBe('ready');
+      expect(vi.mocked(stat).mock.calls.filter(([path]) => String(path).endsWith('pack.json')).length)
+        .toBeLessThanOrEqual(listModelPackCatalogEntries().length);
+    } finally { await lifecycle.stop(); }
+  });
+
   it('clears failed warm readiness and exposes degraded service diagnostics before a retry', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
@@ -1186,7 +1215,8 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
         expect.soft(pluginProjections(), 'built-in admission').toBe(0);
         reads.mockClear();
         await lifecycle.warmModelPack(key);
-        expect.soft(pluginProjections(), 'plugin-pack admission').toBe(1);
+        // VD-01: only the first admission resolves the installed plugin.
+        expect.soft(pluginProjections(), 'plugin-pack admission').toBe(admission === 0 ? 1 : 0);
       }
       // A real enablement change still reaches the next exact read.
       const { createPluginRegistryStateStore } = await import('@/plugins/store/registry/currentState');
@@ -1204,6 +1234,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
     const { publicModelPacks, key } = await createInstalledPublicPack(homeDir, 'warm-read');
     const streamFile = vi.mocked(createReadStream).mockClear();
+    vi.mocked(readFile).mockClear();
     let warmCalls = 0;
     const lifecycle = createVoiceInferenceWorkerLifecycle({
       publicModelPacks,
@@ -1214,11 +1245,12 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       }),
     });
     try {
-      for (let request = 0; request < 2; request += 1) {
+      for (let request = 0; request < 11; request += 1) {
         await lifecycle.warmModelPack(key);
         expect(streamFile).not.toHaveBeenCalled();
       }
       expect(warmCalls).toBe(1);
+      expect(vi.mocked(readFile).mock.calls.filter(([path]) => String(path).endsWith('pack.json'))).toHaveLength(1);
       await lifecycle.stop();
       expect(streamFile).not.toHaveBeenCalled();
     } finally {

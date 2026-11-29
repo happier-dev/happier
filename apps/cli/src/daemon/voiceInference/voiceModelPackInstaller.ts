@@ -135,13 +135,15 @@ export async function fetchVoiceModelPackManifest(params: Readonly<{
   return manifest;
 }
 
+const StoredModelPackManifestSchema = createStoredReadSchema(ModelPackManifestSchema);
+
 export async function readInstalledVoiceModelPackManifest(params: Readonly<{
   packsRootDir: string;
   packId: string;
 }>): Promise<ModelPackManifest | null> {
   try {
     const manifestPath = join(params.packsRootDir, assertVoiceInferencePackIdFilesystemSafe(params.packId), 'pack.json');
-    return createStoredReadSchema(ModelPackManifestSchema).parse(JSON.parse(await readFile(manifestPath, 'utf8')));
+    return StoredModelPackManifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
       // JSON/schema errors can include receipt contents, so keep only their type.
