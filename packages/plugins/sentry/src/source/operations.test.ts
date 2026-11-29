@@ -743,6 +743,130 @@ describe('Sentry Triage source operations', () => {
     });
   });
 
+  it('overlaps multi-account discovery concurrently while preserving deterministic account ordering and failures', async () => {
+    const accountA = Object.freeze({
+      service: ACCOUNT.service,
+      accountId: 'account-a',
+    });
+    const accountB = Object.freeze({
+      service: ACCOUNT.service,
+      accountId: 'account-b',
+    });
+    const accountInvalid = Object.freeze({
+      service: ACCOUNT.service,
+      accountId: 'account-c-unrouted',
+    });
+    const recordedUS = onOrigin(organizationsCloudPage, 'https://us.sentry.io');
+    const recordedDE = onOrigin(organizationsCloudPage, 'https://de.sentry.io');
+    const orgA = { ...(recordedUS.body as readonly Record<string, unknown>[])[0], id: '1001', slug: 'org-a', name: 'Org A' };
+    const orgB = { ...(recordedDE.body as readonly Record<string, unknown>[])[0], id: '2002', slug: 'org-b', name: 'Org B' };
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseA!: () => void;
+    let bothStarted!: () => void;
+    const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+    const startedBoth = new Promise<void>((resolve) => { bothStarted = resolve; });
+
+    const listAccounts = vi.fn(async () => ({
+      status: 'complete' as const,
+      // Deliberately unsorted input to verify compareAccounts deterministic output order.
+      accounts: [
+        {
+          account: accountInvalid,
+          displayName: 'Sentry · unrouted',
+          state: 'connected' as const,
+          connectedAccountOrigins: [],
+          connectedAccountBases: [],
+        },
+        {
+          account: accountB,
+          displayName: 'Sentry · de.sentry.io',
+          state: 'connected' as const,
+          connectedAccountOrigins: ['https://de.sentry.io'],
+          connectedAccountBases: ['https://de.sentry.io'],
+        },
+        {
+          account: accountA,
+          displayName: 'Sentry · us.sentry.io',
+          state: 'connected' as const,
+          connectedAccountOrigins: ['https://us.sentry.io'],
+          connectedAccountBases: ['https://us.sentry.io'],
+        },
+      ],
+    }));
+    const materializeListedAccount = vi.fn(async () => ({
+      kind: 'httpHeaders' as const,
+      headers: { authorization: 'Bearer test-token-value' },
+    }));
+    const getBinding = vi.fn(async () => null);
+    const request = vi.fn(async (input: Readonly<{ url: string }>) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (maxInFlight >= 2) bothStarted();
+      try {
+        if (input.url.startsWith('https://us.sentry.io/')) {
+          // Hold account-a until account-b has also started and finished first.
+          await gateA;
+          return {
+            status: 200,
+            finalUrl: input.url,
+            headers: recordedUS.headers,
+            body: new TextEncoder().encode(JSON.stringify([orgA])),
+          };
+        }
+        return {
+          status: 200,
+          finalUrl: input.url,
+          headers: recordedDE.headers,
+          body: new TextEncoder().encode(JSON.stringify([orgB])),
+        };
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    const context = {
+      signal: new AbortController().signal,
+      services: {
+        connectedAccounts: { listAccounts, materializeListedAccount, getBinding },
+        http: { request },
+      },
+    } as unknown as PluginInvocationContext;
+
+    const pending = listSentryInstances({ v: 1 }, context);
+    // If discovery were sequential, account-b would never start while account-a waits on gateA.
+    await Promise.race([
+      startedBoth,
+      new Promise<never>((_resolve, reject) => setTimeout(() => {
+        releaseA();
+        reject(new Error('accounts did not overlap concurrently'));
+      }, 250)),
+    ]);
+    releaseA();
+
+    const result = await pending;
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+    expect(() => TriageListInstancesResultV1Schema.parse(result)).not.toThrow();
+    expect(result.kind).toBe('complete');
+    if (result.kind !== 'complete') return;
+    // Account-a resolved AFTER account-b, yet candidates stay in deterministic compareAccounts order.
+    expect(result.candidates.map((candidate) => ({
+      accountId: candidate.binding.account.accountId,
+      localInstanceKey: candidate.localInstanceKey,
+    }))).toEqual([
+      { accountId: 'account-a', localInstanceKey: `https://us.sentry.io${SENTRY_SCOPE_SEPARATOR}1001` },
+      { accountId: 'account-b', localInstanceKey: `https://de.sentry.io${SENTRY_SCOPE_SEPARATOR}2002` },
+    ]);
+    expect(result.failures).toEqual([{
+      binding: { purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE, account: accountInvalid },
+      failure: {
+        class: 'unsupportedContract',
+        code: SENTRY_FAILURE_CODES.regionOriginUndeclared,
+      },
+    }]);
+  });
+
   it('refuses a local ref that belongs to another configured scope', async () => {
     const harness = host({ responses: [] });
 

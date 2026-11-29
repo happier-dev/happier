@@ -382,34 +382,43 @@ export async function listSentryInstances(
     ? { status: 'complete', accounts: [] }
     : outcome.listing;
 
-  const candidates: TriageSourceInstanceDraftV1[] = [];
-  const failures: SentryInstanceFailureV1[] = [];
-  let incompleteReason: TriageSourceFailureV1 | null = null;
-
   const accounts = [...listed.accounts]
     .sort((left, right) => compareAccounts(left.account, right.account));
 
-  for (const entry of accounts) {
+  const perAccount = await Promise.all(accounts.map(async (entry): Promise<Readonly<{
+    candidates: readonly TriageSourceInstanceDraftV1[];
+    failures: readonly SentryInstanceFailureV1[];
+    incompleteReason: TriageSourceFailureV1 | null;
+  }>> => {
     const binding: SentryAccountBindingV1 = Object.freeze({
       purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE,
       account: entry.account,
     });
     const route = resolveSentryAccountRoute(entry.connectedAccountOrigins);
     if (!route.ok) {
-      failures.push(Object.freeze({ binding, failure: toTriageFailure(route.failure) }));
-      continue;
+      return {
+        candidates: [],
+        failures: [Object.freeze({ binding, failure: toTriageFailure(route.failure) })],
+        incompleteReason: null,
+      };
     }
     const client = await createSentryApiClient(context, {
       account: entry.account,
       deployment: route.deployment,
       nowMs: () => nowMs,
     });
-    const walked = await collectAccountCandidates({
+    return collectAccountCandidates({
       client,
       binding,
       deployment: route.deployment,
       nowMs,
     });
+  }));
+
+  const candidates: TriageSourceInstanceDraftV1[] = [];
+  const failures: SentryInstanceFailureV1[] = [];
+  let incompleteReason: TriageSourceFailureV1 | null = null;
+  for (const walked of perAccount) {
     candidates.push(...walked.candidates);
     failures.push(...walked.failures);
     incompleteReason ??= walked.incompleteReason;
