@@ -5,8 +5,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { renderAccountScreen } from '@/dev/testkit/render/renderAccountScreen';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { readAutomationDefinitionDetailsDemand } from '@/sync/domains/automations/automationReadDemand';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -83,6 +83,29 @@ function listed(row: ReturnType<typeof automation>) {
 }
 
 describe('Account trigger reads through real Action and Automation owners', () => {
+    it('borrows one connected opening witness for fifteen Run label reads and keeps each disclosure fresh', async () => {
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = { token: createAccountTokenForTests('account-one', { currentAccount: true }) };
+        home.answer(serverId, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
+        const restored = await restoreServerAccountForTest({ serverUrl, accountId: 'account-one', credentials,
+            configureSocket: configureConnectedServerSocketBoundary, request: home.request });
+        try {
+            const { fetchBorrowedAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            const { sync } = await import('@/sync/syncEngine');
+            await vi.waitFor(() => expect(sync.getAccountEncryptionObservationBinding(credentials, serverId)).toBeTruthy());
+            await fetchBorrowedAccountEncryptionCurrentness(credentials);
+            const rows = Array.from({ length: 15 }, (_, index) => automation(`run-label-${index}`));
+            for (const row of rows) home.answer(serverId, `/v3/automations/${row.id}`, { body: row });
+            const before = home.requests.length;
+
+            const sets = await Promise.all(rows.map(row => listWorkflowTriggerSets({ automationId: row.id })));
+
+            expect(sets.map(group => group[0]?.automationId)).toEqual(rows.map(row => row.id));
+            expect(home.requests.slice(before).filter(request => request.path === '/v1/account/encryption/currentness'))
+                .toHaveLength(rows.length);
+        } finally { await restored.dispose(); }
+    });
+
     it('shows the saved check in Environment Settings with one scoped read and no reads for unrelated changes', async () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const lifetime = captureActiveServerAccountScopeLifetime();

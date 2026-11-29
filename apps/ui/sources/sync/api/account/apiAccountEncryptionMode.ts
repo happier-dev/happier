@@ -9,6 +9,7 @@ import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { createServerFetchForActiveServer, serverFetch, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { sync } from '@/sync/sync';
 import { readAccountEncryptionObservationBinding, recordAccountEncryptionCurrentnessRefusal, recordAccountEncryptionCurrentnessObservation, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { admitReportedAccountMode, createAccountEncryptionCurrentnessObservation, projectAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import {
@@ -54,7 +55,7 @@ const accountEncryptionModeReadFailures = new Map<string, {
     state?: AccountEncryptionModeReadinessUnavailable;
     listeners: Set<(state: AccountEncryptionModeReadinessUnavailable) => void>;
 }>();
-const accountEncryptionIdentityReads = createScopedResolutionSingleFlight<AccountEncryptionIdentity>();
+const accountEncryptionIdentityReads = createScopedResolutionSingleFlight<AccountEncryptionCurrentnessResponse>();
 type AccountEncryptionInvalidation = Readonly<{ reason?: 'scope-reset' | 'transport-withdrawal'; serverId?: string | null }>;
 type AccountEncryptionHomeBinding = Readonly<{ profileId: string; portableIdentity: string | null }>;
 type AccountEncryptionInvalidationEvent = AccountEncryptionInvalidation & Readonly<{
@@ -317,9 +318,36 @@ export async function fetchAccountEncryptionCurrentness(
     return await readAccountEncryptionCurrentness(credentials, options);
 }
 
+type AccountEncryptionIdentityReadOptions = AccountEncryptionCurrentnessReadOptions & Readonly<{
+    /** Captured physical reader with its own carrier and signal, independent of the borrower. */
+    readTransport?: CapturedServerReadTransport;
+}>;
+
+async function readPendingAccountEncryptionCurrentness(
+    credentials: AuthCredentials,
+    { request, readTransport, signal }: AccountEncryptionIdentityReadOptions,
+): Promise<AccountEncryptionCurrentnessResponse> {
+    if (!readTransport && !request) return await fetchAccountEncryptionCurrentness(credentials, { signal });
+    // The physical binding distinguishes Homes, endpoints and any invocation-local
+    // preparation. An opaque request can only share within its own lifetime.
+    const transportKey = readTransport?.key;
+    const revision = getAccountEncryptionModeCacheRevision(readTransport?.serverId);
+    const physicalRequest: ServerFetch | undefined = readTransport
+        ? (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, async response =>
+            new Response(response.body === null ? null : await response.arrayBuffer(), {
+                status: response.status, statusText: response.statusText, headers: response.headers,
+            }))
+        : request;
+    return await accountEncryptionIdentityReads.run(
+        JSON.stringify([transportKey, resolveAuthCredentialsScopeKey(credentials), revision]),
+        physicalSignal => fetchAccountEncryptionCurrentness(credentials, { request: physicalRequest, signal: physicalSignal }),
+        { scope: readTransport?.scope ?? transportKey ?? request, signal },
+    );
+}
+
 export async function fetchAccountEncryptionIdentity(
     credentials: AuthCredentials,
-    options: AccountEncryptionCurrentnessReadOptions & Readonly<{
+    options: AccountEncryptionIdentityReadOptions & Readonly<{
         usage: AccountEncryptionReadUsage;
         /** The containing finite operation already owns this identity admission. */
         readIdentity?: () => Promise<AccountEncryptionIdentity>;
@@ -331,15 +359,9 @@ export async function fetchAccountEncryptionIdentity(
         ? readAccountEncryptionObservationBinding(options.request, credentials)
         : sync?.getAccountEncryptionObservationBinding(credentials) ?? null : null;
     if (binding) return await binding.read(options.signal);
-    if (options.usage === 'identity' && options.request) {
-        const request = options.request;
-        return await accountEncryptionIdentityReads.run(
-            `${resolveAuthCredentialsScopeKey(credentials)}\u0000${accountEncryptionModeCacheRevision}`,
-            async signal => projectAccountEncryptionIdentity(await fetchAccountEncryptionCurrentness(credentials, { request, signal })),
-            { scope: request, signal: options.signal },
-        );
-    }
-    return projectAccountEncryptionIdentity(await fetchAccountEncryptionCurrentness(credentials, options));
+    return projectAccountEncryptionIdentity(options.usage === 'identity'
+        ? await readPendingAccountEncryptionCurrentness(credentials, options)
+        : await fetchAccountEncryptionCurrentness(credentials, options));
 }
 
 /**
@@ -373,7 +395,7 @@ export async function fetchOperationAccountEncryptionIdentity(
  */
 export async function fetchBorrowedAccountEncryptionCurrentness(
     credentials: AuthCredentials,
-    options: AccountEncryptionCurrentnessReadOptions = {},
+    options: AccountEncryptionIdentityReadOptions = {},
 ): Promise<AccountEncryptionCurrentnessResponse> {
     throwIfAborted(options.signal);
     const binding = options.request ? readAccountEncryptionObservationBinding(options.request, credentials)
@@ -382,7 +404,7 @@ export async function fetchBorrowedAccountEncryptionCurrentness(
         throwIfAborted(options.signal);
         return null;
     });
-    if (!held) return await fetchAccountEncryptionCurrentness(credentials, options);
+    if (!held) return await readPendingAccountEncryptionCurrentness(credentials, options);
     admitReportedAccountMode({ reported: held.mode, custody: readAccountE2eeCustody(credentials) });
     return held;
 }

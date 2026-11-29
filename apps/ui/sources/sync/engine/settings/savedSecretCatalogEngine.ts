@@ -1,6 +1,5 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageContext';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
@@ -69,9 +68,9 @@ const loader = createScopedSnapshotLoader<Target>({
                     const captured = account;
                     await sync.awaitBootstrapForegroundAcquisition();
                     captured.assertCurrent();
-                    const mode = await captured.resolveAccountMode();
+                    const mode = includeMaterial ? await captured.resolveAccountMode(context.signal) : null;
                     const assertCurrentMode = async () => {
-                        const currentMode = (await fetchAccountEncryptionMode(captured.credentials, { request: captured.request, usage: 'identity' })).mode;
+                        const { mode: currentMode } = await captured.readBorrowedAccountEncryptionCurrentness(context.signal);
                         captured.assertCurrent();
                         if (currentMode !== mode) throw new Error('account-mode-mismatch');
                     };
@@ -120,7 +119,7 @@ const loader = createScopedSnapshotLoader<Target>({
                     const foreground = await project();
                     if (!foreground.ok) return foreground;
                     publication.onReady(foreground, captured.accountLifetime.isCurrent);
-                    if (!foreground.includesMaterial) return foreground;
+                    if (mode === null || !foreground.includesMaterial) return foreground;
                     if (publication.hasPendingCleanup()) return foreground;
                     const { importLegacySavedSecretsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
                     let legacyImport: SavedSecretLegacyImportResult;

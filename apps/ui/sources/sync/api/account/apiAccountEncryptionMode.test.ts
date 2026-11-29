@@ -68,6 +68,43 @@ it('shares pending identity reads without retaining authority or coupling reader
   expect(request).toHaveBeenCalledTimes(5);
 });
 
+it('shares an admitted Home HTTP identity across independent captures and gives fresh reads their own request', async () => {
+  const { createCapturedServerReadTransport } = await import('@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport');
+  const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+  const endpointUrl = 'https://api.example.test';
+  const pending = createDeferred<void>();
+  const issued = createDeferred<void>();
+  let physicalSignal: AbortSignal | null | undefined;
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (isServerFetchConnectivityProbeRequest(input)) return Response.json({ ok: true });
+    physicalSignal ??= init?.signal;
+    issued.resolve();
+    await pending.promise;
+    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+  });
+  vi.stubGlobal('fetch', fetch);
+  const capture = (signal?: AbortSignal) => {
+    const request = createServerFetchAtEndpoint({ endpointUrl, credentials });
+    const readTransport = createCapturedServerReadTransport({
+      serverId: 'currentness-home', credentials,
+      prepared: { endpointUrl, generation: 1, request },
+    });
+    return { request: request.bind(undefined), readTransport, signal, usage: 'identity' as const };
+  };
+  const first = new AbortController();
+  const detached = expect(accountEncryptionMode.fetchAccountEncryptionIdentity(credentials, capture(first.signal)))
+    .rejects.toMatchObject({ name: 'AbortError' });
+  const surviving = Array.from({ length: 4 }, () => accountEncryptionMode.fetchAccountEncryptionIdentity(credentials, capture()));
+  await issued.promise;
+  first.abort();
+  await detached;
+  expect(physicalSignal?.aborted).toBe(false);
+  const fresh = accountEncryptionMode.fetchAccountEncryptionIdentity(credentials, { ...capture(), usage: 'fresh-authority' });
+  pending.resolve();
+  await Promise.all([...surviving, fresh]);
+  expect(fetch.mock.calls.filter(([input]) => String(input).endsWith('/v1/account/encryption/currentness'))).toHaveLength(2);
+});
+
 it('separates pending identity reads after invalidation and across captured requests or credential material', async () => {
   const issued = createDeferred<void>();
   const responses: Array<ReturnType<typeof createDeferred<Response>>> = [];

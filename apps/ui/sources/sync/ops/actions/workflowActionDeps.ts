@@ -1,6 +1,6 @@
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { createUiSessionRead } from './sessionReadAction';
-import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -40,9 +40,7 @@ import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { fetchAccountEncryptionCurrentness, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
-import type { WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFeaturesProbeRetryability';
@@ -338,11 +336,13 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
     });
     const resolveMaterial = () => deriveAccountScopedCryptoMaterialSnapshot(account.credentials, account.serverId);
-    const resolveEncryption = async (signal?: AbortSignal, read = fetchAccountEncryptionCurrentness) => {
+    const readExactEncryptionCurrentness = (signal?: AbortSignal) =>
+        fetchAccountEncryptionCurrentness(account.credentials, { request: account.request, signal });
+    const resolveEncryption = async (signal?: AbortSignal, read = readExactEncryptionCurrentness) => {
         account.assertCurrent();
         const resolved = await resolveValidatedAutomationAccountEncryptionV1({
             signal: signal ?? new AbortController().signal,
-            resolveAccountEncryptionCurrentness: async (signal) => await read(account.credentials, { request: account.request, signal }),
+            resolveAccountEncryptionCurrentness: read,
             resolveAccountEncryptionMaterial: async () => resolveMaterial(),
         });
         account.assertCurrent();
@@ -377,16 +377,13 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         assertCurrent: account.assertCurrent,
         resolveAccountId: async () => { account.assertCurrent(); return account.accountId; },
         resolveEncryption,
-        resolveReadEncryption: async (signal): Promise<WorkflowRunReadEncryptionV1> => {
+        resolveReadEncryption: async signal => {
             throwIfAborted(signal);
-            const { encryption } = await account.resolveAccountEncryption();
-            const current = await resolveAccountStorageContext(account.credentials, {
-                encryption, request: account.request, usage: 'identity',
-            });
-            account.assertCurrent();
-            throwIfAborted(signal);
-            return current.mode === 'plain' ? { witness: { mode: 'plain' } }
-                : { witness: { mode: 'e2ee' }, material: resolveMaterial() };
+            const current = await resolveEncryption(signal, account.readBorrowedAccountEncryptionCurrentness)
+                .finally(() => throwIfAborted(signal));
+            return isAvailableE2eeAutomationAccountEncryptionV1(current)
+                ? { witness: { mode: 'e2ee' }, material: current.material }
+                : { witness: { mode: 'plain' } };
         },
         normalizeAbsolutePath: resolveAbsolutePath,
         sessionRead: createUiSessionRead(account),
@@ -427,7 +424,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return result;
         },
         resolveEncryption: () => resolveEncryption(),
-        resolveReadEncryption: () => resolveEncryption(undefined, fetchBorrowedAccountEncryptionCurrentness),
+        resolveReadEncryption: () => resolveEncryption(undefined, account.readBorrowedAccountEncryptionCurrentness),
         resolveRetainedSession: async (sessionId): Promise<AutomationTemplateRetainedSessionV1 | null> => {
             account.assertCurrent();
             const response = await withActionAccountRequestSignal(account, account.invocationSignal, signal => readSessionByIdHttp({ sessionId, serverId: account.serverId,

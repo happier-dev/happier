@@ -25,7 +25,7 @@ import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { fetchAccountEncryptionMode, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -35,7 +35,7 @@ import { createAccountSettingsMutation, type RawSettingsMutationOptions } from '
 export type { RawSettingsMutationOptions } from './accountSettingsMutation';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { createServerFetchAtEndpoint, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
-import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome, lendAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
@@ -149,6 +149,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             resolveHomeTarget: unavailable, shareableServerUrl: null,
             accountLifetime: embedAccountLifetime,
             accountOnlyLifetime: { scope: { serverId: embed.serverId, accountId: embed.accountId }, isCurrent: embed.isCurrent, onRetire: embed.onRetire },
+            readBorrowedAccountEncryptionCurrentness: (operationSignal?: AbortSignal) =>
+                fetchBorrowedAccountEncryptionCurrentness(embed.credentials, { request: embed.request, signal: operationSignal }),
             credentials: embed.credentials, credentialAuthorityKind: 'api_token' as const, invocationSignal: signal,
             request: embed.request, requestEffectReceipt: unavailable, readTransport: undefined, prepareRequest: undefined,
             assertCurrent, assertAccountCurrent, assertResultCurrent, dispose: () => {},
@@ -385,7 +387,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
         const request: ServerFetch = requestAtHome;
         const requestEffectReceipt = <T>(path: string, init: RequestInit, options: ServerFetchOptions,
             consumeReceipt: (response: Response) => Promise<T>) => requestAtHome(path, init, options, consumeReceipt);
-        const loadAccountMode = async (operationSignal?: AbortSignal) => {
+        const withAccountEncryptionRequest = async <TResult>(operationSignal: AbortSignal | undefined,
+            superviseReachability: boolean, read: (request: ServerFetch, signal: AbortSignal) => Promise<TResult>) => {
             accountEncryptionObservation ??= captureAccountEncryptionObservation();
             const transport = await resolveServerScopedTransport({ profile, credentials });
             const cancellation = mergeAbortSignals([controller.signal, signal, operationSignal]);
@@ -402,26 +405,35 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                     // Mounted readiness retries this read until it succeeds. While the
                     // Home is unreachable it waits on the canonical reachability owner
                     // instead of re-requesting at the retry cadence.
-                    superviseReachability: true,
+                    superviseReachability,
                     isCurrent: accountLifetime.isCurrent,
                     ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                 });
-                // Only the actual resolved carrier may lend its authenticated
-                // observation to later reads in this captured invocation.
-                const binding = readAccountEncryptionObservationBinding(endpointRequest, credentials) ?? undefined;
-                bindAccountEncryptionObservation(request, binding);
-                const modeRequest: ServerFetch = (path, init, options) => endpointRequest(path,
-                    { ...init, signal: cancellation.signal }, options);
-                bindAccountEncryptionObservation(modeRequest, binding);
-                const mode = (await fetchAccountEncryptionMode(credentials, { request: modeRequest, signal: cancellation.signal, usage: 'identity' })).mode;
+                const scopedRequest: ServerFetch = lendAccountEncryptionObservation(
+                    (path: string, init?: RequestInit, options?: ServerFetchOptions) =>
+                        endpointRequest(path, { ...init, signal: cancellation.signal }, options),
+                    endpointRequest);
+                const result = await read(scopedRequest, cancellation.signal);
                 assertCurrent();
-                return mode;
+                return result;
             } finally {
                 try { await transport.release(); }
                 finally { cancellation.dispose(); }
                 assertCurrent();
             }
         };
+        const loadAccountMode = (operationSignal?: AbortSignal) => withAccountEncryptionRequest(operationSignal, true,
+            async (modeRequest, modeSignal) => {
+                // The admitted carrier can lend its authenticated observation to later reads in this invocation.
+                bindAccountEncryptionObservation(request, readAccountEncryptionObservationBinding(modeRequest, credentials) ?? undefined);
+                return (await fetchAccountEncryptionMode(credentials,
+                    { request: modeRequest, signal: modeSignal, usage: 'identity' })).mode;
+            });
+        const readBorrowedAccountEncryptionCurrentness = (operationSignal?: AbortSignal) =>
+            requestAuthorization
+                ? fetchBorrowedAccountEncryptionCurrentness(credentials, { request, signal: operationSignal })
+                : withAccountEncryptionRequest(operationSignal, false, (projectionRequest, projectionSignal) =>
+                    fetchBorrowedAccountEncryptionCurrentness(credentials, { request: projectionRequest, readTransport, signal: projectionSignal }));
         type CapturedAccountMode = Awaited<ReturnType<typeof loadAccountMode>>;
         let accountMode: CapturedAccountMode | null = null;
         const accountModeReads = createScopedResolutionSingleFlight<CapturedAccountMode>();
@@ -860,7 +872,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             prepareRequest: requestAuthorization ? prepareRequest : undefined,
             resolveHomeTarget, shareableServerUrl,
             request, requestEffectReceipt, assertCurrent, assertAccountCurrent, assertResultCurrent, dispose, accountLifetime, accountOnlyLifetime,
-            resolveAccountMode, resolveAccountEncryption,
+            resolveAccountMode, resolveAccountEncryption, readBorrowedAccountEncryptionCurrentness,
             readLaunchProfileSnapshot,
             readLaunchProfiles: async (rawProfiles: unknown) => {
                 return (await readLaunchProfileSnapshot(rawProfiles)).entries

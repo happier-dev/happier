@@ -6396,7 +6396,15 @@ Settings-version witnesses use fresh HTTP; an encryption identity observation
 cannot supply those newer revisions. A subscribed unknown/disconnected fact
 refuses identity reads; it does not consult a settled mode TTL. Final private
 disclosure and sealing phases retain fresh authority. Scopes without a holder
-retain fresh HTTP.
+retain fresh HTTP. Workflow Trigger reads can open their saved content using the
+captured Action Home's connected witness after the Action carrier is admitted.
+The host still takes a fresh currentness witness before disclosing each result.
+Workflow Run display opens content using the same read owner and validates the
+key fingerprint before opening sealed content. Overlapping HTTP fallback reads
+with the same captured Home transport, credential scope and mode revision share
+pending work. Each reader can cancel independently, and the last departure
+cancels the request. An exact authority read starts a fresh request. Saved Secret
+material reads use the same owner for their post-read mode check.
 The Machine client registers only after its authenticated Profile matches the
 credential subject; an initial missing currentness route releases its holder and
 leaves the existing readers usable with older Homes. Transient initial failures
