@@ -269,20 +269,41 @@ export function projectPeople(input: Readonly<{
 
 
 /**
- * A Review opened from its Artifact (plan 04 U4): the one decrypted body read the Artifacts view already
- * made, decoded by the protocol's Review decoder, joined with the Review owner's metadata and people
- * (`useReviewDetail`), composed into the Review page. The round's Changes come from its sealed capture
- * through the shared SCM review body; its runs open their own results.
+ * Known Reviews enter here with an existing Artifact or their id. The Review detail read bundles any
+ * missing record, then joins it with metadata and people. The round's Changes come from its sealed
+ * capture through the shared SCM review body; its runs open their own results.
  */
-export function ReviewDetailHost(props: Readonly<{
-  artifact: DecryptedArtifact;
+type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?: string }
+  | { reviewId: string; artifact?: DecryptedArtifact | null }) & {
   openedContent?: OpenedArtifactViewContent;
-  bodyState: 'ready' | 'loading' | 'missing' | 'failed';
-  onRetry: () => void;
+  bodyState?: 'ready' | 'loading' | 'missing' | 'failed';
+  onRetry?: () => void;
   pluginPageSelection?: PluginReviewPageSelection | null;
   focusThreadId?: string;
-  /** After Delete: the opener's own way back; otherwise the Artifact owner's. */
   onDeleted?: () => void;
+}>;
+
+export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactElement {
+  const reviewId = props.artifact?.id ?? props.reviewId ?? '';
+  const artifactScope = useActiveServerAccountScope(props.artifact?.sourceServerId ?? null);
+  const needsRecord = typeof props.artifact?.body !== 'string';
+  const detail = useReviewDetail(reviewId, { scope: props.artifact ? artifactScope : undefined,
+    includeRecord: needsRecord, openedContent: props.openedContent });
+  const artifact = needsRecord ? detail.data?.artifact ?? props.artifact : props.artifact;
+  if (!artifact) {
+    return detail.error ? <ReviewReadFailure testID="review-detail:failed" failure={detail.error} onRetry={detail.refresh} />
+      : <ReviewDetailState kind={detail.data ? 'missing' : 'loading'} />;
+  }
+  return <OpenedReviewDetailHost {...props} artifact={artifact} detail={detail}
+    bodyState={typeof artifact.body === 'string' ? 'ready' : detail.status === 'error' ? 'failed'
+      : detail.data ? 'missing' : props.bodyState ?? 'loading'} onRetry={props.onRetry ?? detail.refresh} />;
+}
+
+function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 'bodyState' | 'onRetry'> & Readonly<{
+  artifact: DecryptedArtifact;
+  detail: ReturnType<typeof useReviewDetail>;
+  bodyState: 'ready' | 'loading' | 'missing' | 'failed';
+  onRetry: () => void;
 }>): React.ReactElement {
   const { artifact } = props;
   const router = useRouter();
@@ -295,7 +316,7 @@ export function ReviewDetailHost(props: Readonly<{
     }
   }, [artifact.body, artifact.header, artifact.id, artifact.rawHeader]);
   const artifactScope = useActiveServerAccountScope(artifact.sourceServerId ?? null);
-  const detail = useReviewDetail(artifact.id, { scope: artifactScope, openedContent: props.openedContent });
+  const { detail } = props;
   const scope = detail.scope;
   const homeNotice = <HomeReachabilityGate variant="line" presentation="inline"
     relevantServerIds={artifactScope ? [artifactScope.serverId] : []}>
@@ -510,8 +531,7 @@ export function ReviewDetailHost(props: Readonly<{
     return <><NavigationChromeTitle title={artifact.title || t('detailsSurface.review.title')} />{state}</>;
   }
   // Until the Review owner's first read lands, the page stands on its record (title, scores, reviewers) and the glance
-  // holds its line. People, the tabs and the findings depend on that read, so they arrive with it as one block and no
-  // control moves under the reader; what waits on the reader isn't known yet, so nothing is offered (never New round).
+  // holds its line. People and person actions wait for metadata; record-backed tabs remain usable.
   const personPending = Boolean(scope) && !detail.data && (detail.status === 'idle' || detail.status === 'loading');
 
   const canSubmit =Boolean(human?.needsYou.canSubmitVerdict && human.roundOrdinal === selectedRound && submitVerdict);

@@ -23,6 +23,7 @@ import type { ArtifactPublicLinkKeyholdingResourceV1, WorkflowDefinitionArtifact
 import type { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { ReviewHumanResourceV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { fetchAccountEncryptionMode, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -74,6 +75,8 @@ type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperati
 type ArtifactContentReadOptions = NonNullable<Parameters<WorkflowDefinitionArtifactOperations['read']>[1]> & ProjectSourceArtifactReadOptionsV1
     & Readonly<{ includeGrants?: boolean; includeAssociatedContentOpener?: boolean }>;
 type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>> & Readonly<{
+    /** The exact opened row, retained by readers that also need its authenticated access metadata. */
+    artifact?: DecryptedArtifact;
     /** Local capability bound to this admitted resource's exact mode/key; never serialized. */
     openAssociatedContent?: (content: Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>) => Promise<unknown>;
     sealAssociatedContent?: (value: unknown) => Promise<Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>>;
@@ -171,13 +174,14 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             prepareArtifactView: async (_artifact: DecryptedArtifact, _signal?: AbortSignal): Promise<ArtifactViewRead> => artifactUnavailable(),
             readArtifactHeader: async (_artifactId: string, _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<DecryptedArtifact | null> => artifactUnavailable(),
             readArtifactHeaders: async (_artifactIds: readonly string[], _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<PromiseSettledResult<DecryptedArtifact | null>[]> => artifactUnavailable(),
+            resolveReviewResourceContext: async (_reviewId: string, _signal?: AbortSignal): Promise<ReviewHumanResourceV1> => artifactUnavailable(),
             readArtifactContent: async (_artifactId: string, _options?: ArtifactContentReadOptions): Promise<ArtifactContentRead | null> => artifactUnavailable(),
             readArtifactExposure: async (_artifactId: string, _signal?: AbortSignal): Promise<{
                 grants: ArtifactAccessGrantsListResponseV1;
                 publicShares: Awaited<ReturnType<typeof readArtifactPublicLinksV1>> | null;
             }> => artifactUnavailable(),
             openArtifactContents: async (_artifacts: Parameters<typeof openArtifactsWithBodiesFromApi>[0]['artifacts'], _options?: ArtifactContentReadOptions):
-                Promise<PromiseSettledResult<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>>[]> => artifactUnavailable(),
+                Promise<PromiseSettledResult<ArtifactContentRead | null>[]> => artifactUnavailable(),
             readArtifactContents: async (_ids: readonly string[], _options?: ArtifactContentReadOptions):
                 Promise<PromiseSettledResult<ArtifactContentRead | null>[]> => artifactUnavailable(),
             createArtifact: async (_header: Readonly<Record<string, unknown>>, _body: string) => unavailable(),
@@ -713,6 +717,46 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                     throw error;
                 }
         };
+        // Document bodies and Review-associated prose share this exact admitted codec.
+        const associatedContentCodec = (artifactId: string, storageMode: 'plain' | 'e2ee', associatedDataKey: Uint8Array | undefined,
+            operationSignal?: AbortSignal, assertAssociatedContentCurrent = assertCurrent) => ({
+            openAssociatedContent: async (content: Readonly<
+                { t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>): Promise<unknown> => {
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                if (content.t === 'plain') {
+                    if (storageMode !== 'plain') throw artifactContentUnavailable();
+                    return content.v;
+                }
+                if (storageMode !== 'e2ee' || !associatedDataKey) throw artifactContentUnavailable();
+                const opened = await new ArtifactEncryption(associatedDataKey).decryptHeaderRaw(content.c);
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                if (opened === null) throw artifactContentUnavailable();
+                return opened;
+            }, sealAssociatedContent: async (value: unknown) => {
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                if (storageMode === 'plain') return { t: 'plain' as const, v: value };
+                if (!associatedDataKey) throw artifactContentUnavailable();
+                if (!value || typeof value !== 'object' || Array.isArray(value)) throw artifactContentUnavailable();
+                const c = await new ArtifactEncryption(associatedDataKey).encryptHeader(value as Record<string, unknown>);
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                return { t: 'encrypted' as const, c };
+            }, associatedContentCommitment: (domain: string, components: readonly string[]) => {
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                if (storageMode === 'plain') return computeCanonicalDomainSeparatedDigest(domain, [artifactId, ...components]);
+                if (!associatedDataKey) throw artifactContentUnavailable();
+                return computeCanonicalDomainSeparatedKeyedDigest(associatedDataKey, domain, [artifactId, ...components]);
+            }
+        });
+        const resolveReviewResourceContext = async (reviewId: string, operationSignal?: AbortSignal): Promise<ReviewHumanResourceV1> => {
+            // The Review owner's persisted mode can differ from the answering Account's.
+            const artifact = await readArtifactHeader(reviewId, { signal: operationSignal });
+            if (!artifact?.isDecrypted) throw artifactContentUnavailable();
+            const mode = artifact.storageMode;
+            const dataKey = artifactDataKeys.get(reviewId)?.dataKey;
+            if (mode === 'e2ee' && !dataKey) throw artifactContentUnavailable();
+            const codec = associatedContentCodec(reviewId, mode, dataKey, operationSignal);
+            return { mode, open: codec.openAssociatedContent, seal: codec.sealAssociatedContent };
+        };
         const projectArtifactDocument = async (artifact: DecryptedArtifact | null,
             options?: ArtifactContentReadOptions, assertAssociatedContentCurrent = assertCurrent): Promise<ArtifactContentRead | null> => {
                 if (!artifact) return null;
@@ -733,34 +777,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 const audience = options?.includeGrants ? await readGrants().catch(() => null) : null;
                 assertCurrent();
                 throwIfAborted(options?.signal);
-                const associatedDataKey = options?.includeAssociatedContentOpener ? artifactDataKeys.get(artifactId)?.dataKey : undefined;
-                return { artifactId: artifact.id, header, body: artifact.body, storageMode: artifact.storageMode,
-                    ...(options?.includeAssociatedContentOpener ? { openAssociatedContent: async (content: Readonly<
-                        { t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>): Promise<unknown> => {
-                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
-                        if (content.t === 'plain') {
-                            if (artifact.storageMode !== 'plain') throw artifactContentUnavailable();
-                            return content.v;
-                        }
-                        if (artifact.storageMode !== 'e2ee' || !associatedDataKey) throw artifactContentUnavailable();
-                        const opened = await new ArtifactEncryption(associatedDataKey).decryptHeaderRaw(content.c);
-                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
-                        if (opened === null) throw artifactContentUnavailable();
-                        return opened;
-                    }, sealAssociatedContent: async (value: unknown) => {
-                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
-                        if (artifact.storageMode === 'plain') return { t: 'plain' as const, v: value };
-                        if (!associatedDataKey) throw artifactContentUnavailable();
-                        if (!value || typeof value !== 'object' || Array.isArray(value)) throw artifactContentUnavailable();
-                        const c = await new ArtifactEncryption(associatedDataKey).encryptHeader(value as Record<string, unknown>);
-                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
-                        return { t: 'encrypted' as const, c };
-                    }, associatedContentCommitment: (domain: string, components: readonly string[]) => {
-                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
-                        if (artifact.storageMode === 'plain') return computeCanonicalDomainSeparatedDigest(domain, [artifactId, ...components]);
-                        if (!associatedDataKey) throw artifactContentUnavailable();
-                        return computeCanonicalDomainSeparatedKeyedDigest(associatedDataKey, domain, [artifactId, ...components]);
-                    } } : {}),
+                return { artifact, artifactId: artifact.id, header, body: artifact.body, storageMode: artifact.storageMode,
+                    ...(options?.includeAssociatedContentOpener ? associatedContentCodec(artifactId, artifact.storageMode,
+                        artifactDataKeys.get(artifactId)?.dataKey, options.signal, assertAssociatedContentCurrent) : {}),
                     ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
                     ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
                     provenance: artifact.provenance, updatedAt: artifact.updatedAt,
@@ -794,7 +813,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             }));
         };
         const workflowArtifacts: WorkflowDefinitionArtifactOperations = {
-            read: (...args) => readArtifactDocument(true, ...args),
+            read: async (...args) => {
+                const content = await readArtifactDocument(true, ...args);
+                if (!content) return null;
+                const { artifact: _artifact, ...document } = content;
+                return document;
+            },
             list: async options => {
                 let bodyCoveragePartial = false;
                 const page = await listArtifactHeadersV1({ options,
@@ -926,6 +950,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                         return content;
                     } } };
                 }),
+            resolveReviewResourceContext,
             readArtifactHeader,
             // Finite content observations use the same codec and authority without
             // invalidating the list that is currently reading them.

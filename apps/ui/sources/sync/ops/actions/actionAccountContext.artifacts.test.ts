@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import * as artifactStoredContent from '@happier-dev/protocol/storage/artifactStoredContent';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import {
     createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
@@ -107,6 +108,78 @@ function installSessionBatchHttpFixture(accountId: string, route: (url: unknown,
 afterEach(() => { runtimeFetch.mockReset(); vi.restoreAllMocks(); });
 
 describe('scoped Account workflow Artifact operations', () => {
+    it.each(['plain', 'e2ee'] as const)('opens Review associated content from admitted %s headers without reading its body', async mode => {
+        const home = await upsertAndActivateServer({ serverUrl: `https://review-associated-${mode}.test`, scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
+            : { token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+        storage.setState({ settingsScope: { serverId: home.id, accountId: 'artifact-account' }, artifacts: {} });
+        let stored: Artifact | undefined;
+        let answeringMode = mode;
+        const batches: unknown[] = [];
+        runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption') return json({ mode: answeringMode, updatedAt: 0 });
+            if (path === '/v1/artifacts' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner',
+                    encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+                return json(stored);
+            }
+            if (path === '/v1/artifacts/read') {
+                const request: unknown = JSON.parse(String(init?.body));
+                batches.push(request);
+                return createArtifactReadBatchHttpResponse(request, id => ({ artifactId: id, ok: true, artifact: stored,
+                    recipientCensus: stored ? { artifactId: id, ownerAccountId: stored.ownerAccountId, access: stored.access,
+                        encryptionMode: stored.encryptionMode, dataEncryptionKey: stored.dataEncryptionKey,
+                        callerDataEncryptionKey: stored.dataEncryptionKey,
+                        provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
+                        callerProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey, recipients: [] } : null }));
+            }
+            if (stored && path === `/v1/artifacts/${stored.id}`) {
+                batches.push({ projection: 'full' });
+                return json(stored);
+            }
+            throw new Error(`Unexpected route ${path}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const created = await account.createArtifact({ kind: 'review.v1', title: 'Review' }, 'unneeded body');
+            // Count real codec work; the spy preserves encryption and decryption.
+            const bodyOpens = vi.spyOn(ArtifactEncryption.prototype, 'decryptBody');
+            const plainOpens = vi.spyOn(artifactStoredContent, 'decodePlainArtifactStoredContent');
+            const { readReviewHumanResource } = await import('@/sync/domains/reviews/humanApi');
+            const resource = await readReviewHumanResource(account, created);
+            const sealed = await resource.seal({ body: 'first verdict' });
+            expect(await resource.open(sealed)).toEqual({ body: 'first verdict' });
+            expect(bodyOpens).not.toHaveBeenCalled();
+            expect(plainOpens.mock.calls.filter(([content]) => content === stored?.body)).toEqual([]);
+            expect(batches).toEqual([expect.objectContaining({ projection: 'headers' })]);
+            const cold = await captureLazyActionAccountContext(home.id);
+            try {
+                const missed = await readReviewHumanResource(cold, created);
+                expect(await missed.open(sealed)).toEqual({ body: 'first verdict' });
+                expect(batches).toEqual([expect.objectContaining({ projection: 'headers' }), expect.objectContaining({ projection: 'headers' })]);
+                expect(bodyOpens).not.toHaveBeenCalled();
+                expect(plainOpens.mock.calls.filter(([content]) => content === stored?.body)).toEqual([]);
+            } finally { cold.dispose(); }
+            if (mode === 'e2ee') {
+                // A Plain recipient can be asked for a verdict on someone else's E2EE Review.
+                const recipientHome = await upsertAndActivateServer({ serverUrl: 'https://review-associated-plain-recipient.test', scope: 'tab' });
+                answeringMode = 'plain';
+                vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue({ token });
+                stored = { ...stored!, ownerAccountId: 'encrypted-review-owner', access: 'view' };
+                storage.setState({ settingsScope: { serverId: recipientHome.id, accountId: 'artifact-account' }, artifacts: {} });
+                const recipient = await captureLazyActionAccountContext(recipientHome.id);
+                try {
+                    await expect(readReviewHumanResource(recipient, created)).rejects.toMatchObject({ code: 'content_unavailable' });
+                    expect(bodyOpens).not.toHaveBeenCalled();
+                } finally { recipient.dispose(); }
+            }
+        } finally { account.dispose(); }
+    });
     it.each([false, true])('admits only an owner-private template draft at release (shared=%s)', async shared => {
         const home = await upsertAndActivateServer({ serverUrl: `https://template-private-${shared}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;

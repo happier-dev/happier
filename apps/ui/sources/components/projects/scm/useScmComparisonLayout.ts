@@ -26,7 +26,7 @@ export function useScmComparisonLayout() {
   );
   // Before the body is measured, a window narrower than the stacked bound already decides it: the body
   // can't be wider than its window, so a phone opens (and reopens after Retry) in its phone layout.
-  const windowWidth = useWindowDimensions().width;
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   // After it, the window still bounds the measure: a resize reaches the window before the body's own layout event, and
   // a body is never wider than its window, so a stale wide measure cannot keep the rail beside a phone.
   const knownWidth =
@@ -47,7 +47,7 @@ export function useScmComparisonLayout() {
     rail,
     // The measured presented review bounds the summaries needed for one page;
     // compact row geometry stays with the same owner the index uses.
-    visibleFileRowCount: height === null ? null : Math.ceil(height / resolveScmChangeCompactRowHeight(touchPrimaryPointer)),
+    visibleFileRowCount: Math.ceil((height ?? windowHeight) / resolveScmChangeCompactRowHeight(touchPrimaryPointer)),
     indexPlacement: stacked
       ? ('phone' as const)
       : rail

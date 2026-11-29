@@ -9,7 +9,6 @@ import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { readReviewHumanResource } from '@/sync/domains/reviews/humanApi';
 import type { ReviewDetailData } from '@/sync/store/domains/reviews/detail';
 
 export type ReviewDetailReadResult = Readonly<{ kind: 'completed'; value: ReviewDetailData }>
@@ -25,11 +24,12 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
     let artifact: ReturnType<LazyActionAccountContext['readArtifactContent']> | undefined;
     let contentArtifact: ReturnType<typeof ReviewGetResponseV1Schema.parse>['contentArtifact'];
     const borrowed = options?.openedContent;
+    const readAccount = async () => account ??= await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     const readArtifact = () => artifact ??= (async () => {
         if (borrowed?.artifactId === reviewId && areServerAccountScopesEqual(borrowed.scope, scope)) {
             return borrowed.read(signal);
         }
-        account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+        const account = await readAccount();
         const openOptions = { includeAssociatedContentOpener: true, signal };
         if (contentArtifact?.id !== reviewId) return account.readArtifactContent(reviewId, openOptions);
         const [opened] = await account.openArtifactContents([contentArtifact], openOptions);
@@ -45,17 +45,25 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         requireActionSuccess(result, 'review.get');
         const { contentArtifact: bundledArtifact, ...value } = ReviewGetResponseV1Schema.parse(result.result);
         contentArtifact = bundledArtifact;
-        const human = await openReviewHumanStateV1(value.human,
-            () => readReviewHumanResource({ readArtifactContent: readArtifact }, reviewId, signal));
+        const human = await openReviewHumanStateV1(value.human, async () => {
+            if (!contentArtifact && !(borrowed?.artifactId === reviewId && areServerAccountScopesEqual(borrowed.scope, scope))) {
+                return (await readAccount()).resolveReviewResourceContext(reviewId, signal);
+            }
+            const content = await readArtifact();
+            if (!content?.openAssociatedContent || !content.sealAssociatedContent) {
+                throw Object.assign(new Error('review_verdict_content_unavailable'), { code: 'review_verdict_content_unavailable' });
+            }
+            return { mode: content.storageMode, open: content.openAssociatedContent, seal: content.sealAssociatedContent };
+        });
         // Reviewer names and outcomes live in the opened Review body. A body the
         // Account cannot open leaves the already-admitted aggregate available.
         const includeRecord = options?.includeRecord() === true;
-        const record = includeRecord || value.review.state === 'partial'
-            ? await readArtifact().then(row => row ? openReviewArtifactV1(row) : null).catch(() => null) : undefined;
+        const content = includeRecord || value.review.state === 'partial' ? await readArtifact().catch(() => null) : undefined;
+        const record = content ? (() => { try { return openReviewArtifactV1(content); } catch { return null; } })() : content;
         const partialRound = record?.rounds.find(round => round.ordinal === value.review.currentRoundOrdinal
             && round.state === 'partial');
         return { kind: 'completed', value: { ...value, human, ...(partialRound ? { partialRound } : {}),
-            ...(includeRecord ? { record } : {}) } };
+            ...(includeRecord ? { record, artifact: content?.artifact ?? null } : {}) } };
     } catch (error) {
         return { kind: 'failed', failure: homeDomainFailureFromActionFailure(
             normalizeActionExecutorThrownError(error), 'review.get',

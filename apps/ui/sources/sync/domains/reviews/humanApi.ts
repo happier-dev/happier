@@ -4,18 +4,14 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { readReviewJsonResponse } from '@/sync/api/reviews/readReviewJsonResponse';
 
 /** The admitted Artifact codec owns mode/key handling for every Review human reader and writer. */
-export async function readReviewHumanResource(account: Pick<LazyActionAccountContext, 'readArtifactContent'>,
+export async function readReviewHumanResource(account: Pick<LazyActionAccountContext, 'resolveReviewResourceContext'>,
     reviewId: string, signal?: AbortSignal): Promise<ReviewHumanResourceV1> {
-    const artifact = await account.readArtifactContent(reviewId, { includeAssociatedContentOpener: true, signal });
-    if (!artifact?.openAssociatedContent || !artifact.sealAssociatedContent) {
-        throw Object.assign(new Error('review_verdict_content_unavailable'), { code: 'review_verdict_content_unavailable' });
-    }
-    return { mode: artifact.storageMode, open: artifact.openAssociatedContent, seal: artifact.sealAssociatedContent };
+    return account.resolveReviewResourceContext(reviewId, signal);
 }
 
 /** Uses the captured answering Account's HTTP authority and existing Artifact content codec. */
 export function createReviewHumanHttpActionExecutor(account: Pick<LazyActionAccountContext,
-    'accountId' | 'request' | 'readArtifactContent' | 'assertCurrent'>) {
+    'accountId' | 'request' | 'resolveReviewResourceContext' | 'assertCurrent'>) {
     return async (args: Readonly<{ actionId: ReviewHumanActionIdV1; input: unknown; signal?: AbortSignal }>) => {
         account.assertCurrent();
         const execute = createReviewHumanActionExecutorV1({ accountId: account.accountId,

@@ -217,7 +217,7 @@ it('offers no primary from a Review still loading: never New round, and no place
   } finally { await screen.unmount(); }
 });
 
-it('stands on the Review record while its owner read loads, then brings People, the tabs and the findings in as one block (G2)', async () => {
+it('keeps record-backed tabs and findings available while the People read loads (G2)', async () => {
   const reviewId = 'steady-tabs-review';
   // One person was asked: their People row is the owner's data and arrives with the read.
   const human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 1, verdicts: [],
@@ -249,7 +249,7 @@ it('stands on the Review record while its owner read loads, then brings People, 
   const { ReviewDetailView } = await import('./ReviewDetailView');
   const { t } = await import('@/text');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
-  // What the record draws, in order, above the block that waits for the read: it must not change when the read lands.
+  // The record-backed header keeps its order when the People read lands.
   const fromRecord = () => [
     screen.findHostByTestId('review-detail:header') ? 'header' : null,
     screen.findHostByTestId('review-detail:glance') || screen.findHostByTestId('review-detail:glance:pending') ? 'glance' : null,
@@ -263,8 +263,7 @@ it('stands on the Review record while its owner read loads, then brings People, 
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
     const loading = fromRecord();
     expect(loading).toEqual(['header', 'glance', 'quality', 'reviewers']);
-    // Held open: nothing that could move under the person is on screen yet.
-    expect(block()).toEqual({ people: false, tabs: false, findings: false });
+    expect(block()).toEqual({ people: false, tabs: true, findings: true });
     expect(screen.findAllByType(ReviewDetailView)[0]?.props.primaryAction?.title ?? null).not.toBe(t('reviewWalkthrough.detail.newRound'));
     await act(async () => { openDetail(); });
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:glance')).not.toBeNull());

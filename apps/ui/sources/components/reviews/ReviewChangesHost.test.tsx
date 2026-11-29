@@ -13,11 +13,39 @@ import { createDeferred, flushHookEffects, standardCleanup } from '@/dev/testkit
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
+
+it.each([undefined, 'cold-session'])('starts one viewport capture and the reviewed-marks read together before the first layout (%s)', async sessionId => {
+    const comparisonId = 'e'.repeat(64);
+    const pendingCapture = createDeferred<ScmComparisonCaptureOutput>();
+    const kv = createAccountKvHttpFixture();
+    fixture = await createSessionFilesViewFixture({ rootPath: '/repo', machine: createMachineFixture({ id: 'm1',
+        operationProtocolCapabilities: { scmComparisonIndexPaging: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 }), rpc: request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
+        ? pendingCapture.promise : undefined, request: kv.handleFetch });
+    const { ReviewChangesHost } = await import('./ReviewChangesHost');
+    const { resolveScmChangeCompactRowHeight } = await import('@/components/workspaces/scm/changes/ScmChangeRow');
+    const { Dimensions } = await import('react-native');
+    const screen = await fixture.render(<ReviewChangesHost reviewId="parallel-capture" roundOrdinal={1}
+        scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }}
+        capture={{ target: { kind: 'machine', machineId: 'm1' }, input: { cwd: '/repo', comparisonId, source: { kind: 'workingTree' },
+            ...(sessionId ? { sessionId } : {}) } }}
+        comments={[]} view="files" onSelectView={() => {}} onOpenComment={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(fixture.requests.filter(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toHaveLength(1));
+        const capture = fixture.requests.find(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)!;
+        expect(capture.payload).toMatchObject({ projection: { kind: 'index',
+            limit: Math.ceil(Dimensions.get('window').height / resolveScmChangeCompactRowHeight(false)) } });
+        await vi.waitFor(() => expect(kv.readRequests()).toEqual([{ method: 'POST', path: '/v1/kv/bulk' }]));
+    } finally {
+        pendingCapture.resolve({ success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Retained comparison unavailable' });
+        await screen.unmount();
+    }
+});
 
 it.each([
     { sessionId: undefined, sourceSession: false },
@@ -109,24 +137,13 @@ it.each([
 
 
 it.each([
-    { source: { kind: 'workingTree' }, initiallyMissing: false },
-    { source: { kind: 'session', sessionId: 'source-session' }, initiallyMissing: false },
-    { source: { kind: 'session', sessionId: 'source-session' }, initiallyMissing: true },
+    { source: { kind: 'workingTree' } },
+    { source: { kind: 'session', sessionId: 'source-session' } },
 ] as const)(
-    'reads only the opened pinned $source.kind comparison, preserves its failure, and does no hidden Machine work (missing=$initiallyMissing)', async ({ source, initiallyMissing }) => {
-    const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
-    const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
-    let capturedSession: typeof fixture.session | null = null;
-    const sessions = createSessionMetadataHttpBoundary(() => capturedSession ? { [capturedSession.id]: capturedSession } : {});
+    'reads only the opened pinned $source.kind comparison without Session metadata, preserves its failure, and does no hidden Machine work', async ({ source }) => {
     fixture = await createSessionFilesViewFixture({ rootPath: '/repo',
-        request: createSessionReadBatchFetchBoundary(async (url, init) => {
-            const path = new URL(String(url)).pathname;
-            return source.kind === 'session' && (path === `/v2/sessions/${source.sessionId}` || path === `/v1/sessions/${source.sessionId}/turns`)
-                ? sessions.handle(url, init) : null;
-        }),
         rpc: request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
         ? { success: false, error: 'Captured comparison no longer available', errorCode: 'DIFF_UNAVAILABLE' } satisfies ScmComparisonCaptureOutput : undefined });
-    if (source.kind === 'session' && !initiallyMissing) capturedSession = { ...fixture.session, id: source.sessionId };
     const { ReviewChangesHost } = await import('./ReviewChangesHost');
     const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
     const capture = { target: { kind: 'machine', machineId: 'm1' }, input: { cwd: '/repo', comparisonId: 'a'.repeat(64), source } } satisfies ReviewRoundComparisonCaptureV1;
@@ -142,12 +159,6 @@ it.each([
         screen.findAllByType(WorkspaceScmReviewBody)[0]?.findAll(node => typeof node.props.onLayout === 'function')[0]
             ?.props.onLayout({ nativeEvent: { layout: { width: 900, height: 360 } } });
     });
-    if (source.kind === 'session' && initiallyMissing) {
-        await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).some(card => card.props.kind === 'unavailable'), screen.getTextContent()).toBe(true));
-        expect(captures()).toHaveLength(0);
-        capturedSession = { ...fixture.session, id: source.sessionId };
-        await act(async () => screen.findAllByType(SurfaceStateCard).find(card => card.props.kind === 'unavailable')?.props.action.onPress());
-    }
     await vi.waitFor(() => expect(screen.findAllByType(WorkspaceScmReviewBody)).toHaveLength(1));
     await measureViewport();
     await vi.waitFor(() => expect(captures(), screen.findAllByType(SurfaceStateCard).map(card => card.props.title).join('; ')).toHaveLength(1));

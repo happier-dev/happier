@@ -22,7 +22,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useArtifact } from '@/sync/store/hooks';
-import { ArtifactView } from '@/components/artifacts/ArtifactView';
+import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
@@ -208,7 +208,7 @@ function ReviewsNoneOpen({ hasReviews, startReview }: Readonly<{ hasReviews: boo
 /** `/reviews` beside its column with Reviews: the latest opens in place, as the Boards index opens its first board. */
 function ReviewsLatestOpen({ reviewId }: Readonly<{ reviewId: string }>): React.ReactElement {
     const artifact = useArtifact(reviewId);
-    return <ArtifactView key={reviewId} artifactId={reviewId} artifact={artifact} presentation="page" />;
+    return <ReviewDetailHost key={reviewId} reviewId={reviewId} artifact={artifact} />;
 }
 
 /**

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierReviewGlanceLine, happierPageTextMetrics, type HappierReviewGlance } from '@happier-dev/plugin-ui/presentation';
 import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
@@ -133,7 +133,9 @@ const TAB_LABEL_KEYS = {
 export function ReviewDetailView(
   props: ReviewDetailViewProps,
 ): React.ReactElement {
-  const [viewportHeight, setViewportHeight] = React.useState(0);
+  const windowHeight = useWindowDimensions().height;
+  const [measuredViewportHeight, setViewportHeight] = React.useState<number | null>(null);
+  const viewportHeight = measuredViewportHeight ?? windowHeight;
   const measureViewport = React.useCallback((event: { nativeEvent: { layout: { height: number } } }) => {
     setViewportHeight(event.nativeEvent.layout.height);
   }, []);
@@ -187,7 +189,7 @@ export function ReviewDetailView(
             onSelectRound={props.onSelectRound}
           />
         ) : null}
-        {props.detailPending ? <ItemGroup header="none"><ItemLoadStateRows state={LOADING_STATE} rows={3} /></ItemGroup> : <>
+        <>
           {props.submit ?? null}
           <ReviewDetailTabsLine tabs={tabs} activeTab={props.activeTab} onSelectTab={props.onSelectTab} />
           {/* Changes owns an inner code/index scroller. Its viewport is this physical page's viewport,
@@ -196,7 +198,7 @@ export function ReviewDetailView(
             style={props.activeTab === 'changes' ? { height: viewportHeight, minHeight: 0 } : undefined}>
             {props.children}
           </View>
-        </>}
+        </>
       </PageContentColumn>
     </ItemList>
   );

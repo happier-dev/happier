@@ -14,7 +14,7 @@ describe('Review human answering-client transport', () => {
         let refused = false;
         let resourceReads = 0;
         const execute = createReviewHumanHttpActionExecutor({ accountId: 'person', assertCurrent: () => {},
-            readArtifactContent: async () => { resourceReads += 1; return null; },
+            resolveReviewResourceContext: async () => { resourceReads += 1; throw new Error('Unexpected content demand'); },
             request: async (path, options) => {
                 expect(path).toBe('/v1/reviews/review/verdicts');
                 expect(options?.method).toBe('POST');
@@ -34,7 +34,7 @@ describe('Review human answering-client transport', () => {
             errorCode: 'review_reviewer_not_requested', httpStatus: 403 };
         const reason = includeMessage ? 'Request a reviewer verdict first.' : 'Verdict submission refused';
         const execute = createReviewHumanHttpActionExecutor({ accountId: 'person', assertCurrent: () => {},
-            readArtifactContent: async () => null,
+            resolveReviewResourceContext: async () => { throw new Error('Unexpected content demand'); },
             request: async () => Response.json({ error: 'Verdict submission refused',
                 errorCode: 'review_reviewer_not_requested', ...(includeMessage ? { message: reason } : {}),
                 requestId: 'verdict-refusal', details: { reason: 'reviewer_not_requested' },

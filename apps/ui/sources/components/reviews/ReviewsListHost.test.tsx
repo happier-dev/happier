@@ -225,12 +225,16 @@ describe('/reviews live host', () => {
         const items = hasReviews ? [row('latest'), row('older')] : [];
         homes.answer(serverId, 'POST /v1/reviews/list', { body: { items, cursor: null } });
         const opened: string[] = [];
-        homes.answer(serverId, 'POST /v1/reviews/get', { select: input => {
+        const detailAnswer = (includeContentArtifact: boolean) => ({ select: (input: unknown) => {
             const reviewId = (input as { reviewId: string }).reviewId;
             opened.push(reviewId);
             const { needsYou, ...review } = row(reviewId);
-            return { body: { review, human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou } } };
+            return { body: { review, human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou },
+                ...(includeContentArtifact
+                    ? { contentArtifact: homes.artifacts(serverId).read(reviewId) } : {}) } };
         } });
+        homes.answer(serverId, 'POST /v1/reviews/get', detailAnswer(false));
+        homes.answer(serverId, 'POST /v1/reviews/get?includeContentArtifact=true', detailAnswer(true));
         homes.answer(serverId, 'POST /v1/reviews/comments', { body: { items: [], cursor: null } });
         for (const item of items) homes.artifacts(serverId).replaceStoredRow({ id: item.reviewId, ownerAccountId: 'alice', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
@@ -270,6 +274,12 @@ describe('/reviews live host', () => {
             expect(textIn(region('test:page'))).toContain('Exact latest');
             expect(screen.findByTestId('reviews:none-open')).toBeNull();
             expect(opened).toEqual(['latest']);
+            expect(homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read'
+                && (request.input as { projection?: string })?.projection !== 'headers')).toEqual([]);
+            await screen.pressByTestIdAsync('review-detail:more.trigger');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:share')).not.toBeNull());
+            expect(screen.findByTestId('review-detail:edit-reviewers')).not.toBeNull();
+            await screen.pressByTestIdAsync('review-detail:more.trigger');
             expect(inRegion('test:shell-column', 'reviews:start')).toBe(true);
             expect(routerPush).not.toHaveBeenCalled();
             // The column marks the Review open beside it with the Collection's selection (DESIGN.md: selection persists).

@@ -68,12 +68,16 @@ export function ArtifactView(props: Readonly<{
     if (props.artifact && !opensInArtifactView(props.artifact)) {
         return <Redirect href={resolveArtifactOpenRoute(props.artifact) as Href} />;
     }
+    if (props.artifact?.isDecrypted && isReviewArtifact(props.artifact)) {
+        return <ReviewDetailHost artifact={props.artifact} focusThreadId={props.focusThreadId}
+            pluginPageSelection={props.pluginPageSelection} onDeleted={props.onDeleted} />;
+    }
     return <ArtifactKindView {...props} />;
 }
 
 /**
- * One opened body read for every kind, then the kind's reader: a Review is its own page (plan 04 U4);
- * every other kind reads as a Document.
+ * Open unknown kinds through the Artifact reader; known Reviews enter their own owner above.
+ * Every other kind reads as a Document.
  */
 function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): React.ReactElement {
     const body = useArtifactBody(props.artifactId, props.artifact, { readPolicy: 'addressed' });

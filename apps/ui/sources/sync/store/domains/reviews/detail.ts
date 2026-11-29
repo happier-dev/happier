@@ -5,6 +5,7 @@ import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/
 import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 export type ReviewDetailData = Readonly<{
     review: ReviewListItemV1;
@@ -12,6 +13,8 @@ export type ReviewDetailData = Readonly<{
     partialRound?: ReviewArtifactV1['rounds'][number];
     /** The opened Review when a consumer needs its name and exact round history; null if unreadable. */
     record?: ReviewArtifactV1 | null;
+    /** The same opened record's authenticated Artifact authority, for its detail controls. */
+    artifact?: DecryptedArtifact | null;
 }>;
 
 export type ReviewDetailSnapshot = Readonly<{
