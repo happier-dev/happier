@@ -272,3 +272,44 @@ it('lists each saved Workflow command once and omits it when Workflows are disab
   expect(buildCommandPaletteCommands({ ...params, features: { ...params.features, workflowsEnabled: false } })
     .some(command => command.id === saved.id)).toBe(false);
 });
+
+it.each(['discussion.archive', 'discussion.restore'] as const)('runs %s for the selected Discussions in their own Homes', async actionId => {
+  mockedState = { settings: {} };
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: null,
+    keyboardCommandId: `action:${actionId}`,
+    selectedActionTargets: [
+      { kind: 'discussion', id: 'discussion-a', serverId: 'home-a', label: 'First' },
+      { kind: 'discussion', id: 'discussion-a', serverId: 'home-a', label: 'Mirror' },
+      { kind: 'discussion', id: 'discussion-b', serverId: 'home-b', label: 'Second' },
+    ],
+    features: { executionRunsEnabled: false, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {},
+  });
+  await commands.find(command => command.id === `action:${actionId}`)!.action();
+  expect(execute.mock.calls).toEqual([
+    [actionId, { discussionId: 'discussion-a' }, { defaultSessionId: null, surface: 'ui', serverId: 'home-a' }],
+    [actionId, { discussionId: 'discussion-b' }, { defaultSessionId: null, surface: 'ui', serverId: 'home-b' }],
+  ]);
+});
+
+it('runs selected document deletion with each document revision instead of a shared draft revision', async () => {
+  mockedState = { settings: {} };
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: null,
+    keyboardCommandId: 'action:artifact.delete',
+    selectedActionTargets: [
+      { kind: 'artifact', id: 'document-a', serverId: 'home-a', label: 'First', artifactRevision: { headerVersion: 1, bodyVersion: 2 } },
+      { kind: 'artifact', id: 'document-b', serverId: 'home-b', label: 'Second', artifactRevision: { headerVersion: 3, bodyVersion: 4 } },
+    ],
+    features: { executionRunsEnabled: false, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {},
+  });
+  await commands.find(command => command.id === 'action:artifact.delete')!.action();
+  expect(execute.mock.calls).toEqual([
+    ['artifact.delete', { artifactId: 'document-a', expectedRevision: { headerVersion: 1, bodyVersion: 2 } },
+      { defaultSessionId: null, surface: 'ui', serverId: 'home-a' }],
+    ['artifact.delete', { artifactId: 'document-b', expectedRevision: { headerVersion: 3, bodyVersion: 4 } },
+      { defaultSessionId: null, surface: 'ui', serverId: 'home-b' }],
+  ]);
+});

@@ -4,6 +4,7 @@ import { RuntimeActionIdV1Schema } from './actionIds.js';
 import { resolveRuntimeActionExecutionFamily } from './executor/dispatch.js';
 import type { ActionContextualDefaults } from './contextualDefaults.js';
 import type { WorkspaceAddressV1 } from '../workspaces/workspaceRefV1.js';
+import type { ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
 import {
   isAbsoluteWorkspaceRootPathV1,
   resolveWorkspaceSubpathV1,
@@ -14,6 +15,9 @@ export type SessionBoundActionToolContext = Readonly<{
   defaultSessionMachineId?: string | null;
   defaultSessionRootPath?: string | null;
   defaultSessionWorkspace?: WorkspaceAddressV1 | null;
+  defaultDiscussionId?: string | null;
+  defaultArtifactId?: string | null;
+  defaultArtifactRevision?: ArtifactRevisionV1 | null;
 }>;
 
 function normalizeContextValue(value: unknown): string | null {
@@ -40,6 +44,22 @@ export function bindContextualActionToolInput(params: Readonly<{
   const defaults = params.contextualDefaults ?? getActionContextualDefaults(params.actionId, params.input);
   const input = params.input as Readonly<Record<string, unknown>>;
   const additions: Record<string, unknown> = {};
+  if (defaults?.discussionId === 'current_discussion' && !Object.prototype.hasOwnProperty.call(input, 'discussionId')) {
+    const value = normalizeContextValue(params.context.defaultDiscussionId);
+    if (value) additions.discussionId = value;
+  }
+  if (defaults?.artifactId === 'current_artifact' && !Object.prototype.hasOwnProperty.call(input, 'artifactId')) {
+    const value = normalizeContextValue(params.context.defaultArtifactId);
+    if (value) additions.artifactId = value;
+  }
+  if (defaults?.expectedRevision === 'current_artifact_revision' && !Object.prototype.hasOwnProperty.call(input, 'expectedRevision')) {
+    const artifactId = normalizeContextValue(params.context.defaultArtifactId);
+    const selectedArtifactId = normalizeContextValue(input.artifactId)
+      ?? (typeof additions.artifactId === 'string' ? additions.artifactId : null);
+    const revision = params.context.defaultArtifactRevision;
+    // A captured revision belongs to its Artifact, just as the Session root belongs to its Machine.
+    if (revision && artifactId && selectedArtifactId === artifactId) additions.expectedRevision = revision;
+  }
   if (defaults?.sessionId === 'current_session' && !Object.prototype.hasOwnProperty.call(input, 'sessionId')) {
     const value = normalizeContextValue(params.context.defaultSessionId);
     if (value) additions.sessionId = value;

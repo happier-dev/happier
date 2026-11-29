@@ -7289,6 +7289,9 @@ export type ActionDtoShape_242e447ba983bcbc = [
         setUpBy?: ActionDtoShape_f457a8f14d6ae5ee;
     }
 ][0];
+export type ActionDtoShape_2449f675af95acc5 = [
+    undefined | ActionDtoShape_f5265cc3dc9619df
+][0];
 export type ActionDtoShape_245a3e7826f13e56 = [
     {
         source: ActionDtoShape_292930ce58461303;
@@ -28092,9 +28095,6 @@ export type ActionDtoShape_93b2c7566272337a = [
         sourceAddress: ActionDtoShape_b380b9a7967adb10;
     }
 ][0];
-export type ActionDtoShape_93bf67b4da9b4af3 = [
-    undefined | ActionDtoShape_abe8467394082295
-][0];
 export type ActionDtoShape_93d4b0d8d431a11d = [
     Readonly<ActionDtoShape_ed000042c73b1684> | null | undefined
 ][0];
@@ -32345,14 +32345,6 @@ export type ActionDtoShape_abc2dc223e6a2cf8 = [
 ][0];
 export type ActionDtoShape_abca10d15b8a8601 = [
     undefined | ActionDtoShape_d72b408fa9c94ef6
-][0];
-export type ActionDtoShape_abe8467394082295 = [
-    {
-        sessionId?: 'current_session' | undefined;
-        machineId?: 'current_session_machine' | undefined;
-        rootPath?: 'current_session_root' | undefined;
-        workspace?: 'current_session_workspace' | 'current_session_workspace_config' | undefined;
-    }
 ][0];
 export type ActionDtoShape_abee98aa8af30502 = [
     undefined | {
@@ -45916,6 +45908,17 @@ export type ActionDtoShape_f524514d78d96370 = [
     ActionDtoShape_efb1046206811988 | ActionDtoShape_efd0bc42bd921845 | ActionDtoShape_8d9e29d66dd2971e | ActionDtoShape_3cb81a16e86d58a5 | ActionDtoShape_57e2be8e9f18bb9f | ActionDtoShape_901c8b63664846f2 | {
         kind: 'text.clear';
     } | ActionDtoShape_704d4b90b8d35bae | ActionDtoShape_e0f1aade99028fea | ActionDtoShape_2fc6475cae02a67b
+][0];
+export type ActionDtoShape_f5265cc3dc9619df = [
+    {
+        sessionId?: 'current_session' | undefined;
+        machineId?: 'current_session_machine' | undefined;
+        rootPath?: 'current_session_root' | undefined;
+        workspace?: 'current_session_workspace' | 'current_session_workspace_config' | undefined;
+        discussionId?: 'current_discussion' | undefined;
+        artifactId?: 'current_artifact' | undefined;
+        expectedRevision?: 'current_artifact_revision' | undefined;
+    }
 ][0];
 export type ActionDtoShape_f526632ad8099cdc = [
     {

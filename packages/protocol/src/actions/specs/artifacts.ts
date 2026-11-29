@@ -91,6 +91,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
   const voice = id !== 'artifact.export';
   return {
     id, approval: { result: 'required' },
+    ...(id === 'artifact.get' || id === 'artifact.delete' || id === 'artifact.update'
+      ? { contextualDefaults: { artifactId: 'current_artifact' as const,
+        ...(id === 'artifact.delete' || id === 'artifact.update' ? { expectedRevision: 'current_artifact_revision' as const } : {}) } } : {}),
     ...(id === 'artifact.delete' || id === 'artifact.revisions.trim'
       ? { irreversible: true as const, confirmVerb: { key: 'common.delete', fallback: 'Delete' } } : {}),
     // The confirm's button repeats the Turn off control that opened it, matching the title.

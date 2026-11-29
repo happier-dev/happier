@@ -265,6 +265,7 @@ function createDiscussionActionSpecsV1() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.archive', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
+    contextualDefaults: { discussionId: 'current_discussion' },
     requiredAuthority: 'present_user',
     title: 'Archive a discussion',
     description: 'Archive one human discussion. It stays readable and restorable; new posts and title changes stop.',
@@ -286,6 +287,7 @@ function createDiscussionActionSpecsV1() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.restore', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
+    contextualDefaults: { discussionId: 'current_discussion' },
     requiredAuthority: 'present_user',
     title: 'Restore a discussion',
     description: 'Restore one archived human discussion so it accepts posts again.',
