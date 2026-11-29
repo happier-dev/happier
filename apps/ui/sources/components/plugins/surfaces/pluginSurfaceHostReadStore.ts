@@ -29,6 +29,7 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
             const existing = permissions.get(key);
             if (existing) return existing.entry;
             let source: PluginUiResourceEntry | null = null;
+            let observed: ReturnType<PluginUiResourceEntry['getSnapshot']> | undefined;
             let admitted = false;
             let permissionSnapshot = UNADMITTED;
             let admission: Promise<PluginUiResourceEntry | null> | null = null;
@@ -37,6 +38,7 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
             const refuse = (code: string) => {
                 admitted = false;
                 source = null;
+                observed = undefined;
                 if (permissionSnapshot.error?.code !== code) {
                     permissionSnapshot = Object.freeze({ ...UNADMITTED, error: { code, message: code } });
                 }
@@ -46,15 +48,17 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 if (admission) return admission;
                 if (!current()) { refuse('plugin_surface_retired'); return Promise.resolve(null); }
                 admitted = false;
-                permissionSnapshot = ADMITTING;
+                permissionSnapshot = observed
+                    ? Object.freeze({ ...UNADMITTED, pending: 'refresh', subscription: observed.subscription })
+                    : ADMITTING;
                 admission = input.admit(parsed.data, input.lifetimeSignal).then(entry => {
                     if (!current()) { refuse('plugin_surface_retired'); return null; }
                     source = entry;
                     for (const subscription of subscriptions) {
-                        // The Account owner can change its snapshot independently of
-                        // this mount's Action settings. Re-admit before disclosure.
-                        subscription.release ??= entry.subscribe(() => { void ensureAdmission(); }, subscription.live);
+                        subscription.release ??= entry.subscribe(() => sourceChanged(), subscription.live);
                     }
+                    observed = entry.getSnapshot();
+                    permissionSnapshot = UNADMITTED;
                     admitted = true;
                     return entry;
                 }, error => {
@@ -71,10 +75,32 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 notify();
                 return admission;
             };
+            const sourceChanged = () => {
+                if (!source || admission) return;
+                if (!current()) { refuse('plugin_surface_retired'); notify(); return; }
+                const next = source.getSnapshot();
+                if (observed === next) return;
+                const previousValue = observed?.value;
+                observed = next;
+                // Watch status and unchanged bytes come from the admitted Resource.
+                // Changed bytes need a fresh mounted Action admission before disclosure.
+                if (next.value !== undefined && next.value !== previousValue) {
+                    void ensureAdmission();
+                } else {
+                    notify();
+                }
+            };
+            const readAdmittedSource = () => {
+                if (!current()) refuse('plugin_surface_retired');
+                if (!admitted || !source) return null;
+                const { value } = source.getSnapshot();
+                // A one-shot consumer has no change callback. A peer must
+                // not disclose its next value through this mount's old proof.
+                return value === undefined || value === observed?.value ? source : null;
+            };
             const entry: PluginUiResourceEntry = Object.freeze({
                 getSnapshot() {
-                    if (!current()) refuse('plugin_surface_retired');
-                    return admitted && source ? source.getSnapshot() : permissionSnapshot;
+                    return readAdmittedSource()?.getSnapshot() ?? permissionSnapshot;
                 },
                 subscribe(listener, live) {
                     const subscription: { listener(): void; live: boolean; release?: () => void } = { listener, live };
@@ -84,15 +110,19 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                     return () => { subscriptions.delete(subscription); subscription.release?.(); };
                 },
                 async refresh(options) {
-                    const admitted = await ensureAdmission();
-                    if (admitted && current()) await admitted.refresh(options);
+                    const authorizedSource = await ensureAdmission();
+                    if (authorizedSource && current()) {
+                        const refreshed = await authorizedSource.refresh(options);
+                        if (admission) await admission;
+                        else if (source === authorizedSource && subscriptions.size === 0) observed = refreshed;
+                    }
                     return entry.getSnapshot();
                 },
                 select<T, Selected>(projection: PluginUiResourceProjection<T>,
                     selector: (snapshot: PluginUiResourceProjectionSnapshot<T>) => Selected) {
                     const getSnapshot = () => {
-                        if (!current()) refuse('plugin_surface_retired');
-                        return admitted && source ? source.select(projection, selector).getSnapshot() : selector(permissionSnapshot);
+                        const authorizedSource = readAdmittedSource();
+                        return authorizedSource ? authorizedSource.select(projection, selector).getSnapshot() : selector(permissionSnapshot);
                     };
                     return Object.freeze({
                         getSnapshot,

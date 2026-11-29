@@ -6,6 +6,53 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createPluginSurfaceHostReadStore } from './pluginSurfaceHostReadStore';
 
 describe('surface host read typed selection', () => {
+    it('publishes live status without another admission for unchanged bytes and fences changed bytes', async () => {
+        const reference = { hostRead: 'usage.query', input: { queries: [{}] } } as const;
+        const content = (value: string) => ({
+            contentType: 'application/json', digest: value, bytes: new TextEncoder().encode(value),
+        });
+        const first = content('7');
+        let body = first;
+        let invalidate: (() => void) | undefined;
+        const account = createPluginUiResourceStore({ client: {
+            readResource: async () => body,
+            watchResource: async (_resource, notify) => {
+                invalidate = () => notify({ kind: 'invalidated' });
+                return { admittedDigest: first.digest, dispose() {} };
+            },
+        } });
+        const shared = account.getEntry(reference);
+        await shared.refresh();
+        const newAdmission = createDeferred<typeof shared>();
+        let denyNewBytes = false;
+        const admit = vi.fn(() => denyNewBytes ? newAdmission.promise : Promise.resolve(shared));
+        const surface = createPluginSurfaceHostReadStore({ admit,
+            isCurrent: () => true, lifetimeSignal: new AbortController().signal });
+        const entry = surface.getEntry(reference);
+        const statuses: string[] = [];
+        const release = entry.subscribe(() => { statuses.push(entry.getSnapshot().pending); }, true);
+        try {
+            await expect.poll(() => entry.getSnapshot()).toMatchObject({ value: first, subscription: 'live', pending: 'idle' });
+            expect(admit).toHaveBeenCalledTimes(1);
+            statuses.length = 0;
+            await shared.refresh();
+            expect(entry.getSnapshot()).toMatchObject({ value: first, subscription: 'live', pending: 'idle' });
+            expect(statuses).not.toContain('initial');
+            expect(admit).toHaveBeenCalledTimes(1);
+
+            denyNewBytes = true;
+            body = content('8');
+            invalidate?.();
+            await expect.poll(() => admit.mock.calls.length).toBe(2);
+            expect(entry.getSnapshot().value).toBeUndefined();
+            expect(entry.getSnapshot().pending).not.toBe('initial');
+            newAdmission.reject(Object.assign(new Error('Denied'), { code: 'denied' }));
+            await expect.poll(() => entry.getSnapshot().error?.code).toBe('denied');
+            expect(entry.getSnapshot().value).toBeUndefined();
+            expect(shared.getSnapshot().value).toEqual(body);
+        } finally { release(); surface.dispose(); account.dispose(); }
+    });
+
     it('publishes live readiness when a cached Resource watch settles during mount admission', async () => {
         const reference = { hostRead: 'usage.query', input: { queries: [{}] } } as const;
         const content = { contentType: 'application/json', digest: 'cached', bytes: new TextEncoder().encode('7') };
@@ -28,6 +75,32 @@ describe('surface host read typed selection', () => {
             await expect.poll(() => observed.includes('live')).toBe(true);
             expect(entry.getSnapshot()).toMatchObject({ value: content, subscription: 'live', pending: 'idle' });
         } finally { release?.(); surface.dispose(); account.dispose(); }
+    });
+
+    it('does not disclose a peer update to a prior one-shot consumer without another admission', async () => {
+        const reference = { hostRead: 'usage.query', input: { queries: [{}] } } as const;
+        let result = 'prior';
+        const account = createPluginUiResourceStore({ client: { readResource: async () => ({
+            contentType: 'text/plain', bytes: new TextEncoder().encode(result), digest: result,
+        }) } });
+        const shared = account.getEntry(reference);
+        const admit = vi.fn(async () => shared);
+        const surface = createPluginSurfaceHostReadStore({ admit,
+            isCurrent: () => true, lifetimeSignal: new AbortController().signal });
+        const entry = surface.getEntry(reference);
+        const selected = entry.select({ decode: content => new TextDecoder().decode(content.bytes) }, snapshot => snapshot.value);
+        try {
+            await selected.refresh();
+            expect(selected.getSnapshot()).toBe('prior');
+            result = 'peer update';
+            await shared.refresh();
+            expect(entry.getSnapshot().value).toBeUndefined();
+            expect(selected.getSnapshot()).toBeUndefined();
+            expect(admit).toHaveBeenCalledTimes(1);
+            await selected.refresh();
+            expect(selected.getSnapshot()).toBe('peer update');
+            expect(admit).toHaveBeenCalledTimes(2);
+        } finally { surface.dispose(); account.dispose(); }
     });
 
     it.each(['denied', 'disposed', 'aborted', 'superseded'] as const)(

@@ -132,6 +132,35 @@ async function mountedSurface() {
 }
 
 describe('mounted plugin surface, Home family Actions', () => {
+    it('shares an observed Operation Resource within one Account while each surface admits separately', async () => {
+        const { facts } = await mountedSurface();
+        const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
+        const reference = { hostRead: 'action.operations.get', input: {
+            serverId: facts.serverId, machineId: facts.machineId, operationId: 'operation-resource',
+        } } as const;
+        const first = createBoundPluginSurfaceController({ facts });
+        const second = createBoundPluginSurfaceController({ facts: { ...facts, surfaceId: 'second-surface' } });
+        let release: (() => void) | undefined;
+        try {
+            const firstEntry = first.resourceStore!.getEntry(reference);
+            const secondEntry = second.resourceStore!.getEntry(reference);
+            release = firstEntry.subscribe(() => {}, true);
+            await waitForHomeGovernance(() => expect(firstEntry.getSnapshot()).toMatchObject({ freshness: 'fresh', subscription: 'live' }));
+            expect(secondEntry.getSnapshot().value).toBeUndefined();
+
+            await secondEntry.refresh();
+            const value = firstEntry.getSnapshot().value;
+            expect(value).toBeDefined();
+            expect(secondEntry.getSnapshot().value).toBe(value);
+            first.dispose();
+            expect(secondEntry.getSnapshot().value).toBe(value);
+        } finally {
+            release?.();
+            first.dispose();
+            second.dispose();
+        }
+    });
+
     it('carries a Home-family read to the exact Home the mount is bound to', async () => {
         const { facts, serverId } = await mountedSurface();
         harness.answer(serverId, '/v1/teams/list', { body: { items: [team('t1', 'Acme')], nextCursor: null } });

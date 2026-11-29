@@ -8679,8 +8679,11 @@ owner's `available`, `reconnecting` or `unavailable` observation beside its
 snapshot (or null). It selects a host snapshot, not
 a plugin contribution or an authority. The canonical Action preparation owner
 admits the current plugin caller, input, settings and captured Account before
-the mount can join the existing Resource store. A safe read still obeys an
-explicit plugin-caller policy. One-shot `executeAction` remains available.
+the mount joins a Resource store. The Account owns those stores and creates each
+one on first demand. Mounted permission stays scoped to the caller and exact
+reference. Live status and unchanged content reuse that admission, while new
+content requires current Action admission before disclosure. A safe read still
+obeys an explicit plugin-caller policy. One-shot `executeAction` remains available.
 
 Mounted `executeAction` inputs use the canonical strict-JSON reader and the
 invoked Action's schema. The containing Action transport owns its byte budget;

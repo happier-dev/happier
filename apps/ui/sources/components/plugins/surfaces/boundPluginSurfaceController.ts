@@ -17,18 +17,9 @@ import { createPluginSurfaceMachineDisplayNameHandler } from './pluginSurfaceMac
 import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { createPluginDeclaredResourceStore, resolveMountedPluginResourceContext } from './PluginContextualResourceStoreProvider';
 import { createPluginSurfaceHostReadStore } from './pluginSurfaceHostReadStore';
-import { createPluginDiscussionHostReadStore } from './pluginDiscussionHostRead';
-import { createPluginReviewDetailHostReadStore } from './pluginReviewDetailHostRead';
-import { createPluginReviewFindingsHostReadStore } from './pluginReviewFindingsHostRead';
-import { createPluginManagedMachineInventoryHostReadStore } from './pluginManagedMachineInventoryHostRead';
-import { createPluginDeploymentCollectionHostReadStore } from './pluginDeploymentCollectionHostRead';
+import { getAccountPluginHostReadEntry } from './accountPluginHostReadResources';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { getUsageQueryResourceStore } from '@/sync/api/account/usageQueryResource';
-import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
-import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
-import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
-import type { PluginUiActionOperationHostReadResultV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
 import type { PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -1427,52 +1418,6 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 return () => isInteractionCurrent() && authorityKey === readMachineAuthorityKey(readActionInputFacts());
             },
         }) : undefined;
-    const readOperationHostProjection = (reference: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
-        if (typeof reference === 'string' || !('hostRead' in reference) || reference.hostRead !== 'action.operations.get') {
-            throw Object.assign(new Error('Unsupported operation host read'), { code: 'unsupported_method', retryable: false });
-        }
-        const address = ActionOperationAddressV1Schema.parse(reference.input);
-        if (!accountLifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(address.serverId, accountLifetime.scope.serverId)) {
-            throw Object.assign(new Error('Operation Account is unavailable'), { code: 'plugin_resource_unavailable', retryable: false });
-        }
-        const projection = actionOperationSelectors.selectById(actionOperationStore.getSnapshot(), address);
-        return projection?.snapshot.scope.accountId === accountLifetime.scope.accountId
-            && projection.snapshot.scope.machineId === address.machineId ? projection : null;
-    };
-    const operationHostReadStore = accountLifetime && callerBinding && !isOpenableContentViewer
-        ? createPluginUiResourceStore({ accountLifetime, client: {
-            async readResource(reference) {
-                const projection = readOperationHostProjection(reference);
-                const result = { operation: projection?.snapshot ?? null,
-                    observation: projection?.observation ?? 'unavailable' } satisfies PluginUiActionOperationHostReadResultV1;
-                const bytes = new TextEncoder().encode(JSON.stringify(result));
-                return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
-            },
-            async watchResource(reference, listener, options) {
-                let previous = readOperationHostProjection(reference);
-                const unwatch = actionOperationStore.subscribe(() => {
-                    if (!accountLifetime.isCurrent() || options?.signal?.aborted) return;
-                    const next = readOperationHostProjection(reference);
-                    if (next?.snapshot === previous?.snapshot && next?.observation === previous?.observation) return;
-                    previous = next;
-                    listener({ kind: 'invalidated' });
-                });
-                const dispose = () => { unwatch(); options?.signal?.removeEventListener('abort', dispose); };
-                options?.signal?.addEventListener('abort', dispose, { once: true });
-                if (options?.signal?.aborted) dispose();
-                return { dispose };
-            },
-        } }) : null;
-    const discussionHostReadStore = accountLifetime && callerBinding && !isOpenableContentViewer
-        ? createPluginDiscussionHostReadStore({ lifetime: accountLifetime }) : null;
-    const reviewDetailHostReadStore = accountLifetime && callerBinding && !isOpenableContentViewer
-        ? createPluginReviewDetailHostReadStore({ lifetime: accountLifetime }) : null;
-    const reviewFindingsHostReadStore = accountLifetime && callerBinding && !isOpenableContentViewer
-        ? createPluginReviewFindingsHostReadStore({ lifetime: accountLifetime }) : null;
-    const managedMachineHostReadStore = accountLifetime && callerBinding && !isOpenableContentViewer
-        ? createPluginManagedMachineInventoryHostReadStore({ lifetime: accountLifetime }) : null;
-    const deploymentCollectionHostReadStore = accountLifetime && callerBinding && !isOpenableContentViewer
-        ? createPluginDeploymentCollectionHostReadStore({ lifetime: accountLifetime }) : null;
     const hostReadResourceStore = accountLifetime && homeFamilyScope && callerBinding && hostAction.execute.prepare && !isOpenableContentViewer
         ? createPluginSurfaceHostReadStore({
             isCurrent: isInteractionCurrent,
@@ -1507,18 +1452,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     if (reference.hostRead === 'machines.services.logs') {
                         throw Object.assign(new Error('Host Resource caller is unavailable'), { code: 'plugin_action_caller_forbidden' });
                     }
-                    return reference.hostRead === 'discussion.get'
-                        ? discussionHostReadStore!.getEntry(reference)
-                        : reference.hostRead === 'review.get'
-                        ? reviewDetailHostReadStore!.getEntry(reference)
-                        : reference.hostRead === 'reviews.comments.list'
-                        ? reviewFindingsHostReadStore!.getEntry(reference)
-                        : reference.hostRead === 'machines.managed.list'
-                        ? managedMachineHostReadStore!.getEntry(reference)
-                        : reference.hostRead === 'deployments.environments.list'
-                        ? deploymentCollectionHostReadStore!.getEntry(reference)
-                        : reference.hostRead === 'action.operations.get'
-                        ? operationHostReadStore!.getEntry(reference) : getUsageQueryResourceStore(account).getEntry(reference);
+                    return getAccountPluginHostReadEntry(accountLifetime, reference)
+                        ?? getUsageQueryResourceStore(account).getEntry(reference);
                 } finally { account.dispose(); }
             },
         }) : null;
@@ -1818,12 +1753,6 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         parentRetirement?.dispose();
         hostApi.dispose?.();
         resourceStore?.dispose();
-        discussionHostReadStore?.dispose();
-        reviewDetailHostReadStore?.dispose();
-        reviewFindingsHostReadStore?.dispose();
-        managedMachineHostReadStore?.dispose();
-        deploymentCollectionHostReadStore?.dispose();
-        operationHostReadStore?.dispose();
         resourceInvalidationListeners.clear();
     };
     accountRetirement = accountLifetime?.onRetire(dispose);
