@@ -594,8 +594,8 @@ describe('Channels core manifest', () => {
     });
     expect(collections?.find(({ id }) => id === CHANNEL_DELIVERIES_COLLECTION_ID)).toMatchObject({
       id: CHANNEL_DELIVERIES_COLLECTION_ID,
-      schemaVersion: 7,
-      readableSchemaVersions: [1, 2, 3, 4, 5, 6],
+      schemaVersion: 8,
+      readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
       rowIdField: CHANNEL_DELIVERIES_FIELD.id,
       serverReadable: [
         CHANNEL_DELIVERIES_FIELD.recordKind,
@@ -615,6 +615,15 @@ describe('Channels core manifest', () => {
             { field: CHANNEL_DELIVERIES_FIELD.connectionId, direction: 'asc' },
             { field: CHANNEL_DELIVERIES_FIELD.bindingId, direction: 'asc' },
             { field: CHANNEL_DELIVERIES_FIELD.attention, direction: 'asc' },
+            { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
+          ],
+        },
+        {
+          id: CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt,
+          fields: [
+            { field: CHANNEL_DELIVERIES_FIELD.connectionId, direction: 'asc' },
+            { field: CHANNEL_DELIVERIES_FIELD.bindingId, direction: 'asc' },
+            { field: CHANNEL_DELIVERIES_FIELD.updatedAt, direction: 'asc' },
             { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
           ],
         },

@@ -2088,16 +2088,41 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
   ));
   const activities: PluginTranscriptActivitySnapshotV1[] = [];
   const activityIds = new Set<string>();
+  const seenRowIds = new Set<string>();
+  const pushActivity = (
+    storedRow: StoredCollectionRow,
+    target: Readonly<{ connectionId: string; bindingId: string }>,
+  ): 'continue' | 'full' | 'invalid' => {
+    if (seenRowIds.has(storedRow.rowId)) return 'continue';
+    seenRowIds.add(storedRow.rowId);
+    const record = readConversationOutwardDeliveryRecord({
+      collections,
+      row: storedRow,
+    });
+    const activity = record === null
+      || record.obligation.connectionId !== target.connectionId
+      || record.obligation.bindingId !== target.bindingId
+      ? projectUnreadableConversationOutwardDeliveryTranscriptActivity(storedRow.rowId)
+      : projectConversationOutwardDeliveryTranscriptActivity(record);
+    if (activity === null) return 'continue';
+    if (activityIds.has(activity.localActivityId)) return 'invalid';
+    activityIds.add(activity.localActivityId);
+    activities.push(activity);
+    return activities.length === MAX_PLUGIN_TRANSCRIPT_ACTIVITIES_PER_RESOURCE_V1 ? 'full' : 'continue';
+  };
 
-  for (const target of targets) {
+  // 1. Active non-terminal deliveries (`ready`, `retryDue`, `attempting`) live
+  // under `byRetryDue [false]`. Querying it avoids scanning 30 days of
+  // terminal `delivered`/`suppressed`/`resolved` rows.
+  if (targets.length > 0) {
     let cursor: string | undefined;
     do {
       if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
       let page: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
       try {
         page = await input.deliveriesCollection.query({
-          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
-          prefix: [target.connectionId, target.bindingId],
+          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byRetryDue,
+          prefix: [false],
           order: 'asc',
           limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
           ...(cursor === undefined ? {} : { cursor }),
@@ -2110,24 +2135,44 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
       }
       for (const row of page.rows) {
         const storedRow = row as unknown as StoredCollectionRow;
-        const record = readConversationOutwardDeliveryRecord({
-          collections,
-          row: storedRow,
-        });
-        const activity = record === null
-          || record.obligation.connectionId !== target.connectionId
-          || record.obligation.bindingId !== target.bindingId
-          ? projectUnreadableConversationOutwardDeliveryTranscriptActivity(storedRow.rowId)
-          : projectConversationOutwardDeliveryTranscriptActivity(record);
-        if (activity === null) continue;
-        if (activityIds.has(activity.localActivityId)) {
-          return { kind: 'invalid', reason: 'invalidRow' };
-        }
-        activityIds.add(activity.localActivityId);
-        activities.push(activity);
-        if (activities.length === MAX_PLUGIN_TRANSCRIPT_ACTIVITIES_PER_RESOURCE_V1) {
-          return { kind: 'ready', activities: Object.freeze(activities) };
-        }
+        const connectionId = isJsonRecord(storedRow.value) ? storedRow.value[collections.CHANNEL_DELIVERIES_FIELD.connectionId] : undefined;
+        const bindingId = isJsonRecord(storedRow.value) ? storedRow.value[collections.CHANNEL_DELIVERIES_FIELD.bindingId] : undefined;
+        if (typeof connectionId !== 'string' || typeof bindingId !== 'string') continue;
+        const target = targetsByKey.get(`${connectionId}\0${bindingId}`);
+        if (target === undefined) continue;
+        const status = pushActivity(storedRow, target);
+        if (status === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
+        if (status === 'full') return { kind: 'ready', activities: Object.freeze(activities) };
+      }
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+  }
+
+  // 2. Attention-requiring deliveries (`notDelivered`/`notSent`/`partial`/
+  // `outcomeUnknown`) live under `byOwnerAttention [connectionId, bindingId, true]`.
+  for (const target of targets) {
+    let cursor: string | undefined;
+    do {
+      if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
+      let page: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
+      try {
+        page = await input.deliveriesCollection.query({
+          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
+          prefix: [target.connectionId, target.bindingId, true],
+          order: 'asc',
+          limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+          ...(cursor === undefined ? {} : { cursor }),
+        }, { signal: input.signal });
+      } catch {
+        return {
+          kind: 'unavailable',
+          reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable',
+        };
+      }
+      for (const row of page.rows) {
+        const status = pushActivity(row as unknown as StoredCollectionRow, target);
+        if (status === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
+        if (status === 'full') return { kind: 'ready', activities: Object.freeze(activities) };
       }
       cursor = page.nextCursor;
     } while (cursor !== undefined);
@@ -2137,12 +2182,14 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
 }
 
 /**
- * Reads the newest retained custody update for each exact binding. The existing
- * index is not time-ordered, so every page is visited; retention remains owned
- * by the delivery store. No send time or inbound activity is inferred.
+ * Reads the newest retained custody update (optional) and attention status for
+ * each exact binding using O(1) bounded index probes (`byOwnerUpdatedAt` desc
+ * limit 1 and `byOwnerAttention` `[connectionId, bindingId, true]` limit 1).
  */
 export async function readConversationOutwardDeliveryLastDeliveries(
-  input: ConversationOutwardDeliveryTranscriptActivitiesReaderInput,
+  input: ConversationOutwardDeliveryTranscriptActivitiesReaderInput & Readonly<{
+    includeLastDeliveries?: boolean;
+  }>,
 ): Promise<ConversationOutwardDeliveryLastDeliveriesReadResult> {
   if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
   let collections: ConversationCollectionsModule;
@@ -2152,53 +2199,96 @@ export async function readConversationOutwardDeliveryLastDeliveries(
     return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
   }
   const targetsByBindingId = new Map(input.bindingTargets.map((target) => [target.bindingId, target]));
-  const lastDeliveries: ConversationSessionLastDeliveryV1[] = [];
-  const attentionBindingIds = new Set<string>();
-  for (const target of targetsByBindingId.values()) {
+  const targets = [...targetsByBindingId.values()];
+  for (const target of targets) {
     if (!ConversationConnectionIdV1Schema.safeParse(target.connectionId).success
       || !ConversationBindingIdV1Schema.safeParse(target.bindingId).success) {
       return { kind: 'invalid', reason: 'invalidRow' };
     }
-    let latest: Readonly<{ custodyId: string; delivery: ConversationSessionLastDeliveryV1 }> | undefined;
-    let cursor: string | undefined;
-    do {
-      if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
-      let page: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
-      try {
-        page = await input.deliveriesCollection.query({
+  }
+  const includeLastDeliveries = input.includeLastDeliveries !== false;
+  const parseTargetRow = (
+    row: StoredCollectionRow,
+    target: Readonly<{ connectionId: string; bindingId: string }>,
+  ): Readonly<{ record: ConversationOutwardDeliveryRecord; atMs: number }> | null => {
+    const record = readConversationOutwardDeliveryRecord({ collections, row });
+    const atMs = isJsonRecord(row.value) ? row.value[collections.CHANNEL_DELIVERIES_FIELD.updatedAt] : undefined;
+    if (record === null || !isNonNegativeSafeInteger(atMs)
+      || record.obligation.connectionId !== target.connectionId
+      || record.obligation.bindingId !== target.bindingId) {
+      return null;
+    }
+    return { record, atMs };
+  };
+
+  type TargetReadOutcome =
+    | Readonly<{ kind: 'ready'; attention: boolean; delivery?: ConversationSessionLastDeliveryV1 }>
+    | Readonly<{ kind: 'invalid'; reason: 'invalidRow' }>
+    | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'storageUnavailable' }>;
+
+  const perTarget = await Promise.all(targets.map(async (target): Promise<TargetReadOutcome> => {
+    if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
+    let attentionPage: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
+    let latestPage: Awaited<ReturnType<ChannelDeliveriesCollection['query']>> | undefined;
+    try {
+      if (includeLastDeliveries) {
+        [attentionPage, latestPage] = await Promise.all([
+          input.deliveriesCollection.query({
+            index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
+            prefix: [target.connectionId, target.bindingId, true],
+            order: 'asc',
+            limit: 1,
+          }, { signal: input.signal }),
+          input.deliveriesCollection.query({
+            index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt,
+            prefix: [target.connectionId, target.bindingId],
+            order: 'desc',
+            limit: 1,
+          }, { signal: input.signal }),
+        ]);
+      } else {
+        attentionPage = await input.deliveriesCollection.query({
           index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
-          prefix: [target.connectionId, target.bindingId],
+          prefix: [target.connectionId, target.bindingId, true],
           order: 'asc',
-          limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-          ...(cursor === undefined ? {} : { cursor }),
+          limit: 1,
         }, { signal: input.signal });
-      } catch {
-        return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
       }
-      for (const row of page.rows) {
-        const record = readConversationOutwardDeliveryRecord({ collections, row: row as unknown as StoredCollectionRow });
-        const atMs = isJsonRecord(row.value) ? row.value[collections.CHANNEL_DELIVERIES_FIELD.updatedAt] : undefined;
-        if (record === null || !isNonNegativeSafeInteger(atMs)
-          || record.obligation.connectionId !== target.connectionId
-          || record.obligation.bindingId !== target.bindingId) {
-          return { kind: 'invalid', reason: 'invalidRow' };
-        }
-        if (deriveConversationDeliveryProjection(record.custody).attention) attentionBindingIds.add(target.bindingId);
-        if (latest === undefined || atMs > latest.delivery.atMs
-          || (atMs === latest.delivery.atMs && compareCanonicalChannelRelationId(record.custodyId, latest.custodyId) > 0)) {
-          latest = {
-            custodyId: record.custodyId,
-            delivery: {
-              bindingId: target.bindingId,
-              atMs,
-              outcome: deriveConversationDeliveryLastOutcome(record.custody),
-            },
-          };
-        }
-      }
-      cursor = page.nextCursor;
-    } while (cursor !== undefined);
-    if (latest !== undefined) lastDeliveries.push(latest.delivery);
+    } catch {
+      return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
+    }
+
+    let attention = false;
+    const attentionRow = attentionPage.rows[0];
+    if (attentionRow !== undefined) {
+      const parsed = parseTargetRow(attentionRow as unknown as StoredCollectionRow, target);
+      if (parsed === null) return { kind: 'invalid', reason: 'invalidRow' };
+      if (deriveConversationDeliveryProjection(parsed.record.custody).attention) attention = true;
+    }
+
+    let delivery: ConversationSessionLastDeliveryV1 | undefined;
+    const latestRow = latestPage?.rows[0];
+    if (latestRow !== undefined) {
+      const parsed = parseTargetRow(latestRow as unknown as StoredCollectionRow, target);
+      if (parsed === null) return { kind: 'invalid', reason: 'invalidRow' };
+      if (deriveConversationDeliveryProjection(parsed.record.custody).attention) attention = true;
+      delivery = {
+        bindingId: target.bindingId,
+        atMs: parsed.atMs,
+        outcome: deriveConversationDeliveryLastOutcome(parsed.record.custody),
+      };
+    }
+
+    return { kind: 'ready', attention, ...(delivery === undefined ? {} : { delivery }) };
+  }));
+
+  const lastDeliveries: ConversationSessionLastDeliveryV1[] = [];
+  const attentionBindingIds = new Set<string>();
+  for (let index = 0; index < perTarget.length; index += 1) {
+    const outcome = perTarget[index]!;
+    if (outcome.kind !== 'ready') return outcome;
+    if (outcome.attention) attentionBindingIds.add(targets[index]!.bindingId);
+    if (outcome.delivery !== undefined) lastDeliveries.push(outcome.delivery);
   }
   return { kind: 'ready', lastDeliveries: Object.freeze(lastDeliveries), attentionBindingIds };
 }
@@ -2425,6 +2515,8 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
   stateCollection: ChannelStateCollection;
   signal: AbortSignal;
   obligation: ConversationOutwardDeliveryObligation;
+  admittedConnectionRow?: StoredCollectionRow | null;
+  admittedBindingRow?: StoredCollectionRow | null;
 }>): Promise<ConversationOutwardDeliveryRouteCurrentness> {
   if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
   let accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
@@ -2435,17 +2527,21 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
     return { kind: 'unavailable', reason: 'stateUnavailable' };
   }
   let connectionRow: StoredCollectionRow | null;
-  try {
-    connectionRow = await input.stateCollection.get(
-      input.obligation.connectionId,
-      { signal: input.signal },
-    ) as unknown as StoredCollectionRow | null;
-  } catch (error) {
-    if (isPluginError(error)) throw error;
-    return {
-      kind: 'unavailable',
-      reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
-    };
+  if (input.admittedConnectionRow !== undefined) {
+    connectionRow = input.admittedConnectionRow;
+  } else {
+    try {
+      connectionRow = await input.stateCollection.get(
+        input.obligation.connectionId,
+        { signal: input.signal },
+      ) as unknown as StoredCollectionRow | null;
+    } catch (error) {
+      if (isPluginError(error)) throw error;
+      return {
+        kind: 'unavailable',
+        reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
+      };
+    }
   }
   if (connectionRow === null) return { kind: 'suppressed', reason: 'connectionUnavailable' };
   const connection = readConnectionFacts({
@@ -2468,17 +2564,21 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
   }
 
   let bindingRow: StoredCollectionRow | null;
-  try {
-    bindingRow = await input.stateCollection.get(
-      input.obligation.bindingId,
-      { signal: input.signal },
-    ) as unknown as StoredCollectionRow | null;
-  } catch (error) {
-    if (isPluginError(error)) throw error;
-    return {
-      kind: 'unavailable',
-      reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
-    };
+  if (input.admittedBindingRow !== undefined) {
+    bindingRow = input.admittedBindingRow;
+  } else {
+    try {
+      bindingRow = await input.stateCollection.get(
+        input.obligation.bindingId,
+        { signal: input.signal },
+      ) as unknown as StoredCollectionRow | null;
+    } catch (error) {
+      if (isPluginError(error)) throw error;
+      return {
+        kind: 'unavailable',
+        reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
+      };
+    }
   }
   if (bindingRow === null) return { kind: 'suppressed', reason: 'bindingUnavailable' };
   let binding: ConversationOutwardDeliveryBindingFacts | null;
@@ -2575,6 +2675,8 @@ export type ConversationPermissionWaitMediationSourceReadResult =
     permissionApprovalsEnabled: boolean;
     endpoint: ConversationResolvedEndpointV1;
     connection: ConversationOutwardDeliveryConnectionFacts;
+    bindingRow?: StoredCollectionRow;
+    connectionRow?: StoredCollectionRow;
   }>
   | Readonly<{ kind: 'notEligible' }>
   | Readonly<{
@@ -2674,6 +2776,8 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
     kind: 'ready',
     permissionApprovalsEnabled: hasConversationApprovalPolicyEnabled(target.data),
     connection,
+    bindingRow,
+    connectionRow,
     source: {
       connectionId: binding.connectionId,
       bindingId: input.bindingId,
@@ -2760,6 +2864,8 @@ export async function readConversationPermissionWaitMediationSource(input: Reado
       permissionApprovalsEnabled: current.permissionApprovalsEnabled,
       endpoint: current.endpoint,
       connection: current.connection,
+      ...(current.bindingRow === undefined ? {} : { bindingRow: current.bindingRow }),
+      ...(current.connectionRow === undefined ? {} : { connectionRow: current.connectionRow }),
     }
     : current;
 }

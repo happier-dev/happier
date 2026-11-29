@@ -108,6 +108,7 @@ export const CHANNEL_DELIVERIES_FIELD = {
 
 export const CHANNEL_DELIVERIES_INDEX_ID = {
   byOwnerAttention: 'by-owner-attention',
+  byOwnerUpdatedAt: 'by-owner-updated-at',
   byConnectionAttention: 'by-connection-attention',
   byRetryDue: 'by-retry-due',
   byTerminalUpdatedAt: 'by-terminal-updated-at',
@@ -2194,8 +2195,8 @@ const DELIVERY_ROW_STATE_CONSISTENCY_SCHEMA: PluginJsonSchema = {
  */
 export const CHANNEL_DELIVERIES_COLLECTION = defineAccountCollection({
   id: CHANNEL_DELIVERIES_COLLECTION_ID,
-  schemaVersion: 7,
-  readableSchemaVersions: [1, 2, 3, 4, 5, 6],
+  schemaVersion: 8,
+  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
   schema: {
     type: 'object',
     properties: {
@@ -2248,6 +2249,15 @@ export const CHANNEL_DELIVERIES_COLLECTION = defineAccountCollection({
         { field: CHANNEL_DELIVERIES_FIELD.connectionId, direction: 'asc' },
         { field: CHANNEL_DELIVERIES_FIELD.bindingId, direction: 'asc' },
         { field: CHANNEL_DELIVERIES_FIELD.attention, direction: 'asc' },
+        { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
+      ],
+    },
+    {
+      id: CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt,
+      fields: [
+        { field: CHANNEL_DELIVERIES_FIELD.connectionId, direction: 'asc' },
+        { field: CHANNEL_DELIVERIES_FIELD.bindingId, direction: 'asc' },
+        { field: CHANNEL_DELIVERIES_FIELD.updatedAt, direction: 'asc' },
         { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
       ],
     },

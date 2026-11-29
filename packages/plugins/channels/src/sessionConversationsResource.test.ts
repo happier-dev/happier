@@ -676,4 +676,74 @@ describe('Channels Session conversations Resource', () => {
     });
     await observation.dispose();
   });
+
+  it('bounds delivery queries and shares one producer across all 5 Session resources over 500 retained deliveries', async () => {
+    const state = new WatchableMemoryAccountCollection();
+    const deliveries = new WatchableMemoryAccountCollection();
+    await state.put(createCurrentConversationConnectionFixture({
+      connectionId: 'connection-1',
+      authority: CONNECTION_AUTHORITY,
+    }), { expectedRevision: 'absent' });
+    await state.put(sessionBindingRecord('binding-a', 'session-a'), { expectedRevision: 'absent' });
+    await state.put(sessionBindingRecord('binding-b', 'session-a'), { expectedRevision: 'absent' });
+    let now = 1_000;
+    const store = createConversationOutwardDeliveryCollectionStore({
+      stateCollection: state as never,
+      deliveriesCollection: deliveries as never,
+      signal: new AbortController().signal,
+      now: () => now,
+    });
+    for (let index = 0; index < 250; index += 1) {
+      now = 1_000 + index;
+      for (const bindingId of ['binding-a', 'binding-b'] as const) {
+        const created = await store.ensure(bindingDeliveryObligation(bindingId, `d-${index}`));
+        if (created.kind !== 'created') throw new Error('Expected delivery custody seed.');
+        await store.compareAndSwap({
+          custodyId: created.record.custodyId,
+          expectedRevision: created.record.revision,
+          custody: { state: 'delivered', attemptCount: 1, providerMessageIds: [`msg-${index}`] },
+        });
+      }
+    }
+
+    const storage = accountStorageFor(state, deliveries);
+    const deliveryQuerySpy = vi.spyOn(deliveries, 'query');
+    const stateWatchSpy = vi.spyOn(state, 'watch');
+    const deliveryWatchSpy = vi.spyOn(deliveries, 'watch');
+    const makeOptions = () => createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session' as const, sessionId: 'session-a' },
+      accountStorage: storage,
+    });
+    const runtimes = [
+      SESSION_CONVERSATIONS_RESOURCE_RUNTIME,
+      SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME,
+      SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME,
+      SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME,
+      SESSION_INFO_RESOURCE_RUNTIME,
+    ];
+    const observations = await Promise.all(runtimes.map((runtime) => runtime.observe!(() => {}, makeOptions())));
+    try {
+      // One shared observer across all 5 resources (no dead ingressCensus watch).
+      expect(deliveryWatchSpy).toHaveBeenCalledTimes(2);
+      expect(stateWatchSpy.mock.calls.some(([sel]) => JSON.stringify(sel).includes('ingress-census'))).toBe(false);
+
+      const results = await Promise.all(runtimes.map((runtime) => runtime.read(makeOptions())));
+      const conversations = JSON.parse(resourceText(results[0]!)) as Readonly<{
+        bindings: readonly unknown[];
+        lastDeliveries?: readonly Readonly<{ bindingId: string; atMs: number; outcome: string }>[];
+      }>;
+      expect(conversations.bindings).toHaveLength(2);
+      expect(conversations.lastDeliveries).toEqual(expect.arrayContaining([
+        { bindingId: 'binding-a', atMs: 1_249, outcome: 'delivered' },
+        { bindingId: 'binding-b', atMs: 1_249, outcome: 'delivered' },
+      ]));
+      const rowsReturned = (await Promise.all(deliveryQuerySpy.mock.results.map((r) => r.value)))
+        .reduce((sum, page) => sum + page.rows.length, 0);
+      expect(deliveryQuerySpy.mock.calls.length).toBeLessThanOrEqual(6);
+      expect(rowsReturned).toBeLessThanOrEqual(4);
+    } finally {
+      for (const obs of observations) await obs.dispose();
+    }
+  });
 });

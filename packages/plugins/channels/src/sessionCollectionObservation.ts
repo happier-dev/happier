@@ -44,10 +44,6 @@ export async function observeConversationSessionCollections(invalidate: () => vo
             prefix: [target.connectionId, null, CHANNEL_STATE_RECORD_KIND.connection], order: 'asc',
           }, notify));
           if (input.scope === 'pullRequestWatch') continue;
-          wanted.set(`conflict:${target.connectionId}`, () => state.watch({
-            index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
-            prefix: [target.connectionId, null, CHANNEL_STATE_RECORD_KIND.ingressCensus, true], order: 'asc',
-          }, notify));
           wanted.set(`frontier:${target.bindingId}`, () => state.watch({
             index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
             prefix: [null, target.bindingId, CHANNEL_STATE_RECORD_KIND.projectionFrontier], order: 'asc',

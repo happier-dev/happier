@@ -502,5 +502,11 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     fromSchemaVersion: 6,
     toSchemaVersion: 7,
     migrate: (value) => value,
+  }, {
+    id: 'channel-deliveries-v7-to-v8',
+    fromSchemaVersion: 7,
+    toSchemaVersion: 8,
+    // Adopt the owner/update-time index without rewriting delivery custody.
+    migrate: (value) => value,
   }],
 } satisfies Readonly<Record<string, readonly PluginAccountCollectionMigration[]>>;

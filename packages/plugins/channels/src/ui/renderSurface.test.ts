@@ -1208,23 +1208,35 @@ function createOfflineChannelStateFixture() {
       prefix?: readonly unknown[];
       prefixes?: readonly (readonly unknown[])[];
       range?: Readonly<{ lower?: unknown; upper?: unknown }>;
+      order?: 'asc' | 'desc';
       limit?: number;
     }>) {
       assertChannelsTestCollectionQueryLimit(request.limit);
       if (request.index !== CHANNEL_DELIVERIES_INDEX_ID.byConnectionAttention
-        && request.index !== CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention) {
+        && request.index !== CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention
+        && request.index !== CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt) {
         return { rows: [], changeCursor: 1 };
       }
       const matching = [...deliveryRows.values()]
         .filter((row) => (request.prefixes ?? [request.prefix]).some(prefix => row.value['connection-id'] === prefix?.[0]
-          && (request.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention
-            || (row.value.attention === true
-              // The attention owner uses a full prefix; the resolution page
-              // selects the same scalar with an equality range.
-              && (prefix?.[1] === true
-                || (request.range?.lower === true && request.range?.upper === true))))))
-        .sort((left, right) => left.rowId.localeCompare(right.rowId));
-      return { rows: matching, changeCursor: 1 };
+          && (request.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt
+            ? (prefix?.[1] === undefined || (row.value['binding-id'] ?? null) === prefix[1])
+            : request.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention
+              ? (prefix?.[1] === undefined || (row.value['binding-id'] ?? null) === prefix[1])
+                && (prefix?.[2] === undefined || row.value.attention === prefix[2])
+              : (row.value.attention === true
+                // The attention owner uses a full prefix; the resolution page
+                // selects the same scalar with an equality range.
+                && (prefix?.[1] === true
+                  || (request.range?.lower === true && request.range?.upper === true))))))
+        .sort((left, right) => {
+          const comparison = request.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt
+            ? Number(left.value['updated-at']) - Number(right.value['updated-at'])
+              || left.rowId.localeCompare(right.rowId)
+            : left.rowId.localeCompare(right.rowId);
+          return request.order === 'desc' ? -comparison : comparison;
+        });
+      return { rows: request.limit === undefined ? matching : matching.slice(0, request.limit), changeCursor: 1 };
     },
     async put(value: Record<string, unknown>, request: Readonly<{ expectedRevision: number | 'absent' }>) {
       const rowId = String(value.id);
@@ -6908,6 +6920,92 @@ describe('Channels thread router conversation', () => {
       workStatus: { state: 'action_required', bucket: 'needs_you', tone: 'attention', attentionType: 'decision', word: 'Needs you' },
     },
   };
+
+  it('batches 20 RouterThreadRow binding reads into 2 total RPCs (router + 1 batch read)', async () => {
+    const twentyThreads = Array.from({ length: 20 }, (_, index) => ({
+      bindingId: `thread-${index + 1}`,
+      parentBindingId: 'router-1',
+      revision: 1,
+      connectionId: 'connection-1',
+      endpoint: { audience: 'shared' as const, label: `Subject ${index + 1}` },
+      target: { kind: 'session' as const, summary: `session-thread-${index + 1}`, sessionId: `session-thread-${index + 1}` },
+      inputMode: 'allAllowedMessages' as const,
+      deliveryMode: 'repliesOnly' as const,
+      approval: { kind: 'off' as const },
+      enabled: true,
+      deletionState: 'none' as const,
+    }));
+    const twentyResource = jsonResource({
+      bindings: [{
+        bindingId: 'router-1',
+        revision: 1,
+        connectionId: 'connection-1',
+        endpoint: { audience: 'direct', label: 'wilson@batiplus.ch' },
+        target: { kind: 'threadRouter', summary: 'threadRouter' },
+        inputMode: 'allAllowedMessages',
+        deliveryMode: 'none',
+        approval: { kind: 'notApplicable' },
+        enabled: true,
+        deletionState: 'none',
+      }, ...twentyThreads],
+    }, 'c');
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) {
+        return ConversationBindingReadResultV1Schema.parse({ kind: 'ready', revision: 1, binding: routerBinding });
+      }
+      if (action === 'binding/batch-read-v1') {
+        const ids = (input as Readonly<{ bindingIds: readonly string[] }>).bindingIds;
+        return {
+          kind: 'ready',
+          bindings: Object.fromEntries(ids.map((id) => [
+            id,
+            ConversationBindingReadResultV1Schema.parse({
+              kind: 'ready',
+              revision: 1,
+              binding: {
+                ...routerBinding,
+                id,
+                endpoint: { kind: 'thread' as const, audience: 'shared' as const, id: `${id}@batiplus.ch`, label: `Full ${id}` },
+                target: { kind: 'session' as const, sessionId: `session-${id}`, policy: routerBinding.target.routes[0]!.policy },
+                allowedPrincipalIds: ['anna@batiplus.ch'],
+              },
+            }),
+          ])),
+        };
+      }
+      throw new Error(`Unexpected mounted Action: ${String(action)}`);
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-router-batch-20', mountNonce: 'fixture-router-batch-20' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: 'router-1',
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction,
+        readResource: bindingResourceReader(() => twentyResource),
+        readSession: () => null,
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        const actions = executeAction.mock.calls.map(([call]) => call.action);
+        expect(actions).toEqual(expect.arrayContaining([
+          CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead,
+          'binding/batch-read-v1',
+        ]));
+      });
+      const actions = executeAction.mock.calls.map(([call]) => call.action);
+      expect(actions).toHaveLength(2);
+      await vi.waitFor(async () => {
+        await expect(fixture.getByText('Full thread-1')).resolves.toBeDefined();
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
 
   it('shows the routes and started threads, and saves a reordered route list through the guarded update', async () => {
     const readReply = ConversationBindingReadResultV1Schema.parse({

@@ -188,6 +188,8 @@ import {
   type BindingTargetKind,
   CHANNELS_BINDINGS_RESOURCE,
   CHANNELS_CONNECTIONS_RESOURCE,
+  MountedConversationSessionsProvider,
+  useMountedConversationSessionState,
   type ChannelDeliveriesCollection,
   type ChannelStateCollection,
   type ChannelsBinding,
@@ -758,7 +760,7 @@ function useDeliveryResolutionRows(input: Readonly<{
  * `channelState.byAttention` page. It neither scans per connection nor becomes
  * an ingress lifecycle owner, cache, or writer.
  */
-function useIngressAttentionRows(signal: AbortSignal): Readonly<IngressAttentionReadState & {
+function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<IngressAttentionReadState & {
   refresh: () => void;
   loadMore: () => void;
 }> {
@@ -779,6 +781,17 @@ function useIngressAttentionRows(signal: AbortSignal): Readonly<IngressAttention
   }
 
   React.useEffect(() => {
+    if (!enabled) {
+      setState({
+        rows: [],
+        resource: {
+          pending: 'idle',
+          freshness: 'fresh',
+          subscription: 'unsupported',
+        },
+      });
+      return;
+    }
     let retired = false;
     setState((previous) => {
       const hasLastKnownGood = previous.rows !== undefined;
@@ -843,7 +856,7 @@ function useIngressAttentionRows(signal: AbortSignal): Readonly<IngressAttention
     return () => {
       retired = true;
     };
-  }, [collection, signal, request]);
+  }, [collection, enabled, signal, request]);
 
   const refresh = React.useCallback(() => {
     setRequest((current) => ({
@@ -2114,6 +2127,96 @@ function routerDetailOf(detail: BindingDetailState): RouterDetailState {
     : { kind: 'unavailable' };
 }
 
+const CONVERSATION_BINDING_BATCH_READ_ACTION_ID = 'binding/batch-read-v1' as const;
+const LOADING_BINDING_DETAIL: BindingDetailState = { kind: 'loading' };
+
+/**
+ * Reads all child thread bindings for a router in one batched RPC instead of
+ * N per-row `bindingRead` calls. Falls back to individual `bindingRead` only
+ * when the host/fixture does not expose the batch Action.
+ */
+function useRouterThreadDetails(
+  threadChildren: readonly BindingPresentation[],
+): ReadonlyMap<string, BindingDetailState> {
+  const hostApi = usePluginHostApi();
+  const batchReadAction = useExecutePluginAction(CONVERSATION_BINDING_BATCH_READ_ACTION_ID);
+  const singleReadAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead);
+  const canRead = hostApi.version().methods.includes('executeAction');
+  const [detailsById, setDetailsById] = React.useState<ReadonlyMap<string, BindingDetailState>>(() => new Map());
+  const requestKey = React.useMemo(
+    () => threadChildren.map((child) => `${child.binding.bindingId}:${child.binding.revision}`).join('\n'),
+    [threadChildren],
+  );
+  const executeBatchRef = React.useRef(batchReadAction.execute);
+  executeBatchRef.current = batchReadAction.execute;
+  const executeSingleRef = React.useRef(singleReadAction.execute);
+  executeSingleRef.current = singleReadAction.execute;
+  React.useEffect(() => {
+    if (!canRead || threadChildren.length === 0) {
+      setDetailsById(new Map());
+      return;
+    }
+    let cancelled = false;
+    const bindingIds = threadChildren.map((child) => child.binding.bindingId);
+    const applyBatchResult = (raw: unknown): boolean => {
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return false;
+      const candidate = raw as Readonly<{ kind?: unknown; bindings?: unknown }>;
+      if (candidate.kind !== 'ready' || candidate.bindings === null
+        || typeof candidate.bindings !== 'object' || Array.isArray(candidate.bindings)) {
+        return false;
+      }
+      const next = new Map<string, BindingDetailState>();
+      for (const bindingId of bindingIds) {
+        const entry = (candidate.bindings as Readonly<Record<string, unknown>>)[bindingId];
+        const parsed = ConversationBindingReadResultV1Schema.safeParse(entry);
+        next.set(
+          bindingId,
+          parsed.success && parsed.data.kind === 'ready'
+            ? { kind: 'ready', binding: parsed.data.binding }
+            : { kind: 'error', retry: () => {} },
+        );
+      }
+      setDetailsById(next);
+      return true;
+    };
+    const fallbackSingleReads = async () => {
+      const next = new Map<string, BindingDetailState>();
+      for (const bindingId of bindingIds) {
+        if (cancelled) return;
+        try {
+          const result = await executeSingleRef.current({ bindingId });
+          if (cancelled) return;
+          if (result.status !== 'success') {
+            next.set(bindingId, { kind: 'error', retry: () => {} });
+            continue;
+          }
+          const parsed = ConversationBindingReadResultV1Schema.safeParse(result.result);
+          next.set(
+            bindingId,
+            parsed.success && parsed.data.kind === 'ready'
+              ? { kind: 'ready', binding: parsed.data.binding }
+              : { kind: 'error', retry: () => {} },
+          );
+        } catch {
+          next.set(bindingId, { kind: 'error', retry: () => {} });
+        }
+      }
+      if (!cancelled) setDetailsById(next);
+    };
+    void executeBatchRef.current({ bindingIds }).then((settled) => {
+      if (cancelled) return;
+      if (settled.status === 'pending' || settled.status === 'idle') return;
+      if (settled.status === 'success' && applyBatchResult(settled.result)) return;
+      void fallbackSingleReads();
+    }).catch(() => {
+      if (!cancelled) void fallbackSingleReads();
+    });
+    return () => { cancelled = true; };
+    // requestKey captures the exact ordered bindingId:revision list.
+  }, [canRead, requestKey]);
+  return detailsById;
+}
+
 /**
  * A router conversation (plan §3.1–3.2): how new threads are routed, the
  * threads it has started, and starting a new conversation with a sender group.
@@ -2141,15 +2244,17 @@ function RouterThreadsSection(props: Readonly<{
     child.binding.target.kind === 'session' && child.binding.target.sessionId !== undefined ? [child.binding.target.sessionId] : []
   )), [props.threadChildren]);
   const threadSessions = useSessionStates(threadSessionIds, { select: selectChannelsRouterThreadSessionState }).sessions;
+  const threadDetails = useRouterThreadDetails(props.threadChildren);
   const renderThread = React.useCallback((child: BindingPresentation) => (
     <RouterThreadRow
       binding={child.binding}
+      detail={threadDetails.get(child.binding.bindingId) ?? LOADING_BINDING_DETAIL}
       groups={groups}
       session={child.binding.target.sessionId === undefined ? undefined : threadSessions.get(child.binding.target.sessionId)}
       onOpenThread={onOpenThread}
       t={t}
     />
-  ), [groups, onOpenThread, t, threadSessions]);
+  ), [groups, onOpenThread, t, threadDetails, threadSessions]);
   const threadCount = props.threadChildren.length;
   // A mailbox reads latest first: threads with a reply lead by its time; the rest keep the provider's
   // named threads ahead of older unnamed ones.
@@ -2307,15 +2412,15 @@ function RouterThreadsSection(props: Readonly<{
  */
 function RouterThreadRow(props: Readonly<{
   binding: ChannelsBinding;
+  detail: BindingDetailState;
   /** The router's sender groups, once its detail is read; a sender's group names the route it came in by. */
   groups: readonly ThreadRouterPrincipalGroup[] | undefined;
   session: SessionStateReadV1<ChannelsRouterThreadSessionState> | undefined;
   onOpenThread: (bindingId: string) => void;
   t: Translate;
 }>): React.ReactElement {
-  const { binding, groups, onOpenThread, t } = props;
+  const { binding, detail, groups, onOpenThread, t } = props;
   const { locale } = useSurfaceContext();
-  const detail = useBindingDetail(binding.bindingId, binding.revision);
   const senders = detail.kind === 'ready' ? detail.binding.allowedPrincipalIds : [];
   const senderGroups = groups === undefined
     ? []
@@ -3376,7 +3481,7 @@ function ConversationsIndexPage(props: Readonly<{
   })), [bindings, props.connections, providerName, t]);
   const renderRow = React.useCallback((row: ChannelsConversationIndexRow) => (
     <ConversationIndexPageRow row={row} locale={locale} t={t} onOpen={onOpen} />
-  ), [locale, t, onOpen]);
+  ), [locale, onOpen, t]);
   return (
     <Stack gap="large" testID="channels-page-index">
       <PageHeader
@@ -3393,14 +3498,16 @@ function ConversationsIndexPage(props: Readonly<{
           ),
         })}
       />
-      <List sections={sections} keyForItem={conversationIndexRowKey} pageLayout={conversationIndexPageLayout} renderItem={renderRow}
-        accessibilityLabel={t('plugins.channels.session.title', 'External conversations')} accessibilityPattern="grid"
-        selection={{ multiple: { store: selection, isItemSelectable: row => row.binding.deletionState === 'none' } }}
-        footer={<BindingSelectionActions bindings={bindings} setEnabled={props.operation.execute}
-          {...(props.deleteOperation === undefined ? {} : { unlink: props.deleteOperation.execute })}
-          resource={props.resource} onRefresh={props.onRefresh}
-          onReconciled={() => { props.operation.reset(); props.deleteOperation?.reset(); }} />}
-      />
+      <MountedConversationSessionsProvider>
+        <List sections={sections} keyForItem={conversationIndexRowKey} pageLayout={conversationIndexPageLayout} renderItem={renderRow}
+          accessibilityLabel={t('plugins.channels.session.title', 'External conversations')} accessibilityPattern="grid"
+          selection={{ multiple: { store: selection, isItemSelectable: row => row.binding.deletionState === 'none' } }}
+          footer={<BindingSelectionActions bindings={bindings} setEnabled={props.operation.execute}
+            {...(props.deleteOperation === undefined ? {} : { unlink: props.deleteOperation.execute })}
+            resource={props.resource} onRefresh={props.onRefresh}
+            onReconciled={() => { props.operation.reset(); props.deleteOperation?.reset(); }} />}
+        />
+      </MountedConversationSessionsProvider>
       {/* Without the column (phones), its "Bots & connections" footer lives at the end of the list. */}
       <ItemGroup>
         <Item
@@ -3423,7 +3530,7 @@ function ConversationIndexPageRow({ row, locale, t, onOpen, showDivider }: Reado
 }>): React.ReactElement {
   const { binding } = row;
   const sessionId = binding.target.kind === 'session' ? binding.target.sessionId : undefined;
-  const session = useSessionState(sessionId ?? null, { select: selectChannelsConversationSessionState });
+  const session = useMountedConversationSessionState(sessionId);
   const line = conversationIndexRowLine({ ...row, session }, locale, t);
   return (
     <Item
@@ -13949,11 +14056,11 @@ function DaemonChannelsSurface(props: Readonly<{
   targetPluginId: string;
   subPath: string | undefined;
 }>): React.ReactElement {
-  const ingressAttention = useIngressAttentionRows(props.signal);
   const t = usePluginTranslation();
   const theme = usePluginTheme();
   const hostApi = usePluginHostApi();
   const channels = useDaemonChannelsResources(t);
+  const ingressAttention = useIngressAttentionRows(props.signal, channels.connections.length > 0);
   const refresh = channels.refreshConnections;
   const [expandedConnectionId, setExpandedConnectionId] = useSettingsExpandedConnection(props.subPath);
   const [pendingBindingConnectionId, setPendingBindingConnectionId] = React.useState<string | undefined>();
@@ -14755,24 +14862,16 @@ function SessionConversationsSurface(props: Readonly<{
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const { resource, refresh } = useLivePluginResource(CHANNELS_SESSION_CONVERSATIONS_RESOURCE);
-  const { resource: connectionsResource } = useLivePluginResource(CHANNELS_CONNECTIONS_RESOURCE);
   const sessionConversations = React.useMemo(
     () => (resource.value === undefined ? undefined : parseSessionConversationsResource(resource.value)),
     [resource.value],
   );
   const parsed = sessionConversations?.bindings;
-  const parsedConnections = React.useMemo(
-    () => (connectionsResource.value === undefined
-      ? undefined
-      : parseConnectionsResource(connectionsResource.value)),
-    [connectionsResource.value],
-  );
-  const connections = parsedConnections?.kind === 'ready' ? parsedConnections.connections : null;
   const presentations = React.useMemo(() => buildBindingPresentations(
     parsed?.kind === 'ready' ? parsed.bindings : [],
-    connections ?? [],
+    [],
     t,
-  ), [connections, parsed, t]);
+  ), [parsed, t]);
   const attentionByBindingId = React.useMemo(() => new Map(
     (sessionConversations?.attention ?? []).map((entry) => [entry.bindingId, entry] as const),
   ), [sessionConversations]);
@@ -14810,7 +14909,7 @@ function SessionConversationsSurface(props: Readonly<{
       presentations={presentations}
       attentionByBindingId={attentionByBindingId}
       lastDeliveries={sessionConversations?.lastDeliveries ?? NO_LAST_DELIVERIES}
-      connections={connections}
+      connections={null}
       resource={resource}
       offline={false}
       inInspector={props.inInspector}

@@ -30,7 +30,9 @@ import {
   readChannelsPageLocation,
   useAccountConversationSnapshot,
   useDaemonConversationSnapshot,
+  MountedConversationSessionsProvider,
   useConversationSessionStates,
+  useMountedConversationSessionState,
   type ChannelsBinding,
   type ChannelsConversationIndexGroup,
   type ChannelsConversationIndexRow,
@@ -102,11 +104,10 @@ function ChannelsColumnRow(props: Readonly<{
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const { locale } = useSurfaceContext();
-  const bindings = React.useMemo(() => [props.row.binding], [props.row.binding]);
-  const sessionStates = useConversationSessionStates(bindings);
   const row = props.row;
-  const activity = channelsConversationActivity(row.binding.target.kind === 'session'
-    ? sessionStates.get(row.binding.target.sessionId ?? '') : undefined);
+  const sessionId = row.binding.target.kind === 'session' ? row.binding.target.sessionId : undefined;
+  const session = useMountedConversationSessionState(sessionId);
+  const activity = channelsConversationActivity(session);
   // Work that needs the reader is the row's state; otherwise its end says when the Session last replied.
   const workNeedsYou = activity?.work !== undefined && activity.work.tone !== 'neutral' ? activity.work : undefined;
   const statusLabel = rowStatusLabel(row, t) ?? workNeedsYou?.word;
@@ -165,7 +166,8 @@ function ChannelsColumn(props: Readonly<{
   const hasBots = connections.some((connection) => connection.deletionState === 'none');
 
   return (
-    <NavigationList
+    <MountedConversationSessionsProvider>
+      <NavigationList
       testID="channels-column"
       titleKey="plugins.channels.page.title"
       title="Channels"
@@ -192,8 +194,11 @@ function ChannelsColumn(props: Readonly<{
       items={entries}
       keyForItem={columnEntryKey}
       renderItem={(entry) => entry.kind === 'row' ? (
-        <ChannelsColumnRow row={entry.row} selected={entry.row.binding.bindingId === selectedBindingId}
-          onOpen={navigation.openConversation} />
+        <ChannelsColumnRow
+          row={entry.row}
+          selected={entry.row.binding.bindingId === selectedBindingId}
+          onOpen={navigation.openConversation}
+        />
       ) : (
         <NavigationList.Group
           first={entry.first}
@@ -227,6 +232,7 @@ function ChannelsColumn(props: Readonly<{
       ) : null}
       </>}
     />
+    </MountedConversationSessionsProvider>
   );
 }
 

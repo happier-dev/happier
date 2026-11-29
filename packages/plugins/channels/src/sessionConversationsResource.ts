@@ -3,6 +3,7 @@ import type {
   PluginDynamicResourceInvocationOptionsV1,
   PluginDynamicResourceRuntime,
 } from '@happier-dev/plugin-sdk/resources';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import {
   ComposerControlStateV1Schema,
   type ComposerControlStateV1,
@@ -50,21 +51,96 @@ import { observeConversationSessionCollections } from './sessionCollectionObserv
  * same conversation for the same reason, from the same bytes. The destination
  * and chips also read the latest delivery outcome from retained custody.
  */
-async function readChannelsSessionConversationsProjection(
-  options: PluginDynamicResourceInvocationOptionsV1,
-): Promise<Readonly<{
+type ChannelsSessionConversationsSnapshot = Readonly<{
   bindings: readonly ConversationBindingManagementRow[];
   attention: readonly ConversationSessionBindingAttentionV1[];
   externalConversations: readonly ConversationExternalConversationV1[];
-}>> {
-  const accountStorage = requireChannelsResourceAccountStorage(options, 'sessionConversations');
-  const sessionId = requireChannelsResourceSessionId(options, 'sessionConversations');
+  lastDeliveries?: readonly ConversationSessionLastDeliveryV1[];
+}>;
+
+type InFlightSessionRead = Readonly<{
+  includeLastDeliveries: boolean;
+  generation: number;
+  promise: Promise<ChannelsSessionConversationsSnapshot>;
+}>;
+
+type SharedSessionConversationsProducer = {
+  listeners: Set<() => void>;
+  generation: number;
+  observerPromise?: Promise<{ dispose(): void }>;
+  observerController?: AbortController;
+  cached?: Readonly<{ includeLastDeliveries: boolean; snapshot: ChannelsSessionConversationsSnapshot }>;
+  inFlight?: InFlightSessionRead;
+};
+
+const SHARED_SESSION_PRODUCERS = new WeakMap<
+  PluginAccountStorageScope,
+  Map<string, SharedSessionConversationsProducer>
+>();
+
+function getOrCreateSharedSessionProducer(
+  accountStorage: PluginAccountStorageScope,
+  sessionId: string,
+): SharedSessionConversationsProducer {
+  let bySession = SHARED_SESSION_PRODUCERS.get(accountStorage);
+  if (bySession === undefined) {
+    bySession = new Map();
+    SHARED_SESSION_PRODUCERS.set(accountStorage, bySession);
+  }
+  let producer = bySession.get(sessionId);
+  if (producer === undefined) {
+    producer = { listeners: new Set(), generation: 0 };
+    bySession.set(sessionId, producer);
+  }
+  return producer;
+}
+
+function pruneSharedSessionProducer(
+  accountStorage: PluginAccountStorageScope,
+  sessionId: string,
+  producer: SharedSessionConversationsProducer,
+): void {
+  if (producer.listeners.size > 0 || producer.inFlight !== undefined) return;
+  const bySession = SHARED_SESSION_PRODUCERS.get(accountStorage);
+  if (bySession?.get(sessionId) === producer) bySession.delete(sessionId);
+}
+
+function withCallerAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(new PluginError({
+      code: 'channels_session_conversations_resource_delivery_status_unavailable',
+      message: 'The Channels Session conversations Resource could not read delivery custody status.',
+      retryable: false,
+    }));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new PluginError({
+        code: 'channels_session_conversations_resource_delivery_status_unavailable',
+        message: 'The Channels Session conversations Resource could not read delivery custody status.',
+        retryable: false,
+      }));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
+async function fetchChannelsSessionConversationsSnapshot(
+  accountStorage: PluginAccountStorageScope,
+  sessionId: string,
+  signal: AbortSignal,
+  includeLastDeliveries: boolean,
+): Promise<ChannelsSessionConversationsSnapshot> {
   const collection = accountStorage.collection(CHANNEL_STATE_COLLECTION);
   let bindings: readonly ConversationBindingManagementRow[];
   try {
     bindings = (await readConversationBindingManagementRows({
       collection,
-      signal: options.signal,
+      signal,
       sessionId,
     })).bindings;
   } catch (cause) {
@@ -83,59 +159,21 @@ async function readChannelsSessionConversationsProjection(
     throw cause;
   }
   if (bindings.length === 0) return { bindings, attention: [], externalConversations: [] };
-  const connections = (await Promise.all([...new Set(bindings.map(binding => binding.connectionId))]
-    .map(connectionId => readConversationConnectionManagementPage({ collection, connectionId, signal: options.signal }))))
-    .flatMap(page => page.connections);
-  const connectionsById = new Map(connections.map(connection => [connection.connectionId, connection]));
-  const transcriptHistoryGapBindingIds = new Set<string>();
-  const transcriptHistoryGapFrontierRevisions = new Map<string, number>();
-    for (const row of await Promise.all(bindings.map(binding => collection.get(
-      createConversationSessionProjectionFrontierRowId(binding.bindingId), { signal: options.signal },
-    )))) {
-      if (row === null) continue;
-      const value = row.value;
-      if (!isChannelStateJsonRecord(value)) continue;
-      const payload = value.payload;
-      const bindingId = value['binding-id'];
-      if (isChannelStateJsonRecord(payload)
-        && typeof bindingId === 'string'
-        && readConversationSessionProjectionHistoryGap(payload.transcriptCursor) !== null) {
-        transcriptHistoryGapBindingIds.add(bindingId);
-        transcriptHistoryGapFrontierRevisions.set(bindingId, row.revision);
-      }
-    }
-  return {
-    bindings,
-    externalConversations: bindings.flatMap(binding => {
-      const connection = connectionsById.get(binding.connectionId);
-      return connection === undefined ? [] : [{
-        bindingId: binding.bindingId,
-        providerPluginId: connection.providerPluginId,
-        conversationDisplayName: binding.endpoint.label || 'External conversation',
-      } satisfies ConversationExternalConversationV1];
-    }),
-    attention: projectConversationSessionBindingAttentions({
-      bindings,
-      connectionsById,
-      transcriptHistoryGapBindingIds,
-      transcriptHistoryGapFrontierRevisions,
-    }),
-  };
-}
 
-async function readChannelsSessionConversationsWithDeliveries(
-  options: PluginDynamicResourceInvocationOptionsV1,
-): Promise<Awaited<ReturnType<typeof readChannelsSessionConversationsProjection>> & Readonly<{
-  lastDeliveries?: readonly ConversationSessionLastDeliveryV1[];
-}>> {
-  const projection = await readChannelsSessionConversationsProjection(options);
-  if (projection.bindings.length === 0) return projection;
-  const deliveries = await readConversationOutwardDeliveryLastDeliveries({
-    deliveriesCollection: requireChannelsResourceAccountStorage(options, 'sessionConversations')
-      .collection(CHANNEL_DELIVERIES_COLLECTION),
-    signal: options.signal,
-    bindingTargets: projection.bindings,
-  });
+  const uniqueConnectionIds = [...new Set(bindings.map(binding => binding.connectionId))];
+  const [connectionPages, frontierRows, deliveries] = await Promise.all([
+    Promise.all(uniqueConnectionIds.map(connectionId =>
+      readConversationConnectionManagementPage({ collection, connectionId, signal }))),
+    Promise.all(bindings.map(binding => collection.get(
+      createConversationSessionProjectionFrontierRowId(binding.bindingId), { signal },
+    ))),
+    readConversationOutwardDeliveryLastDeliveries({
+      deliveriesCollection: accountStorage.collection(CHANNEL_DELIVERIES_COLLECTION),
+      signal,
+      bindingTargets: bindings,
+      includeLastDeliveries,
+    }),
+  ]);
   if (deliveries.kind === 'invalid') {
     throw new PluginError({
       code: 'channels_session_conversations_resource_delivery_row_invalid',
@@ -149,15 +187,47 @@ async function readChannelsSessionConversationsWithDeliveries(
       retryable: deliveries.reason !== 'cancelled',
     });
   }
-  const attention = new Map(projection.attention.map(entry => [entry.bindingId, entry]));
-  for (const binding of projection.bindings) {
+
+  const connections = connectionPages.flatMap(page => page.connections);
+  const connectionsById = new Map(connections.map(connection => [connection.connectionId, connection]));
+  const transcriptHistoryGapBindingIds = new Set<string>();
+  const transcriptHistoryGapFrontierRevisions = new Map<string, number>();
+  for (const row of frontierRows) {
+    if (row === null) continue;
+    const value = row.value;
+    if (!isChannelStateJsonRecord(value)) continue;
+    const payload = value.payload;
+    const bindingId = value['binding-id'];
+    if (isChannelStateJsonRecord(payload)
+      && typeof bindingId === 'string'
+      && readConversationSessionProjectionHistoryGap(payload.transcriptCursor) !== null) {
+      transcriptHistoryGapBindingIds.add(bindingId);
+      transcriptHistoryGapFrontierRevisions.set(bindingId, row.revision);
+    }
+  }
+  const baseAttention = projectConversationSessionBindingAttentions({
+    bindings,
+    connectionsById,
+    transcriptHistoryGapBindingIds,
+    transcriptHistoryGapFrontierRevisions,
+  });
+  const attention = new Map(baseAttention.map(entry => [entry.bindingId, entry]));
+  for (const binding of bindings) {
     if (binding.enabled && binding.deletionState === 'none'
       && deliveries.attentionBindingIds.has(binding.bindingId) && !attention.has(binding.bindingId)) {
       attention.set(binding.bindingId, { bindingId: binding.bindingId, reason: 'deliveryFailed' });
     }
   }
   return {
-    ...projection,
+    bindings,
+    externalConversations: bindings.flatMap(binding => {
+      const connection = connectionsById.get(binding.connectionId);
+      return connection === undefined ? [] : [{
+        bindingId: binding.bindingId,
+        providerPluginId: connection.providerPluginId,
+        conversationDisplayName: binding.endpoint.label || 'External conversation',
+      } satisfies ConversationExternalConversationV1];
+    }),
     attention: [...attention.values()],
     ...(deliveries.lastDeliveries.length === 0 ? {} : {
       lastDeliveries: ConversationSessionLastDeliveriesV1Schema.parse(deliveries.lastDeliveries),
@@ -165,10 +235,68 @@ async function readChannelsSessionConversationsWithDeliveries(
   };
 }
 
+async function readSharedChannelsSessionConversations(
+  options: PluginDynamicResourceInvocationOptionsV1,
+  includeLastDeliveries: boolean,
+): Promise<ChannelsSessionConversationsSnapshot> {
+  const accountStorage = requireChannelsResourceAccountStorage(options, 'sessionConversations');
+  const sessionId = requireChannelsResourceSessionId(options, 'sessionConversations');
+  const producer = getOrCreateSharedSessionProducer(accountStorage, sessionId);
+
+  if (producer.listeners.size > 0
+    && producer.cached !== undefined
+    && (!includeLastDeliveries || producer.cached.includeLastDeliveries)) {
+    return producer.cached.snapshot;
+  }
+
+  if (producer.inFlight !== undefined
+    && producer.inFlight.generation === producer.generation
+    && (!includeLastDeliveries || producer.inFlight.includeLastDeliveries)) {
+    return await withCallerAbort(producer.inFlight.promise, options.signal);
+  }
+
+  const readGeneration = producer.generation;
+  const readSignal = producer.listeners.size > 0 && producer.observerController !== undefined
+    ? producer.observerController.signal
+    : options.signal;
+  const readPromise = fetchChannelsSessionConversationsSnapshot(
+    accountStorage,
+    sessionId,
+    readSignal,
+    includeLastDeliveries,
+  ).then((snapshot) => {
+    if (producer.listeners.size > 0 && producer.generation === readGeneration) {
+      if (producer.cached === undefined || includeLastDeliveries || !producer.cached.includeLastDeliveries) {
+        producer.cached = { includeLastDeliveries, snapshot };
+      }
+    }
+    return snapshot;
+  }).finally(() => {
+    if (producer.inFlight?.promise === readPromise) producer.inFlight = undefined;
+    pruneSharedSessionProducer(accountStorage, sessionId, producer);
+  });
+
+  producer.inFlight = {
+    includeLastDeliveries,
+    generation: readGeneration,
+    promise: readPromise,
+  };
+  return readSignal === options.signal
+    ? await readPromise
+    : await withCallerAbort(readPromise, options.signal);
+}
+
 async function readChannelsSessionConversations(
   options: PluginDynamicResourceInvocationOptionsV1,
 ): Promise<string> {
-  return JSON.stringify(await readChannelsSessionConversationsWithDeliveries(options));
+  return JSON.stringify(await readSharedChannelsSessionConversations(options, true));
+}
+
+export async function readChannelsSessionConversationsSummary(
+  options: PluginDynamicResourceInvocationOptionsV1,
+): Promise<Readonly<{ conversations: number; attention: number }>> {
+  const { bindings, attention } = await readSharedChannelsSessionConversations(options, false);
+  return { conversations: bindings.length, attention: attention.length };
 }
 
 type ChannelsSessionConversationsFacts = Readonly<{
@@ -179,7 +307,7 @@ type ChannelsSessionConversationsFacts = Readonly<{
 async function readChannelsSessionConversationsFacts(
   options: PluginDynamicResourceInvocationOptionsV1,
 ): Promise<ChannelsSessionConversationsFacts> {
-  const { bindings, attention } = await readChannelsSessionConversationsWithDeliveries(options);
+  const { bindings, attention } = await readSharedChannelsSessionConversations(options, false);
   const attentionById = new Map(attention.map(entry => [entry.bindingId, entry]));
   const attentionCount = bindings.filter(binding =>
     classifySessionConversation(binding, attentionById.get(binding.bindingId)) === 'need',
@@ -219,9 +347,47 @@ function observeChannelsSessionBindings(
 ) {
   const accountStorage = requireChannelsResourceAccountStorage(options, 'sessionConversations');
   const sessionId = requireChannelsResourceSessionId(options, 'sessionConversations');
-  return observeConversationSessionCollections(invalidate, {
-    accountStorage, sessionId, signal: options.signal, scope: 'conversations',
-  });
+  const producer = getOrCreateSharedSessionProducer(accountStorage, sessionId);
+  let disposed = options.signal.aborted;
+  const listener = () => {
+    if (!disposed && !options.signal.aborted) invalidate();
+  };
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    options.signal.removeEventListener('abort', cleanup);
+    producer.listeners.delete(listener);
+    if (producer.listeners.size === 0) {
+      producer.cached = undefined;
+      producer.generation += 1;
+      const controller = producer.observerController;
+      const pendingObserver = producer.observerPromise;
+      producer.observerController = undefined;
+      producer.observerPromise = undefined;
+      controller?.abort();
+      void pendingObserver?.then((obs) => obs.dispose(), () => undefined);
+      pruneSharedSessionProducer(accountStorage, sessionId, producer);
+    }
+  };
+  if (disposed) return Promise.resolve({ dispose() {} });
+  producer.listeners.add(listener);
+  options.signal.addEventListener('abort', cleanup, { once: true });
+  if (producer.observerPromise === undefined) {
+    const controller = new AbortController();
+    producer.observerController = controller;
+    const onCollectionChanged = () => {
+      producer.generation += 1;
+      producer.cached = undefined;
+      for (const notify of [...producer.listeners]) notify();
+    };
+    producer.observerPromise = observeConversationSessionCollections(onCollectionChanged, {
+      accountStorage,
+      sessionId,
+      signal: controller.signal,
+      scope: 'conversations',
+    });
+  }
+  return producer.observerPromise.then(() => ({ dispose: cleanup }));
 }
 
 /**

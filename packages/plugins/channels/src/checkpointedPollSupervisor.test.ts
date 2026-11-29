@@ -1222,4 +1222,40 @@ describe('Checkpointed poll supervisor', () => {
     expect(settled).toBe(true);
     await supervisor.dispose();
   });
+
+  it('does not wake due-work after empty long-poll timeouts', async () => {
+    let now = 5_000_000;
+    const generation = new AbortController();
+    let dueWorkCalls = 0;
+    let pollCalls = 0;
+    const supervisor = createIngressSupervisor({
+      runDueWork: async () => {
+        dueWorkCalls += 1;
+        return 0;
+      },
+      runPoll: async () => {
+        pollCalls += 1;
+        if (pollCalls >= 3) generation.abort(new Error('test complete'));
+        return {
+          kind: 'committed' as const,
+          connectionId: 'connection-1',
+          revision: 1,
+          authorityEpoch: 1,
+          emptyPoll: true as const,
+        };
+      },
+      reconciliationIntervalMs: 1_000,
+      clock: {
+        now: () => now,
+        async sleep(delayMs) { now += delayMs; },
+      },
+    });
+
+    await supervisor.run(backgroundContext(generation.signal));
+
+    // Only the initial startup due-work pass runs; 3 empty long-poll timeouts trigger 0 extra due-work passes.
+    expect(pollCalls).toBe(3);
+    expect(dueWorkCalls).toBe(1);
+    await supervisor.dispose();
+  });
 });

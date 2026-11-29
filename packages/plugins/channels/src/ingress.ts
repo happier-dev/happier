@@ -2530,6 +2530,7 @@ async function revalidateFirstDispatchAuthority(input: Readonly<{
   bindingId: string | undefined;
   obligation: IngressObligationRecord;
   ingress: ConversationNormalizedIngressV1;
+  admittedConnection?: Readonly<{ row: StateRow; value: ChannelConnectionRecord }>;
 }>): Promise<IngressDispatchAuthority | undefined> {
   const refuse = (reason: 'connectionMissing' | 'connectionAuthority' | 'eventAuthority' | 'bindingMissing' | 'bindingAuthority' | 'parentAuthority',
     facts?: Readonly<{ bindingPresent: boolean; bindingEnabled: boolean; bindingConnectionMatches: boolean; bindingNotDeleting: boolean; endpointMatches: boolean; targetMatches: boolean }>, error?: unknown): undefined => {
@@ -2541,19 +2542,21 @@ async function revalidateFirstDispatchAuthority(input: Readonly<{
     return undefined;
   };
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  const connection = asConnection(readStateRow(await collection.get(
+  const connection = input.admittedConnection ?? asConnection(readStateRow(await collection.get(
     input.connectionId,
     { signal: input.context.signal },
   )) ?? null);
   if (connection === undefined) return refuse('connectionMissing');
-  try {
-    assertCurrentConnection({
-      connection: connection.value,
-      source: input.source,
-      observation: ingressShell(input.ingress),
-    });
-  } catch (error) {
-    return refuse('connectionAuthority', undefined, error);
+  if (input.admittedConnection === undefined) {
+    try {
+      assertCurrentConnection({
+        connection: connection.value,
+        source: input.source,
+        observation: ingressShell(input.ingress),
+      });
+    } catch (error) {
+      return refuse('connectionAuthority', undefined, error);
+    }
   }
   const target = input.obligation.payload.target;
   if (target?.kind === 'event') {
@@ -4010,6 +4013,8 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
   /** Occurrence owner supplies the original payload; old targets remain readable. */
   nativeEventCandidate?: ConversationIngressAutomationEventCandidateV1 | null;
   admittedAuthority?: IngressDispatchAuthority;
+  admittedConnection?: Readonly<{ row: StateRow; value: ChannelConnectionRecord }>;
+  admittedAuthorityCheckedAdmission?: true;
   heldSessionTarget?: Awaited<ReturnType<typeof readSessionIngressTarget>>;
   threadBirthAdmitted?: true;
 }>): Promise<IngressCheckpointOutcome> {
@@ -4092,6 +4097,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       bindingId: input.bindingId,
       obligation: obligation.value,
       ingress,
+      ...(input.admittedConnection === undefined ? {} : { admittedConnection: input.admittedConnection }),
     });
     if (authority === undefined) {
       return terminalizeUnadmittedIngress({ context: input.context, obligation });
@@ -4101,7 +4107,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       sessionTarget = input.heldSessionTarget === undefined
         ? await readSessionIngressTarget(input.context, frozenTarget.sessionId) : input.heldSessionTarget;
     }
-    if (currentBinding !== undefined && input.admittedAuthority === undefined
+    if (currentBinding !== undefined && !input.admittedAuthorityCheckedAdmission
       && (!held || sessionTarget?.summary.botPausedAt == null)) {
       const decision = ingressAdmissionDecision({ binding: currentBinding.value, ingress,
         ...(input.threadBirthAdmitted ? { threadBirthAdmitted: true } : {}) });
@@ -4816,6 +4822,8 @@ async function ingestConversationObservationForInvocation(
   const pairingSettlement = pairingReservation?.pairing.commitPreBindingMessage(pairingReservation.reservation);
 
   const associations = new Map<string, Readonly<{ row: StateRow; value: IngressObligationRecord }>>();
+  const obligationIdByMember = new Map<typeof members[number], string>();
+  const newlyCreatedObligationIds = new Set<string>();
   const admittedIngress = ingress;
   const currentBindings = new Map(capturedBindings.map(binding => [binding.value.id, binding]));
   if (admittedIngress !== null) {
@@ -4827,6 +4835,7 @@ async function ingestConversationObservationForInvocation(
         occurrenceId: shell.occurrenceId,
         member,
       });
+      obligationIdByMember.set(member, obligationId);
       const existing = asIngressObligation(readStateRow(await collection.get(
         obligationId,
         { signal: context.signal },
@@ -4892,20 +4901,26 @@ async function ingestConversationObservationForInvocation(
       }));
     }
     if (missingValues.length > 0) {
-      const puts = missingValues.map((value) => ({
-        kind: 'put' as const,
-        value,
-        expectedRevision: 'absent' as const,
-      }));
-      const [limits, measurement] = await Promise.all([
-        collection.limits({ signal: context.signal }),
-        collection.measureBatch(puts, { signal: context.signal }),
-      ]);
-      for (const values of partitionIngressPreparationValues({
-        values: missingValues,
-        limits,
-        measurement,
-      })) {
+      let partitioned: readonly (readonly JsonRecord[])[];
+      if (missingValues.length === 1) {
+        partitioned = [missingValues];
+      } else {
+        const puts = missingValues.map((value) => ({
+          kind: 'put' as const,
+          value,
+          expectedRevision: 'absent' as const,
+        }));
+        const [limits, measurement] = await Promise.all([
+          collection.limits({ signal: context.signal }),
+          collection.measureBatch(puts, { signal: context.signal }),
+        ]);
+        partitioned = partitionIngressPreparationValues({
+          values: missingValues,
+          limits,
+          measurement,
+        });
+      }
+      for (const values of partitioned) {
         const result = await collection.batch([
           ...values.map((value) => ({ kind: 'put' as const, value, expectedRevision: 'absent' as const })),
         ], { signal: context.signal });
@@ -4921,6 +4936,7 @@ async function ingestConversationObservationForInvocation(
             throw pluginError('channels_ingress_preparation_conflict', 'Ingress obligation preparation conflicted and must rejoin.', true);
           }
           associations.set(association.row.rowId, association);
+          if (written !== undefined) newlyCreatedObligationIds.add(association.row.rowId);
         }
       }
     }
@@ -4954,7 +4970,7 @@ async function ingestConversationObservationForInvocation(
   }
   for (const member of members) {
     assertNotAborted(context.signal);
-    const obligationId = await deriveIngressObligationRowId({
+    const obligationId = obligationIdByMember.get(member) ?? await deriveIngressObligationRowId({
       routingIdentityKey: connectionState.value.payload.routingIdentityKey,
       connectionId: connectionState.value.id,
       occurrenceId: shell.occurrenceId,
@@ -4977,6 +4993,11 @@ async function ingestConversationObservationForInvocation(
       pullRequestMembers.push({ obligation, ingress: retainedContent.normalizedIngress });
       continue;
     }
+    const capturedBinding = bindingId === undefined ? undefined : currentBindings.get(bindingId);
+    const newlyCreated = newlyCreatedObligationIds.has(obligationId);
+    const admittedAuthority: IngressDispatchAuthority | undefined = newlyCreated && member.kind === 'event'
+      ? { connection: connectionState, bindings: [] }
+      : undefined;
     outcome = await dispatchIngressObligation({
         context,
         source,
@@ -4987,8 +5008,10 @@ async function ingestConversationObservationForInvocation(
         obligation,
         ingress: retainedContent.normalizedIngress,
         nativeEventCandidate: retainedContent.eventCandidate,
-        ...(bindingId !== undefined && currentBindings.get(bindingId)?.threadBirthAdmitted
-          ? { threadBirthAdmitted: true } : {}),
+        ...(admittedAuthority !== undefined
+          ? { admittedAuthority }
+          : newlyCreated ? { admittedConnection: connectionState } : {}),
+        ...(capturedBinding?.threadBirthAdmitted ? { threadBirthAdmitted: true } : {}),
       });
     if (outcome === 'unsettled' && source.kind === 'providerObservation' && shell.transport.kind === 'socket') {
       // A successfully retained retry is Channel custody, not lost socket
@@ -6210,6 +6233,7 @@ export type ConversationCheckpointedPollRunResult =
     revision: number;
     authorityEpoch: number;
     retryAfterMs?: number;
+    emptyPoll?: true;
   }>;
 
 function boundedPollActionText(value: unknown, maximumUtf8Bytes: number, fallback: string): string {
@@ -6746,7 +6770,8 @@ async function routeCheckpointedPollBatch(input: Readonly<{
         routingIdentityKey: input.routingIdentityKey,
         connectionId: input.connectionId, bindingId: member.obligation.value['binding-id'],
         obligation: member.obligation, ingress: member.ingress, nativePullRequestUpdate: member.nativePullRequestUpdate,
-        admittedAuthority: member.dispatchAdmission?.authority });
+        admittedAuthority: member.dispatchAdmission?.authority,
+        admittedAuthorityCheckedAdmission: true });
       if (dispatched === 'unsettled' || dispatched === 'socketCustodyDeferred') outcome = 'unsettled';
     } catch (error) {
       if (!(error instanceof IngressLifecycleConflict)) throw error;
@@ -6899,6 +6924,55 @@ export async function runConversationCheckpointedPollForInvocation(input: Readon
     return failure;
   }
   assertNotAborted(context.signal);
+  let result: ReturnType<typeof ConversationPollResultV1Schema.parse>;
+  try {
+    result = readConversationPollResultForAdmission(execution.result);
+  } catch (cause) {
+    const currentForFailure = await readEligibleCheckpointedPollConnection(eligibility);
+    if (
+      currentForFailure === undefined
+      || currentForFailure.value.payload.authorityEpoch !== connection.value.payload.authorityEpoch
+      || !areConversationConnectionTransportOriginsEqual(
+        currentForFailure.value.payload.transportOrigin, connection.value.payload.transportOrigin,
+      )
+    ) {
+      return { kind: 'ineligible' };
+    }
+    const failure = await settleCurrentCheckpointedPollFailure({
+      context,
+      connection: currentForFailure,
+      evidence: {
+        kind: 'action',
+        code: 'channels_checkpointed_poll_result_invalid',
+        message: 'The provider poll did not return the strict Channel poll result.',
+      },
+      retryableProviderResult: false,
+    });
+    return failure;
+  }
+  // An empty poll with unchanged checkpoint, no failure to clear, no notice,
+  // and no retry-hint change writes nothing to durable state; skip the
+  // redundant post-poll connection re-read and no-op commit.
+  if (
+    result.kind === 'batch'
+    && result.observations.length === 0
+    && result.notice === undefined
+    && result.pullRequestEndpoints === undefined
+    && result.retryHint === undefined
+    && checkpoint !== undefined
+    && checkpoint.value.payload.authorityEpoch === connection.value.payload.authorityEpoch
+    && checkpoint.value.payload.nextPollNotBeforeMs === null
+    && pluginJsonValuesEqual(checkpoint.value.payload.opaqueToken, result.checkpointAfterBatch)
+    && connection.value.payload.pollFailure === null
+  ) {
+    return {
+      kind: 'committed',
+      connectionId: connection.value.id,
+      revision: connection.row.revision,
+      authorityEpoch: connection.value.payload.authorityEpoch,
+      emptyPoll: true,
+    };
+  }
   // The host has already enforced the route around this invocation. The
   // Account reread checks the captured generation and placement. Readiness and
   // other progress-only writes do not revoke this admitted provider cycle.
@@ -6911,23 +6985,6 @@ export async function runConversationCheckpointedPollForInvocation(input: Readon
     )
   ) {
     return { kind: 'ineligible' };
-  }
-
-  let result: ReturnType<typeof ConversationPollResultV1Schema.parse>;
-  try {
-    result = readConversationPollResultForAdmission(execution.result);
-  } catch (cause) {
-    const failure = await settleCurrentCheckpointedPollFailure({
-      context,
-      connection: current,
-      evidence: {
-        kind: 'action',
-        code: 'channels_checkpointed_poll_result_invalid',
-        message: 'The provider poll did not return the strict Channel poll result.',
-      },
-      retryableProviderResult: false,
-    });
-    return failure;
   }
   const diagnostic = result.kind === 'historyGap' ? result.diagnostic
     : result.kind === 'batch' || result.kind === 'checkpointOnly' ? result.notice : undefined;

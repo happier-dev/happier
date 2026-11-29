@@ -257,6 +257,11 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
     const compareRows = (left: StoredRow, right: StoredRow): number => {
       const comparison = input.index === CHANNEL_STATE_INDEX_ID.byConnectionBindingV2
         ? compareConnectionBindingRows(left, right)
+        : input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt
+          ? compareCanonicalText(String(left.value['connection-id'] ?? ''), String(right.value['connection-id'] ?? ''))
+            || compareCanonicalText(String(left.value['binding-id'] ?? ''), String(right.value['binding-id'] ?? ''))
+            || Number(left.value['updated-at']) - Number(right.value['updated-at'])
+            || compareCanonicalText(left.rowId, right.rowId)
         : input.index === CHANNEL_DELIVERIES_INDEX_ID.byTerminalUpdatedAt
           ? Number(left.value.terminal) - Number(right.value.terminal)
             || Number(left.value['updated-at']) - Number(right.value['updated-at'])
@@ -316,10 +321,14 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
             && (input.prefix?.[2] === undefined || (row.value['binding-id'] ?? null) === input.prefix[2]);
         }
         if (input.index === CHANNEL_STATE_INDEX_ID.byConnectionBindingV2
-          || input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention) {
+          || input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention
+          || input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt) {
           const matchesOwner = row.value['connection-id'] === prefix
             && (bindingPrefix === undefined || (row.value['binding-id'] ?? null) === bindingPrefix);
-          if (input.index !== CHANNEL_STATE_INDEX_ID.byConnectionBindingV2) return matchesOwner;
+          if (input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt) return matchesOwner;
+          if (input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention) {
+            return matchesOwner && (input.prefix?.[2] === undefined || row.value.attention === input.prefix[2]);
+          }
           return matchesOwner
             && (input.prefix?.[2] === undefined || row.value['record-kind'] === input.prefix[2])
             && (input.prefix?.[3] === undefined || row.value.attention === input.prefix[3]);

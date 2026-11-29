@@ -105,6 +105,10 @@ export type ConversationOutwardDeliveryCycleOptions = Readonly<{
   createAttemptId?: () => string;
   /** Omitted for structural discovery; delivery-only wakes supply an empty list. */
   bindingIds?: readonly string[];
+  /** Defaults to true for direct cycle callers; false on transcript-only wakes. */
+  runDeleteFinalization?: boolean;
+  /** Defaults to true for direct cycle callers; false on transcript-only wakes. */
+  runDeliveryScan?: boolean;
   observeSession?: (sessionId: string, bindingId: string, target?: SessionStatusTarget) => Promise<void>;
   observeDiscussion?: (discussionId: string, bindingId: string) => void;
   observePendingIngress?: (rowId: string) => void;
@@ -113,7 +117,7 @@ export type ConversationOutwardDeliveryCycleOptions = Readonly<{
   /** Activation-owned work; omitted by finite callers that await the whole cycle. */
   scheduleWork?: (
     key: readonly ['binding' | 'custody', string],
-    work: () => Promise<Pick<ConversationOutwardDeliveryCycleResult, 'nextWakeAt' | 'nextBindingIds'>>,
+    work: () => Promise<Pick<ConversationOutwardDeliveryCycleResult, 'nextWakeAt' | 'nextBindingIds' | 'hasPendingRetainedDeliveries'>>,
     projectBinding: boolean,
   ) => void;
 }>;
@@ -123,6 +127,8 @@ export type ConversationOutwardDeliveryCycleResult = Readonly<{
   nextRetentionSweep?: ConversationOutwardRetentionSweepState;
   nextWakeAt?: number;
   nextBindingIds?: readonly string[] | 'all';
+  hasPendingDeletes?: boolean;
+  hasPendingRetainedDeliveries?: boolean;
 }>;
 
 export type ConversationOutwardDeliverySupervisorOptions = Readonly<{
@@ -364,6 +370,8 @@ export async function runConversationOutwardDeliveryCycle(
   let nextWakeAt: number | undefined;
   const nextBindingIds = new Set<string>();
   let bindingDiscoveryFailed = false;
+  let hasPendingDeletes = false;
+  let hasPendingRetainedDeliveries = false;
   const noteDeadline = (at: number | undefined) => {
     if (at !== undefined) nextWakeAt = Math.min(nextWakeAt ?? Infinity, at);
   };
@@ -389,13 +397,19 @@ export async function runConversationOutwardDeliveryCycle(
   };
   const stateCollection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const deliveriesCollection = requireChannelsAccountStorage(context).collection(CHANNEL_DELIVERIES_COLLECTION);
-  try {
-    // Delete custody is settled before generic redrive so a retained ready row
-    // cannot race into a provider effect after connection authority is gone.
-    if (await finalizeConversationConnectionDeletesForInvocation(context, input.observePendingIngress)) noteDeadline(now());
-  } catch (error) {
-    // The retained finalizing row remains the recovery source for the next wake.
-    workFailed('delete-finalization', { error });
+  if (input.runDeleteFinalization !== false) {
+    try {
+      // Delete custody is settled before generic redrive so a retained ready row
+      // cannot race into a provider effect after connection authority is gone.
+      if (await finalizeConversationConnectionDeletesForInvocation(context, input.observePendingIngress)) {
+        hasPendingDeletes = true;
+        noteDeadline(now());
+      }
+    } catch (error) {
+      // The retained finalizing row remains the recovery source for the next wake.
+      hasPendingDeletes = true;
+      workFailed('delete-finalization', { error });
+    }
   }
   if (context.signal.aborted) return {};
   const deliveryStore = createConversationOutwardDeliveryCollectionStore({
@@ -461,6 +475,7 @@ export async function runConversationOutwardDeliveryCycle(
       ...(bindingDiscoveryFailed ? { nextBindingIds: 'all' as const }
         : nextBindingIds.size === 0 ? {} : { nextBindingIds: [...nextBindingIds] }),
       ...(nextWakeAt === undefined ? {} : { nextWakeAt }),
+      ...(hasPendingRetainedDeliveries ? { hasPendingRetainedDeliveries: true } : {}),
     };
     if (input.scheduleWork !== undefined) {
       // Settled work and the scan each transfer their accumulated wake facts
@@ -475,6 +490,8 @@ export async function runConversationOutwardDeliveryCycle(
     ...takeSchedulingResult(),
     ...(nextDeliveryCursor === undefined ? {} : { nextDeliveryCursor }),
     ...(nextRetentionSweep === undefined ? {} : { nextRetentionSweep }),
+    ...(hasPendingDeletes ? { hasPendingDeletes: true } : {}),
+    ...(hasPendingRetainedDeliveries ? { hasPendingRetainedDeliveries: true } : {}),
   });
   const retainedPermissionWaits = new Map<string, Map<string, ConversationOutwardDeliveryRecord>>();
   const retainedDeliveriesByBindingId = new Map<string, ConversationOutwardDeliveryRecord[]>();
@@ -493,45 +510,50 @@ export async function runConversationOutwardDeliveryCycle(
       });
     }
   };
-  try {
-    const scanned = await scanner.scan({
-      now: now(),
-      limit: MAX_DELIVERIES_PER_WAKE,
-      ...(input.deliveryCursor === undefined ? {} : { cursor: input.deliveryCursor }),
-    });
-    if (scanned.kind === 'unavailable') {
-      if (scanned.reason !== 'cancelled') {
-        workFailed('delivery-scan');
-      }
-    } else {
-      nextDeliveryCursor = scanned.nextCursor;
-      noteDeadline(scanned.nextRetryAt);
-      for (const record of scanned.records) {
-        if (context.signal.aborted) return cycleResult();
-        if (record.obligation.source.kind === 'permissionWait') {
-          // A permission-wait can be redriven only after the generic Permission
-          // owner confirms its exact source tuple on this wake.
-          const bindingId = record.obligation.bindingId;
-          if (bindingId !== undefined) {
-            const records = retainedPermissionWaits.get(bindingId) ?? new Map<string, ConversationOutwardDeliveryRecord>();
-            records.set(record.custodyId, record);
-            retainedPermissionWaits.set(bindingId, records);
+  if (input.runDeliveryScan !== false) {
+    try {
+      const scanned = await scanner.scan({
+        now: now(),
+        limit: MAX_DELIVERIES_PER_WAKE,
+        ...(input.deliveryCursor === undefined ? {} : { cursor: input.deliveryCursor }),
+      });
+      if (scanned.kind === 'unavailable') {
+        if (scanned.reason !== 'cancelled') {
+          workFailed('delivery-scan');
+        }
+      } else {
+        nextDeliveryCursor = scanned.nextCursor;
+        noteDeadline(scanned.nextRetryAt);
+        if (scanned.nextRetryAt !== undefined || scanned.nextCursor !== undefined) {
+          hasPendingRetainedDeliveries = true;
+        }
+        for (const record of scanned.records) {
+          if (context.signal.aborted) return cycleResult();
+          if (record.obligation.source.kind === 'permissionWait') {
+            // A permission-wait can be redriven only after the generic Permission
+            // owner confirms its exact source tuple on this wake.
+            const bindingId = record.obligation.bindingId;
+            if (bindingId !== undefined) {
+              const records = retainedPermissionWaits.get(bindingId) ?? new Map<string, ConversationOutwardDeliveryRecord>();
+              records.set(record.custodyId, record);
+              retainedPermissionWaits.set(bindingId, records);
+            }
+            continue;
           }
-          continue;
-        }
-        const bindingId = record.obligation.bindingId;
-        if (bindingId === undefined) {
-          unboundRetainedDeliveries.push(record);
-        } else {
-          const records = retainedDeliveriesByBindingId.get(bindingId) ?? [];
-          records.push(record);
-          retainedDeliveriesByBindingId.set(bindingId, records);
+          const bindingId = record.obligation.bindingId;
+          if (bindingId === undefined) {
+            unboundRetainedDeliveries.push(record);
+          } else {
+            const records = retainedDeliveriesByBindingId.get(bindingId) ?? [];
+            records.push(record);
+            retainedDeliveriesByBindingId.set(bindingId, records);
+          }
         }
       }
+    } catch (error) {
+      // Storage/action availability is re-evaluated next wake from durable rows.
+      workFailed('delivery-scan', { error });
     }
-  } catch (error) {
-    // Storage/action availability is re-evaluated next wake from durable rows.
-    workFailed('delivery-scan', { error });
   }
 
   if (context.signal.aborted) return cycleResult();
@@ -547,6 +569,10 @@ export async function runConversationOutwardDeliveryCycle(
 
   const permissionMediationsByBindingId = new Map<string, PermissionWaitMediationSnapshot>();
   const statusTargets = new Map<string, { target: SessionStatusTarget; waitingForApproval: boolean }>();
+  const admittedBindings = new Map<string, Readonly<{
+    bindingRow: ReturnType<typeof asChannelStateRow>;
+    connectionId: string;
+  }>>();
   const mediateBinding = async (bindingId: string): Promise<void> => {
     if (context.signal.aborted) return;
     const source = await readConversationPermissionWaitMediationSource({
@@ -565,7 +591,17 @@ export async function runConversationOutwardDeliveryCycle(
       }
       return;
     }
-    if (!await isConversationConnectionPlacedForInvocation(context, source.source.connectionId)) return;
+    if (!await isConversationConnectionPlacedForInvocation(
+      context,
+      source.source.connectionId,
+      source.connectionRow as never,
+    )) return;
+    if (source.bindingRow !== undefined) {
+      admittedBindings.set(bindingId, {
+        bindingRow: asChannelStateRow(source.bindingRow),
+        connectionId: source.source.connectionId,
+      });
+    }
     try {
       await input.observeSession?.(source.source.sessionId, bindingId, source);
     } catch (error) {
@@ -586,6 +622,7 @@ export async function runConversationOutwardDeliveryCycle(
         signal: context.signal,
       });
     } catch (error) {
+      if (retainedPermissionWaits.get(bindingId)?.size) hasPendingRetainedDeliveries = true;
       if (!context.signal.aborted) workFailed('permission-mediation', { error, bindingId });
       return;
     }
@@ -628,7 +665,10 @@ export async function runConversationOutwardDeliveryCycle(
     }
     // Only the canonical reader's complete projection proves absence. Positive
     // requests above remain usable even when another page is unavailable.
-    if (pending.truncated) return;
+    if (pending.truncated) {
+      if (retainedPermissionWaits.get(bindingId)?.size) hasPendingRetainedDeliveries = true;
+      return;
+    }
     permissionMediationsByBindingId.set(bindingId, {
       source: source.source,
       pendingRequestKeys,
@@ -698,19 +738,25 @@ export async function runConversationOutwardDeliveryCycle(
     if (context.signal.aborted) return;
     let observedDeliveryOutcome = false;
     try {
-      const bindingRow = asChannelStateRow(await stateCollection.get(bindingId, { signal: context.signal }));
-      const connectionId = bindingRow === undefined ? undefined : bindingConnectionIdFromRow(bindingRow.value, bindingId);
-      if (bindingRow === undefined || connectionId === undefined || !await isConversationConnectionPlacedForInvocation(context, connectionId)) return;
+      const admitted = admittedBindings.get(bindingId);
+      const bindingRow = admitted?.bindingRow ?? asChannelStateRow(await stateCollection.get(bindingId, { signal: context.signal }));
+      const connectionId = admitted?.connectionId ?? (bindingRow === undefined ? undefined : bindingConnectionIdFromRow(bindingRow.value, bindingId));
+      if (bindingRow === undefined || connectionId === undefined
+        || (admitted === undefined && !await isConversationConnectionPlacedForInvocation(context, connectionId))) return;
       const deliverProjection = async (projection: Pick<Parameters<typeof deliverConversationSessionProjectionOutwardDelivery>[0],
         'binding' | 'frontierRowRevision' | 'source' | 'content' | 'replyContext'>): Promise<ConversationOutwardDeliveryResult> => {
         // A content read can outlive placement changes. Both projection kinds
-        // enter the same custody claim after this natural-boundary check.
-        if (!await isConversationConnectionPlacedForInvocation(context, projection.binding.connectionId)) {
+        // enter the same custody claim after this natural-boundary check, and
+        // pass the just-read connection row so route currentness does not
+        // re-read it a millisecond later.
+        const freshConnectionRow = await stateCollection.get(projection.binding.connectionId, { signal: context.signal });
+        if (!await isConversationConnectionPlacedForInvocation(context, projection.binding.connectionId, freshConnectionRow)) {
           return { kind: 'notAttempted', reason: 'connectionUnavailable' };
         }
         const result = await deliverConversationSessionProjectionOutwardDelivery({ stateCollection,
           targetedContributions: context.services.targetedContributions, actions: context.services.actions,
-          store: deliveryStore, ...projection, attemptId: createAttemptId(), now, signal: context.signal });
+          store: deliveryStore, ...projection, admittedConnectionRow: freshConnectionRow as never,
+          attemptId: createAttemptId(), now, signal: context.signal });
         const retryable = noteDeliveryResult(result);
         observedDeliveryOutcome = logOutwardDeliverySupervisorDeliveryOutcome(context,
           'transcript-projection', { bindingId }, result, retryable) || observedDeliveryOutcome;

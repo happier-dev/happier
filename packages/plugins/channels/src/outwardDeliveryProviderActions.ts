@@ -84,6 +84,8 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
   record: ConversationOutwardDeliveryRecord;
   signal: AbortSignal;
   operation: 'deliver' | 'reconcile';
+  admittedConnectionRow?: StoredCollectionRow | null;
+  admittedBindingRow?: StoredCollectionRow | null;
 }>): Promise<
   | Readonly<{ kind: 'ready'; invocation: ConversationOutwardDeliveryProviderActionInvocation }>
   | ConversationOutwardDeliveryCurrentnessResult
@@ -95,6 +97,8 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
     stateCollection: input.stateCollection,
     signal: input.signal,
     obligation: input.record.obligation,
+    ...(input.admittedConnectionRow === undefined ? {} : { admittedConnectionRow: input.admittedConnectionRow }),
+    ...(input.admittedBindingRow === undefined ? {} : { admittedBindingRow: input.admittedBindingRow }),
   });
   if (currentness.kind !== 'current') return normalizeConversationOutwardDeliveryCurrentnessResult(currentness);
   const provider = currentness.connection.providerAction;
@@ -230,20 +234,29 @@ function createConversationOutwardDeliveryProviderActionBoundary(input: Readonly
   targetedContributions: TargetedContributionsService;
   actions: ActionsService;
   operation: 'deliver' | 'reconcile';
+  admittedConnectionRow?: StoredCollectionRow | null;
+  admittedBindingRow?: StoredCollectionRow | null;
 }>): ConversationOutwardDeliveryProviderActionBoundary {
   let invocation: ConversationOutwardDeliveryProviderActionInvocation | undefined;
   let record: ConversationOutwardDeliveryRecord | undefined;
+  let consumedAdmittedRows = false;
   return {
     authority: {
       async checkCurrentness(check) {
         invocation = undefined;
         record = check.record;
+        const useAdmittedRows = !consumedAdmittedRows;
+        consumedAdmittedRows = true;
         const prepared = await prepareConversationOutwardDeliveryProviderActionInvocation({
           stateCollection: input.stateCollection,
           targetedContributions: input.targetedContributions,
           record: check.record,
           signal: check.signal,
           operation: input.operation,
+          ...(useAdmittedRows && input.admittedConnectionRow !== undefined
+            ? { admittedConnectionRow: input.admittedConnectionRow } : {}),
+          ...(useAdmittedRows && input.admittedBindingRow !== undefined
+            ? { admittedBindingRow: input.admittedBindingRow } : {}),
         });
         if (prepared.kind !== 'ready') return prepared;
         invocation = prepared.invocation;
@@ -387,6 +400,8 @@ export async function deliverConversationOutwardDeliveryThroughProviderAction(in
   store: ConversationOutwardDeliveryStore;
   obligation: ConversationOutwardDeliveryObligation;
   outboundTextLimit?: ConversationOutboundTextLimit;
+  admittedConnectionRow?: StoredCollectionRow | null;
+  admittedBindingRow?: StoredCollectionRow | null;
   attemptId: string;
   now: () => number;
   signal: AbortSignal;
@@ -396,6 +411,8 @@ export async function deliverConversationOutwardDeliveryThroughProviderAction(in
     targetedContributions: input.targetedContributions,
     actions: input.actions,
     operation: 'deliver',
+    ...(input.admittedConnectionRow === undefined ? {} : { admittedConnectionRow: input.admittedConnectionRow }),
+    ...(input.admittedBindingRow === undefined ? {} : { admittedBindingRow: input.admittedBindingRow }),
   });
   return await deliverConversationOutwardDelivery({
     store: input.store,
@@ -425,6 +442,7 @@ export async function deliverConversationSessionProjectionOutwardDelivery(input:
   source: ConversationSessionProjectionSource | ConversationDiscussionProjectionSource;
   content: string;
   replyContext?: ConversationDeliveryReplyContextV1;
+  admittedConnectionRow?: StoredCollectionRow | null;
   attemptId: string;
   now: () => number;
   signal: AbortSignal;
@@ -479,16 +497,20 @@ export async function deliverConversationSessionProjectionOutwardDelivery(input:
     return { kind: 'notAttempted', reason: 'custodyChangedBeforeAttempt' };
   }
   let connectionRow: StoredCollectionRow | null;
-  try {
-    connectionRow = await input.stateCollection.get(binding.connectionId, {
-      signal: input.signal,
-    }) as unknown as StoredCollectionRow | null;
-  } catch (error) {
-    return {
-      kind: 'notAttempted',
-      reason: input.signal.aborted ? 'cancelled' : 'custodyUnavailable',
-      failureCause: classifySupervisorFailure(error),
-    };
+  if (input.admittedConnectionRow !== undefined) {
+    connectionRow = input.admittedConnectionRow;
+  } else {
+    try {
+      connectionRow = await input.stateCollection.get(binding.connectionId, {
+        signal: input.signal,
+      }) as unknown as StoredCollectionRow | null;
+    } catch (error) {
+      return {
+        kind: 'notAttempted',
+        reason: input.signal.aborted ? 'cancelled' : 'custodyUnavailable',
+        failureCause: classifySupervisorFailure(error),
+      };
+    }
   }
   if (connectionRow === null) return { kind: 'notAttempted', reason: 'connectionUnavailable' };
   const connection = readConnectionFacts({
@@ -542,6 +564,8 @@ export async function deliverConversationSessionProjectionOutwardDelivery(input:
       deliveryKey: `channels:delivery:v1:${custodyId}`,
     },
     outboundTextLimit: connection.outboundTextLimit,
+    admittedConnectionRow: connectionRow,
+    admittedBindingRow: bindingRow,
     attemptId: input.attemptId,
     now: input.now,
     signal: input.signal,

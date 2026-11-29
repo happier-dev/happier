@@ -115,6 +115,11 @@ export function createConversationOutwardDeliverySupervisorRuntime(
     });
     let discoveryInvalidated = false;
     let retentionInvalidated = false;
+    let deleteFinalizationInvalidated = true;
+    let deliveryScanInvalidated = true;
+    let hasPendingDeletes = false;
+    let hasPendingRetainedDeliveries = false;
+    let ownDeliveryWriteDepth = 0;
     const invalidate = () => {
       discoveryInvalidated = true;
       wake.wake();
@@ -126,21 +131,80 @@ export function createConversationOutwardDeliverySupervisorRuntime(
           context.services.logger.warn('[Channels] Account Collection requires an update', status);
           supervisorController.abort(error);
         });
+        const rawAccount = access.storage;
+        const wrappedAccount: typeof rawAccount = {
+          ...rawAccount,
+          collection(definition) {
+            const inner = rawAccount.collection(definition);
+            if (definition.id !== CHANNEL_DELIVERIES_COLLECTION.id) return inner;
+            return {
+              ...inner,
+              async put(...args: Parameters<typeof inner.put>) {
+                ownDeliveryWriteDepth += 1;
+                try {
+                  return await inner.put(...args);
+                } finally {
+                  ownDeliveryWriteDepth -= 1;
+                }
+              },
+              async batch(...args: Parameters<typeof inner.batch>) {
+                ownDeliveryWriteDepth += 1;
+                try {
+                  return await inner.batch(...args);
+                } finally {
+                  ownDeliveryWriteDepth -= 1;
+                }
+              },
+            };
+          },
+        };
         context = { ...context, services: { ...context.services, storage: {
-          ...context.services.storage, account: access.storage,
+          ...context.services.storage, account: wrappedAccount,
         } } };
-        const account = access.storage;
+        const account = rawAccount;
         // Only structural changes require binding discovery. Input publication
         // uses its Session selector; projection-frontier writes are our output.
         observations.push(account.collection(CHANNEL_STATE_COLLECTION).watch({
           index: CHANNEL_STATE_INDEX_ID.byKind,
           prefixes: [CHANNEL_STATE_RECORD_KIND.connection, CHANNEL_STATE_RECORD_KIND.binding].map(kind => [kind]),
           order: 'asc',
-        }, () => { discoverBindings = true; invalidate(); }));
-        observations.push(account.collection(CHANNEL_DELIVERIES_COLLECTION).watch({ kind: 'collection' }, invalidate));
+        }, () => {
+          discoverBindings = true;
+          deleteFinalizationInvalidated = true;
+          deliveryScanInvalidated = true;
+          invalidate();
+        }));
         observations.push(account.collection(CHANNEL_DELIVERIES_COLLECTION).watch({
           index: CHANNEL_DELIVERIES_INDEX_ID.byTerminalUpdatedAt, prefix: [true], order: 'asc',
-        }, () => { retentionInvalidated = true; invalidate(); }));
+        }, () => {
+          // A foreign terminal write (such as resolving an outcomeUnknown
+          // delivery) may unblock a pending delete finalization. Our own
+          // delivery settlements only wake retention when no deadline exists.
+          if (ownDeliveryWriteDepth === 0) {
+            deleteFinalizationInvalidated = true;
+            if (retentionSweep?.notBefore === undefined) retentionInvalidated = true;
+            invalidate();
+            return;
+          }
+          if (hasPendingDeletes) {
+            deleteFinalizationInvalidated = true;
+            invalidate();
+            return;
+          }
+          if (retentionSweep?.notBefore !== undefined) return;
+          retentionInvalidated = true;
+          invalidate();
+        }));
+        // Watch only non-terminal deliveries and ignore synchronous own writes
+        // so claiming/settling a delivery does not self-wake the supervisor.
+        observations.push(account.collection(CHANNEL_DELIVERIES_COLLECTION).watch({
+          index: CHANNEL_DELIVERIES_INDEX_ID.byRetryDue, prefix: [false], order: 'asc',
+        }, () => {
+          if (ownDeliveryWriteDepth > 0) return;
+          deliveryScanInvalidated = true;
+          deleteFinalizationInvalidated = true;
+          invalidate();
+        }));
         while (!supervisorController.signal.aborted) {
           // Retirement and delivery writes emit the same hints as foreign
           // changes. Finish the current keyset pass before replaying them,
@@ -156,6 +220,10 @@ export function createConversationOutwardDeliverySupervisorRuntime(
           }
           const fullBindingDiscovery = discoverBindings;
           discoverBindings = false;
+          const runDeleteFinalization = deleteFinalizationInvalidated || fullBindingDiscovery || hasPendingDeletes;
+          deleteFinalizationInvalidated = false;
+          let runDeliveryScan = deliveryScanInvalidated || fullBindingDiscovery || deliveryCursor !== undefined || hasPendingRetainedDeliveries;
+          deliveryScanInvalidated = false;
           const bindingIds = new Set(changedBindingIds);
           changedBindingIds.clear();
           if (fullBindingDiscovery) {
@@ -169,6 +237,7 @@ export function createConversationOutwardDeliverySupervisorRuntime(
             for (const bindingId of retryBindingIds) bindingIds.add(bindingId);
             retryBindingIds.clear();
             deliveryDeadline = undefined;
+            runDeliveryScan = true;
           }
           wake.reset();
           const observedBindings = new Map<string, string>();
@@ -181,7 +250,7 @@ export function createConversationOutwardDeliverySupervisorRuntime(
             signal: supervisorController.signal,
           } satisfies BackgroundServiceContext;
           try {
-            if (deliveryCursor === undefined && retryBindingIds.size === 0) deliveryDeadline = undefined;
+            if (runDeliveryScan && deliveryCursor === undefined && retryBindingIds.size === 0) deliveryDeadline = undefined;
             const cycle = await runCycle({
               context: workerContext,
               now: clock.now,
@@ -201,6 +270,7 @@ export function createConversationOutwardDeliverySupervisorRuntime(
                 const pending = Promise.resolve().then(work).then(result => {
                   if (result.nextBindingIds === 'all') discoverBindings = true;
                   else for (const id of result.nextBindingIds ?? []) retryBindingIds.add(id);
+                  if (result.hasPendingRetainedDeliveries) hasPendingRetainedDeliveries = true;
                   if (result.nextWakeAt !== undefined) {
                     deliveryDeadline = Math.min(deliveryDeadline ?? Infinity, result.nextWakeAt);
                   }
@@ -217,12 +287,17 @@ export function createConversationOutwardDeliverySupervisorRuntime(
                 }).finally(() => {
                   const rescan = inFlightWork.get(workKey)?.rescan;
                   inFlightWork.delete(workKey);
-                  if (rescan) invalidate();
+                  if (rescan) {
+                    deliveryScanInvalidated = true;
+                    invalidate();
+                  }
                   if (discoverBindings || changedBindingIds.size > 0 || deliveryDeadline !== undefined) wake.wake();
                 });
                 inFlightWork.set(workKey, { bindingId, pending, rescan: false });
               },
               ...(fullBindingDiscovery ? {} : { bindingIds: [...bindingIds] }),
+              runDeleteFinalization,
+              runDeliveryScan,
               observeSession: async (sessionId, bindingId, target) => {
                 observedBindings.set(bindingId, sessionId);
                 const provider = target?.connection.providerAction;
@@ -241,9 +316,10 @@ export function createConversationOutwardDeliverySupervisorRuntime(
                 if (pendingIngressObservations.has(rowId)) return;
                 pendingIngressObservations.set(rowId, account.collection(CHANNEL_STATE_COLLECTION).watch({
                   kind: 'row', rowId,
-                }, invalidate));
+                }, () => { deleteFinalizationInvalidated = true; invalidate(); }));
                 // The finalizer read this blocker before subscribing. Rejoin
                 // once under observation, then park until its owner settles it.
+                deleteFinalizationInvalidated = true;
                 invalidate();
               },
               ...(deliveryCursor === undefined ? {} : { deliveryCursor }),
@@ -255,6 +331,8 @@ export function createConversationOutwardDeliverySupervisorRuntime(
               || (cycle.nextRetentionSweep?.cursor !== undefined && cycle.nextRetentionSweep.cursor === retentionSweep?.cursor);
             deliveryCursor = cycle.nextDeliveryCursor;
             retentionSweep = cycle.nextRetentionSweep;
+            if (runDeleteFinalization) hasPendingDeletes = cycle.hasPendingDeletes === true;
+            if (runDeliveryScan) hasPendingRetainedDeliveries = cycle.hasPendingRetainedDeliveries === true;
             nextWakeAt = cycle.nextWakeAt;
             if (cycle.nextBindingIds === 'all') discoverBindings = true;
             else for (const bindingId of cycle.nextBindingIds ?? []) retryBindingIds.add(bindingId);
@@ -282,6 +360,8 @@ export function createConversationOutwardDeliverySupervisorRuntime(
               logOutwardDeliverySupervisorCycleFailure(workerContext, error);
               if (fullBindingDiscovery) discoverBindings = true;
               else for (const bindingId of bindingIds) retryBindingIds.add(bindingId);
+              if (runDeleteFinalization) deleteFinalizationInvalidated = true;
+              if (runDeliveryScan) deliveryScanInvalidated = true;
               nextWakeAt = clock.now() + reconciliationIntervalMs;
               deliveryDeadline = Math.min(deliveryDeadline ?? Infinity, nextWakeAt);
               continuationStalled = true;

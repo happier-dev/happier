@@ -162,48 +162,48 @@ describe('Slack socket supervisor through real target worker Action', () => {
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 
-  it.each(['list', 'read'] as const)('keeps an active socket across a transient %s failure and recovery', async boundary => {
+  it('keeps an active socket across a transient list failure and recovery', async () => {
     vi.useFakeTimers();
     const h = harness();
     const running = h.supervisor.run(h.background);
     try {
       await vi.waitFor(() => expect(h.admissions).toHaveLength(1));
-      h.unavailable[boundary] = true;
+      h.unavailable.list = true;
       h.supervisor.invalidateConnections();
       await vi.advanceTimersByTimeAsync(0);
-      h.unavailable[boundary] = false;
+      h.unavailable.list = false;
       h.supervisor.invalidateConnections();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.socketsOpened).toBe(1);
       expect(h.facts.filter(report => report.fact.kind === 'historyGap')).toEqual([]);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
-  it.each([CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList, CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead])(
-    'settles a Collection update refusal from %s for this generation', async refusedAction => {
-      vi.useFakeTimers();
-      const h = harness();
-      const execute = vi.fn(async (action: Readonly<{ localId: string }>) => {
-        if (action.localId === refusedAction) throw new PluginError({ code: 'collection_update_required', retryable: false });
-        return { 'connection-1': snapshot };
-      });
-      const warn = vi.fn();
-      const context = { ...h.background, services: { ...h.background.services,
-        actions: { ...h.background.services.actions, execute }, logger: { ...h.background.services.logger, warn },
-      } } as BackgroundServiceContext;
-      const running = h.supervisor.run(context);
-      try {
-        await vi.advanceTimersByTimeAsync(0);
-        const initialReads = execute.mock.calls.length;
-        for (let pass = 0; pass < 100; pass += 1) {
-          h.supervisor.invalidateConnections(); h.resyncCredentials();
-          await vi.advanceTimersByTimeAsync(30_000);
-        }
-        expect(execute).toHaveBeenCalledTimes(initialReads);
-        expect(warn).toHaveBeenCalledExactlyOnceWith('[Channels] Account Collection requires an update',
-          { code: 'collection_update_required', retryable: false, recovery: 'updateHappierOnThisMachine' });
-      } finally { h.controller.abort(); await running; await h.supervisor.dispose(); vi.useRealTimers(); }
-    },
-  );
+  it('settles a Collection update refusal from the authoritative census for this generation', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const execute = vi.fn(async (action: Readonly<{ localId: string }>) => {
+      if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) {
+        throw new PluginError({ code: 'collection_update_required', retryable: false });
+      }
+      return { 'connection-1': snapshot };
+    });
+    const warn = vi.fn();
+    const context = { ...h.background, services: { ...h.background.services,
+      actions: { ...h.background.services.actions, execute }, logger: { ...h.background.services.logger, warn },
+    } } as BackgroundServiceContext;
+    const running = h.supervisor.run(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const initialReads = execute.mock.calls.length;
+      for (let pass = 0; pass < 100; pass += 1) {
+        h.supervisor.invalidateConnections(); h.resyncCredentials();
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(execute).toHaveBeenCalledTimes(initialReads);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('[Channels] Account Collection requires an update',
+        { code: 'collection_update_required', retryable: false, recovery: 'updateHappierOnThisMachine' });
+    } finally { h.controller.abort(); await running; await h.supervisor.dispose(); vi.useRealTimers(); }
+  });
 
   it.each([true, false])('does no reconciliation reads or timer work in a settled minute (empty: %s)', async empty => {
     vi.useFakeTimers();
@@ -224,24 +224,24 @@ describe('Slack socket supervisor through real target worker Action', () => {
       h.supervisor.invalidateConnections();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.lists).toBe(before.lists + 1);
-      expect(h.reads).toBe(before.reads + (empty ? 0 : 1));
+      expect(h.reads).toBe(0);
       expect(h.socketsOpened).toBe(empty ? 0 : 1);
       for (let arrival = 0; arrival < 100; arrival += 1) h.resyncCredentials(false);
       await vi.advanceTimersByTimeAsync(0);
       expect(h.lists).toBe(before.lists + 1);
-      expect(h.reads).toBe(before.reads + (empty ? 0 : 1));
+      expect(h.reads).toBe(0);
       h.resyncCredentials();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.lists).toBe(before.lists + 2);
-      expect(h.reads).toBe(before.reads + (empty ? 0 : 2));
+      expect(h.reads).toBe(0);
       expect(h.socketsOpened).toBe(empty ? 0 : 1);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 
-  it.each(['list', 'read'] as const)('retains a repair deadline after an unavailable %s, then parks after recovery', async boundary => {
+  it('retains a repair deadline after an unavailable list, then parks after recovery', async () => {
     vi.useFakeTimers();
     const h = harness();
-    h.unavailable[boundary] = true;
+    h.unavailable.list = true;
     const running = h.supervisor.run(h.background);
     try {
       await vi.advanceTimersByTimeAsync(0);
@@ -251,7 +251,7 @@ describe('Slack socket supervisor through real target worker Action', () => {
       expect(h.lists).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(h.lists).toBe(2);
-      h.unavailable[boundary] = false;
+      h.unavailable.list = false;
       await vi.advanceTimersByTimeAsync(30_000);
       expect(h.facts).toContainEqual({ connectionId: 'connection-1', authorityEpoch: 7,
         fact: { kind: 'providerReadiness', status: 'ready' } });
@@ -287,28 +287,54 @@ describe('Slack socket supervisor through real target worker Action', () => {
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 
-  it('rereads authority, ingests and stops naturally when the connection is disabled', async () => {
+  it('reconciles 5 connections with 1 connectionsList and 0 connectionRead RPCs', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const five = Object.fromEntries(Array.from({ length: 5 }, (_, index) => {
+      const id = `connection-${index + 1}`;
+      return [id, { ...snapshot, connectionId: id }];
+    }));
+    const baseExecute = h.background.services.actions.execute;
+    let listCalls = 0;
+    let readCalls = 0;
+    const execute = vi.fn(async (action: string | Readonly<{ pluginId: string; localId: string }>, value: unknown, options?: Readonly<{ signal?: AbortSignal }>) => {
+      if (typeof action !== 'string' && action.pluginId === 'happier.channels') {
+        if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) {
+          listCalls += 1;
+          return five;
+        }
+        if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+          readCalls += 1;
+        }
+      }
+      return await baseExecute(action as never, value as never, options as never);
+    });
+    const context = { ...h.background, services: { ...h.background.services, actions: { execute } } } as BackgroundServiceContext;
+    const running = h.supervisor.run(context);
+    try {
+      await vi.waitFor(() => expect(h.socketsOpened).toBe(5));
+      expect(readCalls).toBe(0);
+      const beforeInvalidate = listCalls;
+      h.supervisor.invalidateConnections();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listCalls - beforeInvalidate).toBe(1);
+      expect(readCalls).toBe(0);
+    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
+  });
+
+  it('uses authoritative census, ingests and stops naturally when the connection is disabled', async () => {
     const h = harness();
     const running = h.supervisor.run(h.background);
     try {
       await vi.waitFor(() => expect(h.admissions).toHaveLength(1));
-      expect(h.reads).toBeGreaterThan(0);
+      expect(h.lists).toBeGreaterThan(0);
+      expect(h.reads).toBe(0);
       await vi.waitFor(() => expect(h.facts).toContainEqual({ connectionId: 'connection-1', authorityEpoch: 7, fact: { kind: 'providerReadiness', status: 'ready' } }));
       h.setSnapshot({ ...snapshot, authorityEpoch: 8, enabled: false });
       h.supervisor.invalidateConnections();
       await vi.waitFor(() => expect(h.socketsClosed).toBe(1));
       expect(h.socketsOpened).toBe(1);
       expect(h.facts.some(report => report.fact.kind === 'stopConfirmed')).toBe(false);
-    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; }
-  });
-
-  it('never materializes or opens a worker from a list snapshot with an unreadable current authority', async () => {
-    const h = harness({ unreadable: true });
-    const running = h.supervisor.run(h.background);
-    try {
-      await vi.waitFor(() => expect(h.reads).toBeGreaterThan(0));
-      expect(h.socketsOpened).toBe(0);
-      expect(h.admissions).toEqual([]);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; }
   });
 
@@ -334,15 +360,15 @@ describe('Slack socket supervisor through real target worker Action', () => {
     const running = h.supervisor.run(h.background);
     try {
       await vi.waitFor(() => expect(h.admissions).toHaveLength(1));
-      await vi.waitFor(() => expect(h.reads).toBeGreaterThan(1));
-      const reads = h.reads;
+      await vi.waitFor(() => expect(h.lists).toBeGreaterThan(1));
+      const lists = h.lists;
       // Cross the existing 30-second repair deadline: an initial worker retry
       // delay alone must not masquerade as retained gap-custody protection.
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(h.reads).toBeGreaterThan(reads);
-      const retriedReads = h.reads;
+      expect(h.lists).toBeGreaterThan(lists);
+      const retriedLists = h.lists;
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(h.reads).toBeGreaterThan(retriedReads);
+      expect(h.lists).toBeGreaterThan(retriedLists);
       expect(h.socketsOpened).toBe(1);
       expect(h.facts.some(report => report.fact.kind === 'historyGap')).toBe(false);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }

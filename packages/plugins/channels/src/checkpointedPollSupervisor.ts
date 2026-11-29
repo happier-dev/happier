@@ -294,13 +294,17 @@ export function createIngressSupervisor(
           ...context.services.storage, account: access.storage,
         } } };
         const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-        // Obligation changes wake their existing due-work owner, without
-        // changing a provider's schedule or permanent-failure parking.
-        observations.push(collection.watch({ index: CHANNEL_STATE_INDEX_ID.byKind,
-          prefix: [CHANNEL_STATE_RECORD_KIND.ingressObligation], order: 'asc' }, notice => {
-            if (notice.kind === 'reset') reconcileHeldBots = true;
-            invalidateDueWork();
-          }));
+        // Only non-terminal due obligations (`due-at >= 0`) wake due-work;
+        // terminal obligations omit `due-at` and must not wake the supervisor.
+        observations.push(collection.watch({
+          index: CHANNEL_STATE_INDEX_ID.byIngressDue,
+          prefix: [CHANNEL_STATE_RECORD_KIND.ingressObligation],
+          range: { lower: 0 },
+          order: 'asc',
+        }, notice => {
+          if (notice.kind === 'reset') reconcileHeldBots = true;
+          invalidateDueWork();
+        }));
         const invalidateProviderConnections = () => {
           context.services.logger.info('[Channels] Provider connections invalidated', { phase: 'connectionsInvalidated' });
           void context.services.events.plugin.emit('connections-invalidated-v1', {}, { signal: supervisorController.signal })
@@ -451,10 +455,14 @@ export function createIngressSupervisor(
             // Replacing this scheduling projection on a connection change
             // prevents a retired job from overwriting its successor's wake.
             schedule.deadline = Number.POSITIVE_INFINITY;
+            let wakeDueWorkAfterPoll = true;
             const poll = (async () => {
               try {
                 if (schedule.durablePush && await convergeConversationConnectionEndpointForInvocation({ connectionId }, workerContext)) return;
                 const result = await runPoll({ connectionId, waitMs: MAX_CONVERSATION_RECEIVE_WAIT_MS }, workerContext);
+                if (result.kind === 'committed' && result.emptyPoll === true) {
+                  wakeDueWorkAfterPoll = false;
+                }
                 if (pollDeadlines.get(connectionId) === schedule) {
                   schedule.thrownFailures = 0;
                   schedule.deadline = result.kind === 'retry' || result.kind === 'committed'
@@ -482,9 +490,10 @@ export function createIngressSupervisor(
             // permanently in flight for the rest of the generation.
             void poll.finally(() => {
               inFlightPollsByConnectionId.delete(connectionId);
-              // Releasing poll custody also releases retained due work, even
-              // when the provider itself is now ineligible or parked.
-              invalidateDueWork();
+              // Empty long-poll timeouts produced no due work; only wake the
+              // loop to schedule the next poll deadline.
+              if (wakeDueWorkAfterPoll) invalidateDueWork();
+              else wake.wake();
             });
           }
           if (supervisorController.signal.aborted) break;

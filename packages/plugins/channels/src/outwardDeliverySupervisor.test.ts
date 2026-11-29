@@ -924,8 +924,8 @@ describe('Channels outward-delivery supervisor', () => {
     const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['wrong-runtime'] }, executionOrigin: providerTransportOrigin }));
     await runConversationOutwardDeliveryCycle({ context: backgroundContext({ state, deliveries, execute,
       executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), now: () => 100 });
-    // Permission mediation and the single transcript admission each read the binding.
-    expect(bindingReadsBeforeTranscript).toBe(2);
+    // Permission mediation reads the binding once and passes it to transcript admission.
+    expect(bindingReadsBeforeTranscript).toBe(1);
     expect(deliveries.rows.size).toBe(0);
     expect(deliver).not.toHaveBeenCalled();
     expect(state.rows.get(createConversationSessionProjectionFrontierRowId('binding-1'))?.value.payload).toMatchObject({ lastScannedSeq: 0 });
@@ -6001,5 +6001,60 @@ describe('Channels outward-delivery supervisor', () => {
     );
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret');
     await supervisor.dispose();
+  });
+
+  it('delivers one outward reply on a transcript wake with bounded state reads, 0 delete-finalizer queries, and 0 self-wake cycles', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const stateGet = vi.spyOn(state, 'get');
+    const stateQuery = vi.spyOn(state, 'query');
+    const deliveriesQuery = vi.spyOn(deliveries, 'query');
+    const execute = vi.fn(async (action: string) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      return {
+        ok: true,
+        projection: 'externalShareableV1',
+        sessionId: 'session-1',
+        scannedThroughSeq: 1,
+        nextCursor: '1',
+        hasMore: false,
+        items: [{
+          kind: 'assistantText',
+          sessionId: 'session-1',
+          seq: 1,
+          itemId: 'reply-1',
+          turnId: 'turn-1',
+          final: 'completed',
+          text: 'Hello from assistant',
+          consumedInputs: [],
+        }],
+      };
+    });
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['msg-1'] },
+      executionOrigin: providerTransportOrigin,
+    }));
+
+    await runConversationOutwardDeliveryCycle({
+      context: backgroundContext({
+        state,
+        deliveries,
+        execute,
+        executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+      }),
+      bindingIds: ['binding-1'],
+      runDeleteFinalization: false,
+      runDeliveryScan: false,
+      now: () => 100,
+    });
+
+    expect(deliver).toHaveBeenCalledTimes(1);
+    const connectionGets = stateGet.mock.calls.filter(([id]) => id === 'connection-1').length;
+    const bindingGets = stateGet.mock.calls.filter(([id]) => id === 'binding-1').length;
+    expect(connectionGets).toBeLessThanOrEqual(3);
+    expect(bindingGets).toBeLessThanOrEqual(2);
+    expect(stateQuery.mock.calls.filter(([q]) => q?.index === 'by-ingress-due')).toHaveLength(0);
+    expect(deliveriesQuery.mock.calls.filter(([q]) => q?.index === 'by-retry-due')).toHaveLength(0);
   });
 });

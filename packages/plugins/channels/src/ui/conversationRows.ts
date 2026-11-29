@@ -1098,6 +1098,56 @@ export function useConversationSessionStates(bindings: readonly ChannelsBinding[
   return useSessionStates(ids, { select: selectChannelsConversationSessionState }).sessions;
 }
 
+type MountedConversationSessionState = ReturnType<typeof useConversationSessionStates> extends ReadonlyMap<string, infer T> ? T : never;
+
+type MountedConversationSessionsContextValue = Readonly<{
+  sessions: ReadonlyMap<string, MountedConversationSessionState>;
+  acquire: (sessionId: string) => () => void;
+}>;
+
+const MountedConversationSessionsContext = React.createContext<MountedConversationSessionsContextValue | null>(null);
+
+/**
+ * Batches Session state reads across all currently mounted rows of a
+ * virtualized conversation list into one `useSessionStates` hook without
+ * subscribing to off-screen rows.
+ */
+export function MountedConversationSessionsProvider(
+  props: Readonly<{ children: React.ReactNode }>,
+): React.ReactElement {
+  const countsRef = React.useRef(new Map<string, number>());
+  const [sessionIds, setSessionIds] = React.useState<readonly string[]>([]);
+  const acquire = React.useCallback((sessionId: string) => {
+    const counts = countsRef.current;
+    const prev = counts.get(sessionId) ?? 0;
+    counts.set(sessionId, prev + 1);
+    if (prev === 0) setSessionIds([...counts.keys()]);
+    return () => {
+      const current = counts.get(sessionId) ?? 0;
+      if (current <= 1) {
+        counts.delete(sessionId);
+        setSessionIds([...counts.keys()]);
+      } else {
+        counts.set(sessionId, current - 1);
+      }
+    };
+  }, []);
+  const sessions = useSessionStates(sessionIds, { select: selectChannelsConversationSessionState }).sessions;
+  const value = React.useMemo(() => ({ sessions, acquire }), [acquire, sessions]);
+  return React.createElement(MountedConversationSessionsContext.Provider, { value }, props.children);
+}
+
+export function useMountedConversationSessionState(
+  sessionId: string | undefined,
+): MountedConversationSessionState | undefined {
+  const ctx = React.useContext(MountedConversationSessionsContext);
+  React.useLayoutEffect(() => {
+    if (ctx === null || sessionId === undefined) return;
+    return ctx.acquire(sessionId);
+  }, [ctx, sessionId]);
+  return sessionId === undefined ? undefined : ctx?.sessions.get(sessionId);
+}
+
 /**
  * The daemon-served read: the same two live Resources the Settings and
  * Channels pages read, so a pause or an unlink made on the page reaches the

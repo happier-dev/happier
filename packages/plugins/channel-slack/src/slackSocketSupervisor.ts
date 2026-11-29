@@ -3,7 +3,6 @@ import { isPluginError, type PluginInvocationContext } from '@happier-dev/plugin
 import { projectPluginEventSourceConnectionStatusV1, type PluginEventSourceConnectionStatusV1 } from '@happier-dev/plugin-sdk/events';
 import {
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
-  ConversationProviderConnectionReadResultV1Schema,
   ConversationProviderConnectionsSnapshotV1Schema,
   ConversationTransportFactReportResultV1Schema,
   type ConversationProviderConnectionReconciliationSnapshotV1,
@@ -225,23 +224,10 @@ export function createSlackSocketSupervisor() {
     }
     const current = new Set<string>();
     const retainedFactKeys = new Set<string>();
-    for (const discovery of Object.values(listed)) {
-      current.add(discovery.connectionId);
-      let snapshot: Snapshot;
-      try {
-        const read = ConversationProviderConnectionReadResultV1Schema.parse(await context.services.actions.execute({
-          pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,
-        }, { connectionId: discovery.connectionId }, { signal: context.signal }));
-        const values = Object.values(read);
-        if (values.length !== 1 || values[0]?.connectionId !== discovery.connectionId) throw new Error('Slack connection authority is unavailable.');
-        snapshot = values[0];
-      } catch (error) {
-        if (stopOnCollectionUpdateRequired(error, context)) return;
-        retryReconciliation();
-        const entry = workers.get(discovery.connectionId);
-        if (entry) retainedFactKeys.add(factKey(entry.snapshot));
-        continue;
-      }
+    // The caller-scoped list is the authoritative census. Each snapshot already
+    // includes current authority and demand; the next push reconciles changes.
+    for (const snapshot of Object.values(listed)) {
+      current.add(snapshot.connectionId);
       retainedFactKeys.add(factKey(snapshot));
       const entry = workers.get(snapshot.connectionId);
       if (entry && connectionFingerprint(entry.snapshot) !== connectionFingerprint(snapshot)) {

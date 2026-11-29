@@ -875,6 +875,78 @@ export async function resolveConversationBindingForInvocation(
     : resolution;
 }
 
+export const CONVERSATION_BINDING_BATCH_READ_ACTION_ID = 'binding/batch-read-v1' as const;
+
+export const CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    bindingIds: {
+      type: 'array',
+      items: { type: 'string', minLength: 1, maxLength: 256 },
+      minItems: 1,
+      maxItems: 100,
+    },
+  },
+  required: ['bindingIds'],
+  additionalProperties: false,
+} as const;
+
+export const CONVERSATION_BINDING_BATCH_READ_OUTPUT_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string', const: 'ready' },
+    bindings: {
+      type: 'object',
+      additionalProperties: {},
+    },
+  },
+  required: ['kind', 'bindings'],
+  additionalProperties: false,
+} as const;
+
+/**
+ * Batched retained-binding reader for multi-row views (such as a Thread
+ * Router's child threads). Reuses the exact per-row canonical reader.
+ */
+export async function readConversationBindingsBatchForInvocation(
+  input: JsonValue,
+  context: PluginInvocationContext,
+): Promise<Readonly<{ kind: 'ready'; bindings: Readonly<Record<string, ConversationBindingReadResultV1>> }>> {
+  const raw = admittedActionInput<Readonly<{ bindingIds: readonly string[] }>>(input);
+  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  assertNotAborted(context.signal);
+  const uniqueIds = [...new Set(raw.bindingIds)];
+  const rows = await Promise.all(uniqueIds.map((bindingId) => collection.get(bindingId, { signal: context.signal })));
+  assertNotAborted(context.signal);
+  const bindings: Record<string, ConversationBindingReadResultV1> = {};
+  for (let index = 0; index < uniqueIds.length; index += 1) {
+    const bindingId = uniqueIds[index]!;
+    const row = rows[index] ?? null;
+    if (row === null) {
+      bindings[bindingId] = { kind: 'notFound' };
+      continue;
+    }
+    try {
+      const current = readConversationBindingUpdateRow({ row, bindingId });
+      bindings[bindingId] = ConversationBindingReadResultV1Schema.parse({
+        kind: 'ready',
+        revision: row.revision,
+        binding: current.binding,
+      });
+    } catch (cause) {
+      if (isPluginError(cause) && cause.code === 'channels_binding_target_unavailable') {
+        bindings[bindingId] = { kind: 'notFound' };
+        continue;
+      }
+      throw new PluginError({
+        code: 'channels_binding_read_corrupt',
+        message: 'Binding read target is not a complete valid retained binding.',
+      }, { cause });
+    }
+  }
+  return { kind: 'ready', bindings };
+}
+
 /**
  * Exact retained-binding reader for editor state. A row is not hidden merely
  * because it is finalizing; only an actually absent row is not found.

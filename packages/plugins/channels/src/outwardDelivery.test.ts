@@ -880,8 +880,9 @@ describe('Channels control-response outward custody', () => {
 
     expect(snapshot).toEqual({ kind: 'ready', activities: [] });
     expect(queriedTargets).toEqual([
-      'connection-I/binding-I',
-      'connection-i/binding-i',
+      'false',
+      'connection-I/binding-I/true',
+      'connection-i/binding-i/true',
     ]);
   });
 

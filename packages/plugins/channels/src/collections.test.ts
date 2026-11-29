@@ -499,8 +499,8 @@ describe('Channels collection declarations', () => {
     const before = JSON.stringify(retained);
     const migration = CHANNEL_ACCOUNT_COLLECTION_MIGRATIONS['channel-deliveries']?.find((edge) => edge.fromSchemaVersion === 2);
     expect(migration).toMatchObject({ toSchemaVersion: 3 });
-    expect(CHANNEL_DELIVERIES_COLLECTION.schemaVersion).toBe(7);
-    expect(CHANNEL_DELIVERIES_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(CHANNEL_DELIVERIES_COLLECTION.schemaVersion).toBe(8);
+    expect(CHANNEL_DELIVERIES_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7]);
     const migrated = await migration?.migrate(retained, { currentRevision: 1 });
     expect(migrated).toEqual({ ...retained, payload: {
       ...(retained.payload as Readonly<Record<string, JsonValue>>), content: fixture.targetContent,
@@ -525,7 +525,7 @@ describe('Channels collection declarations', () => {
     expect(retentionIndex).toMatchObject({ toSchemaVersion: 6 });
     if (!retentionIndex) throw new Error('Missing delivery retention index migration');
     const declared = CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS.find(collection => collection.id === 'channel-deliveries');
-    expect(declared).toMatchObject({ schemaVersion: 7, readableSchemaVersions: [1, 2, 3, 4, 5, 6] });
+    expect(declared).toMatchObject({ schemaVersion: 8, readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7] });
     const validate = compilePluginJsonSchema(CHANNEL_DELIVERIES_COLLECTION.schema);
     const base = { attemptCount: 1, providerMessageIds: [] };
     const custodies = {
