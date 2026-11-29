@@ -226,8 +226,7 @@ export type InvokeTargetActionParams = Readonly<{
         occurrenceId: string;
     }>;
     /**
-     * Daemon ingress revalidates a mounted caller's live machine context at
-     * the last owner-controlled point before the target handler can effect.
+     * Local liveness of the admitted mount at the point of target effect.
      * This is request-scoped evidence, never persisted caller authority.
      */
     isMountedCallerCurrent?: () => boolean | Promise<boolean>;

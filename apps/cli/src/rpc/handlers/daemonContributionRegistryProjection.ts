@@ -3292,9 +3292,8 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 try {
                     mountedCallerCurrent = await mountedCaller.isMountedCallerCurrent();
                 } catch {
-                    // A carrier is valid only for the live bound UI plugin caller
-                    // that selected it. Failure to re-read cannot authorize
-                    // even the outer target-management Action.
+                    // A carrier is valid only while its admitted mount can
+                    // still execute on this Machine.
                 }
                 if (!mountedCallerCurrent) {
                     return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({

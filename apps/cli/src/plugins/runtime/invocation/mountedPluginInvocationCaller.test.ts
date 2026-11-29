@@ -89,14 +89,17 @@ describe('Account nested Action caller provenance', () => {
         let bundled = false;
         let currentManifest = manifest;
         let receivingMachineId = 'reading-machine';
+        let selectionReads = 0;
         let archiveDigestSha256 = `sha256:${'a'.repeat(64)}`;
         const app = fastify();
-        app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () =>
-            PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 1, hostingCapability: { enabled: false },
+        app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () => {
+            selectionReads++;
+            return PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 1, hostingCapability: { enabled: false },
                 intent: { pluginId, desiredVersion: bundled ? null : manifest.version, enabled, offlineUiHosting: 'disabled', writableCollections: [], revision: '1' },
                 release: bundled ? null : normalizePluginReleaseFactsV1({ ref: { pluginId, version: manifest.version }, archiveDigestSha256,
                     normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
-                    packageAssetArchive: { archiveDigestSha256: `sha256:${'d'.repeat(64)}`, resources: [] } }), uiArtifacts: [], packageAssets: [] }));
+                    packageAssetArchive: { archiveDigestSha256: `sha256:${'d'.repeat(64)}`, resources: [] } }), uiArtifacts: [], packageAssets: [] });
+        });
         await app.ready();
         const restore = installAxiosFastifyAdapter({ app, origin: 'http://account-provenance.test' });
         const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
@@ -120,7 +123,6 @@ describe('Account nested Action caller provenance', () => {
                 resolveAccountExecutionSelection,
                 resolveExecutionOriginContext,
             });
-            expect((await resolveAccountExecutionSelection(pluginId)).kind).toBe('available');
             const caller = await derive();
             expect(caller.status).toBe('available');
             if (caller.status !== 'available') throw new Error('Expected Account caller');
@@ -128,6 +130,8 @@ describe('Account nested Action caller provenance', () => {
                 contribution: { id: 'aggregate', qualifiedId: `${pluginId}/aggregate` }, occurrenceId: binding.occurrenceId,
                 sourceCustody: binding.sourceCustody, originSurface: 'cli' });
             expect(await caller.isMountedCallerCurrent()).toBe(true);
+            expect(await caller.isMountedCallerCurrent()).toBe(true);
+            expect(selectionReads).toBe(1);
             const deriveSurface = (callerBinding: DaemonPluginStructuredMessageActionMountedBinding, contributionLocalId = 'page') => deriveMountedPluginInvocationCaller({
                 request: { machineId: 'reading-machine', invocationSurface: 'ui', invocation: {
                     kind: 'mountedPluginSurface', mountedBinding: { ...callerBinding, contributionLocalId },
@@ -140,6 +144,8 @@ describe('Account nested Action caller provenance', () => {
                 contribution: { id: 'page', qualifiedId: `${pluginId}/page` }, originSurface: 'ui' });
             expect(pageCaller.caller).not.toHaveProperty('executionOrigin');
             expect(await pageCaller.isMountedCallerCurrent()).toBe(true);
+            expect(await pageCaller.isMountedCallerCurrent()).toBe(true);
+            expect(selectionReads).toBe(2);
             expect((await deriveSurface(binding, 'source')).status).toBe('available');
             expect(await derive('investigate')).toMatchObject({ status: 'available', caller: {
                 contribution: { id: 'investigate', qualifiedId: `${pluginId}/investigate` },
@@ -160,8 +166,7 @@ describe('Account nested Action caller provenance', () => {
                 resolveExecutionOriginContext,
             })).toEqual({ status: 'unavailable' });
             archiveDigestSha256 = `sha256:${'b'.repeat(64)}`;
-            expect(await pageCaller.isMountedCallerCurrent()).toBe(false);
-            expect(await caller.isMountedCallerCurrent()).toBe(false);
+            expect(await deriveSurface(binding)).toEqual({ status: 'unavailable' });
             expect(await derive()).toEqual({ status: 'unavailable' });
             enabled = true;
             bundled = true;
@@ -180,12 +185,11 @@ describe('Account nested Action caller provenance', () => {
                 actions: manifest.contributes.actions.map(action => ({ ...action, dangerLevel: 'writesRemote',
                     confirmation: { title: 'Confirm changed declaration' } })),
             } });
-            expect(await bundledCaller.isMountedCallerCurrent()).toBe(true);
+            expect((await derive('aggregate', bundledBinding)).status).toBe('available');
             currentManifest = normalizePluginManifestV2({ ...manifest, version: '2.0.0' });
-            expect(await bundledCaller.isMountedCallerCurrent()).toBe(false);
+            expect(await derive('aggregate', bundledBinding)).toEqual({ status: 'unavailable' });
             archiveDigestSha256 = binding.sourceCustody.archiveDigestSha256;
             enabled = false;
-            expect(await caller.isMountedCallerCurrent()).toBe(false);
             expect(await derive()).toEqual({ status: 'unavailable' });
         } finally { await fixture.dispose(); restore(); await app.close(); }
     });

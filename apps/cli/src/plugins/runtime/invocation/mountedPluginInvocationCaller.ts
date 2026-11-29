@@ -57,9 +57,9 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
     | Readonly<{
         status: 'available';
         caller: Extract<PluginInvocationCaller, Readonly<{ kind: 'plugin' }>>;
-        /** Re-read the admitted source authority immediately before target effect. */
+        /** Check local execution liveness immediately before target effect. */
         isMountedCallerCurrent: () => Promise<boolean>;
-        /** Account callers retain their current source closure across Inbox decisions. */
+        /** Account callers carry the admitted source across Inbox decisions. */
         approvalInputCustody?: 'live_only';
     }>
 > {
@@ -134,11 +134,8 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
                 isMountedCallerCurrent: async (): Promise<boolean> => {
                     try {
                         const currentMachineContext = await input.resolveExecutionOriginContext?.() ?? null;
-                        if (currentMachineContext?.serverIdentityId !== machineContext.serverIdentityId
-                            || currentMachineContext.machineId !== machineContext.machineId) return false;
-                        const current = await resolveSelection(binding.pluginId);
-                        return current.kind === 'available' && current.custodyId === selection.custodyId
-                            && matchesAccountDeclaration(current);
+                        return currentMachineContext?.serverIdentityId === machineContext.serverIdentityId
+                            && currentMachineContext.machineId === machineContext.machineId;
                     } catch { return false; }
                 },
             });

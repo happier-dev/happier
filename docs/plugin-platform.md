@@ -7851,6 +7851,9 @@ admission owner to match the receiving Machine, live occurrence, admitted
 contribution, source custody and materialization. It derives the plugin caller
 from those local facts and executes with the `plugin` surface and caller policy,
 retaining the Account authority ceiling, grants, approval and cancellation.
+When an Account declaration selects the mounted plugin, caller admission reads
+the selected release once. Dispatch uses the admitted caller and checks its
+local execution origin for liveness.
 An unverifiable or stale claim returns `plugin_mounted_caller_unavailable`;
 it never falls back to a host caller. Publisher proof, when the domain owner
 requires it, comes from the daemon's installation owner. Inspector's
