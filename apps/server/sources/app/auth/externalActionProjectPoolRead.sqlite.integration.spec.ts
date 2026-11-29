@@ -54,7 +54,7 @@ describe('Project finite execution read-only Machine Pool lookup (SQLite)', () =
         await harness?.close();
     });
 
-    it('admits read-only machines.pools.get under projects.compute.exec and projects.script.run as requester across custodian, session-origin, and PAT hops while refusing writes, foreign pools, and projects.prepare', async () => {
+    it('admits read-only machines.pools.get under projects.compute.exec, projects.script.run, and localServices.launcher.start as requester across custodian, session-origin, and PAT hops while refusing writes, foreign pools, and projects.prepare', async () => {
         const homeId = await getOrCreateServerIdentityId();
         const requester = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
@@ -198,10 +198,16 @@ describe('Project finite execution read-only Machine Pool lookup (SQLite)', () =
                 selection: { kind: 'named' as const, name: 'test' },
                 choice: poolChoice,
             };
+            const launcherStartInput = {
+                machineId: worker.machine.id,
+                targetId: 'service-web',
+                workspace,
+                choice: poolChoice,
+            };
             const prepareInput = { workspace, phase: 'setup' as const };
 
             const mint = async (
-                actionId: 'projects.compute.exec' | 'projects.script.run' | 'projects.prepare',
+                actionId: 'projects.compute.exec' | 'projects.script.run' | 'localServices.launcher.start' | 'projects.prepare',
                 input: ExternalActionRequestEnvelopeV1['input'],
                 options?: Readonly<{ bearer?: string; withSessionOrigin?: boolean }>,
             ): Promise<ExternalActionExecutionAuthorizationV1> => {
@@ -318,6 +324,47 @@ describe('Project finite execution read-only Machine Pool lookup (SQLite)', () =
                 pool: { id: requesterPoolId },
                 access: { canManage: true, canResolve: true, canViewMembers: true },
             });
+
+            // (b2) localServices.launcher.start reads requester's own pool while refusing foreign pools and list/delete.
+            const launcherStartAuth = await mint('localServices.launcher.start', launcherStartInput);
+            const launcherPoolGet = await callPoolRoute(
+                launcherStartAuth,
+                'machines.pools.get',
+                machinePoolActionEndpointPathV1('machines.pools.get'),
+                { poolId: requesterPoolId },
+            );
+            expect(launcherPoolGet.statusCode, launcherPoolGet.body).toBe(200);
+            expect(launcherPoolGet.json()).toMatchObject({
+                pool: { id: requesterPoolId },
+                access: { canManage: true, canResolve: true, canViewMembers: true },
+            });
+
+            const launcherForeignPoolGet = await callPoolRoute(
+                launcherStartAuth,
+                'machines.pools.get',
+                machinePoolActionEndpointPathV1('machines.pools.get'),
+                { poolId: custodianPrivatePoolId },
+            );
+            expect(launcherForeignPoolGet.statusCode, launcherForeignPoolGet.body).toBe(404);
+            expect(launcherForeignPoolGet.json()).toEqual({ code: 'pool_not_found' });
+
+            const launcherListDenied = await callPoolRoute(
+                launcherStartAuth,
+                'machines.pools.list',
+                machinePoolActionEndpointPathV1('machines.pools.list'),
+                {},
+            );
+            expect(launcherListDenied.statusCode, launcherListDenied.body).toBe(401);
+            expect(launcherListDenied.json()).toMatchObject({ authorizationRefusal: 'effect_family' });
+
+            const launcherDeleteDenied = await callPoolRoute(
+                launcherStartAuth,
+                'machines.pools.delete',
+                machinePoolActionEndpointPathV1('machines.pools.delete'),
+                { poolId: requesterPoolId, expectedRevision: 0 },
+            );
+            expect(launcherDeleteDenied.statusCode, launcherDeleteDenied.body).toBe(401);
+            expect(launcherDeleteDenied.json()).toMatchObject({ authorizationRefusal: 'effect_family' });
 
             // (c1) Agent Session-originated projects.compute.exec reads requester's pool.
             const sessionOriginAuth = await mint('projects.compute.exec', computeExecInput, { withSessionOrigin: true });

@@ -251,9 +251,6 @@ export function synchronizePluginCommandContributions(registry: ResolvedContribu
     available: command.status === 'available',
   })));
   dynamicPluginCommandSources = Object.freeze({ registry, projection });
-  // Plugin roots changed, so the admitted Action set has to be recomputed
-  // against the current reservations rather than reused.
-  admittedActionCliCommandsCache = null;
 
   for (const root of projection.roots) {
     mutableCommandRegistry[root] = lazyPluginCommandHandler(root);
@@ -265,7 +262,7 @@ export function synchronizePluginCommandContributions(registry: ResolvedContribu
 }
 
 const dynamicActionCommandKeys = new Set<string>();
-let admittedActionCliCommandsCache: readonly CompiledActionCliCommand[] | null = null;
+const compiledActionCliCommandCache = new Map<string, CompiledActionCliCommand | null>();
 
 /**
  * The compiled Action command paths this registry admits, plus the root entries
@@ -280,8 +277,8 @@ let admittedActionCliCommandsCache: readonly CompiledActionCliCommand[] | null =
  * Claims the roots the Action catalog owns during static registry setup,
  * before dispatch can mistake them for Agent or plugin commands. Agent and
  * plugin synchronization therefore see the Action roots as reserved. This
- * reads only the declared paths — compiling every command's fields is deferred
- * to the first invocation or completion that actually needs them.
+ * reads only the declared paths — compiling a command's fields is deferred
+ * to the single matched invocation or completion that actually needs it.
  */
 function registerActionCliRoots(): void {
   assertActionCommandPathsFitStaticRegistry(BUNDLED_ACTION_CLI_COMMAND_PATHS);
@@ -295,16 +292,31 @@ function registerActionCliRoots(): void {
   }
 }
 
-async function loadAdmittedActionCliCommands(): Promise<readonly CompiledActionCliCommand[]> {
-  if (admittedActionCliCommandsCache) return admittedActionCliCommandsCache;
-  const { listCompiledActionCliCommands } = await import('@/cli/actions/compiledCommands');
-  const compiledCommands = listCompiledActionCliCommands();
-  assertActionCommandPathsFitStaticRegistry(compiledCommands);
-  admittedActionCliCommandsCache = Object.freeze(compiledCommands.filter((command) => {
-    const root = command.path[0];
-    return !dynamicAgentCommandKeys.has(root) && !dynamicPluginCommandKeys.has(root);
-  }));
-  return admittedActionCliCommandsCache;
+async function compileSingleActionCliCommand(
+  matched: Readonly<{ actionId: string; path: readonly string[] }>,
+): Promise<CompiledActionCliCommand | null> {
+  const cacheKey = `${matched.actionId}\0${matched.path.join('\0')}`;
+  if (compiledActionCliCommandCache.has(cacheKey)) {
+    return compiledActionCliCommandCache.get(cacheKey) ?? null;
+  }
+  const [{ compileActionCliCommands }, { findActionSpec }] = await Promise.all([
+    import('@/cli/actions/compiledCommands'),
+    import('@happier-dev/protocol/actions/actionSpecs'),
+  ]);
+  const spec = findActionSpec(matched.actionId);
+  const binding = spec?.cli?.commands?.find((candidate) => (
+    candidate.path.length === matched.path.length
+    && candidate.path.every((segment, index) => segment === matched.path[index])
+  ));
+  if (!spec || !binding) {
+    compiledActionCliCommandCache.set(cacheKey, null);
+    return null;
+  }
+  const compiled = compileActionCliCommands([{ spec, binding }]);
+  assertActionCommandPathsFitStaticRegistry(compiled);
+  const result = compiled[0] ?? null;
+  compiledActionCliCommandCache.set(cacheKey, result);
+  return result;
 }
 
 /** Command-path words, stopping at the first option token. */
@@ -332,9 +344,13 @@ export async function resolveAdmittedActionCliCommand(
     && resolveShellBridgeActionSurfaceV1(argvBeforeOptionTerminator(args)) === 'agent') return null;
   const words = readLeadingCommandWords(args);
   if (words.length === 0) return null;
-  if (!findActionCliCommandPattern(words, BUNDLED_ACTION_CLI_COMMAND_PATHS)) return null;
-  const { findCompiledActionCliCommand } = await import('@/cli/actions/compiledCommands');
-  return findCompiledActionCliCommand(words, await loadAdmittedActionCliCommands());
+  const root = words[0]!;
+  if (dynamicAgentCommandKeys.has(root) || dynamicPluginCommandKeys.has(root)) return null;
+  const matched = findActionCliCommandPattern(words, BUNDLED_ACTION_CLI_COMMAND_PATHS);
+  if (!matched) return null;
+  const matchedRoot = matched.path[0];
+  if (matchedRoot === undefined || dynamicAgentCommandKeys.has(matchedRoot) || dynamicPluginCommandKeys.has(matchedRoot)) return null;
+  return compileSingleActionCliCommand(matched);
 }
 
 export async function resolveCommandCompletionCandidates(
@@ -362,17 +378,8 @@ export async function resolveCommandCompletionCandidates(
   const matchedAction = findActionCliCommandPattern(committed, actionPaths);
   let actionCommands: readonly CompiledActionCliCommand[] = [];
   if (matchedAction) {
-    if (options.declarations) {
-      const [{ compileActionCliCommands }, { listActionCliCommandDeclarations }] = await Promise.all([
-        import('@/cli/actions/compiledCommands'), import('@happier-dev/protocol/actions/actionSpecs'),
-      ]);
-      actionCommands = compileActionCliCommands(listActionCliCommandDeclarations().filter(({ spec, binding }) => (
-        spec.id === matchedAction.actionId && binding.path.length === matchedAction.path.length
-        && binding.path.every((segment, index) => segment === matchedAction.path[index])
-      )));
-    } else {
-      actionCommands = await loadAdmittedActionCliCommands();
-    }
+    const compiled = await compileSingleActionCliCommand(matchedAction);
+    actionCommands = compiled ? [compiled] : [];
   }
   const allPaths: readonly (readonly string[])[] = options.declarations?.paths ?? [
     ...Object.keys(mutableCommandRegistry).map((command) => [command] as const),

@@ -7,7 +7,7 @@ import { actionCliEnvelopeKind } from './commandPresentationMetadata';
 export { renderActionCliHelpModel } from './helpModel';
 export type { ActionCliHelpRow, ActionCliHelpModel } from './helpModel';
 import { renderHelpPage } from '@happier-dev/cli-common/output';
-import { supportsFiniteActionOutcome } from './commandPresentationMetadata';
+import { supportsFiniteActionOutcome } from './finiteOutcome';
 import { ACTION_CLI_PROJECT_DIRECTORY_FLAG, ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, ACTION_CLI_WORKSPACE_REF_ID_FLAG } from './executionTarget';
 
 import {

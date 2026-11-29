@@ -145,10 +145,14 @@ export function createEndOwnerRemainder(input: Readonly<{
         async observeEnd(owner, captured) {
             let observedView: Awaited<ReturnType<typeof input.processOwnershipRuntime.readOwners>> | undefined;
             try {
-                // Full-host census detects setsid/double-fork survivors and keeps
+                // Full-host census scoped to Happier-owned UIDs (failing open when unknown)
+                // detects setsid/double-fork and member-UID survivors while keeping
                 // leftBehindPass's global candidate set intact without a second scan.
                 const view = await input.processOwnershipRuntime.readOwners({
-                    freshness: 'fresh', requesterAttribution: 'retained',
+                    freshness: 'fresh',
+                    requesterAttribution: 'retained',
+                    fields: ['cgroup', 'ownershipEnvironment'],
+                    principalFilter: 'happier',
                 });
                 observedView = view;
                 const processFailure = view.status !== 'ok' ? reportUnavailable('ownership_view', view.reason) : captured?.processFailure;

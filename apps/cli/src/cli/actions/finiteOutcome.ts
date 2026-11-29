@@ -8,7 +8,14 @@ import type { SessionControlExitCode } from '@/cli/output/jsonEnvelope';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { throwCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 
-export { supportsFiniteActionOutcome } from './commandPresentationMetadata';
+/** Actions whose CLI invocation can wait for a finite settlement (`--wait`). */
+export function supportsFiniteActionOutcome(actionId: string): boolean {
+  const parsed = SignedRootActionIdSchema.safeParse(actionId);
+  if (!parsed.success) return false;
+  const spec = getActionSpec(parsed.data);
+  return spec.operation !== undefined
+    || spec.inputHints?.fields.some(field => field.path === 'waitForTerminal') === true;
+}
 
 /** Finite mode alone distinguishes an actionable hold from failure or uncertainty. */
 export function finiteActionExitCode(code: string, unexpected = false): SessionControlExitCode {

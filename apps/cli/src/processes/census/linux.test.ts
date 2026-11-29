@@ -202,4 +202,107 @@ describe('Linux census freshness', () => {
         if (result.status !== 'ok') throw new Error('expected ok');
         expect(result.rows.find(row => row.pid === 100)?.cgroup).toBe('/user.slice');
     });
+
+    it('pre-filters /proc/<pid> by allowedUids via lstatSync before reading procfs files while preserving selfUid, member UIDs, and setsid survivors', async () => {
+        const selfPid = 42;
+        const setsidSurvivorPid = 500;
+        const memberPid = 501;
+        const sharedAgentPid = 502;
+        const vanishedPid = 503;
+        const deniedPid = 504;
+        const unrelatedPids = Array.from({ length: 200 }, (_, index) => 2000 + index);
+        const allPids = [selfPid, setsidSurvivorPid, memberPid, sharedAgentPid, vanishedPid, deniedPid, ...unrelatedPids];
+        const uidByPid = new Map<number, number>([
+            [selfPid, 1000],
+            [setsidSurvivorPid, 1000],
+            [memberPid, 2401],
+            [sharedAgentPid, 998],
+            ...unrelatedPids.map((pid, index): [number, number] => [pid, index % 2 === 0 ? 0 : 3000]),
+        ]);
+        const readFiles: string[] = [];
+        const readLinks: string[] = [];
+        const lstatCalls: number[] = [];
+
+        const reader = createLinuxCensusReader({
+            async readdir() { return allPids.map(String); },
+            lstatSync(path) {
+                const pid = Number(path.split('/')[2]);
+                lstatCalls.push(pid);
+                if (pid === vanishedPid) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+                if (pid === deniedPid) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+                const uid = uidByPid.get(pid);
+                if (uid === undefined) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+                return { uid };
+            },
+            async readlink(path) {
+                readLinks.push(path);
+                return '/work';
+            },
+            async readFile(path) {
+                readFiles.push(path);
+                const match = /^\/proc\/(\d+)\//u.exec(path);
+                const pid = match ? Number(match[1]) : 0;
+                const uid = uidByPid.get(pid);
+                if (uid === undefined) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+                if (path.endsWith('/stat')) return procStat(pid);
+                if (path.endsWith('/status')) return `Uid:\t${uid}\n`;
+                if (path.endsWith('/cgroup')) return `0::/user.slice/pid-${pid}\n`;
+                if (path.endsWith('/environ')) {
+                    if (pid === setsidSurvivorPid) return 'HAPPIER_PROCESS_OWNER=v1.scope.terminal.t1\0';
+                    return '';
+                }
+                if (path.endsWith('/cmdline')) return 'proc\0';
+                throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+            },
+        });
+
+        const filtered = await reader({
+            selfPid,
+            scope: 'all',
+            capturedAtMs: 1_000,
+            logicalCpus: 4,
+            fields: ['cgroup', 'ownershipEnvironment'],
+            allowedUids: new Set([1000, 2401, 998]),
+        });
+        expect(filtered.status).toBe('ok');
+        if (filtered.status !== 'ok') throw new Error('expected ok');
+        expect(filtered.rows.map(row => row.pid).sort((a, b) => a - b)).toEqual([
+            selfPid, setsidSurvivorPid, memberPid, sharedAgentPid,
+        ]);
+        expect(filtered.rows.find(row => row.pid === setsidSurvivorPid)).toMatchObject({
+            ownerTag: 'v1.scope.terminal.t1',
+            cgroup: '/user.slice/pid-500',
+        });
+        expect(filtered.rows.find(row => row.pid === memberPid)).toMatchObject({
+            principal: { kind: 'uid', value: '2401' },
+            cgroup: '/user.slice/pid-501',
+        });
+        expect(filtered.rows.find(row => row.pid === sharedAgentPid)).toMatchObject({
+            principal: { kind: 'uid', value: '998' },
+            cgroup: '/user.slice/pid-502',
+        });
+        // Cost contract: zero procfs file reads for unrelated host UIDs or ENOENT/EACCES races.
+        expect(readFiles.filter(path => {
+            const match = /^\/proc\/(\d+)\//u.exec(path);
+            const pid = match ? Number(match[1]) : 0;
+            return pid >= 2000 || pid === vanishedPid || pid === deniedPid;
+        })).toEqual([]);
+        // Minimal field projection: zero cmdline/cwd/exe/auxv reads.
+        expect(readFiles.filter(path => path.endsWith('/cmdline') || path.endsWith('/auxv'))).toEqual([]);
+        expect(readLinks).toEqual([]);
+        expect(lstatCalls.length).toBeGreaterThanOrEqual(unrelatedPids.length);
+
+        // Fail-open when allowedUids is undefined: all live host PIDs are still observed.
+        readFiles.length = 0;
+        const unfiltered = await reader({
+            selfPid,
+            scope: 'all',
+            capturedAtMs: 2_000,
+            logicalCpus: 4,
+            fields: [],
+        });
+        expect(unfiltered.status).toBe('ok');
+        if (unfiltered.status !== 'ok') throw new Error('expected ok');
+        expect(unfiltered.rows).toHaveLength(4 + unrelatedPids.length);
+    });
 });

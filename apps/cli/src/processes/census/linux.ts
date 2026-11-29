@@ -13,11 +13,18 @@ export type LinuxCensusBoundary = Readonly<{
     readFile(path: string, encoding?: 'utf8'): Promise<string | Buffer>;
     readdir(path: string): Promise<readonly string[]>;
     readlink(path: string): Promise<string>;
+    /** Optional synchronous UID probe for /proc/<pid> directory pre-filtering. */
+    lstatSync?(path: string): Readonly<{ uid: number }>;
 }>;
 
 function isProcessGone(error: unknown): boolean {
     return !!error && typeof error === 'object' && 'code' in error
         && (error.code === 'ENOENT' || error.code === 'ESRCH');
+}
+
+function isProcessAccessDenied(error: unknown): boolean {
+    return !!error && typeof error === 'object' && 'code' in error
+        && (error.code === 'EACCES' || error.code === 'EPERM');
 }
 
 function decodePageSize(auxv: Buffer): number | null {
@@ -61,6 +68,8 @@ async function mapWithConcurrency<T, R>(
 type LinuxCensusInput = Readonly<{
     selfPid: number; pids?: readonly number[]; scope?: 'own_principal' | 'all'; capturedAtMs: number; logicalCpus: number;
     fields?: readonly ProcessCensusField[]; commandRoots?: readonly number[]; includeAncestors?: boolean; includeDescendants?: boolean;
+    /** Optional Linux procfs UID pre-filter; when supplied, /proc/<pid> is filtered by lstatSync().uid before opening procfs files. */
+    allowedUids?: ReadonlySet<number>;
 }>;
 
 function readOwnershipFields(environ: string | undefined) {
@@ -103,8 +112,28 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
         const selfStatus = await text(`${root}/${selfPid}/status`).catch(() => '');
         const selfUid = boundary.daemonUserId ?? /^Uid:\s+(\d+)/mu.exec(selfStatus)?.[1];
         const pageSize = wants('memory') ? await readPageSize() : null;
-        const pids = input.pids ? [...new Set([...input.pids, selfPid])]
-            : (await boundary.readdir(root)).filter(name => /^\d+$/u.test(name)).map(Number);
+        let pids: number[];
+        if (input.pids) {
+            pids = [...new Set([...input.pids, selfPid])];
+        } else {
+            const rawPids = (await boundary.readdir(root)).filter(name => /^\d+$/u.test(name)).map(Number);
+            const allowedUids = input.allowedUids;
+            const lstatSync = boundary.lstatSync;
+            if (allowedUids && lstatSync) {
+                pids = rawPids.filter((pid) => {
+                    if (pid === selfPid) return true;
+                    try {
+                        return allowedUids.has(lstatSync(`${root}/${pid}`).uid);
+                    } catch (error) {
+                        if (isProcessGone(error) || isProcessAccessDenied(error)) return false;
+                        // Fail open on unexpected errors so a live survivor is never hidden.
+                        return true;
+                    }
+                });
+            } else {
+                pids = rawPids;
+            }
+        }
         const partial: Array<{ pid: number; missing: string[] }> = [];
         const readRow = async (pid: number): Promise<ProcessCensusRow | null> => {
             const base = `${root}/${pid}`;

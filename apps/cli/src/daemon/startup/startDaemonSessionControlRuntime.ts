@@ -64,7 +64,7 @@ import type { DiscussionAgentPublisherPrivateRequestV1 } from '@/discussions/dis
 
 import { readWebLatencyTracePoint, timeWebLatencyPhase, withWebLatencyTrace } from '../externalActions/webLatencyTrace';
 import { resolveExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
-import { createProcessOwnershipRuntime } from '../processes/ownership/processOwnershipRuntime';
+import { createProcessOwnershipRuntime, resolveLinuxHappierAllowedUids } from '../processes/ownership/processOwnershipRuntime';
 import { readLanguageServerProcessRoots } from '@/lsp/languageServerHost';
 import { createEndOwnerRemainder } from '../processes/endOwnerRemainder';
 import { createSessionProcessActionLifecycle, type SessionProcessActionLifecycle } from '../sessions/sessionProcessActionLifecycle';
@@ -3087,6 +3087,30 @@ export async function startDaemonSessionControlRuntime(
   let processActionOwnerAdapters: ReturnType<typeof createProcessActionOwnerAdapters> | null = null;
   const processOwnershipRuntime = createProcessOwnershipRuntime({
     daemonScopeKey: resolveProcessOwnerScopeKey(configuration.happyHomeDir),
+    resolveAllowedUids: process.platform === 'linux' ? async () => {
+      const isolation = params.agentIsolation?.read();
+      return resolveLinuxHappierAllowedUids({
+        selfUid: process.getuid?.(),
+        isolationStatusKind: params.agentIsolation ? (isolation?.status.kind ?? 'unavailable') : undefined,
+        expectSharedAgentUid: isolation?.status.kind === 'effective' && 'agentUser' in isolation.status,
+        sharedAgentUid: isolation?.localTransport?.agentUid,
+        activeServerDir: configuration.activeServerDir,
+        readMemberBindings: async () => {
+          const [origin, installation] = await Promise.all([
+            params.resolveCurrentMachineExecutionOriginContext?.(),
+            Promise.resolve(readInstallationIdentityIfExistsSync()),
+          ]);
+          if (!origin || origin.machineId !== params.machineId || !installation) return undefined;
+          const { readAgentIsolationMemberBindings } = await import('../agentIsolation/memberBindings');
+          return readAgentIsolationMemberBindings({
+            activeServerDir: configuration.activeServerDir,
+            homeServerIdentityId: origin.serverIdentityId,
+            machineId: params.machineId,
+            installationId: installation.installationId,
+          });
+        },
+      });
+    } : undefined,
     listRoots: async (snapshot, readOptions) => {
       const observeRootSource = async <T>(phase: string, operation: () => Promise<T>, sessionId?: string) => {
         const startedAtMs = Date.now();

@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import { readdir, readlink } from 'node:fs/promises';
 import { cpus } from 'node:os';
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
@@ -52,6 +53,8 @@ export type ProcessCensusInput = Readonly<{
      * Keep the full identity/ownership table for native roots and group-peer evidence.
      */
     commandRoots?: readonly number[];
+    /** Linux: optional UID pre-filter for full-host procfs scans; omitted scans all host UIDs. */
+    allowedUids?: ReadonlySet<number>;
 }>;
 export type ProcessCensusExecFile = ProcessCustodySamplingExecFile;
 export type ProcessCensusDependencies = Readonly<{
@@ -65,7 +68,7 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
     const inFlight = new Map<string, Promise<ProcessCensusSnapshot>>();
     const platform = dependencies.platform ?? process.platform;
     const selfPid = dependencies.selfPid ?? process.pid;
-    const readLinux = createLinuxCensusReader(dependencies.linuxBoundary ?? { readFile: readLinuxProcFile, readdir, readlink });
+    const readLinux = createLinuxCensusReader(dependencies.linuxBoundary ?? { readFile: readLinuxProcFile, readdir, readlink, lstatSync });
     async function observeNativeCensus<T>(capturedAtMs: number, operation: () => Promise<T>): Promise<T> {
         const startedAtMs = Date.now();
         try { return await operation(); }
@@ -107,6 +110,7 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
                     selfPid, pids: requested, scope: input.scope ?? 'own_principal', capturedAtMs, logicalCpus: dependencies.logicalCpus ?? cpus().length,
                     fields: input.fields, commandRoots: input.commandRoots, includeAncestors: input.includeAncestors,
                     includeDescendants: input.includeDescendants,
+                    ...(input.allowedUids ? { allowedUids: input.allowedUids } : {}),
                 });
                 snapshot = requested ? await read() : await observeNativeCensus(capturedAtMs, read);
             } else if (platform === 'darwin' || platform === 'win32') {
@@ -156,7 +160,8 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
             [...new Set(input.verifiedJobNames ?? [])].sort(),
             input.fields ? [...new Set(input.fields)].sort() : null,
             input.commandRoots ? [...new Set(input.commandRoots)].sort((a, b) => a - b) : null, input.includeAncestors === true,
-            input.includeDescendants === true]);
+            input.includeDescendants === true,
+            input.allowedUids ? [...input.allowedUids].sort((a, b) => a - b) : null]);
         const current = inFlight.get(key);
         if (current) return current;
         const pending = capture(input).finally(() => { if (inFlight.get(key) === pending) inFlight.delete(key); });

@@ -116,6 +116,7 @@ import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretAdmissi
 import { DeploymentEnvironmentUpdateStorageInputV1Schema, DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { isMachineConnectorSecretGrantHttpPurpose } from '@/app/deployments/machineConnectorSecretGrantAuthorization';
 import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { ExternalActionActionIdV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, isExternalActionProjectSessionDefaultsReadAdmittedV1, isExternalActionResolvedTargetAllowedV1, isExternalActionWorkflowActionIdV1, isExternalActionMachineWorkflowActionIdV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionMachineRpcExecutionV1, type ExternalActionTargetV1, type ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRpcRequestV1, verifyExternalActionMachineRequestV1, isExternalActionAuthorizationBoundToEnvelope, type ExternalActionMachineRpcEventV1, type DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1774,7 +1775,9 @@ function isProjectPrepareReviewEffect(rootActionId: string, effectActionId: stri
 /** Finite Project execution verifies worker pool membership under its containing Action's authority. */
 function isProjectExecutionPoolReadEffect(rootActionId: string, effectActionId: string,
     proof: ExternalActionExecutionRequestProof): boolean {
-    return (rootActionId === 'projects.compute.exec' || rootActionId === 'projects.script.run')
+    return (rootActionId === 'projects.compute.exec'
+        || rootActionId === 'projects.script.run'
+        || rootActionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1)
         && effectActionId === 'machines.pools.get'
         && proof.method.toUpperCase() === 'POST'
         && proof.path === machinePoolActionEndpointPathV1('machines.pools.get')

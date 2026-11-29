@@ -1,8 +1,10 @@
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { readFile, readdir, readlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { createProcessOwnershipRuntime } from './ownership/processOwnershipRuntime';
+import { createProcessOwnershipRuntime, resolveLinuxHappierAllowedUids } from './ownership/processOwnershipRuntime';
 import { createEndOwnerRemainder } from './endOwnerRemainder';
 import { readProcessCensus, type ProcessStartIdentity } from '@/processes/census/processCensus';
 import type { ProcessCensusDependencies } from '@/processes/census/processCensus';
@@ -808,5 +810,295 @@ it('preserves unrelated left-behind candidates and confirmation timers when a fi
     } finally {
         leftBehind.dispose();
         vi.useRealTimers();
+    }
+});
+
+it('observeEnd skips unrelated host UIDs via allowedUids and omits unused cmdline/cwd/exe/auxv fields while preserving setsid and member-UID survivors', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(20_000);
+    const scope = '123456789abc';
+    const owner = { kind: 'terminal', terminalId: 'term-uid-filter' } as const;
+    const ownerTag = `v1.${scope}.terminal.term-uid-filter`;
+    const selfUid = 1000;
+    const memberUid = 2401;
+    const setsidSurvivorPid = 8101;
+    const memberSurvivorPid = 8102;
+    const unrelatedPids = Array.from({ length: 150 }, (_, index) => 12_000 + index)
+        .filter(pid => pid !== process.pid);
+    const unrelatedPidSet = new Set(unrelatedPids);
+    const rows = new Map<number, { parent: number; ticks: number; uid: number; tag: string }>([
+        [process.pid, { parent: 1, ticks: 10, uid: selfUid, tag: '' }],
+        [setsidSurvivorPid, { parent: 1, ticks: 200, uid: selfUid, tag: ownerTag }],
+        [memberSurvivorPid, { parent: 1, ticks: 210, uid: memberUid, tag: '' }],
+        ...unrelatedPids.map((pid, index): [number, { parent: number; ticks: number; uid: number; tag: string }] => [
+            pid,
+            { parent: 1, ticks: 50, uid: index % 2 === 0 ? 0 : 3000, tag: '' },
+        ]),
+    ]);
+    const readFiles: string[] = [];
+    const readLinks: string[] = [];
+    let observedSnapshotPids: number[] = [];
+
+    const censusDependencies: ProcessCensusDependencies = {
+        platform: 'linux',
+        selfPid: process.pid,
+        now: () => Date.now(),
+        linuxBoundary: {
+            async readdir() { return [...rows.keys()].map(String); },
+            lstatSync(path) {
+                const pid = Number(path.split('/')[2]);
+                const row = rows.get(pid);
+                if (!row) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+                return { uid: row.uid };
+            },
+            async readlink(path) {
+                readLinks.push(path);
+                return '/fixture';
+            },
+            async readFile(path) {
+                readFiles.push(path);
+                const pid = Number(path.split('/')[2]);
+                const row = rows.get(pid);
+                if (!row) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+                if (path.endsWith('/status')) return `Uid:\t${row.uid}\n`;
+                if (path.endsWith('/stat')) return `${pid} (survivor) ${['S', String(row.parent), '8100', '1', '0', '0', ...Array(13).fill('0'), String(row.ticks), '0', '0'].join(' ')}`;
+                if (path.endsWith('/cgroup')) return '0::/user.slice\n';
+                if (path.endsWith('/environ')) return row.tag ? `HAPPIER_PROCESS_OWNER=${row.tag}\0` : '';
+                if (path.endsWith('/cmdline')) return 'survivor\0';
+                return '';
+            },
+        },
+    };
+    const retained: HappierProcessRoot[] = [];
+    const runtime = createProcessOwnershipRuntime({
+        platform: 'linux',
+        daemonScopeKey: scope,
+        censusDependencies,
+        resolveAllowedUids: () => new Set([selfUid, memberUid]),
+        listRoots: snapshot => {
+            observedSnapshotPids = snapshot.rows.map(row => row.pid);
+            return listHappierProcessRoots({ snapshot, platform: 'linux', daemonScopeKey: scope, endedRoots: retained });
+        },
+    });
+    const leftBehind = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    try {
+        const remainder = createEndOwnerRemainder({
+            platform: 'linux',
+            processOwnershipRuntime: runtime,
+            daemonScopeKey: scope,
+            retainEndedRoots: roots => { retained.push(...roots); },
+            firstPass: leftBehind.firstPass,
+        });
+        const captured: HappierProcessRoot = {
+            owner, pid: 8100, start: { startTimeMs: 1000 }, live: true, ownerCreatedAtMs: 0,
+        };
+        const result = await remainder.observeEnd(owner, { roots: [captured], ownership: [] });
+        expect(result).toEqual({ status: 'complete', outcomes: [] });
+
+        // Cost contract: zero procfs file reads for unrelated host PIDs.
+        expect(readFiles.filter(path => {
+            const match = /^\/proc\/(\d+)\//u.exec(path);
+            return match ? unrelatedPidSet.has(Number(match[1])) : false;
+        })).toEqual([]);
+        // Minimal field projection: observeEnd skips cmdline, cwd, exe, and auxv.
+        expect(readFiles.filter(path => path.endsWith('/cmdline') || path.endsWith('/auxv'))).toEqual([]);
+        expect(readLinks).toEqual([]);
+
+        // Both setsid/PPID=1 selfUid survivor and linuxUsersV1 member-UID process remain visible.
+        expect(observedSnapshotPids.sort((a, b) => a - b)).toEqual([process.pid, setsidSurvivorPid, memberSurvivorPid].sort((a, b) => a - b));
+
+        // Left-behind confirmation after 60s confirms the setsid survivor without touching unrelated UIDs.
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(leftBehind.confirmed()).toMatchObject([{ pid: setsidSurvivorPid, owner }]);
+        expect(readFiles.filter(path => {
+            const match = /^\/proc\/(\d+)\//u.exec(path);
+            return match ? unrelatedPidSet.has(Number(match[1])) : false;
+        })).toEqual([]);
+    } finally {
+        leftBehind.dispose();
+        vi.useRealTimers();
+    }
+});
+
+it('observeEnd fails open to all host UIDs when allowedUids are unavailable', async () => {
+    const scope = '123456789abc';
+    const owner = { kind: 'terminal', terminalId: 'term-fail-open' } as const;
+    const rows = new Map<number, { parent: number; ticks: number; uid: number }>([
+        [process.pid, { parent: 1, ticks: 10, uid: 1000 }],
+        [9101, { parent: 1, ticks: 200, uid: 2405 }],
+    ]);
+    let observedSnapshotPids: number[] = [];
+    const runtime = createProcessOwnershipRuntime({
+        platform: 'linux',
+        daemonScopeKey: scope,
+        resolveAllowedUids: () => undefined,
+        censusDependencies: {
+            platform: 'linux',
+            selfPid: process.pid,
+            now: () => 5_000,
+            linuxBoundary: {
+                async readdir() { return [...rows.keys()].map(String); },
+                lstatSync(path) {
+                    const pid = Number(path.split('/')[2]);
+                    return { uid: rows.get(pid)!.uid };
+                },
+                async readlink() { return '/fixture'; },
+                async readFile(path) {
+                    const pid = Number(path.split('/')[2]);
+                    const row = rows.get(pid);
+                    if (!row) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+                    if (path.endsWith('/status')) return `Uid:\t${row.uid}\n`;
+                    if (path.endsWith('/stat')) return `${pid} (member) ${['S', String(row.parent), '9100', '1', '0', '0', ...Array(13).fill('0'), String(row.ticks), '0', '0'].join(' ')}`;
+                    if (path.endsWith('/cgroup')) return '0::/user.slice\n';
+                    return '';
+                },
+            },
+        },
+        listRoots: snapshot => {
+            observedSnapshotPids = snapshot.rows.map(row => row.pid);
+            return listHappierProcessRoots({ snapshot, platform: 'linux', daemonScopeKey: scope });
+        },
+    });
+    const remainder = createEndOwnerRemainder({
+        platform: 'linux',
+        processOwnershipRuntime: runtime,
+        daemonScopeKey: scope,
+        firstPass: () => undefined,
+    });
+    await remainder.observeEnd(owner);
+    expect(observedSnapshotPids.sort((a, b) => a - b)).toEqual([process.pid, 9101].sort((a, b) => a - b));
+});
+
+it('resolveLinuxHappierAllowedUids includes selfUid, sharedAgent, linuxUsersV1 passwd/binding UIDs and fails open on unknown coverage', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-allowed-uids-'));
+    try {
+        const passwdPath = join(dir, 'passwd');
+        await writeFile(passwdPath, [
+            'root:x:0:0:root:/root:/bin/bash',
+            'daemon:x:1000:1000::/home/daemon:/bin/bash',
+            'happier-agent:x:998:998::/var/lib/happier-agent:/usr/sbin/nologin',
+            'hpm-0123456789abcdef01234567:x:2401:2401::/var/lib/happier-members/a:/usr/sbin/nologin',
+            'otheruser:x:3000:3000::/home/other:/bin/bash',
+        ].join('\n'));
+
+        const activeServerDir = join(dir, 'server');
+        await mkdir(join(activeServerDir, 'agent-isolation', 'members'), { recursive: true });
+
+        const resolved = await resolveLinuxHappierAllowedUids({
+            selfUid: 1000,
+            sharedAgentUid: 997,
+            activeServerDir,
+            passwdPath,
+            readMemberBindings: async () => ({
+                bindings: [{ uid: 2402 }],
+                coverage: 'complete',
+            }),
+        });
+        expect(resolved ? [...resolved].sort((a, b) => a - b) : undefined).toEqual([997, 998, 1000, 2401, 2402]);
+
+        // Fail open when member binding coverage is unknown.
+        expect(await resolveLinuxHappierAllowedUids({
+            selfUid: 1000,
+            activeServerDir,
+            passwdPath,
+            readMemberBindings: async () => ({ bindings: [], coverage: 'unknown' }),
+        })).toBeUndefined();
+
+        // Fail open when isolation policy is unavailable / unread.
+        expect(await resolveLinuxHappierAllowedUids({
+            selfUid: 1000,
+            isolationStatusKind: 'unavailable',
+            passwdPath,
+        })).toBeUndefined();
+
+        // Fail open when /etc/passwd cannot be read.
+        expect(await resolveLinuxHappierAllowedUids({
+            selfUid: 1000,
+            passwdPath: join(dir, 'missing-passwd'),
+        })).toBeUndefined();
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+it('resolveLinuxHappierAllowedUids fails open for NSS-backed happier-agent, transitional isolation statuses, and non-directory/symlinked members dir', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-allowed-uids-failopen-'));
+    try {
+        const passwdWithoutSharedAgent = join(dir, 'passwd-nss');
+        await writeFile(passwdWithoutSharedAgent, [
+            'root:x:0:0:root:/root:/bin/bash',
+            'daemon:x:1000:1000::/home/daemon:/bin/bash',
+        ].join('\n'));
+
+        const passwdWithSharedAgent = join(dir, 'passwd-local');
+        await writeFile(passwdWithSharedAgent, [
+            'root:x:0:0:root:/root:/bin/bash',
+            'daemon:x:1000:1000::/home/daemon:/bin/bash',
+            'happier-agent:x:998:998::/var/lib/happier-agent:/usr/sbin/nologin',
+        ].join('\n'));
+
+        // Effective shared-agent isolation where happier-agent is NSS-backed (absent from /etc/passwd and sharedAgentUid) must fail open.
+        expect(await resolveLinuxHappierAllowedUids({
+            selfUid: 1000,
+            isolationStatusKind: 'effective',
+            expectSharedAgentUid: true,
+            passwdPath: passwdWithoutSharedAgent,
+        })).toBeUndefined();
+
+        // Providing sharedAgentUid explicitly resolves the expected shared-agent UID even on NSS-backed hosts.
+        const withExplicitSharedUid = await resolveLinuxHappierAllowedUids({
+            selfUid: 1000,
+            isolationStatusKind: 'effective',
+            expectSharedAgentUid: true,
+            sharedAgentUid: 997,
+            passwdPath: passwdWithoutSharedAgent,
+        });
+        expect(withExplicitSharedUid ? [...withExplicitSharedUid].sort((a, b) => a - b) : undefined).toEqual([997, 1000]);
+
+        // Effective shared-agent isolation with happier-agent present in /etc/passwd resolves cleanly.
+        const withPasswdSharedUid = await resolveLinuxHappierAllowedUids({
+            selfUid: 1000,
+            isolationStatusKind: 'effective',
+            expectSharedAgentUid: true,
+            passwdPath: passwdWithSharedAgent,
+        });
+        expect(withPasswdSharedUid ? [...withPasswdSharedUid].sort((a, b) => a - b) : undefined).toEqual([998, 1000]);
+
+        // Transitional or unknown isolation status kinds fail open.
+        for (const statusKind of ['applying', 'enable_required', 'future_unknown_status']) {
+            expect(await resolveLinuxHappierAllowedUids({
+                selfUid: 1000,
+                isolationStatusKind: statusKind,
+                passwdPath: passwdWithSharedAgent,
+            })).toBeUndefined();
+        }
+
+        // Symlinked agent-isolation/members fails open.
+        const symlinkServerDir = join(dir, 'server-symlink');
+        const symlinkTargetDir = join(dir, 'external-members');
+        await mkdir(join(symlinkServerDir, 'agent-isolation'), { recursive: true });
+        await mkdir(symlinkTargetDir, { recursive: true });
+        await symlink(symlinkTargetDir, join(symlinkServerDir, 'agent-isolation', 'members'));
+        expect(await resolveLinuxHappierAllowedUids({
+            selfUid: 1000,
+            isolationStatusKind: 'effective',
+            activeServerDir: symlinkServerDir,
+            passwdPath: passwdWithSharedAgent,
+            readMemberBindings: async () => ({ bindings: [{ uid: 2402 }], coverage: 'complete' }),
+        })).toBeUndefined();
+
+        // Non-directory (regular file) agent-isolation/members fails open.
+        const fileServerDir = join(dir, 'server-file');
+        await mkdir(join(fileServerDir, 'agent-isolation'), { recursive: true });
+        await writeFile(join(fileServerDir, 'agent-isolation', 'members'), 'not-a-dir');
+        expect(await resolveLinuxHappierAllowedUids({
+            selfUid: 1000,
+            isolationStatusKind: 'effective',
+            activeServerDir: fileServerDir,
+            passwdPath: passwdWithSharedAgent,
+            readMemberBindings: async () => ({ bindings: [{ uid: 2402 }], coverage: 'complete' }),
+        })).toBeUndefined();
+    } finally {
+        await rm(dir, { recursive: true, force: true });
     }
 });
