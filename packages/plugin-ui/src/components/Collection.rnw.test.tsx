@@ -101,7 +101,7 @@ vi.mock('react-native', async () => {
 });
 
 import type { ReactElement } from 'react';
-import { Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 
 import { SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
 import { usePluginUiEphemeralSharedScope } from '../hostApi/context.js';
@@ -5702,6 +5702,42 @@ describe('board', () => {
     act(() => row.click());
     expect(view.openChanges).toEqual(['a']);
     view.unmount();
+  });
+
+  it.each([390, 1440])('exposes a byline control separately from its row at %i px', (width) => {
+    const showLatency = vi.fn();
+    const view = mount({
+      presentation: 'list',
+      detail: 'none',
+      anatomy: {
+        ...anatomy,
+        bylineHasControls: true,
+        bylineLead: () => <Text>Degraded</Text>,
+        byline: (entry) => entry.id === 'a' ? (
+          <Pressable testID="latency:a" accessibilityRole="button" accessibilityLabel="p95 latency 4,750 ms"
+            onPress={showLatency} style={{ pointerEvents: 'auto' }}>
+            <Text>Latency 4,750 ms</Text>
+          </Pressable>
+        ) : null,
+      },
+    });
+    try {
+      view.measure(width);
+      const row = view.query('row:a')!;
+      const latency = view.query('latency:a')!;
+      expect(row).not.toBeNull();
+      expect(latency).not.toBeNull();
+      expect(latency.getAttribute('aria-label')).toBe('p95 latency 4,750 ms');
+      expect(row.contains(latency)).toBe(false);
+      expect(resolvedPointerEvents(latency)).toBe('auto');
+      act(() => latency.click());
+      expect(showLatency).toHaveBeenCalledOnce();
+      expect(view.openChanges).toEqual([]);
+      act(() => row.click());
+      expect(view.openChanges).toEqual(['a']);
+    } finally {
+      view.unmount();
+    }
   });
 
   it("keeps a domain card's action a sibling of its open target inside the card frame, never a button inside a button", () => {

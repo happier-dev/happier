@@ -211,6 +211,10 @@ it('leads a Key flow row’s Response with the saved result and names the collec
   const cell = screen.findByTestId('services.checks.row.automation-keyFlow.trigger-1:column:response');
   expect(facts.valueText).not.toBeNull();
   expect(facts.ruleText).not.toBeNull();
+  const checkRow = screen.findByTestId('services.checks.row.automation-keyFlow.trigger-1');
+  const name = [facts.title, facts.valueText, facts.ruleText].filter((part): part is string => typeof part === 'string');
+  expect(checkRow?.findAll(node => typeof node.props.accessibilityLabel === 'string'
+    && name.every(part => node.props.accessibilityLabel.includes(part))).length).toBeGreaterThan(0);
   const readout = cell?.findAll(node => typeof node.props.accessibilityLabel === 'string')[0]?.props.accessibilityLabel;
   expect(readout).toBe([facts.valueText, facts.ruleText, 'Collector history · 24 h'].join(' · '));
   // The failing value is said once on the row.

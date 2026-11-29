@@ -85,7 +85,7 @@ export function ServiceBylineFact(props: Readonly<{ fact: DeploymentEnvironmentB
   const readout = serviceFieldReadout(props.fact, value, locale, Date.now());
   // The fact keeps its own width and gives way last: the deploy text before it ellipsizes first (lab phone row).
   return <Tooltip testID={props.testID} label={readout} accessibilityLabel={readout} onPress={props.onOpen}
-    style={{ flexShrink: 0, minWidth: 0 }}>
+    style={{ flexShrink: 0, minWidth: 0, pointerEvents: 'auto' }}>
     <Text variant="meta" style={{ color: theme.colors.text.secondary, ...Typography.tabular() }}
       numberOfLines={1}>{`${props.fact.title} ${text}`}</Text>
   </Tooltip>;

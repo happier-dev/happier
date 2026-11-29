@@ -299,6 +299,11 @@ export type CollectionAnatomy<Item> = Readonly<{
    */
   byline?: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
   /**
+   * Give focusable byline facts their own target beside the row's primary press target. Custom byline
+   * containers pass pointers through, and their controls opt back in.
+   */
+  bylineHasControls?: boolean;
+  /**
    * The state word that leads the list row's second line ("• Failed · fix(api) · Ana"), when it speaks: a phone row
    * has no State column, so its name keeps line 1 whole and the state leads line 2 (DESIGN "Phones recompose").
    * The anatomy returns null where its State column says it. The Collection draws it before the byline, one line.
@@ -1406,19 +1411,21 @@ function cellStyle(column: ResolvedColumn<unknown>): HappierPortableStyle {
 
 /** Plain text a slot returned is drawn as quiet secondary text; an element is the caller's own. */
 /** A row's second line led by its state word ("• Failed · fix(api) · Ana"): see `bylineLead`. */
-function LeadingByline(props: Readonly<{ lead: ReactNode; line: ReactNode; textStyle: HappierPortableStyle }>): ReactElement {
+function LeadingByline(props: Readonly<{ lead: ReactNode; line: ReactNode; textStyle: HappierPortableStyle; controls?: boolean }>): ReactElement {
   const line = props.line;
   const empty = line === null || line === undefined || line === false || line === '';
-  const text = typeof line === 'string' || typeof line === 'number';
+  const text = typeof line === 'string' || typeof line === 'number'
+    ? <SlotContent value={`· ${String(line)}`} textStyle={props.textStyle} />
+    : null;
   return (
-    <View style={leadingBylineStyle}>
+    <View style={leadingBylineStyle} pointerEvents={props.controls ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>
       {/* The state word stays whole; the line after it gives way (an ellipsis at the row's edge). */}
-      <View style={bylineLeadStyle}>{props.lead}</View>
-      {empty ? null : text ? <SlotContent value={`· ${String(line)}`} textStyle={props.textStyle} /> : (
+      <View style={bylineLeadStyle} pointerEvents={props.controls ? 'none' : undefined}>{props.lead}</View>
+      {empty ? null : text ? (props.controls ? <View pointerEvents="none">{text}</View> : text) : (
         // An element line (a Check's bars) may be wider than what the state word leaves: its frame gives way and
         // clips at the row's trailing inset, never past the row's edge (r11-f3-checks-390).
-        <><View style={bylineLeadStyle}><SlotContent value="·" textStyle={props.textStyle} /></View>
-          <View style={bylineElementLineStyle}>{line}</View></>
+        <><View style={bylineLeadStyle} pointerEvents={props.controls ? 'none' : undefined}><SlotContent value="·" textStyle={props.textStyle} /></View>
+          <View style={bylineElementLineStyle} pointerEvents={props.controls ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>{line}</View></>
       )}
     </View>
   );
@@ -1674,7 +1681,7 @@ const wrappingControlsLineStyle: HappierPortableStyle = { flexWrap: 'wrap', rowG
 const factsNodeFrameStyle: HappierPortableStyle = { flexGrow: 1, flexShrink: 1, minWidth: 0 };
 
 /**
- * A row with `titleControls`, a `leadingControl` or a `control` field lies over its press target (`contentBesidePressable`): its content lets presses
+ * A row with controls lies over its press target (`contentBesidePressable`): its content lets presses
  * through, its plain cells take none, and its controls (and a tree row's disclosure) take their own. `null` for a
  * row without controls, whose content stays inside its press target.
  */
@@ -1686,7 +1693,7 @@ function rowLayerPointerEvents<Item>(anatomy: CollectionAnatomy<Item>): Readonly
   return hasRowControls(anatomy) ? ROW_LAYER_POINTER_EVENTS : null;
 }
 function hasRowControls<Item>(anatomy: CollectionAnatomy<Item>): boolean {
-  return anatomy.titleControls !== undefined || anatomy.leadingControl !== undefined
+  return anatomy.titleControls !== undefined || anatomy.leadingControl !== undefined || anatomy.bylineHasControls === true
     || anatomy.fields?.some((field) => field.control === true) === true;
 }
 const ROW_LAYER_POINTER_EVENTS = {
@@ -1787,7 +1794,7 @@ function ListCells<Item>(props: Readonly<{
   const restingFlat = props.wrapTitle && !page && props.ruledInsetPx === null;
   const secondLine = page ? { ...resolveHappierPageTextStyle('rowDescription', typography), flexShrink: 1 } : undefined;
   const where = bylineLead === null || bylineLead === false ? byline
-    : <LeadingByline lead={bylineLead} line={byline} textStyle={secondLine ?? cellTextStyle} />;
+    : <LeadingByline lead={bylineLead} line={byline} textStyle={secondLine ?? cellTextStyle} controls={anatomy.bylineHasControls} />;
   const metaOnRow = anatomy.titleMetaAlign === 'row' && !catalog && !singleLine && meta !== null;
   const metaCell = meta === null ? null : (
     <View style={metaCellStyle} onLayout={(event) => { placeMeta({ meta: event.nativeEvent.layout.width }); }}>
@@ -1819,13 +1826,15 @@ function ListCells<Item>(props: Readonly<{
   // A row's controls end its byline, beside the row's press target (see `titleControls`).
   // An anatomy's own node (a Machine's state line) gets the line's shrinkable frame, so its text truncates on a narrow
   // row instead of running past the row's edge (a React Native View does not shrink by default).
-  const facts = (value: ReactNode) => layer === null ? (
+  const facts = (value: ReactNode, hasControls = false) => layer === null ? (
     value === null || value === undefined || value === false || typeof value === 'string' || typeof value === 'number'
       ? <SlotContent value={value} textStyle={secondLine} />
       : <View style={factsNodeFrameStyle}><SlotContent value={value} textStyle={secondLine} /></View>
   ) : (
     <>
-      <View pointerEvents={layer.leaf} style={whereWithControlsStyle}><SlotContent value={value} textStyle={secondLine} /></View>
+      <View pointerEvents={hasControls ? layer.content : layer.leaf} style={whereWithControlsStyle}>
+        <SlotContent value={value} textStyle={secondLine} />
+      </View>
       {controls === null || controls === false || (described && status !== null) ? null : (
         <View pointerEvents={layer.control} style={controlsStyle}>{controls}</View>
       )}
@@ -1922,17 +1931,17 @@ function ListCells<Item>(props: Readonly<{
           </View>
         ) : null}
         {catalog && where !== undefined && where !== null && where !== false && where !== '' ? (
-          <View pointerEvents={layer?.content} style={lineStyle}>{facts(where)}</View>
+          <View pointerEvents={layer?.content} style={lineStyle}>{facts(where, anatomy.bylineHasControls)}</View>
         ) : null}
         {catalog || singleLine || lineEmpty ? null : <AnimatedView value={props.secondLine.value} tracks={props.secondLine.tracks} style={lineStyle} {...(layer === null ? {} : { pointerEvents: layer.content })}>
           {described ? (
-            <View pointerEvents={layer?.content} style={[flexCellStyle, lineStyle]}>{facts(factsLine)}</View>
+            <View pointerEvents={layer?.content} style={[flexCellStyle, lineStyle]}>{facts(factsLine, status === null && anatomy.bylineHasControls)}</View>
           ) : (
             <>
               {/* The facts and the line's end share the line by their natural widths: a long reason ("Not available with
                   your other choices · Low memory…") shortens beside the facts instead of erasing them (UI-ACCEPT-1107). */}
               <View pointerEvents={layer?.content} style={[sharedLineFactsStyle, lineStyle,
-                page && controls !== null && controls !== false ? wrappingControlsLineStyle : null]}>{facts(where)}</View>
+                page && controls !== null && controls !== false ? wrappingControlsLineStyle : null]}>{facts(where, anatomy.bylineHasControls)}</View>
               {lineEnd === undefined || lineEnd === null || lineEnd === false ? null : (
                 <View pointerEvents={layer?.leaf} style={sharedLineEndStyle}><SlotContent value={lineEnd} textStyle={secondLine} /></View>
               )}
@@ -2128,7 +2137,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     <TableCells item={item} itemKey={itemKey} columns={stage.columns} height={height} withTitle anatomy={anatomy} leading={leading}
       cursorColumn={cursorColumn} />
   ) : (
-    <View>
+    <View pointerEvents={anatomy.bylineHasControls ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>
       <ListCells
         item={item}
         anatomy={anatomy}

@@ -217,6 +217,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       glyph: (row) => <DeploymentEnvironmentMark platform={row.platformMark} />,
       title: (row) =>
         row.titleQualifier ? `${row.title} · ${row.titleQualifier}` : row.title,
+      bylineHasControls: contributed.byline.length > 0,
       // Line 2 (lab envRow): what was deployed and who asked; a phone folds the columns in (deploymentEnvironmentRowLine).
       // A phone row (no columns) leads line 2 with the state that speaks, so the name keeps line 1 whole (DESIGN
       // "Phones recompose"); wide, the State column says it.
@@ -228,11 +229,14 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
         const facts = columns
           ? contributed.byline.filter(fact => !layout?.shownColumnKeys?.has(fact.field.id))
           : foldedByline;
-        if (facts.length === 0) return age ?? line;
+        if (contributed.byline.length === 0) return age ?? line;
+        if (!age && !line && facts.length === 0) return null;
         // Move a fact to the next line when the Environment column or the phone's state lead leaves too little room.
-        return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1,
+        return <View pointerEvents="box-none" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1,
           columnGap: theme.space.s8 }}>
-          {age ?? (line ? <Text variant="meta" style={meta} numberOfLines={1}>{line}</Text> : null)}
+          {age || line ? <View pointerEvents="none" style={{ flexShrink: 1, minWidth: 0 }}>
+            {age ?? <Text variant="meta" style={meta} numberOfLines={1}>{line}</Text>}
+          </View> : null}
           {facts.map(fact => <ServiceBylineFact key={fact.field.id} fact={fact}
             environmentId={row.environmentId} collectorMachineId={row.collectorMachineId}
             testID={`${props.testID}.row.${row.environmentId}:byline:${fact.field.id}`}

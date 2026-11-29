@@ -320,10 +320,10 @@ export function ServiceCheckList(
           <CheckByline row={row} facts={factsOf(row)} scope={scope} stale={staleOf(row)} loading={settling} columns resultInColumn />
         ),
       },
-      accessibilityLabel: (row) =>
-        [factsOf(row).title, serviceCheckStatusWord(factsOf(row).status)].join(
-          ', ',
-        ),
+      accessibilityLabel: (row) => {
+        const { title, status, valueText, ruleText } = factsOf(row);
+        return [title, serviceCheckStatusWord(status), valueText, ruleText].filter(Boolean).join(', ');
+      },
       testID: (row) =>
         `services.checks.row.${row.automationId}.${row.triggerId}`,
       columnTitles: { title: t(`${k}.columnCheck`) },
