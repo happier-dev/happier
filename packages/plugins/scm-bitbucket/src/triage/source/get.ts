@@ -38,21 +38,21 @@ export async function getBitbucketSourceEntry(
 
   // The viewer read, the pull-request read, the projection and the returned-ref check all belong to
   // the one entry-observation owner, which the mutations reach for their currentness and confirming
-  // reads. Two copies of it would be two answers to the same question about the same entry.
-  const observation = await observeBitbucketEntry({
-    client: admitted.client,
-    route: admitted.route,
-    localRef: input.localRef,
-    ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
-  });
+  // reads. Only an exact detail get also reads builds, overlapped here with observation.
+  const [observation, builds] = await Promise.all([
+    observeBitbucketEntry({
+      client: admitted.client,
+      route: admitted.route,
+      localRef: input.localRef,
+      ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
+    }),
+    readBitbucketBuildsPage({ route: admitted.route, position: { kind: 'first' } }, {
+      client: admitted.client,
+      ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
+    }),
+  ]);
   if (observation.kind !== 'present') return observation;
 
-  // Only an exact detail get asks for builds. Shared mutation observations keep
-  // their existing currentness/confirmation reads without a status-page fetch.
-  const builds = await readBitbucketBuildsPage({ route: admitted.route, position: { kind: 'first' } }, {
-    client: admitted.client,
-    ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
-  });
   const fact = buildBitbucketBuildFact(builds.ok ? builds.value.rollup : null);
   return fact === null ? observation : {
     ...observation,

@@ -141,23 +141,30 @@ export async function scanSortedBitbucketSource(input: Readonly<{
         return primary || (a < b ? -1 : a > b ? 1 : 0);
     };
     while (observations.length < frontier.limit) {
-        for (const lane of frontier.lanes) {
-            while (!lane.ended && lane.rows.length === 0) {
-                if (remaining < nativePageSize || queried.has(lane)) break;
-                queried.add(lane);
-                const response = await input.client.requestJson({ url: lane.url, ...(input.signal === undefined ? {} : { signal: input.signal }) });
+        const eligible = frontier.lanes.filter((lane) => !lane.ended && lane.rows.length === 0 && !queried.has(lane));
+        const maxSlots = Math.floor(remaining / nativePageSize);
+        const batch = maxSlots > 0 ? eligible.slice(0, maxSlots) : [];
+        if (batch.length > 0) {
+            for (const lane of batch) queried.add(lane);
+            const responses = await Promise.all(batch.map((lane) => input.client.requestJson({
+                url: lane.url,
+                ...(input.signal === undefined ? {} : { signal: input.signal }),
+            })));
+            for (let index = 0; index < batch.length; index += 1) {
+                const lane = batch[index]!;
+                const response = responses[index]!;
                 if (!response.ok) {
                     if (isBitbucketTerminatingScanFailure(response.failure))
                         return failed(response.failure);
                     lane.ended = true;
                     health.add('lane-unresolved');
-                    break;
+                    continue;
                 }
                 const page = decodeBitbucketPageEnvelope(response.body);
                 if (!page.ok) {
                     lane.ended = true;
                     health.add('lane-unresolved');
-                    break;
+                    continue;
                 }
                 // Native positions consume the existing scan allowance even when decoding or involvement filters omit them.
                 remaining = Math.max(0, remaining - page.envelope.values.length);
@@ -198,6 +205,11 @@ export async function scanSortedBitbucketSource(input: Readonly<{
                 }
                 lane.url = advanced.walk.cursor;
                 lane.probe = advanced.walk.probe;
+            }
+            // If additional eligible empty lanes can still fit the remaining budget after this batch,
+            // loop to fetch them before attempting to merge heads.
+            if (frontier.lanes.some((lane) => !lane.ended && lane.rows.length === 0 && !queried.has(lane)) && remaining >= nativePageSize) {
+                continue;
             }
         }
         // A stream without a known head can still precede every buffered row. Keep those rows for the next call.

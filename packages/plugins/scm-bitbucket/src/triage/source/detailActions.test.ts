@@ -722,7 +722,7 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
       await readBitbucketOverview(planeInput(), seam.context),
     );
     expect(settled.kind).toBe('unavailable');
-    expect(seam.requests).toHaveLength(1);
+    expect(seam.requests).toHaveLength(2);
   });
 
   it('follows the provider raw-diff redirect, keeps diffstat, and truncates the result by Action bytes', async () => {

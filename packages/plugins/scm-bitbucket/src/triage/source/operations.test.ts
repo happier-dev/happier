@@ -1390,3 +1390,98 @@ it.each([['malformed', 10, 10], ['advancing empty', 100, 0]] as const)('source-g
   expect(result).toMatchObject({ kind: 'page', observations: [], evidence: { kind: 'partial' } });
   expect(requests.filter((request) => request.url.includes('/pullrequests'))).toHaveLength(1);
 });
+
+describe('Bitbucket concurrency cost contracts (P7 + P8)', () => {
+  it('runs viewer, pull request, and builds reads concurrently in get while preserving viewer error precedence', async () => {
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const base = createHttpStub(routeBitbucket({
+      '/statuses': { body: { values: [{ state: 'SUCCESSFUL', key: 'ci', name: 'CI' }] } },
+    }));
+    const http = {
+      async request(input: Parameters<HttpService['request']>[0]) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return base.http.request(input);
+      },
+    } as unknown as HttpService;
+
+    const localRef = {
+      kindId: 'pull-request',
+      collisionScope: `bitbucket:${REPOSITORY_UUID}`,
+      entryId: '42',
+    } as const;
+    const result = await getBitbucketSourceEntry(createRuntime(connectedAccounts, http), {
+      v: 1,
+      instance: configuredInstance(),
+      localRef,
+      lastKnownLocator: { v: 1, routingToken: 'example-workspace/deploy-tools' },
+    });
+    expect(result.kind).toBe('present');
+    expect(maxInFlight).toBe(3);
+
+    // Viewer failure takes precedence over pull request failure when both fail concurrently.
+    const failedStub = createHttpStub(routeBitbucket({
+      '/2.0/user': { status: 401, body: { error: { message: 'Unauthorized' } } },
+      '/pullrequests/42': { status: 404, body: errorNotFound },
+    }));
+    const failed = await getBitbucketSourceEntry(createRuntime(connectedAccounts, failedStub.http), {
+      v: 1,
+      instance: configuredInstance(),
+      localRef,
+      lastKnownLocator: { v: 1, routingToken: 'example-workspace/deploy-tools' },
+    });
+    expect(failed).toMatchObject({ kind: 'unresolved', failure: { class: 'authentication' } });
+  });
+
+  it('batches eligible empty lanes concurrently in sorted scan while preserving deterministic lane order', async () => {
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const row = (id: number, day: number) => ({
+      ...pageOne.values[0],
+      id,
+      created_on: new Date(Date.UTC(2026, 7, day)).toISOString(),
+      updated_on: new Date(Date.UTC(2026, 7, day)).toISOString(),
+    });
+    const base = createHttpStub((url) => {
+      if (url.includes('/2.0/user')) return { body: currentUser };
+      if (url.includes('/repositories/') && !url.includes('/pullrequests')) {
+        return { body: { values: [repositoriesPage.values[0]] } };
+      }
+      if (url.includes('/repositories/') && url.includes('/pullrequests')) {
+        return { body: { values: [row(11, 21)] } };
+      }
+      if (url.includes('/pullrequests/')) {
+        return { body: { values: [row(1, 20)] } };
+      }
+      return undefined;
+    });
+    const http = {
+      async request(input: Parameters<HttpService['request']>[0]) {
+        const isLaneFetch = input.url.includes('/pullrequests');
+        if (isLaneFetch) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          inFlight -= 1;
+        }
+        return base.http.request(input);
+      },
+    } as unknown as HttpService;
+
+    const result = await scanBitbucketSource(createRuntime(connectedAccounts, http), {
+      v: 1,
+      instance: configuredInstance(),
+      sort: { field: 'updated', direction: 'desc' },
+      page: { kind: 'initial', limit: 100 },
+    });
+    expect(result.kind).toBe('complete');
+    if (result.kind !== 'complete') return;
+    expect(maxInFlight).toBe(2);
+    expect(result.observations.map((entry) => entry.localRef.entryId)).toEqual(['11', '1']);
+  });
+});
