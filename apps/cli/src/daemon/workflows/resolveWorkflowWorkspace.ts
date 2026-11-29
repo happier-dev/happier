@@ -651,7 +651,8 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
     // The accepted project itself has no mutable producer or creation slot.
     // The caller still verifies it here, then records it with input admission.
     const project = params.projectWorkspace?.descriptor ?? input.projectWorkspace;
-    const publishWithAdmission = params.publishProjectWorkspaceWithAdmission === true && params.invocation.blockKind === 'action'
+    const publishWithAdmission = params.publishProjectWorkspaceWithAdmission === true
+      && (params.invocation.blockKind === 'action' || params.invocation.blockKind === 'step')
       && !frameProject && !params.projectWorkspace?.creationIntent && !project.sourceInvocation
       && project.checkout?.kind !== 'git_worktree'
       && (selection.kind === 'project_checkout' || selection.kind === 'inherit' && defaultSelection.kind === 'project_checkout');

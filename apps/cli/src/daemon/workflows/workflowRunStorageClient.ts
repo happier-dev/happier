@@ -3,7 +3,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 export type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { WorkflowInvocationFactResultV1Schema, WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowRunFollowEventV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
@@ -11,7 +11,7 @@ import { classifyDaemonServerWorkError } from '@/daemon/serverWork/classifyDaemo
 import type { notifyDaemonSessionActivityChanged } from '@/daemon/controlClient';
 import type { logger } from '@/ui/logger';
 
-import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { captureServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { observeAccountChanges } from '@/api/observeAccountChanges';
 import {
@@ -68,7 +68,6 @@ export function createWorkflowRunStorageClient(params: Readonly<{
           ? await params.resolveAuthorizationHeaders({ method: 'POST', path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body })
           : { Authorization: `Bearer ${params.token}` };
         if (!authorizationHeaders) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
-        const { buildCurrentAccountStoredContentCompatibilityHttpHeaders } = await import("@/api/clientCompatibility/cliClientCompatibility");
         const request = () => axios.post<unknown>(`${baseUrl}${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, body, {
           headers: {
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -95,18 +94,36 @@ export function createWorkflowRunStorageClient(params: Readonly<{
           return await request();
         });
         const follow = (() => {
+          const data = response.data !== null && typeof response.data === 'object' && !Array.isArray(response.data)
+            ? response.data as Record<string, unknown> : null;
+          if (!data) return;
           if (operation.operation === 'transition') {
-            const run = WorkflowRunSummaryV1Schema.safeParse(response.data);
-            if (run.success && run.data.revision > 0 && run.data.workflowCustodyState !== null) {
-              return { runId: run.data.id, revision: run.data.revision,
-                originSessionId: run.data.origin.originSessionId ?? null, event: resolveWorkflowRunFollowEventV1(run.data) };
+            const id = typeof data.id === 'string' && data.id.length > 0 ? data.id : null;
+            const revision = typeof data.revision === 'number' && Number.isInteger(data.revision) && data.revision > 0 ? data.revision : 0;
+            const custody = data.workflowCustodyState;
+            const state = typeof data.state === 'string' ? data.state as WorkflowRunSummaryV1['state'] : null;
+            const attentionRequired = typeof data.attentionRequired === 'boolean' ? data.attentionRequired : null;
+            const origin = data.origin !== null && typeof data.origin === 'object' && !Array.isArray(data.origin)
+              ? data.origin as Record<string, unknown> : null;
+            const originSessionId = origin && (typeof origin.originSessionId === 'string' || origin.originSessionId === null)
+              ? origin.originSessionId : null;
+            if (id && revision > 0 && (custody === 'active' || custody === 'pending' || custody === 'settled')
+              && state !== null && attentionRequired !== null && origin !== null) {
+              return { runId: id, revision, originSessionId, event: resolveWorkflowRunFollowEventV1({ state, attentionRequired }) };
             }
           }
           if (operation.operation === 'invocations.fact' && operation.frontier !== undefined) {
-            const fact = WorkflowInvocationFactResultV1Schema.safeParse(response.data);
-            if (fact.success && fact.data.frontierCommitted && fact.data.parentRevision > 0) {
-              const { originSessionId, attentionRequired } = fact.data.frontierCommitted;
-              return { runId: fact.data.runId, revision: fact.data.parentRevision, originSessionId,
+            const runId = typeof data.runId === 'string' && data.runId.length > 0 ? data.runId : null;
+            const parentRevision = typeof data.parentRevision === 'number' && Number.isInteger(data.parentRevision) && data.parentRevision > 0
+              ? data.parentRevision : 0;
+            const committed = data.frontierCommitted !== null && typeof data.frontierCommitted === 'object' && !Array.isArray(data.frontierCommitted)
+              ? data.frontierCommitted as Record<string, unknown> : null;
+            const originSessionId = committed && (typeof committed.originSessionId === 'string' || committed.originSessionId === null)
+              ? committed.originSessionId : undefined;
+            const attentionRequired = committed && typeof committed.attentionRequired === 'boolean'
+              ? committed.attentionRequired : null;
+            if (runId && parentRevision > 0 && originSessionId !== undefined && attentionRequired !== null) {
+              return { runId, revision: parentRevision, originSessionId,
                 event: resolveWorkflowRunFollowEventV1({ state: 'running', attentionRequired }) };
             }
           }

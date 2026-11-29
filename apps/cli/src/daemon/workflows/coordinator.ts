@@ -192,6 +192,8 @@ export type WorkflowCoordinatorStore = Readonly<{
   readFrontier: () => WorkflowCheckpointEnvelopeV1['frontier'] | Promise<WorkflowCheckpointEnvelopeV1['frontier']>;
   commitFrontier: (params: Readonly<{ nextBlockOrdinal: number }>) => Promise<void>;
   readControl: (runId: string) => Promise<'running' | 'pause_requested' | 'cancel_requested'>;
+  /** Returns false when this store created the Run fresh and has observed zero failed invocations. */
+  hasRecordedFailure?: () => boolean | undefined | Promise<boolean | undefined>;
 }>;
 
 export type WorkflowStepExecutionResult = (
@@ -1140,6 +1142,7 @@ async function reconcileAdmissionRefusal(context: ExecutionContext): Promise<voi
 
 /** The final outcome selects current failures, not every completed result. */
 async function hasCurrentWorkflowFailure(context: ExecutionContext): Promise<boolean> {
+  if (await context.deps.store.hasRecordedFailure?.() === false) return false;
   const failed = await context.deps.store.listByLifecycle({ runId: context.runId, lifecycles: ['failed'] });
   for (const failure of failed) {
     let row: WorkflowCoordinatorInvocation | undefined = failure;
@@ -2029,7 +2032,7 @@ async function executeActionBlock(
     }
     const resolvedWorkspace = workspace ? { workspace, publishWithAdmission: undefined }
       : await resolveLeafWorkspace(leaf, row, scope, frame, context,
-        !setupConsentHold && isWorkflowInlineAccountReadAction(actionId) ? true : undefined);
+        !setupConsentHold ? true : undefined);
     const actionWorkspace = resolvedWorkspace.workspace;
     workspace = actionWorkspace;
     if (resolvedWorkspace.publishWithAdmission) workspaceForAdmission = { descriptor: actionWorkspace };
@@ -2682,6 +2685,9 @@ async function executeStepBlock(
       }
     }
     const defaultWorkspaceOwner = await context.deps.store.readByLogicalInvocation(context.rootOwnerKey);
+    const canPublishWorkspaceWithAdmission = !rejoining && !isOriginInput && !admitted.workspace?.descriptor
+      && selectedLeaf.participant?.kind !== 'model'
+      && (admitted.lifecycle === 'pending' || admitted.lifecycle === 'waiting_for_capacity' || admitted.lifecycle === 'admitting');
     const workspaceResolution = await context.deps.resolveWorkspace({
       runId: context.runId,
       definition: selectedLeaf.authoredDefinition,
@@ -2690,6 +2696,7 @@ async function executeStepBlock(
       scope,
       producerBinding,
       conversationBinding,
+      ...(canPublishWorkspaceWithAdmission ? { publishProjectWorkspaceWithAdmission: true } : {}),
       ...(context.projectWorkspace ? { projectWorkspace: context.projectWorkspace } : {}),
       ...(defaultWorkspaceOwner ? { defaultWorkspaceOwner } : {}),
       ...((selectedLeaf.participant?.kind === 'model'
@@ -2703,6 +2710,7 @@ async function executeStepBlock(
     });
     if (!rejoining) assertWorkflowAbortSignal(context);
     const resolvedWorkspace = await requireWorkflowWorkspace(workspaceResolution, admitted, context);
+    const workspaceForAdmission = workspaceResolution.publishWithAdmission ? { descriptor: resolvedWorkspace } : undefined;
     let execution: WorkflowStepExecutionResult;
     if (!admitted.execution && !rejoining) {
       assertWorkflowAbortSignal(context);
@@ -2746,6 +2754,7 @@ async function executeStepBlock(
             && admitted.execution.actionId === 'discussion.invite'))) {
           try {
             admitted = await context.deps.store.commitFact({ key, lifecycle: 'admitting',
+              ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
               ...(renderedText !== undefined && admitted.input?.renderedText === undefined
                 ? { input: { ...authoredInput, renderedText } } : {}),
             });

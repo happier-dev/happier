@@ -255,6 +255,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     result: Promise<ReadonlyMap<string, WorkflowCoordinatorInvocation>>;
   };
   private readonly invocationMutationTails = new Map<string, Promise<void>>();
+  private hasLocalFailure = false;
 
   constructor(
     private readonly params: {
@@ -274,7 +275,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       projectionExpectedRevision?: number;
       discussionRound?: WorkflowDiscussionRoundBindingV1;
       /** The root row this executor just created: opened as the starting row; it has no members yet. */
-      createdRoot?: Readonly<{ index: unknown; contentEnvelope: unknown; parentRevision: number; destinationEnvelopes?: unknown }>;
+      createdRoot?:
+        | Readonly<{ index: unknown; progress: WorkflowProgressEnvelopeV1; parentRevision: number }>
+        | Readonly<{ index: unknown; contentEnvelope: unknown; parentRevision: number; destinationEnvelopes?: unknown }>;
+      /** Already-opened root row (e.g. from recovery projection) to avoid a redundant invocations.get. */
+      openedRoot?: Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
     },
   ) {
     this.stepProgress = new WorkflowStepProgress({ definition: params.authoredDefinition,
@@ -283,7 +288,19 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
   static async load(params: ConstructorParameters<typeof DurableWorkflowCoordinatorStore>[0]): Promise<DurableWorkflowCoordinatorStore> {
     const store = new DurableWorkflowCoordinatorStore(params);
-    await store.loadInvocation(params.rootRecordId, params.createdRoot);
+    if (params.createdRoot && 'progress' in params.createdRoot) {
+      const index = WorkflowRunInvocationIndexV1Schema.parse(asRecord(params.createdRoot.index));
+      if (index.id !== params.rootRecordId || index.runId !== params.runId) throw new Error('workflow_storage_response_invalid');
+      store.remember(index, params.createdRoot.progress);
+      params.revision = Math.max(params.revision, WorkflowRunSummaryV1Schema.shape.revision.parse(params.createdRoot.parentRevision));
+    } else if (params.openedRoot) {
+      if (params.openedRoot.index.id !== params.rootRecordId || params.openedRoot.index.runId !== params.runId) {
+        throw new Error('workflow_storage_response_invalid');
+      }
+      store.remember(params.openedRoot.index, params.openedRoot.progress);
+    } else {
+      await store.loadInvocation(params.rootRecordId, params.createdRoot);
+    }
     if (params.createdRoot) {
       store.locallyCreatedParents.add(params.rootRecordId);
       store.stepProgressReconstructed = true;
@@ -431,11 +448,16 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         }
       }
     }
+    if (index.lifecycle === 'failed') this.hasLocalFailure = true;
     const parent = index.parentRecordId ? this.recordsById.get(index.parentRecordId) : undefined;
     this.stepProgress.remember(index, progress, record, parent?.blockKind === 'root'
       && this.currentSlots.get(slot)?.recordId === record.recordId, !cached);
     return record;
   }
+
+  hasRecordedFailure = (): boolean | undefined => (
+    this.locallyCreatedParents.has(this.params.rootRecordId) && !this.hasLocalFailure ? false : undefined
+  );
 
   read = (key: string) => this.records.get(key);
   readByLogicalInvocation = async (id: string) => {
@@ -791,6 +813,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     stepProgress?: WorkflowRunStepProgressV1,
     loopProgress?: WorkflowProgressEnvelopeV1['loopProgress'],
     discussionRound?: WorkflowDiscussionRoundProgressV1,
+    presealed?: Readonly<{ progress: WorkflowProgressEnvelopeV1; contentEnvelope: string }>,
   ): Promise<WorkflowCoordinatorInvocation> {
     const current = this.records.get(fact.key);
     const persisted = this.persisted.get(fact.key);
@@ -874,11 +897,18 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         throw new WorkflowInputResolutionError('workflow_input_too_large');
       }
     }
-    const publication = prepareWorkflowDestinationPublicationV1({
-      accountId: this.params.accountId, runId: this.params.runId,
-      ...sealMode(this.params.encryption), progress, previous: persisted.progress,
-    });
-    const fitted = this.fitCommandOutput(binding, publication.progress);
+    const usePresealed = presealed !== undefined
+      && !progress.stepProgress?.destinations
+      && sameStrictJsonValue(progress, presealed.progress);
+    const publication = usePresealed
+      ? { progress, destinationWrites: [] as ReturnType<typeof prepareWorkflowDestinationPublicationV1>['destinationWrites'] }
+      : prepareWorkflowDestinationPublicationV1({
+        accountId: this.params.accountId, runId: this.params.runId,
+        ...sealMode(this.params.encryption), progress, previous: persisted.progress,
+      });
+    const fitted = usePresealed
+      ? { progress: presealed.progress, contentEnvelope: presealed.contentEnvelope }
+      : this.fitCommandOutput(binding, publication.progress);
     progress = progress.stepProgress?.destinations
       ? { ...fitted.progress, stepProgress: progress.stepProgress }
       : fitted.progress;
@@ -1041,18 +1071,22 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
   private async refreshInvocationProgress(records: readonly WorkflowCoordinatorInvocation[]): Promise<void> {
     const loops = new Set<string>();
-    let rootChanged = this.params.destinations !== undefined;
+    const hasDestinations = Boolean(this.params.destinations?.length);
+    let rootChanged = false;
     for (const record of records) {
+      if (record.recordId === this.params.rootRecordId) continue;
       const parentId = this.persisted.get(record.key)?.index.parentRecordId;
       const parent = parentId ? this.recordsById.get(parentId) : undefined;
       const parentIndex = parent ? this.persisted.get(parent.key)?.index : undefined;
       const currentParent = parentIndex ? this.currentSlots.get(`${parentIndex.parentRecordId}:${parentIndex.memberOrdinal}`) ?? parent : parent;
       if (record.container?.kind === 'loop') loops.add(record.key);
       if (currentParent?.container?.kind === 'loop') loops.add(currentParent.key);
-      rootChanged ||= parentId === this.params.rootRecordId
+      rootChanged ||= (hasDestinations && (record.blockKind === 'step' || record.blockKind === 'action'))
+        || this.params.discussionRound !== undefined
+        || parentId === this.params.rootRecordId
         || (parent?.blockKind === 'loop' && parentIndex?.parentRecordId === this.params.rootRecordId);
     }
-    for (const key of loops) await this.refreshLoopProgress(key);
+    if (loops.size > 0) await Promise.all([...loops].map(key => this.refreshLoopProgress(key)));
     if (rootChanged) await this.refreshStepProgress();
   }
 
@@ -1190,14 +1224,15 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
             ...current.progress,
             interaction: nextInteraction,
           });
-          if (this.trySerializeProgress(binding, candidate) === undefined) {
+          const presealedEnvelope = this.trySerializeProgress(binding, candidate);
+          if (presealedEnvelope === undefined) {
             throw createWorkflowInteractionCapacityError();
           }
           await this.commitFactNow({
             key,
             lifecycle: current.index.lifecycle,
             interaction: nextInteraction,
-          });
+          }, undefined, undefined, undefined, { progress: candidate, contentEnvelope: presealedEnvelope });
         });
       },
     });
@@ -1252,18 +1287,50 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     lifecycles: readonly WorkflowRunInvocationIndexV1['lifecycle'][];
   }>) => {
     const selected: WorkflowCoordinatorInvocation[] = [];
+    const knownProgressRevisions: Record<string, string> = {};
+    for (const [id, cached] of this.recordsById) {
+      if (cached.contentRevision !== undefined) knownProgressRevisions[id] = cached.contentRevision;
+    }
+    const hasKnown = Object.keys(knownProgressRevisions).length > 0;
     let cursor: string | undefined;
     do {
-      const page = asRecord(await this.params.storage.execute({
-        operation: 'invocations.list', runId: this.params.runId, lifecycles,
+      const baseRequest = {
+        operation: 'invocations.list' as const, runId: this.params.runId, lifecycles,
+        progressEnvelopes: true as const,
         ...(cursor ? { cursor } : {}),
         pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
-      }));
+      };
+      const withKnown = hasKnown ? { ...baseRequest, knownProgressRevisions } : baseRequest;
+      const request = hasKnown && readServerHttpRequestBodyUtf8ByteLengthV1({
+        ...withKnown, publisherMachineId: this.params.machineId,
+      }) <= SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 ? withKnown : baseRequest;
+      const page = asRecord(await this.params.storage.execute(request));
       const indices = Array.isArray(page.invocations)
         ? page.invocations.map((value) => WorkflowRunInvocationIndexV1Schema.parse(value)) : [];
-      for (const index of indices) {
+      const envelopes = page.progressEnvelopesByInvocationId !== null
+        && typeof page.progressEnvelopesByInvocationId === 'object'
+        && !Array.isArray(page.progressEnvelopesByInvocationId)
+        ? page.progressEnvelopesByInvocationId as Record<string, unknown>
+        : undefined;
+      const pageById = new Map<string, WorkflowRunInvocationIndexV1>(indices.map(index => [index.id, index]));
+      const hydrate = async (index: WorkflowRunInvocationIndexV1, visiting = new Set<string>()): Promise<void> => {
         const cached = this.recordsById.get(index.id);
-        if (!cached || cached.contentRevision !== index.contentRevision || cached.lifecycle !== index.lifecycle) await this.loadInvocation(index.id);
+        if (cached && cached.contentRevision === index.contentRevision && cached.lifecycle === index.lifecycle) return;
+        if (visiting.has(index.id)) return;
+        visiting.add(index.id);
+        if (index.parentRecordId && !this.recordsById.has(index.parentRecordId)) {
+          const parentInPage = pageById.get(index.parentRecordId);
+          if (parentInPage) await hydrate(parentInPage, visiting);
+        }
+        const contentEnvelope = index.parentRecordId !== null ? envelopes?.[index.id] : undefined;
+        if (typeof contentEnvelope === 'string') {
+          await this.loadInvocation(index.id, { index, contentEnvelope, parentRevision: page.parentRevision });
+        } else {
+          await this.loadInvocation(index.id);
+        }
+      };
+      for (const index of indices) {
+        await hydrate(index);
         const record = this.recordsById.get(index.id);
         if (record) selected.push(record);
       }
@@ -1489,7 +1556,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (!admitted || typeof response.parentRevision !== 'number') throw new Error('workflow_storage_response_invalid');
     this.params.revision = Math.max(this.params.revision, response.parentRevision);
     this.params.checkpoint = checkpoint;
-    await this.loadInvocation(index.id);
+    this.remember({
+      ...index,
+      lifecycle: 'superseded',
+      contentRevision: (BigInt(index.contentRevision) + 1n).toString(),
+    }, persisted.progress);
     return this.remember(admitted, progress);
     }
   });
@@ -1684,6 +1755,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     // A freshly resolved Automation snapshot already carries the Run's key
     // projection; its checkpoint, result and root do not exist yet.
     let resolvedSnapshot: RunStorageSnapshot | undefined;
+    let createdAcceptedSnapshot: WorkflowAcceptedSnapshotV1 | undefined;
     let workspaceSource: import('@/workspaces/source/workspaceSource').WorkspaceSource | undefined;
     let postSummaryRequest: Readonly<{ enabled: boolean; occurrence: WorkflowPostSummaryEventOccurrence }> | undefined;
     // Admission happens once. A reclaim/Continue uses the same immutable
@@ -2029,6 +2101,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (typeof resolution.acceptedEnvelope !== 'string') throw new Error('workflow_storage_response_invalid');
       resolvedAcceptedEnvelope = resolution.acceptedEnvelope;
       if (resolution.disposition === 'created') {
+        if (resolution.acceptedEnvelope === candidate) createdAcceptedSnapshot = created.snapshot;
         resolvedSnapshot = parseRunSnapshot({ run: resolution.run, acceptedEnvelope: resolution.acceptedEnvelope,
           checkpointEnvelope: null, resultEnvelope: null, keyCensus: resolution.keyCensus });
       }
@@ -2062,23 +2135,28 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: 'envelope_mismatch' });
       return { state: 'failed', reason: 'content_unavailable' };
     }
-    const acceptedEnvelope = parseWorkflowStoredContentEnvelopeV1(resolvedAcceptedEnvelope ?? initial.acceptedEnvelope);
-    if (!acceptedEnvelope) {
-      logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
-        runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: 'invalid_envelope' });
-      return { state: 'failed', reason: 'content_unavailable' };
+    let accepted: WorkflowAcceptedSnapshotV1;
+    if (createdAcceptedSnapshot !== undefined && initial.acceptedEnvelope === resolvedAcceptedEnvelope) {
+      accepted = createdAcceptedSnapshot;
+    } else {
+      const acceptedEnvelope = parseWorkflowStoredContentEnvelopeV1(resolvedAcceptedEnvelope ?? initial.acceptedEnvelope);
+      if (!acceptedEnvelope) {
+        logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
+          runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: 'invalid_envelope' });
+        return { state: 'failed', reason: 'content_unavailable' };
+      }
+      const openedAccepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...openMode(encryption),
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: claim.runId },
+        envelope: acceptedEnvelope,
+      });
+      if (openedAccepted.kind !== 'available') {
+        logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
+          runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: openedAccepted.kind });
+        return { state: 'failed', reason: 'content_unavailable' };
+      }
+      accepted = openedAccepted.content;
     }
-    const openedAccepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      ...openMode(encryption),
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: claim.runId },
-      envelope: acceptedEnvelope,
-    });
-    if (openedAccepted.kind !== 'available') {
-      logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
-        runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: openedAccepted.kind });
-      return { state: 'failed', reason: 'content_unavailable' };
-    }
-    const accepted = openedAccepted.content;
     const inputs = accepted.inputs;
     if (initial.run.machineId !== params.machineId
       || accepted.machineId !== params.machineId
@@ -2164,8 +2242,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       revision = run.revision;
       const root = initialized.initialization === 'created' && initialized.rootInvocation !== undefined
         ? asRecord(initialized.rootInvocation) : undefined;
-      if (root) createdRoot = { index: root.index, contentEnvelope: root.contentEnvelope, parentRevision: revision,
-        destinationEnvelopes: publication.destinationWrites.map(write => write.contentEnvelope) };
+      if (root) createdRoot = { index: root.index, progress: rootProgress, parentRevision: revision };
     } else {
       const envelope = parseWorkflowStoredContentEnvelopeV1(initial.checkpointEnvelope);
       const opened = openWorkflowCheckpointStoredEnvelopeV1({
@@ -2499,7 +2576,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(params.execution.originSessionInput ? { originSessionInput: params.execution.originSessionInput } : {}),
           prepareConversation: async (executionParams) => await conversations.prepare(executionParams),
           materializeConversation: async (prepared, executionParams) => {
-            await prepareRecipients(claim.signal);
+            if (initial.keyCensus.visibleTeamId !== null) await prepareRecipients(claim.signal);
             const conversation = await conversations.materialize(prepared, executionParams);
             return {
               sessionId: conversation.sessionId,
