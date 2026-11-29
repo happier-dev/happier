@@ -22,7 +22,7 @@ import { acquireTeamCredentialBrokerPoolAdmissionInTx, clearTeamCredentialBroker
 import { acquireMachinePoolMutationFenceInTx } from "./machinePoolMutationFence";
 import { validateMachinePoolMembersInTx } from './machinePoolMemberAdmission';
 import { canReadMachinePoolTeamInTx, canSetMachinePoolAudienceInTx, CUSTODIAN_POOL_ACCESS, TEAM_POOL_ACCESS, machinePoolAudience, readableMachinePoolTeamsInTx,
-    readMachinePoolPublicationAudienceInTx, resolveMachinePoolAccessInTx, readScopedMachinePoolRelationInTx, type MachinePoolActor } from './machinePoolAccess';
+    readMachinePoolPublicationAudienceInTx, resolveMachinePoolAccessInTx, readScopedMachinePoolRelationInTx, type MachinePoolActor, type MachinePoolIdentity } from './machinePoolAccess';
 import type { MachinePoolAccessV1, MachinePoolAudienceV1, MachinePoolListOutputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { prepareMachinePoolPrivateLabelsForWriteInTx, projectMachinePoolPrivateLabelForRecipient } from './privateLabels';
 
@@ -192,13 +192,18 @@ export async function listMachinePools(params: Readonly<{
             return { stored, teamUnavailable: scope.teamUnavailable };
         }
         const teamIds = await readableMachinePoolTeamsInTx(tx, params);
-        const owned = await tx.machinePool.findMany({
-            where: { accountId: params.accountId },
-            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        const [firstTeamIds, ...remainingTeamChunks] = portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 2 });
+        const ownedScope = { accountId: params.accountId };
+        const firstRows = await tx.machinePool.findMany({
+            where: firstTeamIds ? { OR: [ownedScope, { teamId: { in: [...firstTeamIds] } }] } : ownedScope,
             ...poolAggregate,
         });
+        const owned: StoredPool[] = [];
         const shared: StoredPool[] = [];
-        for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        for (const pool of firstRows) {
+            (pool.accountId === params.accountId ? owned : shared).push(pool);
+        }
+        for (const ids of remainingTeamChunks) {
             const rows = await tx.machinePool.findMany({ where: { teamId: { in: [...ids] }, accountId: { not: params.accountId } }, ...poolAggregate });
             shared.push(...rows);
         }
@@ -530,6 +535,46 @@ function projectMachinePoolCandidateSnapshot(
     });
 }
 
+type ManagedPresetPoolScope = Readonly<{ actorAccountId: string; teamId?: string }>;
+
+/** A Team preset's Pool must belong to its exact Team, including when its custodian is the caller. */
+export function readManagedPresetPoolCustodian(pool: MachinePoolIdentity | undefined,
+    scope: ManagedPresetPoolScope): string | undefined {
+    if (!pool || (scope.teamId ? pool.teamId !== scope.teamId : pool.accountId !== scope.actorAccountId)) return undefined;
+    return pool.accountId;
+}
+
+/** Envelope custody needs only the Pool identity. Candidate hydration belongs to acquire. */
+export async function readMachinePoolCustodyInTx(tx: Tx, poolIds: readonly string[]): Promise<ReadonlyMap<string, MachinePoolIdentity>> {
+    const custody = new Map<string, MachinePoolIdentity>();
+    for (const ids of portableQueryChunks({ values: [...new Set(poolIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const pools = await tx.machinePool.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, accountId: true, teamId: true },
+        });
+        for (const pool of pools) custody.set(pool.id, pool);
+    }
+    return custody;
+}
+
+async function qualifyManagedPresetPoolCustodyInTx(tx: Tx, pool: MachinePoolIdentity | undefined,
+    scope: ManagedPresetPoolScope & Readonly<{ authentication?: MachinePoolActor['authentication'] }>): Promise<string | undefined> {
+    const custodian = readManagedPresetPoolCustodian(pool, scope);
+    if (custodian === undefined) return undefined;
+    if (scope.teamId && !await canReadMachinePoolTeamInTx(tx, {
+        accountId: scope.actorAccountId, authentication: scope.authentication,
+    }, scope.teamId)) return undefined;
+    return custodian;
+}
+
+export async function readManagedPresetPoolCustodianInTx(tx: Tx, params: ManagedPresetPoolScope & Readonly<{
+    poolId: string;
+    authentication?: MachinePoolActor['authentication'];
+}>): Promise<string | undefined> {
+    const pools = await readMachinePoolCustodyInTx(tx, [params.poolId]);
+    return await qualifyManagedPresetPoolCustodyInTx(tx, pools.get(params.poolId), params);
+}
+
 /** Internal preset admission reads candidates without granting the requester controller access. */
 export async function resolveMachinePoolForManagedPresetInTx(tx: Tx, params: Readonly<{
     actorAccountId: string;
@@ -539,16 +584,9 @@ export async function resolveMachinePoolForManagedPresetInTx(tx: Tx, params: Rea
     authentication?: MachinePoolActor['authentication'];
 }>): Promise<PoolResult<Readonly<{ custodianAccountId: string; snapshot: MachinePoolCandidateSnapshot }>>> {
     const stored = await tx.machinePool.findUnique({ where: { id: params.poolId }, ...poolCandidateAggregate });
-    if (!stored || (params.teamId ? stored.teamId !== params.teamId : stored.accountId !== params.actorAccountId)) {
-        return { ok: false, error: { code: 'pool_not_found' } };
-    }
-    // A Team preset retains its Team boundary even when its custodian is the caller.
-    if (params.teamId) {
-        if (!await canReadMachinePoolTeamInTx(tx, { accountId: params.actorAccountId, authentication: params.authentication }, params.teamId)) {
-            return { ok: false, error: { code: 'pool_not_found' } };
-        }
-    }
-    return { ok: true, value: { custodianAccountId: stored.accountId,
+    const custodianAccountId = await qualifyManagedPresetPoolCustodyInTx(tx, stored ?? undefined, params);
+    if (!stored || custodianAccountId === undefined) return { ok: false, error: { code: 'pool_not_found' } };
+    return { ok: true, value: { custodianAccountId,
         snapshot: projectMachinePoolCandidateSnapshot(stored, params.presence) } };
 }
 

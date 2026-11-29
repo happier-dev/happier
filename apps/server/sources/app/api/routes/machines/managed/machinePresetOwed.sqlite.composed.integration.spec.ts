@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import * as accountKeyBinding from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
@@ -16,6 +17,7 @@ import { databaseQueryDurationHistogram } from '@/app/monitoring/metrics/databas
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerMachinePresetRoutes } from './registerMachinePresetRoutes';
 
 describe('Machine preset owed recipient delivery', () => {
@@ -185,5 +187,97 @@ describe('Machine preset owed recipient delivery', () => {
             verifies.mockRestore();
             parses.mockRestore();
         }
+    });
+
+    it('reads distinct structural custody keys in sets and only offers admitted Team envelopes', async () => {
+        const manager = 'custody-manager';
+        const custodian = 'custody-member';
+        const later = 'custody-later';
+        const waiting = 'custody-waiting';
+        const foreign = 'custody-foreign';
+        const teamId = 'custody-team';
+        const foreignTeamId = 'custody-other-team';
+        const controllerId = 'custody-controller';
+        const memberMachineId = 'custody-pool-member';
+        const poolId = randomUUID();
+        const foreignPoolId = randomUUID();
+        const formerPoolId = randomUUID();
+        for (const accountId of [manager, custodian, later, foreign]) await account(accountId);
+        await db.account.create({ data: { id: waiting, encryptionMode: 'e2ee' } });
+        await db.team.createMany({ data: [{ id: teamId, name: 'Custody Team' }, { id: foreignTeamId, name: 'Other Team' }] });
+        await db.teamMembership.createMany({ data: [{ teamId, accountId: manager, role: 'owner' },
+            { teamId, accountId: custodian, role: 'member' },
+            { teamId, accountId: foreign, role: 'member', status: 'suspended' },
+            { teamId: foreignTeamId, accountId: manager, role: 'owner' }] });
+        await db.machine.createMany({ data: [
+            { id: controllerId, accountId: custodian, metadata: 'opaque', revokedAt: new Date(1) },
+            { id: memberMachineId, accountId: custodian, metadata: 'opaque' },
+        ] });
+        await db.machinePool.createMany({ data: [
+            { id: poolId, teamId, accountId: custodian, name: 'Team Pool' },
+            { id: foreignPoolId, teamId: foreignTeamId, accountId: manager, name: 'Other Team Pool' },
+            { id: formerPoolId, teamId, accountId: foreign, name: 'Former Member Pool' },
+        ] });
+        await db.machinePoolMember.create({ data: { poolId, machineId: memberMachineId, priorityTier: 0 } });
+        const initial = await readMachinePresetRecipientCensus({ accountId: manager, input: { homeId, owner: { kind: 'team', teamId } } });
+        if (initial.kind !== 'ready') throw new Error('Expected manager census');
+        const seal = (id: string, omitManager: boolean) => sealManagedMachinePresetContentV1({
+            presetId: id, mode: 'e2ee', content: { v: 1, name: id, setup: { scripts: [{ body: 'echo ready' }] } },
+            recipientCensus: initial.recipients.filter(recipient => !omitManager || recipient.account.accountId !== manager),
+            randomBytes: nacl.randomBytes,
+        });
+        await db.teamMembership.createMany({ data: [
+            { teamId, accountId: later, role: 'member' }, { teamId, accountId: waiting, role: 'member' },
+        ] });
+        const direct = { controllerMachineId: controllerId, controllerInstallationId: 'old-installation' };
+        const expected = ['direct-a', 'direct-b', 'pool-a', 'pool-b'];
+        await db.managedMachinePreset.createMany({ data: [
+            ...expected.map(id => ({ id, ...(id.startsWith('direct') ? direct : { controllerPoolId: poolId }) })),
+            { id: 'foreign-pool', controllerPoolId: foreignPoolId },
+            { id: 'former-member-pool', controllerPoolId: formerPoolId },
+            { id: 'missing-controller', ...direct, controllerMachineId: 'missing' },
+            { id: 'no-manager-envelope', controllerPoolId: poolId, omitManager: true },
+        ].map(({ id, controllerPoolId, omitManager, ...controller }) => ({
+            id, homeId, teamId, name: '', ...controller,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...seal(id, omitManager ?? false), controllerPoolId }),
+        })) });
+
+        const reads: { model?: string; action: string; args: unknown }[] = [];
+        const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (model === 'Machine' || model === 'MachinePool' || model === 'MachinePoolMember') reads.push({ model, action, args });
+        } });
+        try {
+            const response = await app.inject({ url: path, headers: { 'x-test-user-id': manager } });
+            expect(response.statusCode, response.body).toBe(200);
+            const { items } = response.json<{ items: { id: string; census: Extract<ManagedMachinePresetRecipientCensusResultV1, { kind: 'ready' }> }[] }>();
+            expect(items.map(item => item.id)).toEqual(expected);
+            for (const item of items) {
+                expect(item.census.recipients.map(({ account, envelopeStatus }) => [account.accountId, envelopeStatus])).toEqual(
+                    expect.arrayContaining([[manager, 'prepared'], [custodian, 'prepared'], [later, 'missing'], [waiting, 'missing']]),
+                );
+                expect(item.census.recipients).toHaveLength(4);
+            }
+            const controllerReads = reads.filter(read => read.model === 'Machine');
+            const poolReads = reads.filter(read => read.model === 'MachinePool');
+            expect.soft(controllerReads).toHaveLength(1);
+            expect.soft(poolReads).toHaveLength(1);
+            expect.soft(controllerReads).toMatchObject([
+                { action: 'findMany', args: { select: { id: true, accountId: true },
+                    where: { id: { in: [controllerId, 'missing'] } } } },
+            ]);
+            expect.soft(poolReads).toMatchObject([
+                { action: 'findMany', args: { where: { id: { in: expect.arrayContaining([poolId, foreignPoolId, formerPoolId]) } },
+                    select: { id: true, accountId: true, teamId: true } } },
+            ]);
+            expect(reads.filter(read => read.model === 'MachinePoolMember')).toHaveLength(0);
+        } finally {
+            stopObserving();
+        }
+
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: manager } },
+            data: { status: 'suspended' } });
+        const withdrawn = await app.inject({ url: path, headers: { 'x-test-user-id': manager } });
+        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+        expect(withdrawn.json()).toEqual({ items: [] });
     });
 });

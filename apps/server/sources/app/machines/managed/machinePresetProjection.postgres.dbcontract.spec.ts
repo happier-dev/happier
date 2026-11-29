@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { db, initDbPostgres } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { storeOpaquePresetLaunch } from './managedRows';
-import { listMachinePresets } from './machinePresetService';
+import { listMachinePresets, readMachinePresetRecipientCensus, readOwedMachinePresetRecipientCensuses } from './machinePresetService';
 import { seedBundledManagedAvailability } from './managedProjectionVolume.testkit';
 
 /** Counts real database reads while keeping authority, declarations and projection real. */
@@ -35,8 +38,9 @@ async function measurePresetReads<T>(operation: () => Promise<T>) {
 
 describe('preset projection cost on disposable PostgreSQL', () => {
     beforeAll(async () => {
-        if (!/^[a-f0-9]{64}$/.test(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID ?? '')
-            || !process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
+        const disposableCluster = /^[a-f0-9]{64}$/.test(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID ?? '')
+            || process.env.PG_CLUSTER_CONF_ROOT;
+        if (!disposableCluster || !process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
             || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
             throw new Error('Use the disposable PostgreSQL DB-contract harness');
         }
@@ -45,6 +49,46 @@ describe('preset projection cost on disposable PostgreSQL', () => {
         await db.$connect();
     });
     afterAll(async () => { await db.$disconnect(); });
+
+    it('reads shared controller and Pool custody once each for owed E2EE Presets', async () => {
+        const homeId = `srv_${'a'.repeat(32)}`;
+        const [manager, joining] = await Promise.all(Array.from({ length: 2 }, () => db.account.create({
+            data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() }, select: { id: true },
+        })));
+        const team = await db.team.create({ data: { name: 'Owed Preset custody' }, select: { id: true } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'owner' } });
+        const controller = { id: randomUUID(), installationId: randomUUID() };
+        await db.machine.create({ data: { ...controller, accountId: manager.id, metadata: 'opaque' } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: { id: poolId, teamId: team.id, accountId: manager.id, name: 'Owed Preset Pool',
+            members: { create: { machineId: controller.id, priorityTier: 0 } } } });
+        const owner = { kind: 'team' as const, teamId: team.id };
+        const census = await readMachinePresetRecipientCensus({ accountId: manager.id, input: { homeId, owner } });
+        if (census.kind !== 'ready') throw new Error('Expected manager census');
+        const ids = Array.from({ length: 32 }, () => randomUUID()).sort();
+        await db.managedMachinePreset.createMany({ data: ids.map((id, index) => ({
+            id, homeId, teamId: team.id, name: '',
+            ...(index % 2 === 0 ? { controllerMachineId: controller.id, controllerInstallationId: controller.installationId } : {}),
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee',
+                ...(index % 2 !== 0 ? { controllerPoolId: poolId } : {}),
+                ...sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+                    content: { v: 1, name: 'Owed', setup: { scripts: [{ body: 'echo ready' }] } },
+                    recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes }),
+            }),
+        })) });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: joining.id, role: 'member' } });
+        const custodyReads: string[] = [];
+        const stopObserving = observePrismaRequests(db, { before: ({ model, action }) => {
+            if (model === 'Machine' || model === 'MachinePool' || model === 'MachinePoolMember') custodyReads.push(`${model}.${action}`);
+        } });
+        try {
+            const owed = await readOwedMachinePresetRecipientCensuses({ accountId: manager.id });
+            expect(owed.items.map(item => item.id)).toEqual(ids);
+            expect(custodyReads.sort()).toEqual(['Machine.findMany', 'MachinePool.findMany']);
+        } finally {
+            stopObserving();
+        }
+    });
 
     it('pages one Team preset collection without widening the cursor to other Teams', async () => {
         const homeId = `srv_${'a'.repeat(32)}`;

@@ -1,7 +1,7 @@
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { resolveMachinePoolForManagedPresetInTx } from '@/app/machines/pools/machinePoolService';
+import { readManagedPresetPoolCustodianInTx } from '@/app/machines/pools/machinePoolService';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
@@ -26,14 +26,13 @@ export async function requireManagedLaunchManagerInTx(tx: Tx, context: PresetCon
 /** Saving selects an owner/controller/pool once; availability remains an acquire-time concern. */
 export async function authorizeMachinePresetCreationSaveInTx(tx: Tx, context: PresetContext, preset: PresetCreation): Promise<void> {
     if (preset.controllerPoolId) {
-        const pool = await resolveMachinePoolForManagedPresetInTx(tx, {
+        const custodianAccountId = await readManagedPresetPoolCustodianInTx(tx, {
             actorAccountId: context.accountId,
             ...(preset.owner?.kind === 'team' ? { teamId: preset.owner.teamId } : {}),
             poolId: preset.controllerPoolId,
-            presence: { state: 'unavailable' },
             authentication: context.authentication,
         });
-        if (!pool.ok || pool.value.custodianAccountId !== context.accountId) {
+        if (custodianAccountId !== context.accountId) {
             throw new ManagedMachineError('permission_denied');
         }
         return;

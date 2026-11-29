@@ -20,7 +20,7 @@ import { db, isPrismaUniqueConstraintError, getActivePrismaRuntime } from "@/sto
 import { AccountStatus, TeamMembershipStatus } from "@/storage/enums.generated";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveEffectiveMachineRoleInTx } from "@/app/machines/machineAccess";
-import { resolveMachinePoolForManagedPresetInTx } from '@/app/machines/pools/machinePoolService';
+import { canViewActiveMachinePoolTeam } from '@/app/machines/pools/machinePoolAccess';
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { log } from '@/utils/logging/log';
 import {
@@ -32,7 +32,7 @@ import {
 import { listQualifiedConnectedAccountsInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import { createQualifiedConnectedAccountIdentityDigest } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import {
-    ManagedMachineError, requireManagedControllerInTx, requireManagedHomeInTx, resolveManagedDeclarationInTx,
+    ManagedMachineError, requireManagedControllerInTx, resolveManagedDeclarationInTx,
     sameManagedInput, projectManagedControllerAccess, readManagedJsonEqualityOperand,
     readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, invalidateManagedMachineInTx,
     type ManagedDeclaration, type ManagedDeclarationBodies, type StoredManagedMachine, readManagedReviewedDeclaration,
@@ -48,6 +48,7 @@ import {
 } from './machinePresetSave';
 import { readAdmittedOpaquePresetLaunch, readManagedController } from './managedMachineProjection';
 import { readOwedMachinePresetIdsInTx } from './machinePresetOwedQuery';
+import { readOwedPresetCustodyInTx, readPresetRecipientCustodianAccountIdInTx } from './machinePresetRecipientRepair';
 import { selectMachinePoolCandidate } from '@happier-dev/protocol/machines/pools';
 import { createValidatedLaunchSnapshotV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -198,29 +199,6 @@ async function requirePresetContentModeInTx(tx: Tx, authorAccountId: string | nu
     }
     if (mode === 'plain' && preset.recipients.length !== 0) throw new ManagedMachineError('invalid_request');
     return mode;
-}
-
-/** Current controller custody is an envelope audience fact, never a private-launch read. */
-async function readPresetRecipientCustodianAccountIdInTx(tx: Tx, context: PresetContext,
-    preset: Pick<ManagedMachinePresetV1, 'homeId' | 'owner' | 'controller' | 'controllerPoolId'>): Promise<string | null> {
-    if (preset.controllerPoolId) {
-        const pool = await resolveMachinePoolForManagedPresetInTx(tx, {
-            actorAccountId: context.accountId,
-            ...(preset.owner.kind === 'team' ? { teamId: preset.owner.teamId } : {}),
-            poolId: preset.controllerPoolId,
-            presence: { state: 'unavailable' },
-            authentication: context.authentication,
-        });
-        if (!pool.ok) throw new ManagedMachineError('controller_unavailable');
-        return pool.value.custodianAccountId;
-    }
-    if (!preset.controller) return null;
-    // Envelope audience is a persistence-time structural fact. It deliberately
-    // does not reuse fresh acquire's availability/installation admission.
-    await requireManagedHomeInTx(tx, preset.homeId);
-    const controller = await tx.machine.findUnique({ where: { id: preset.controller.machineId }, select: { accountId: true } });
-    if (!controller) throw new ManagedMachineError('permission_denied');
-    return controller.accountId;
 }
 
 async function readPresetRecipientAudienceCensusInTx(tx: Tx, context: PresetContext,
@@ -542,7 +520,9 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
             teamIds: memberships.map(member => member.teamId) });
         const manageable = [...actorContexts.values()].filter(actor => permitsTeamPresetOperation(actor, 'manage'));
         const qualified = await qualifyTeamOperationAuthenticationsInTx(tx, { ...params.authentication, contexts: manageable });
-        const teamIds = manageable.filter(context => qualified.get(context.team.id)?.ok === true).map(context => context.team.id);
+        const admittedTeams = manageable.filter(context => qualified.get(context.team.id)?.ok === true);
+        const teamIds = admittedTeams.map(context => context.team.id);
+        const readablePoolTeams = new Set(admittedTeams.filter(canViewActiveMachinePoolTeam).map(context => context.team.id));
         const { memberIdsByTeam, accountsById } = await readTeamResourceRecipientAccountsInTx(tx, teamIds);
         const fingerprints = new Map([...accountsById].flatMap(([accountId, account]) =>
             account.encryptionMode === 'e2ee' && account.contentPublicKey && account.contentPublicKeySig
@@ -563,7 +543,15 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
             projected.set(accountId, recipient);
             return recipient;
         };
-        const items: ManagedMachinePresetOwedRecipientCensusesV1['items'] = [];
+        const candidates: {
+            id: string;
+            revision: number;
+            teamId: string;
+            memberIds: readonly string[];
+            controller: ManagedMachinePresetV1['controller'];
+            controllerPoolId: ManagedMachinePresetV1['controllerPoolId'];
+            admittedRecipients: ManagedMachinePresetV1['recipients'];
+        }[] = [];
         for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
             const rows = await tx.managedMachinePreset.findMany({
                 where: { id: { in: [...chunk] }, homeId, archivedAt: null },
@@ -575,43 +563,43 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
                 if (!row.teamId || !memberIds?.includes(params.accountId)) continue;
                 const stored = readAdmittedOpaquePresetLaunch(row.launch);
                 if (stored.contentEncryptionMode !== 'e2ee') continue;
+                if (stored.controllerPoolId && !readablePoolTeams.has(row.teamId)) continue;
                 const currentMembers = new Set(memberIds);
                 const admittedRecipients = stored.recipients.filter(recipient => currentMembers.has(recipient.accountId));
-                const envelopes = new Map(admittedRecipients.map(recipient => [recipient.accountId, recipient.envelope]));
-                if (!envelopes.has(params.accountId)) continue;
-                const owner = { kind: 'team' as const, teamId: row.teamId };
-                try {
-                    const custodian = await readPresetRecipientCustodianAccountIdInTx(tx, params, {
-                        homeId, owner, controller: readManagedController(row), controllerPoolId: stored.controllerPoolId,
-                    });
-                    if (custodian !== null && !currentMembers.has(custodian)) continue;
-                } catch (error) {
-                    if (error instanceof ManagedMachineError) continue;
-                    throw error;
-                }
-                const recipients = memberIds.flatMap(accountId => {
-                    const recipient = project(accountId);
-                    if (recipient === null) return [];
-                    const { readiness } = recipient;
-                    const envelope = envelopes.get(accountId);
-                    const owed = isResourceRecipientEnvelopeOwedV1({
-                        contentKey: readiness,
-                        contentPublicKeyFingerprint: readiness.status === 'available' ? readiness.contentPublicKeyFingerprint : null,
-                        encryptedDataKey: envelope?.encryptedDataKey ?? null,
-                        recipientContentPublicKeyFingerprint: envelope?.recipientContentPublicKeyFingerprint ?? null,
-                    });
-                    return [{ recipient, owed, hasEnvelope: envelope !== undefined }];
-                });
-                if (!recipients.some(recipient => recipient.owed)) continue;
-                items.push({ homeId, id: row.id, expectedRevision: row.revision, recipients: admittedRecipients,
-                    census: { kind: 'ready', contentEncryptionMode: 'e2ee',
-                        recipients: recipients.map(({ recipient, hasEnvelope, owed }) => ({
-                            ...recipient,
-                            envelopeStatus: !hasEnvelope ? 'missing' : owed || recipient.readiness.status !== 'available' ? 'stale' : 'prepared',
-                        })),
-                    },
-                });
+                if (!admittedRecipients.some(recipient => recipient.accountId === params.accountId)) continue;
+                candidates.push({ id: row.id, revision: row.revision, teamId: row.teamId, memberIds,
+                    controller: readManagedController(row), controllerPoolId: stored.controllerPoolId, admittedRecipients });
             }
+        }
+        const resolveCustodian = await readOwedPresetCustodyInTx(tx, candidates);
+        const items: ManagedMachinePresetOwedRecipientCensusesV1['items'] = [];
+        for (const candidate of candidates) {
+            const { teamId, memberIds, admittedRecipients } = candidate;
+            const custodian = resolveCustodian(candidate, { actorAccountId: params.accountId, teamId });
+            if (custodian === undefined || (custodian !== null && !memberIds.includes(custodian))) continue;
+            const envelopes = new Map(admittedRecipients.map(recipient => [recipient.accountId, recipient.envelope]));
+            const recipients = memberIds.flatMap(accountId => {
+                const recipient = project(accountId);
+                if (recipient === null) return [];
+                const { readiness } = recipient;
+                const envelope = envelopes.get(accountId);
+                const owed = isResourceRecipientEnvelopeOwedV1({
+                    contentKey: readiness,
+                    contentPublicKeyFingerprint: readiness.status === 'available' ? readiness.contentPublicKeyFingerprint : null,
+                    encryptedDataKey: envelope?.encryptedDataKey ?? null,
+                    recipientContentPublicKeyFingerprint: envelope?.recipientContentPublicKeyFingerprint ?? null,
+                });
+                return [{ recipient, owed, hasEnvelope: envelope !== undefined }];
+            });
+            if (!recipients.some(recipient => recipient.owed)) continue;
+            items.push({ homeId, id: candidate.id, expectedRevision: candidate.revision, recipients: admittedRecipients,
+                census: { kind: 'ready', contentEncryptionMode: 'e2ee',
+                    recipients: recipients.map(({ recipient, hasEnvelope, owed }) => ({
+                        ...recipient,
+                        envelopeStatus: !hasEnvelope ? 'missing' : owed || recipient.readiness.status !== 'available' ? 'stale' : 'prepared',
+                    })),
+                },
+            });
         }
         return { items };
     });

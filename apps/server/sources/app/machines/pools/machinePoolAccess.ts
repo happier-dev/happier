@@ -35,9 +35,13 @@ export async function canReadMachinePoolTeamInTx(tx: Tx, actor: MachinePoolActor
     return (await readMachinePoolTeamQualificationInTx(tx, actor, teamId))?.ok === true;
 }
 
+export function canViewActiveMachinePoolTeam(context: TeamActorContext): boolean {
+    return context.team.archivedAt === null && context.teamCapabilities.viewTeam;
+}
+
 async function readMachinePoolTeamQualificationInTx(tx: Tx, actor: MachinePoolActor, teamId: string) {
     const context = actor.admittedTeamActor ?? await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: actor.accountId });
-    if (!context || context.team.archivedAt !== null || !context.teamCapabilities.viewTeam) return null;
+    if (!context || !canViewActiveMachinePoolTeam(context)) return null;
     return await qualifyTeamOperationAuthenticationInTx(tx, { ...actor.authentication, context });
 }
 
@@ -57,7 +61,7 @@ export async function readScopedMachinePoolRelationInTx(tx: Tx, actor: MachinePo
 export async function readableMachinePoolTeamsInTx(tx: Tx, actor: MachinePoolActor): Promise<readonly string[]> {
     const memberships = await tx.teamMembership.findMany({ where: { accountId: actor.accountId }, select: { teamId: true } });
     const contexts = await resolveTeamActorContextsInTx(tx, { actorAccountId: actor.accountId, teamIds: memberships.map(row => row.teamId) });
-    const readable = [...contexts.values()].filter(context => context.team.archivedAt === null && context.teamCapabilities.viewTeam);
+    const readable = [...contexts.values()].filter(canViewActiveMachinePoolTeam);
     const qualifications = await qualifyTeamOperationAuthenticationsInTx(tx, { ...actor.authentication, contexts: readable });
     return readable.flatMap(context => qualifications.get(context.team.id)?.ok ? [context.team.id] : []);
 }
