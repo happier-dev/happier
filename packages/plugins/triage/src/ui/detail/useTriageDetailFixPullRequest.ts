@@ -165,6 +165,8 @@ export function useTriageDetailFixPullRequest(input: Readonly<{
   display: Readonly<{ title: string; scopeLabel: string }> | null;
   instance?: TriageConfiguredSourceInstanceV1;
   refreshGeneration?: number;
+  /** Demand the full linked Fix PR detail mount (e.g., when a Fix PR tab is active). Defaults to true. */
+  demandFixMount?: boolean;
 }>): TriageDetailFixPullRequestV1 {
   const { context, row, rows, workflowSubject, display, instance } = input;
   const targeted = context.targetedContributions;
@@ -204,7 +206,8 @@ export function useTriageDetailFixPullRequest(input: Readonly<{
           observation: selected.observation,
         }
   ), [primary, selected]);
-  const detail = useTriageEntryDetail(detailSource);
+  const demandFixMount = input.demandFixMount ?? true;
+  const detail = useTriageEntryDetail(demandFixMount ? detailSource : null);
   const lookup = primary === null ? null : readTriageSourceDetailContributionV1(context, primary.entryRef.source);
   const surface = lookup?.kind === 'admitted' ? lookup.surface : null;
   const navigation = useTriageFixPullRequestNavigationBinding(primary, selected);

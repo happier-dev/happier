@@ -12,24 +12,33 @@ import type { TriageForgeIdentityV1 } from './launchPlacement.js';
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
 /** All configured starts consult the same current project/placement owner. */
-export async function readTriageActionPlacementV1(
-    host: TriageActionResolutionHostV1,
+export function resolveTriageActionPlacementFromRegistryV1(
     action: Pick<TriageActionV1, 'workspaceMode'>,
     profile: TriageActionProfilePreferencesV1 | undefined,
     repository: TriageForgeIdentityV1 | undefined,
-    options?: PluginCancellationOptions & Readonly<{ includeManualChoices?: boolean }>,
+    registry: Awaited<ReturnType<typeof readTriageProjectRegistryV1>> | undefined,
 ) {
-    // Automatic placement needs a repository identity. Authoring can still offer manual project choices.
-    const registry = repository === undefined && options?.includeManualChoices !== true
-        ? undefined
-        : await readTriageProjectRegistryV1(host, options);
     const projects = registry?.status === 'read' ? registry.projects : [];
     return { ...resolveTriageActionPlacementV1({
         workspaceMode: action.workspaceMode, profile, forge: repository,
         projects,
         registryComplete: registry?.status === 'read' && registry.complete,
-    }), availableCandidates: projects,
-        ...(registry?.status === 'unavailable' && registry.failure !== undefined ? { failure: registry.failure } : {}) };
+    }), ...(registry?.status === 'unavailable' && registry.failure !== undefined ? { failure: registry.failure } : {}) };
+}
+
+/** All configured starts consult the same current project/placement owner. */
+export async function readTriageActionPlacementV1(
+    host: TriageActionResolutionHostV1,
+    action: Pick<TriageActionV1, 'workspaceMode'>,
+    profile: TriageActionProfilePreferencesV1 | undefined,
+    repository: TriageForgeIdentityV1 | undefined,
+    options?: PluginCancellationOptions,
+) {
+    // Manual choices are loaded by the host picker. Automatic placement needs a repository.
+    const registry = repository === undefined
+        ? undefined
+        : await readTriageProjectRegistryV1(host, options);
+    return resolveTriageActionPlacementFromRegistryV1(action, profile, repository, registry);
 }
 
 /**
@@ -440,9 +449,20 @@ export async function resolveTriageActionReferencesV1(
     }>,
     options?: PluginCancellationOptions,
 ): Promise<TriageActionReferencesV1> {
-    const profile = action.profileId === null
-        ? null
-        : await readTriageActionProfileV1(host, action.profileId, options);
+    const invocationId = action.target.promptInvocationId;
+    const [profile, prompt] = await Promise.all([
+        action.profileId === null
+            ? Promise.resolve(null)
+            : readTriageActionProfileV1(host, action.profileId, options),
+        invocationId === null
+            ? Promise.resolve(null)
+            : readTriageActionPromptV1(
+                host,
+                invocationId,
+                action.target.promptArgsText,
+                options,
+            ),
+    ]);
     if (profile !== null && profile.status !== 'read') {
         if (profile.status === 'notVisible') {
             return {
@@ -460,15 +480,6 @@ export async function resolveTriageActionReferencesV1(
         };
     }
 
-    const invocationId = action.target.promptInvocationId;
-    const prompt = invocationId === null
-        ? null
-        : await readTriageActionPromptV1(
-            host,
-            invocationId,
-            action.target.promptArgsText,
-            options,
-        );
     if (prompt !== null && prompt.status !== 'resolved') {
         if (prompt.status === 'invalidInvocation') {
             return { status: 'referenceInvalid', reference: 'prompt', id: prompt.invocationId };

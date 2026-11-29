@@ -1079,6 +1079,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     instance: detail?.kind === 'ready' ? detail.input.instance
       : detail?.kind === 'reading' && props.exactRead != null ? props.admittedInstance : undefined,
     refreshGeneration: props.refreshGeneration,
+    demandFixMount: tabSelection.value !== 'overview'
+      && tabSelection.value !== 'activity'
+      && tabSelection.value !== 'session',
   });
   const fixRetry = fixPullRequest.state?.kind === 'unreachable' ? fixPullRequest.state.retry : null;
   const reportFixRetry = props.onFixPullRequestsRetryChange;

@@ -2,7 +2,8 @@ import * as React from 'react';
 import type {
     SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { JsonValue as StrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { canonicalSessionDraftAddressV2, DiscussionDraftDocumentV2Schema, type DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { canonicalSessionDraftAddressV2, DiscussionDraftDocumentV2Schema, type DiscussionDraftDocumentV2, type DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
@@ -94,24 +95,42 @@ const SUBMITTED_FIELD_IDS = [...COMPOSER_FIELD_IDS, 'passage', 'submission', 're
 const NEW_DISCUSSION_FIELD_IDS = [...SUBMITTED_FIELD_IDS, 'title', 'participants'] as const;
 const NO_RECIPIENTS: readonly DiscussionParticipantRefV1[] = Object.freeze([]);
 const NO_DISCUSSION_COMPOSER_VALUE: DiscussionComposerValue = Object.freeze({ text: '', mentions: Object.freeze([]) });
+const parsedDocumentCache = new WeakMap<object, DiscussionDraftDocumentV2 | null>();
 
-function readDiscussionComposerSnapshot(scope: ServerAccountScope, address: DiscussionDraftAddress) {
-    const snapshot = getSessionComposerDraftSnapshot(scope, address);
-    return snapshot?.targetKind === address.kind ? snapshot : null;
+function parseDiscussionDraftDocument(rawDocument: unknown): DiscussionDraftDocumentV2 | null {
+    if (!rawDocument || typeof rawDocument !== 'object') return null;
+    if (parsedDocumentCache.has(rawDocument)) return parsedDocumentCache.get(rawDocument) ?? null;
+    const parsed = DiscussionDraftDocumentV2Schema.safeParse(rawDocument);
+    const result = parsed.success ? parsed.data : null;
+    parsedDocumentCache.set(rawDocument, result);
+    return result;
 }
 
-function readDiscussionComposerValue(snapshot: ReturnType<typeof readDiscussionComposerSnapshot>): DiscussionComposerValue {
-    const text = typeof snapshot?.composer.text.value === 'string' ? snapshot.composer.text.value : '';
-    const attachments = DiscussionDraftDocumentV2Schema.shape.composer.shape.attachments.shape.value.safeParse(snapshot?.composer.attachments.value);
-    return { text, mentions: parseComposerStructuredInputMentionsForText(snapshot?.composer.mentions.value, text).mentions,
-        ...(attachments.success && attachments.data.length > 0 ? { attachments: attachments.data } : {}) };
+type RawDiscussionDraftDocumentLike = Readonly<{
+    target?: Readonly<{ kind?: unknown }>;
+    title?: unknown;
+    recipients?: unknown;
+    replyTarget?: unknown;
+    participants?: unknown;
+    passage?: unknown;
+    submission?: unknown;
+}>;
+
+function sameNonComposerDocumentFields(left: unknown, right: unknown): boolean {
+    if (left === right) return true;
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+    const a = left as RawDiscussionDraftDocumentLike;
+    const b = right as RawDiscussionDraftDocumentLike;
+    return a.target?.kind === b.target?.kind
+        && a.title === b.title
+        && a.recipients === b.recipients
+        && a.replyTarget === b.replyTarget
+        && a.participants === b.participants
+        && a.passage === b.passage
+        && a.submission === b.submission;
 }
 
-function readDiscussionDraftFields(
-    scope: ServerAccountScope,
-    address: DiscussionDraftAddress,
-    composer?: DiscussionComposerValue,
-): DiscussionComposerValue & Readonly<{
+type NonComposerDraftFields = Readonly<{
     title: string;
     recipients: readonly DiscussionParticipantRefV1[];
     recipientsMutationId?: string;
@@ -121,10 +140,12 @@ function readDiscussionDraftFields(
     participantsMutationId?: string;
     passage: DocPassageRefV1 | null;
     submitted: DiscussionDraftSubmittedContentV2 | null;
-}> {
-    const snapshot = readDiscussionComposerSnapshot(scope, address);
-    const parsedDocument = DiscussionDraftDocumentV2Schema.safeParse(getSessionDraftSnapshot(scope, address)?.document);
-    const document = parsedDocument.success ? parsedDocument.data : null;
+}>;
+
+function extractNonComposerDraftFields(
+    address: DiscussionDraftAddress,
+    document: DiscussionDraftDocumentV2 | null,
+): NonComposerDraftFields {
     return {
         title: address.kind === 'newDiscussion'
             && document?.target.kind === 'newDiscussion'
@@ -132,7 +153,6 @@ function readDiscussionDraftFields(
             && typeof document.title.value === 'string'
             ? document.title.value
             : '',
-        ...(composer ?? readDiscussionComposerValue(snapshot)),
         recipients: document?.recipients?.value ?? NO_RECIPIENTS,
         recipientsMutationId: document?.recipients?.mutationId,
         replyTarget: document?.replyTarget?.value ?? null,
@@ -144,26 +164,40 @@ function readDiscussionDraftFields(
     };
 }
 
+function readDiscussionComposerSnapshot(scope: ServerAccountScope, address: DiscussionDraftAddress) {
+    const snapshot = getSessionComposerDraftSnapshot(scope, address);
+    return snapshot?.targetKind === address.kind ? snapshot : null;
+}
+
+function readDiscussionComposerValue(snapshot: ReturnType<typeof readDiscussionComposerSnapshot>): DiscussionComposerValue {
+    const text = typeof snapshot?.composer.text.value === 'string' ? snapshot.composer.text.value : '';
+    const rawAttachments = snapshot?.composer.attachments.value;
+    const attachments = Array.isArray(rawAttachments) && rawAttachments.length > 0
+        ? DiscussionDraftDocumentV2Schema.shape.composer.shape.attachments.shape.value.safeParse(rawAttachments)
+        : null;
+    return { text, mentions: parseComposerStructuredInputMentionsForText(snapshot?.composer.mentions.value, text).mentions,
+        ...(attachments?.success && attachments.data.length > 0 ? { attachments: attachments.data } : {}) };
+}
+
+function readDiscussionDraftFields(
+    scope: ServerAccountScope,
+    address: DiscussionDraftAddress,
+    composer?: DiscussionComposerValue,
+): DiscussionComposerValue & NonComposerDraftFields {
+    const snapshot = readDiscussionComposerSnapshot(scope, address);
+    const document = parseDiscussionDraftDocument(getSessionDraftSnapshot(scope, address)?.document);
+    return {
+        ...(composer ?? readDiscussionComposerValue(snapshot)),
+        ...extractNonComposerDraftFields(address, document),
+    };
+}
+
 type DiscussionDraftView = Readonly<{
     status: SessionDraftStatus;
     conflict: SessionDraftConflict | null;
     attempt: SessionDiscussionDraftMutationAttempt | null;
     fields: ReturnType<typeof readDiscussionDraftFields>;
 }>;
-
-function readDiscussionDraftView(
-    scope: ServerAccountScope,
-    address: DiscussionDraftAddress,
-    snapshot: ReturnType<typeof readDiscussionComposerSnapshot>,
-    includeComposer: boolean,
-): DiscussionDraftView {
-    return {
-        status: snapshot?.status ?? 'clean',
-        conflict: snapshot?.conflict ?? null,
-        attempt: snapshot?.localSupplement.discussionMutationAttempt ?? null,
-        fields: readDiscussionDraftFields(scope, address, includeComposer ? undefined : NO_DISCUSSION_COMPOSER_VALUE),
-    };
-}
 
 function mentionValues(mentions: readonly ComposerStructuredInputMention[]): readonly StrictJsonValue[] {
     return mentions.map(mention => StrictJsonValueSchema.parse(mention));
@@ -221,6 +255,42 @@ export function seedDiscussionDraft(input: DiscussionComposerValue & Readonly<{
 }
 
 /**
+ * Narrow selector for whether a Discussion draft currently addresses a Session mention.
+ * Plain-text keystrokes leave `composer.mentions` unchanged, so subscribers do 0 Zod parses and 0 re-renders.
+ */
+export function useDiscussionDraftHasSessionMention(params: Readonly<{
+    scope: ServerAccountScope;
+    address: DiscussionDraftAddress;
+}>): boolean {
+    const scope = React.useMemo<ServerAccountScope>(() => ({
+        serverId: params.scope.serverId,
+        accountId: params.scope.accountId,
+    }), [params.scope.accountId, params.scope.serverId]);
+    const addressKey = canonicalSessionDraftAddressV2(params.address);
+    const address = React.useMemo<DiscussionDraftAddress>(() => params.address, [addressKey]);
+    const subscribe = React.useCallback(
+        (listener: () => void) => subscribeSessionDraft(scope, address, listener),
+        [address, scope],
+    );
+    const readHasSessionMention = React.useMemo(() => {
+        let cachedField: unknown;
+        let cachedResult = false;
+        return () => {
+            const next = readDiscussionComposerSnapshot(scope, address);
+            const mentionsField = next?.composer.mentions;
+            if (mentionsField === cachedField) return cachedResult;
+            cachedField = mentionsField;
+            const raw = mentionsField?.value;
+            cachedResult = Array.isArray(raw) && raw.some(
+                (entry) => entry !== null && typeof entry === 'object' && 'kind' in entry && entry.kind === MENTION_KIND_V1.session,
+            );
+            return cachedResult;
+        };
+    }, [address, scope]);
+    return React.useSyncExternalStore(subscribe, readHasSessionMention, readHasSessionMention);
+}
+
+/**
  * React projection over the synchronized V2 draft repository. This hook owns
  * no persistence, retry queue or draft lifecycle; desktop and mobile consumers
  * therefore observe the same exact Home/Account/address document.
@@ -254,12 +324,70 @@ export function useDiscussionDraft(params: Readonly<{
     // keystroke, a revision or timestamp) keeps the view and renders nothing.
     const readView = React.useMemo(() => {
         let source: ReturnType<typeof readDiscussionComposerSnapshot> | undefined;
+        let sourceRawDoc: unknown;
+        let cachedNonComposer: NonComposerDraftFields | undefined;
+        let cachedMentionsField: unknown;
+        let cachedMentions: readonly ComposerStructuredInputMention[] = NO_DISCUSSION_COMPOSER_VALUE.mentions;
+        let cachedAttachmentsField: unknown;
+        let cachedAttachments: DiscussionComposerValue['attachments'];
         let view: DiscussionDraftView | undefined;
         return () => {
             const next = readDiscussionComposerSnapshot(scope, address);
-            if (view !== undefined && next === source) return view;
+            const rawDoc = getSessionDraftSnapshot(scope, address)?.document ?? null;
+            if (view !== undefined && next === source && rawDoc === sourceRawDoc) return view;
+            const status = next?.status ?? 'clean';
+            const conflict = next?.conflict ?? null;
+            const attempt = next?.localSupplement.discussionMutationAttempt ?? null;
+            const nonComposerUnchanged = cachedNonComposer !== undefined && sameNonComposerDocumentFields(rawDoc, sourceRawDoc);
+            if (!includeComposer && view !== undefined && nonComposerUnchanged
+                && status === view.status && conflict === view.conflict && attempt === view.attempt) {
+                source = next;
+                sourceRawDoc = rawDoc;
+                return view;
+            }
+            if (!nonComposerUnchanged) {
+                cachedNonComposer = extractNonComposerDraftFields(address, parseDiscussionDraftDocument(rawDoc));
+            }
             source = next;
-            view = retainDeep(view, readDiscussionDraftView(scope, address, next, includeComposer));
+            sourceRawDoc = rawDoc;
+            let composerValue: DiscussionComposerValue;
+            if (!includeComposer) {
+                composerValue = NO_DISCUSSION_COMPOSER_VALUE;
+            } else {
+                const text = typeof next?.composer.text.value === 'string' ? next.composer.text.value : '';
+                const mentionsField = next?.composer.mentions;
+                if (mentionsField !== cachedMentionsField || cachedMentions.length > 0) {
+                    cachedMentionsField = mentionsField;
+                    cachedMentions = parseComposerStructuredInputMentionsForText(mentionsField?.value, text).mentions;
+                }
+                const attachmentsField = next?.composer.attachments;
+                if (attachmentsField !== cachedAttachmentsField) {
+                    cachedAttachmentsField = attachmentsField;
+                    const rawAttachments = attachmentsField?.value;
+                    const parsedAttachments = Array.isArray(rawAttachments) && rawAttachments.length > 0
+                        ? DiscussionDraftDocumentV2Schema.shape.composer.shape.attachments.shape.value.safeParse(rawAttachments)
+                        : null;
+                    cachedAttachments = parsedAttachments?.success && parsedAttachments.data.length > 0
+                        ? parsedAttachments.data : undefined;
+                }
+                composerValue = {
+                    text,
+                    mentions: cachedMentions,
+                    ...(cachedAttachments ? { attachments: cachedAttachments } : {}),
+                };
+            }
+            const nextView: DiscussionDraftView = {
+                status,
+                conflict,
+                attempt,
+                fields: { ...composerValue, ...cachedNonComposer! },
+            };
+            view = nonComposerUnchanged && includeComposer
+                ? (view && view.status === nextView.status && view.conflict === nextView.conflict
+                    && view.attempt === nextView.attempt && view.fields.text === nextView.fields.text
+                    && view.fields.mentions === nextView.fields.mentions
+                    && view.fields.attachments === nextView.fields.attachments ? view : nextView)
+                : retainDeep(view, nextView);
             return view;
         };
     }, [address, includeComposer, scope]);

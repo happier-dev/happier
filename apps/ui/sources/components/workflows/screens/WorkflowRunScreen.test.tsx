@@ -1454,10 +1454,9 @@ describe('WorkflowRunScreen', () => {
         expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent === true)
             .map(([input]) => input.lifecycles ?? null)).toEqual([null]);
     });
-    it('paints a terminal Run before the Usage continuation and totals both pages once', async () => {
+    it('does not eagerly drain off-screen invocation pages for terminal Run usage and totals once loaded (R2-UI-3)', async () => {
         Object.assign(platformViewport, { width: 390, height: 900 });
         const run = createWorkflowRunSummaryFixture({ state: 'succeeded', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
-        const tail = createDeferred<void>();
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333' });
         const execution = (id: string, sequence: string, tokens: number) => {
             const index = createWorkflowInvocationIndexFixture({ id, runId: run.id, parentRecordId: root.id, sequence, lifecycle: 'completed' });
@@ -1471,19 +1470,19 @@ describe('WorkflowRunScreen', () => {
         const first = execution('88888888-8888-4888-8888-888888888888', '1', 100);
         const second = execution('99999999-9999-4999-8999-999999999999', '2', 50);
         await renderRunScreen({ run, invocations: [root, first.index], invocationDetails: [first],
-            attentionInvocations: [], historyNextCursor: 'usage-tail', historyContinuation: async () => {
-                await tail.promise;
-                return { ...invocationPage([second.index]), invocationDetails: [second] };
-            } });
-        try {
-            await vi.waitFor(() => expect(detailActions.listInvocations.mock.calls.some(([input]) => input.cursor === 'usage-tail')).toBe(true));
-            expect(readContentProps()?.run.state).toBe('succeeded');
-            expect(readContentProps()?.usageLabel).toBeNull();
-        } finally {
-            await act(async () => tail.resolve());
-        }
-        await vi.waitFor(() => expect(readContentProps()?.usageLabel).toContain('150'));
+            attentionInvocations: [], historyNextCursor: 'usage-tail', historyContinuation: async () => ({
+                ...invocationPage([second.index]), invocationDetails: [second],
+            }) });
+        // Cost contract (R2-UI-3): opening a multi-page terminal Run must NOT eagerly fetch off-screen pages.
         expect(detailActions.getRun).toHaveBeenCalledTimes(1);
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent === true && !input.lifecycles)
+            .map(([input]) => input.cursor ?? null)).toEqual([null]);
+        expect(readContentProps()?.run.state).toBe('succeeded');
+        expect(readContentProps()?.usageLabel).toBeNull();
+
+        // Once the user loads the remaining page, usage is accumulated from the already-loaded pages with 0 extra reads.
+        await act(async () => { await readContentProps()?.onLoadMoreInvocations?.(); });
+        await vi.waitFor(() => expect(readContentProps()?.usageLabel).toContain('150'));
         expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent === true && !input.lifecycles)
             .map(([input]) => input.cursor ?? null)).toEqual([null, 'usage-tail']);
     });
@@ -1707,7 +1706,7 @@ describe('WorkflowRunScreen', () => {
             workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
         };
         let liveRoles: Readonly<Record<string, RoleArtifactV1>> = { [roleId]: acceptedRole };
-        const child = createWorkflowDefinitionFixture({ defaults: { engine: { role: roleId } } });
+        const child = createWorkflowDefinitionFixture({ defaults: { roleId: roleId } });
         let liveChild: typeof child | null = child;
         const definition = createWorkflowDefinitionFixture({ blocks: [
             { kind: 'workflow', id: 'nested', workflowRef: childRef, input: {} },
@@ -1955,9 +1954,9 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
         const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
         expect(request.source).toMatchObject({ kind: 'inline', replay: { runId: '11111111-1111-4111-8111-111111111111', agentOverride: {
-            sourceKey: '$root', blockId: 'analyze', engine: { agentTarget: {
+            sourceKey: '$root', blockId: 'analyze', agentTarget: {
                 kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-            }, modelSelection },
+            }, modelSelection,
         } } });
         expect(request.executionTarget).toEqual(ACCEPTED_CONTEXT.executionTarget);
         expect(detailActions.retryInvocation).not.toHaveBeenCalled();
@@ -3585,7 +3584,7 @@ describe('WorkflowRunScreen', () => {
             expect(readContentProps()?.machineReachable).toBe(false);
             expect(machine.activeAt).toBe(activeAt - 1);
         }
-        if (state === 'supplementalCancelled' || state === 'supplementalRetired' || state === 'supplementalFocusRetired') {
+        if (state === 'supplemental503' || state === 'supplemental403' || state === 'supplementalCancelled' || state === 'supplementalRetired' || state === 'supplementalFocusRetired') {
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
             const { createUiWorkflowAction } = await import('@/sync/ops/actions/workflowActionDeps');
             const account = await captureLazyActionAccountContext(servedHomeId);
@@ -3593,36 +3592,33 @@ describe('WorkflowRunScreen', () => {
             supplementalRecoveryLookupEffect = state === 'supplementalCancelled'
                 ? () => controller.abort()
                 : state === 'supplementalFocusRetired' ? () => retireActiveServerAccountScopeLifetime()
-                : () => TokenStorage.removeCredentialsForServerUrl('https://server-a', { serverId: servedHomeId });
+                : state === 'supplementalRetired' ? () => TokenStorage.removeCredentialsForServerUrl('https://server-a', { serverId: servedHomeId })
+                : undefined;
             try {
                 await act(async () => {
                     const response = createUiWorkflowAction({ account })({ actionId: 'workflow.run.invocations.get',
                         input: { runId: step.runId, invocationId: step.id }, signal: controller.signal,
                         context: { surface: 'ui', authority: 'present_user', serverId: servedHomeId, runtimeAccountId: 'account-a' } });
                     if (state === 'supplementalCancelled') await expect(response).rejects.toBeInstanceOf(Error);
-                    // Explicit Home Actions survive focused Sync retirement, but never credential withdrawal.
-                    else if (state === 'supplementalFocusRetired') await expect(response).resolves.toMatchObject({ invocation: { index: { id: step.id } } });
+                    else if (state === 'supplemental403') await expect(response).rejects.toMatchObject({ status: 403 });
+                    // Explicit Home Actions survive focused Sync retirement, and 503 preserves Account history.
+                    else if (state === 'supplementalFocusRetired' || state === 'supplemental503') {
+                        await expect(response).resolves.toMatchObject({ invocation: { index: { id: step.id },
+                            progress: { recovery: { input: { value: { document: { text: 'Retained objective' } } } } } } });
+                    }
                     else await expect(response).resolves.toEqual({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' });
                 });
-                expect(supplementalRecoveryLookupFailures).toEqual([503]);
+                expect(supplementalRecoveryLookupFailures).toEqual([state === 'supplemental403' ? 403 : 503]);
                 expect(nativeRecoveryReads).toEqual([]);
             } finally { account.dispose(); }
             return;
         }
         await act(async () => readContentProps()?.onSelectInvocation(step.id));
         await act(async () => {});
-        if (state === 'supplemental403') {
-            expect(supplementalRecoveryLookupFailures).toEqual([403]);
-            expect(readContentProps()?.selectedInvocationProgress?.recovery).toBeUndefined();
-            expect(readContentProps()?.selectedInvocationProgress?.execution).toBeUndefined();
-            expect(nativeRecoveryReads).toEqual([]);
-            return;
-        }
         expect(readContentProps()?.selectedInvocationProgress?.recovery).toMatchObject({ input: { value: {
             document: { text: 'Retained objective' },
         } } });
         expect(readContentProps()?.selectedInvocationRecoveryAvailability?.continueSameConversation.kind).toBe('unavailable');
-        if (state === 'supplemental503') expect(supplementalRecoveryLookupFailures).toEqual([503]);
         if (state === 'unknown') expect(nativeRecoveryReads).toContain(step.id);
         else expect(nativeRecoveryReads).toEqual([]);
         expect(detailActions.retryInvocation).not.toHaveBeenCalled();

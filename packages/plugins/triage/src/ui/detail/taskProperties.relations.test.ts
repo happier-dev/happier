@@ -11,6 +11,7 @@ import {
 import {
   projectTriageTaskBlockersV1,
   projectTriageTaskPropertiesV1,
+  projectTriageTaskRelationEntryV1,
   triageTaskRelationCandidatesV1,
 } from './taskProperties.js';
 
@@ -122,5 +123,32 @@ describe('task relation pickers (Parent, Blocked by)', () => {
     );
     // "Add a blocker" in the story chapter offers the same rows.
     expect(blockers.choices).toEqual(expected);
+  });
+
+  it('projects sub-task relation entries in O(1) per entry without scanning all candidates (R2-UI-5)', () => {
+    const manyRows = Array.from({ length: 200 }, (_, i) =>
+      row(String(1000 + i), `Task ${i}`, { updatedAtMs: 1000 + i, done: i % 3 === 0 }),
+    );
+    const baseCandidates = triageTaskRelationCandidatesV1(manyRows);
+    let valuesScans = 0;
+    const instrumented: ReadonlyMap<string, ReturnType<typeof baseCandidates.get> extends infer V ? NonNullable<V> : never> = {
+      get size() { return baseCandidates.size; },
+      get: (key) => baseCandidates.get(key),
+      has: (key) => baseCandidates.has(key),
+      forEach: (...args) => { valuesScans += 1; return baseCandidates.forEach(...args); },
+      entries: () => { valuesScans += 1; return baseCandidates.entries(); },
+      keys: () => { valuesScans += 1; return baseCandidates.keys(); },
+      values: () => { valuesScans += 1; return baseCandidates.values(); },
+      [Symbol.iterator]: () => { valuesScans += 1; return baseCandidates[Symbol.iterator](); },
+    };
+
+    const childRefs = manyRows.slice(0, 10).map((r) => r.entryRef);
+    const projected = childRefs.map((ref) =>
+      projectTriageTaskRelationEntryV1(ref, instrumented, text),
+    );
+    expect(projected).toHaveLength(10);
+    expect(projected[0]).toMatchObject({ title: 'Task 0', designation: '#1000', status: 'completed' });
+    // Cost contract (R2-UI-5): O(K) lookups, 0 full-map scans!
+    expect(valuesScans).toBe(0);
   });
 });

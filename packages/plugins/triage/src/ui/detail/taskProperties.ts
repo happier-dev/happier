@@ -404,6 +404,23 @@ export function projectTriageTaskPropertiesV1(
   return items;
 }
 
+/** One read-only relation row (such as a Sub-task) projected in O(1) from the window's candidate map. */
+export function projectTriageTaskRelationEntryV1(
+  ref: TriageEntryRefV1,
+  candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>,
+  text: Text,
+): RelationListEntry {
+  const candidate = describe(ref, candidates, text);
+  return {
+    id: candidate.key,
+    title: candidate.title,
+    ...(candidate.designation === undefined
+      ? {}
+      : { designation: candidate.designation }),
+    ...(candidate.status === null ? {} : { status: candidate.status }),
+  };
+}
+
 /** What blocks the task, as relation rows: every blocker it holds, the ones the window can name by their title. */
 export function projectTriageTaskBlockersV1(
   input: Readonly<{

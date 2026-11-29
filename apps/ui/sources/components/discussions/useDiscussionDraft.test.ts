@@ -16,7 +16,7 @@ import {
     type SessionDraftRepositoryTransport,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncryption';
-import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { DiscussionDraftDocumentV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { DiscussionDraftSubmission } from '@/sync/ops/discussions/discussionRepository';
 
 import { seedDiscussionDraft, useDiscussionDraft } from './useDiscussionDraft';
@@ -632,5 +632,38 @@ describe('useDiscussionDraft', () => {
         const kept = await renderHook(() => useDiscussionDraft({ scope, address: newAddress }));
         expect(kept.getCurrent().text).toBe('My own unsent words');
         await kept.unmount();
+    });
+
+    it('does not re-run DiscussionDraftDocumentV2Schema.safeParse or re-render composer:false subscribers on plain-text keystrokes (R2-UI-2)', async () => {
+        writeDiscussionSessionDraft({ scope, address: existingAddress, patch: { text: '', mentions: [] } });
+        let hostRenders = 0;
+        const composerHook = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress, composer: true }));
+        const hostHook = await renderHook(() => {
+            hostRenders += 1;
+            return useDiscussionDraft({ scope, address: existingAddress, composer: false });
+        });
+        const safeParseSpy = vi.spyOn(DiscussionDraftDocumentV2Schema, 'safeParse');
+        try {
+            const initialHostRenders = hostRenders;
+            for (let i = 1; i <= 10; i++) {
+                act(() => {
+                    composerHook.getCurrent().setComposer({ text: 'a'.repeat(i), mentions: [] });
+                });
+            }
+            // Cost contract (R2-UI-2): 0 full Zod document parses and 0 host re-renders on plain-text keystrokes.
+            expect(safeParseSpy).toHaveBeenCalledTimes(0);
+            expect(hostRenders).toBe(initialHostRenders);
+            expect(composerHook.getCurrent().text).toBe('aaaaaaaaaa');
+
+            // Real-change control: non-composer mutations still reach the composer:false subscriber.
+            act(() => {
+                composerHook.getCurrent().setReplyTarget({ kind: 'message', messageId: 'msg-42' });
+            });
+            expect(hostHook.getCurrent().replyTarget).toEqual({ kind: 'message', messageId: 'msg-42' });
+        } finally {
+            safeParseSpy.mockRestore();
+            await composerHook.unmount();
+            await hostHook.unmount();
+        }
     });
 });

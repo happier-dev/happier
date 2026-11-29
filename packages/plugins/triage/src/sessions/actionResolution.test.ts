@@ -210,7 +210,10 @@ describe('resolveTriageActionReferencesV1', () => {
             reference: 'profile',
             id: 'profile-deleted',
         });
-        expect(asked).toEqual([TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1]);
+        expect(asked).toEqual([
+            TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1,
+            TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1,
+        ]);
     });
 
     it('separates a catalog that did not answer from one that answered "no"', async () => {
@@ -431,6 +434,43 @@ describe('readTriagePromptInvocationsV1', () => {
         expect(await readTriagePromptInvocationsV1(host)).toMatchObject({
             status: 'read',
             coverage: 'truncated',
+        });
+    });
+
+    it('dispatches profile and prompt reference reads concurrently in resolveTriageActionReferencesV1', async () => {
+        const asked: string[] = [];
+        let resolveProfiles!: (value: unknown) => void;
+        let resolvePrompt!: (value: unknown) => void;
+        const host: TriageActionResolutionHostV1 = {
+            executeAction(action) {
+                asked.push(String(action));
+                if (action === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) {
+                    return new Promise((resolve) => { resolveProfiles = resolve; });
+                }
+                if (action === TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1) {
+                    return new Promise((resolve) => { resolvePrompt = resolve; });
+                }
+                throw new Error(`Unexpected action: ${String(action)}`);
+            },
+        };
+
+        const pending = resolveTriageActionReferencesV1(host, {
+            profileId: 'profile-1',
+            target: { promptInvocationId: 'prompt-1', promptArgsText: 'arg' },
+        });
+        await Promise.resolve();
+        // Cost contract (R2-UI-4): both reads must be in flight concurrently before either settles.
+        expect(asked).toEqual([
+            TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1,
+            TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1,
+        ]);
+
+        resolveProfiles(PROFILES);
+        resolvePrompt({ status: 'resolved', text: 'Resolved prompt text' });
+        await expect(pending).resolves.toMatchObject({
+            status: 'resolved',
+            profile: { profileId: 'profile-1' },
+            prompt: { text: 'Resolved prompt text' },
         });
     });
 });

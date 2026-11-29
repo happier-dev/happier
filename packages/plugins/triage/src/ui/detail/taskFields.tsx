@@ -23,7 +23,7 @@ import { resolveTriageSourceDescriptorV1, resolveTriageSourceTaskOperationV1 } f
 import { useTriageTaskCommit, useTriageTaskWriteState } from './taskWrite.js';
 import { defaultTriageTaskDraftPlaceV1, recentTriageTaskDraftPlaceV1, suggestTriageTaskDraftPlacesV1 } from '../taskDraftPlaces.js';
 import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type TriageTaskCreationPlacesPageV1 } from './taskCreationPlaces.js';
-import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
+import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
 import { projectTriageTaskDraftStatusV1 } from './taskDraftStatus.js';
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { TriageTaskOriginLink, TriageTaskReviewOriginLink } from './taskOrigin.js';
@@ -735,6 +735,67 @@ const NO_TASK_RELATIONS: TriageEditTaskPlacementV1['relations'] = Object.freeze(
  */
 export const TriageTaskControlsPlacementContext = React.createContext<'header' | 'story'>('header');
 
+/** Isolated leaf editor for Title & Notes so keystrokes never re-render `TriageEditTaskScope`. */
+function TriageTaskTextEditor(props: Readonly<{
+  initialDraft: Record<string, unknown>;
+  values: TriageTaskFieldsV1 | null;
+  address: Readonly<{ v: 1; entryRef: TriageEntryRefV1; sourceInstanceId: TriageSourceInstanceIdV1; lastKnownLocator: TriageEntryLocatorV1 }>;
+  textFields: readonly (typeof TASK_TEXT_FIELDS)[number][];
+  canEdit: boolean;
+  disabled: boolean;
+  valuesNotice: React.ReactElement | null;
+  write: ReturnType<typeof useTriageTaskCommit>;
+  checkAgain: () => Promise<void>;
+  sourceName?: string;
+  sourceUrl?: string;
+  onClose: () => void;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  const [draft, setDraft] = React.useState<Record<string, unknown>>(() => props.initialDraft);
+  const [issues, setIssues] = React.useState<Record<string, string>>({});
+  const editText = (field: (typeof TASK_TEXT_FIELDS)[number], value: string) => {
+    setDraft(previous => ({ ...previous, [field]: value }));
+    setIssues({});
+  };
+  const prepareSaveText = () => {
+    if (!props.canEdit || props.disabled || props.values === null) return null;
+    const changed = Object.fromEntries(props.textFields.filter(field => !pluginJsonValuesEqual(draft[field], props.values![field]))
+      .map(field => [field, draft[field]]));
+    const fields = TriageTaskFieldsV1Schema.safeParse(changed);
+    if (!fields.success) {
+      setIssues(Object.fromEntries(fields.error.issues.map(issue => [String(issue.path[0]),
+        text('plugins.triage.tasks.invalidField', 'Check this value before saving.')])));
+      return null;
+    }
+    if (Object.keys(fields.data).length === 0) { props.onClose(); return null; }
+    return props.write.prepare(TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, { ...props.address, fields: fields.data });
+  };
+  const textHeld = props.disabled || !props.canEdit || props.write.busy;
+  const draftTitle = typeof draft.title === 'string' ? draft.title : '';
+  return <Stack gap="small" testID={TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1}>
+    {props.valuesNotice}
+    {!props.textFields.includes('title') ? null : <Form.TextField required label={triageTaskFieldTitleV1(text, 'title')}
+      disabled={textHeld} value={draftTitle} onChange={value => editText('title', value)} />}
+    {issues.title === undefined ? null : <Form.ValidationMessage message={issues.title} />}
+    {!props.textFields.includes('body') ? null : <Form.Field label={triageTaskFieldTitleV1(text, 'body')} disabled={textHeld}
+      {...(issues.body === undefined ? {} : { issue: issues.body })}>
+      <MarkdownEditor accessibilityLabel={triageTaskFieldTitleV1(text, 'body')} disabled={textHeld}
+        value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => editText('body', value)} />
+    </Form.Field>}
+    <Form.Actions>
+      <Action.Control action={TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1} title={text('plugins.triage.tasks.save', 'Save changes')}
+        disabled={textHeld || (props.textFields.includes('title') && draftTitle.trim().length === 0)}
+        controller={{ prepare: prepareSaveText, onSettled: execution => {
+          if (props.write.settle(execution)?.kind === 'applied') props.onClose();
+        } }} />
+      <Button title={text('plugins.triage.tasks.cancel', 'Cancel')} variant="secondary" disabled={props.write.busy} onPress={props.onClose} />
+    </Form.Actions>
+    <TaskWriteNotice result={props.write.result} sessionLink={props.write.sessionLink} sessionLinkFailure={props.write.sessionLinkFailure} checking={props.write.checking} onCheckAgain={props.checkAgain}
+      context={{ sourceName: props.sourceName, operation: 'edit', target: props.write.progress }}
+      sourceUrl={props.sourceUrl} />
+  </Stack>;
+}
+
 /**
  * Exact editable values belong to the source read, never to the bounded display projection.
  *
@@ -766,9 +827,8 @@ export function TriageEditTaskScope(props: Readonly<{
   const descriptor = resolveTriageSourceDescriptorV1(context.targetedContributions, props.row.entryRef.source);
   const kind = descriptor?.kinds.find((kind) => kind.id === props.row.entryRef.kindId);
   const snapshot = selected?.observation.snapshot;
-  const [editing, setEditing] = React.useState(false);
-  const [draft, setDraft] = React.useState<Record<string, unknown>>({});
-  const [issues, setIssues] = React.useState<Record<string, string>>({});
+  const [editingDraft, setEditingDraft] = React.useState<Record<string, unknown> | null>(null);
+  const editing = editingDraft !== null;
   const [statusOpen, setStatusOpen] = React.useState(false);
   // A tabbed source's story may carry the properties in its first step; until it claims them they stay above it.
   const [factsClaimed, setFactsClaimed] = React.useState(false);
@@ -808,7 +868,7 @@ export function TriageEditTaskScope(props: Readonly<{
   }
   const transitions = resolveTriageSourceTaskOperationV1(context.targetedContributions, props.row.entryRef.source, 'transition') === undefined
     ? [] : capabilities?.transitions ?? [];
-  const address = { v: 1, entryRef: props.row.entryRef, sourceInstanceId: selected.sourceInstanceId, lastKnownLocator: selected.observation.locator };
+  const address = { v: 1 as const, entryRef: props.row.entryRef, sourceInstanceId: selected.sourceInstanceId, lastKnownLocator: selected.observation.locator };
   const pending = props.disabled || executionUnavailable || props.instance === undefined || write.busy || write.checking;
   const disabled = pending || (write.result?.kind === 'uncertain' && rebaseFields === null);
   const statusDisabled = pending || write.result?.kind === 'uncertain';
@@ -827,12 +887,10 @@ export function TriageEditTaskScope(props: Readonly<{
     if (disabled || !canEdit) return;
     const current = values;
     if (current === null) return;
-    setIssues({});
-    setDraft(Object.fromEntries(TASK_TEXT_FIELDS.filter(field => Object.hasOwn(current, field)).map(field => [field, current[field]])));
-    setEditing(true);
+    setEditingDraft(Object.fromEntries(TASK_TEXT_FIELDS.filter(field => Object.hasOwn(current, field)).map(field => [field, current[field]])));
   };
   const checkAgain = async () => {
-    if (await write.checkAgain()) setEditing(false);
+    if (await write.checkAgain()) setEditingDraft(null);
   };
   // The status control says the task's current status in the source's own word ("In Review"); its menu is that
   // source's workflow. Its name keeps the operation for assistive technology.
@@ -862,7 +920,7 @@ export function TriageEditTaskScope(props: Readonly<{
     propertyAssigneeLabels.set(assigneeIds[0]!, snapshot.assigneeLabel);
   }
   const priorityFact = snapshot.facts.find((fact) => fact.id === 'priority');
-  const properties = projectTriageTaskPropertiesV1({
+  const properties = editing ? [] : projectTriageTaskPropertiesV1({
     ...(priorityFact?.value.kind === 'text' ? { priorityLabel: priorityFact.value.value } : {}), fields: editable, values: propertyValues, self: props.row.entryRef, candidates, assigneeLabels: propertyAssigneeLabels, assigneeFace: renderTriageTaskAssigneeFace,
     ...(props.taskFieldChoices === undefined ? {} : { fieldChoices: props.taskFieldChoices }),
     ...(assigneeDirectory === undefined ? {} : { assigneeDirectory }),
@@ -874,7 +932,7 @@ export function TriageEditTaskScope(props: Readonly<{
     : (snapshot.relations?.blockedBy?.length ?? 0) > 0
       ? projectTriageTaskBlockersV1({ blockedBy: snapshot.relations?.blockedBy ?? [], candidates, text }) : null;
   const subTasks = snapshot.relations?.children;
-  const childEntries = (subTasks?.entries ?? []).map(ref => projectTriageTaskBlockersV1({ blockedBy: [ref], candidates, text }).entries[0]!);
+  const childEntries = (subTasks?.entries ?? []).map(ref => projectTriageTaskRelationEntryV1(ref, candidates, text));
   const controls = editing || (workflow.form === null && properties.length === 0 && !readFailed && write.result === null) ? null : <Stack gap="medium">
     {workflow.form}
     {properties.length === 0 ? null : <PropertyList items={properties} disabled={disabled}
@@ -908,45 +966,20 @@ export function TriageEditTaskScope(props: Readonly<{
           { count: subTasks.total - childEntries.length }) } : {})} />,
     },
   };
-  const prepareSaveText = () => {
-    if (!canEdit || disabled || values === null) return null;
-    const changed = Object.fromEntries(textFields.filter(field => !pluginJsonValuesEqual(draft[field], values[field]))
-      .map(field => [field, draft[field]]));
-    const fields = TriageTaskFieldsV1Schema.safeParse(changed);
-    if (!fields.success) {
-      setIssues(Object.fromEntries(fields.error.issues.map(issue => [String(issue.path[0]),
-        text('plugins.triage.tasks.invalidField', 'Check this value before saving.')])));
-      return null;
-    }
-    if (Object.keys(fields.data).length === 0) { setEditing(false); return null; }
-    return write.prepare(TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, { ...address, fields: fields.data });
-  };
-  const editText = (field: (typeof TASK_TEXT_FIELDS)[number], value: string) => { setDraft(previous => ({ ...previous, [field]: value })); setIssues({}); };
-  const textHeld = disabled || !canEdit || write.busy;
-  const draftTitle = typeof draft.title === 'string' ? draft.title : '';
-  // The notes are the host's one Markdown editor (sources store them as Markdown), framed under their label.
-  const form = !editing ? null : <Stack gap="small" testID={TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1}>
-    {valuesNotice}
-    {!textFields.includes('title') ? null : <Form.TextField required label={triageTaskFieldTitleV1(text, 'title')}
-      disabled={textHeld} value={draftTitle} onChange={value => editText('title', value)} />}
-    {issues.title === undefined ? null : <Form.ValidationMessage message={issues.title} />}
-    {!textFields.includes('body') ? null : <Form.Field label={triageTaskFieldTitleV1(text, 'body')} disabled={textHeld}
-      {...(issues.body === undefined ? {} : { issue: issues.body })}>
-      <MarkdownEditor accessibilityLabel={triageTaskFieldTitleV1(text, 'body')} disabled={textHeld}
-        value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => editText('body', value)} />
-    </Form.Field>}
-    <Form.Actions>
-      <Action.Control action={TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1} title={text('plugins.triage.tasks.save', 'Save changes')}
-        disabled={textHeld || (textFields.includes('title') && draftTitle.trim().length === 0)}
-        controller={{ prepare: prepareSaveText, onSettled: execution => {
-          if (write.settle(execution)?.kind === 'applied') setEditing(false);
-        } }} />
-      <Button title={text('plugins.triage.tasks.cancel', 'Cancel')} variant="secondary" disabled={write.busy} onPress={() => setEditing(false)} />
-    </Form.Actions>
-    <TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure} checking={write.checking} onCheckAgain={checkAgain}
-      context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress }}
-      sourceUrl={selected.observation.locator.webUrl} />
-  </Stack>;
+  const form = editingDraft === null ? null : <TriageTaskTextEditor
+    initialDraft={editingDraft}
+    values={values}
+    address={address}
+    textFields={textFields}
+    canEdit={canEdit}
+    disabled={disabled}
+    valuesNotice={valuesNotice}
+    write={write}
+    checkAgain={checkAgain}
+    sourceName={descriptor?.displayName}
+    sourceUrl={selected.observation.locator.webUrl}
+    onClose={() => setEditingDraft(null)}
+  />;
   const edit = canEditText ? { open: () => { void openEditor(); }, disabled } : null;
   const completeTransition = currentCategory === 'completed' ? undefined : transitions.find(transition => transition.state !== undefined
     && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0);

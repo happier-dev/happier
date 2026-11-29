@@ -115,7 +115,7 @@ import {
 } from '../run/useWorkflowRunComposerModal';
 import { projectAcceptedWorkflowRunTarget } from '../run/projectAcceptedWorkflowRunTarget';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { WorkflowRunAgentOverrideField } from '../run/WorkflowRunAgentOverrideField';
+import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '../run/WorkflowRunAgentOverrideField';
 import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -156,6 +156,34 @@ import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfaceP
  * selected invocation, view, in-flight command — never a second lifecycle
  * interpretation.
  */
+
+/** Accumulates optional terminal Run usage strictly from already-loaded invocation pages (no eager off-page fetches). */
+function publishWorkflowRunUsageFromLoadedPages(
+    runId: string,
+    scope: Parameters<typeof workflowRunStoreKey>[1],
+): void {
+    const store = getStorage().getState();
+    const key = workflowRunStoreKey(runId, scope);
+    const row = store.workflowRunsById[key];
+    const detail = row?.detail;
+    if (!detail || !isTerminalWorkflowRunState(detail.run.state) || detail.usage !== undefined) return;
+    if (row.summary?.revision !== detail.run.revision) return;
+    const invocationEntry = store.workflowRunInvocationsByRunId[key];
+    const history = invocationEntry?.history;
+    if (!history?.loaded || history.nextCursor !== null || history.parentRevision !== detail.run.revision) return;
+    const usage = createWorkflowRunUsageAccumulatorV1();
+    for (const id of history.invocationIds) {
+        const fact = invocationEntry.factsById[id];
+        const progress = fact?.opened?.index.contentRevision === fact?.contentRevision
+            ? fact?.opened?.progress : undefined;
+        if (!progress) return;
+        usage.add(progress);
+    }
+    const total = usage.read();
+    if (total) {
+        publishOpenedWorkflowRunDetail({ ...detail, usage: total }, scope);
+    }
+}
 
 const styles = StyleSheet.create((theme) => ({
     // The page's paper, as the editor's page paints it (lab run-A): the Run is a document, not a canvas.
@@ -547,7 +575,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     const [selectedReadProblem, setSelectedReadProblem] = React.useState<WorkflowProblemPresentation | null>(null);
     const [runAgainInputOpen, setRunAgainInputOpen] = React.useState(false);
     const [runAgainAgentOverride, setRunAgainAgentOverride] = React.useState<
-        (Omit<WorkflowReplayAgentOverrideV1, 'engine'> & { engine?: WorkflowReplayAgentOverrideV1['engine']; step: string }) | null
+        (Pick<WorkflowReplayAgentOverrideV1, 'sourceKey' | 'blockId'> & { engine?: WorkflowRunAgentChoice; step: string }) | null
     >(null);
     const [runAgainValues, setRunAgainValues] = React.useState<Readonly<Record<string, JsonValue | undefined>>>({});
     const [runAgainRawTextValues, setRunAgainRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
@@ -777,35 +805,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     return page;
                 };
                 const historyPromise = resolvePage(coldHistory, readHistory);
-                const loadUsage = (firstPage: Awaited<typeof historyPromise>) => {
-                    if (detail === null) return;
-                    const usage = createWorkflowRunUsageAccumulatorV1();
-                    void (async () => {
-                        let page = firstPage;
-                        for (;;) {
-                            if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
-                            if (page.parentRevision !== detail.run.revision) return;
-                            const opened = new Map((page.invocationDetails ?? []).map(row => [row.index.id, row.progress]));
-                            for (const index of page.invocations) {
-                                const held = retainedFacts?.[index.id]?.opened;
-                                const progress = opened.get(index.id)
-                                    ?? (held?.index.contentRevision === index.contentRevision ? held.progress : undefined);
-                                if (!progress) return;
-                                usage.add(progress);
-                            }
-                            if (!page.nextCursor) break;
-                            page = await workflowRunDetailActions.listInvocations({
-                                runId, cursor: page.nextCursor, includeContent: true,
-                            }, controller.signal);
-                        }
-                        const row = getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)];
-                        const total = usage.read();
-                        if (total && row?.detail?.run.revision === detail.run.revision && row.summary?.revision === detail.run.revision) {
-                            publishOpenedWorkflowRunDetail({ ...row.detail, usage: total }, lifetime.scope);
-                        }
-                    })().catch(() => {
-                        // Optional Usage can be unavailable while the Run stays readable.
-                    });
+                const publishUsageFromLoadedPages = () => {
+                    if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
+                    publishWorkflowRunUsageFromLoadedPages(runId, lifetime.scope);
                 };
                 const attentionFromHistory = async () => {
                     const history = await historyPromise;
@@ -944,7 +946,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     };
                     setPagingFailure(previous => !refreshedAttention && previous?.window === 'attention' ? previous : null);
                     setLoadState('ready');
-                    loadUsage(page);
+                    publishUsageFromLoadedPages();
                     return;
                 }
 
@@ -990,7 +992,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 // they replaced.
                 setPagingFailure(null);
                 setLoadState('ready');
-                loadUsage(page);
+                publishUsageFromLoadedPages();
             } catch (error) {
                 if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 setLoadProblem(resolveWorkflowProblemPresentation(error));
@@ -1549,6 +1551,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 invocationDetails: page.invocationDetails,
                 parentRevision: page.parentRevision, mode: 'append',
             });
+            publishWorkflowRunUsageFromLoadedPages(runId, lifetime.scope);
             // Only the page that actually arrived clears the failure it replaces.
             setPagingFailure((current) => (current?.window === 'history' ? null : current));
         } catch {
@@ -2002,7 +2005,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
             acceptedContext: visibleAcceptedContext, ...(inputs === undefined ? {} : { inputs }),
             replay: { runId: summary.id, ...(intent !== undefined ? { intent } : runAgainAgentOverride?.engine ? { agentOverride: {
                 sourceKey: runAgainAgentOverride.sourceKey, blockId: runAgainAgentOverride.blockId,
-                engine: runAgainAgentOverride.engine,
+                ...runAgainAgentOverride.engine,
             } } : {}) } });
         const admitted = await (intent === 'another_round' ? anotherRoundStart : runNow).runNow({
             refusal: 'inline',
@@ -2253,10 +2256,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     const runAgainRetained = runNow.retainedRequest;
     const retainedReplay = runAgainRetained?.input.source.kind === 'inline' ? runAgainRetained.input.source.replay : undefined;
     const runAgainOverrideShown = runAgainRetained === null ? runAgainAgentOverride
-        : retainedReplay?.agentOverride === undefined ? null : {
-            ...retainedReplay.agentOverride,
-            step: describeReplayOverrideStep(visibleDefinition, visibleAcceptedContext, retainedReplay.agentOverride),
-        };
+        : retainedReplay?.agentOverride === undefined ? null : (({ sourceKey, blockId, ...engine }) => ({
+            sourceKey, blockId, engine,
+            step: describeReplayOverrideStep(visibleDefinition, visibleAcceptedContext, retainedReplay.agentOverride!),
+        }))(retainedReplay.agentOverride);
     const runAgainTarget = runAgainRetained?.project ?? visibleAcceptedContext?.workspaceTarget.project ?? null;
     const runAgainModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(
         () => visibleDefinition === null ? null : ({

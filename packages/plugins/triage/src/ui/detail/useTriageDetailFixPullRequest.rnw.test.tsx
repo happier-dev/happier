@@ -278,14 +278,15 @@ describe('off-page fix PR Account lifetime', () => {
 
       row = fold(row, 'Updated task', 'new-authoritative-route');
       await act(async () => { await kit.updateSurface({ ...context }); });
-      if (settlement === 'after route change') expect(signals[0]?.aborted).toBe(true);
-      expect(signals).toHaveLength(2);
-      await act(async () => { replies[1]!(); });
-      await expect(kit.getByText('Updated task:ready')).resolves.toBeDefined();
+      // A refreshed locator is evidence for the next requested read; it does not
+      // retire work already admitted for this same entry and source connection.
+      expect(signals[0]?.aborted).toBe(false);
+      expect(signals).toHaveLength(1);
       if (settlement === 'after route change') {
+        await expect(kit.getByText('Updated task:reading')).resolves.toBeDefined();
         await act(async () => { replies[0]!(); });
-        await expect(kit.getByText('Updated task:ready')).resolves.toBeDefined();
       }
+      await expect(kit.getByText('Updated task:ready')).resolves.toBeDefined();
     } finally { for (const reply of replies) reply(); await kit.dispose(); }
   });
 
@@ -400,5 +401,70 @@ describe('off-page fix PR Account lifetime', () => {
       await expect(fixture.kit.queryByText('Late previous answer')).resolves.toBeUndefined();
       await expect(fixture.kit.getByText('Current answer')).resolves.toBeDefined();
     } finally { await fixture.kit.dispose(); }
+  });
+
+  it('defers entries/read-detail-v1 for the linked Fix PR until demandFixMount is true', async () => {
+    const fixture = createTriageSourceV1Fixture();
+    const source = { pluginId: 'happier.scm.forge.github', localId: 'github-forge' };
+    const issueRef = { source, kindId: 'issue', collisionScope: 'github:1', entryId: '10' };
+    const pullRequestRef = { ...issueRef, kindId: 'pull-request', entryId: '55' };
+    const observation = fixture.detailInput.observation;
+    const sourceInstanceId = fixture.configuredInstance.instance.sourceInstanceId;
+    const locator = { v: 1 as const, routingToken: 'happier-dev/repo', webUrl: 'https://github.com/happier-dev/repo/pull/55' };
+    const issueRow = foldTriagePostMutationObservation({
+      row: null, lanes: [], activeSourceInstanceIds: [sourceInstanceId],
+      assembledAtMs: observation.observedAtMs,
+      observation: { entryRef: issueRef, sourceInstanceId, observedAtMs: observation.observedAtMs,
+        outcome: { kind: 'present', locator, snapshot: observation.snapshot, viewer: observation.viewer } },
+    })!;
+    const prRow = foldTriagePostMutationObservation({
+      row: null, lanes: [], activeSourceInstanceIds: [sourceInstanceId],
+      assembledAtMs: observation.observedAtMs,
+      observation: { entryRef: pullRequestRef, sourceInstanceId, observedAtMs: observation.observedAtMs,
+        outcome: { kind: 'present', locator, snapshot: { ...observation.snapshot, title: 'Fix PR #55' }, viewer: observation.viewer } },
+    })!;
+    const primary = { entryRef: pullRequestRef, origins: ['native'], status: 'open', display: { title: 'Fix PR #55' },
+      sourceContext: { sourceInstanceId, lastKnownLocator: locator } };
+    const fixAnswer = TriageReadFixPullRequestsResultV1Schema.parse({ v: 1, candidates: [primary], primary, incomplete: false });
+    const context = createSurfaceContextFixture();
+    let demandFixMount = false;
+    const detailReads: unknown[] = [];
+    const kit = await createPluginUiTestkit({
+      identity: { instanceId: 'fix-pr-demand', mountNonce: 'fix-pr-demand-mount' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surfaceContext: context,
+      surface: defineUiSurface(() => {
+        const fix = useTriageDetailFixPullRequest({
+          context,
+          row: issueRow,
+          rows: [issueRow, prRow],
+          workflowSubject: 'issue',
+          display: { title: 'Issue #10', scopeLabel: 'repo' },
+          instance: fixture.configuredInstance,
+          demandFixMount,
+        });
+        return <Text value={fix.state?.kind === 'ready' ? (fix.navigation?.title ?? 'no-nav') : 'loading'} />;
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: accountScope() }),
+      handlers: {
+        executeAction: async ({ action, input }) => {
+          if (action === 'marks/read-fix-pull-requests-v1') return fixAnswer;
+          if (action === 'entries/read-detail-v1') {
+            detailReads.push(input);
+            return { kind: 'read', instance: fixture.configuredInstance, linkedSessions: [] };
+          }
+          throw new Error(`Unexpected action: ${String(action)}`);
+        },
+      },
+    });
+    try {
+      await expect(kit.getByText('Fix PR #55')).resolves.toBeDefined();
+      // Cost contract (R2-UI-6): on Overview (demandFixMount=false), entries/read-detail-v1 is NOT called for the Fix PR.
+      expect(detailReads).toHaveLength(0);
+
+      demandFixMount = true;
+      await act(async () => { await kit.updateSurface({ ...context }); });
+      expect(detailReads).toHaveLength(1);
+    } finally { await kit.dispose(); }
   });
 });
