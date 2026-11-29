@@ -16,6 +16,8 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { Icon } from '@/components/ui/icons/Icon';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -323,13 +325,22 @@ export const ProjectCommandApprovalFacts = React.memo(
     return (
       <View style={styles.root} testID={props.testID}>
         {presentation.kind !== 'setup' && presentation.kind !== 'script' && (presentation.kind !== 'service' || presentation.command) ? (
-          <View testID={`${props.testID}.command`}>
-            <CodeBlockView
-              code={`$ ${presentation.command}`}
-              showHeaderRow={false}
-              wrap
-            />
-          </View>
+          // On a page the command is a block of the page's column, like the Details section under it.
+          props.anatomy === 'page' ? (
+            <ItemGroup surface="none">
+              <SectionContentRow testID={`${props.testID}.command`}>
+                <CodeBlockView code={`$ ${presentation.command}`} showHeaderRow={false} wrap />
+              </SectionContentRow>
+            </ItemGroup>
+          ) : (
+            <View testID={`${props.testID}.command`}>
+              <CodeBlockView
+                code={`$ ${presentation.command}`}
+                showHeaderRow={false}
+                wrap
+              />
+            </View>
+          )
         ) : null}
         {presentation.kind === 'setup' && presentation.remembersConsent ? (
           <View testID={`${props.testID}.rememberedConsent`} style={styles.consent}>
@@ -364,8 +375,10 @@ export const ProjectCommandApprovalFacts = React.memo(
             machineName={where} sharedRunAs={null} />
         ) : null}
         <ActionApprovalFieldsCard presentation={{ rows, unrepresentable: null }} anatomy={props.anatomy}
+          // On a page the policy that allows the command is the section's sentence above its rows, not a footer.
+          {...(presentation.kind === 'exec' && props.anatomy === 'page' ? { description: t('projects.scripts.adhocAllowedBy') } : {})}
           serverId={presentation.serverId} testID={props.testID} />
-        {presentation.kind === 'exec' ? (
+        {presentation.kind === 'exec' && props.anatomy !== 'page' ? (
           <View
             style={[
               styles.note,

@@ -6,6 +6,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { Modal } from '@/modal';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -109,6 +110,11 @@ describe('OperationsOutcomeGroup', () => {
     </InjectedAuthProvider>);
     expect(screen.findByType(MarkdownView).props.markdown).toBe(finding);
     expect(screen.getTextContent()).toContain('pnpm test:repair');
+    // The proposal's request reads after the Outcome sheet as its own sections, never as a sheet inside the row.
+    const isReview = (node: { props?: { testID?: unknown } }) => String(node.props?.testID ?? '').startsWith('investigation.proposal.review');
+    expect(screen.findAll(isReview).length).toBeGreaterThan(0);
+    const outcome = screen.findAllByType(ItemGroup as never).find(node => node.props?.testID === 'investigation')!;
+    expect(outcome.findAll(isReview)).toHaveLength(0);
     await screen.pressByTestIdAsync('investigation.finding');
     await vi.waitFor(() => expect(routerMock.navigate).toHaveBeenCalledWith(
       `/session/repair-session?serverId=${encodeURIComponent(serverId)}`, expect.any(Object),
