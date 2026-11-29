@@ -102,6 +102,16 @@ describe('shared item and group semantics', () => {
     })).toBe(1);
   });
 
+  it('uses a viewport page target, skips disabled rows and clamps at the ends', () => {
+    const entries = Array.from({ length: 9 }, (_, index) => ({ disabled: index === 5 || index === 8 }));
+    const navigation = { entries, currentIndex: 1, rtl: false };
+    expect(resolveHappierRovingSelection({ ...navigation, key: 'PageDown', pageTargetIndex: 5 })).toBe(6);
+    expect(resolveHappierRovingSelection({ ...navigation, key: 'PageDown', pageTargetIndex: 8 })).toBe(7);
+    expect(resolveHappierRovingSelection({ ...navigation, currentIndex: 7, key: 'PageDown', pageTargetIndex: 8 })).toBe(7);
+    expect(resolveHappierRovingSelection({ ...navigation, currentIndex: 7, key: 'PageUp', pageTargetIndex: 5 })).toBe(4);
+    expect(resolveHappierRovingSelection({ ...navigation, key: 'PageDown' })).toBeNull();
+  });
+
   it('enters a combobox list with no active row from its ends, and leaves a plain list key unclaimed', () => {
     // A combobox's active descendant may be none (the input owns focus): Down enters at the first
     // enabled row, Up at the last. A list whose focus is always on a row claims nothing from "none".

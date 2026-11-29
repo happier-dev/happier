@@ -70,7 +70,7 @@ type _AuthorCollectionRowRoleIsPublic = Assert<IsEqual<
   NonNullable<CollectionAnatomy<unknown>['rowRole']>, HappierCollectionRowRole
 >>;
 type _VirtualizerDoesNotOwnSelectionOrNativeRefs = Assert<IsEqual<keyof CollectionVirtualizer, 'render'>>;
-type _VirtualizerHandleOnlyPositions = Assert<IsEqual<keyof CollectionVirtualizerHandle, 'reveal' | 'scrollToOffset' | 'scrollToEnd'>>;
+type _VirtualizerHandleOnlyPositions = Assert<IsEqual<keyof CollectionVirtualizerHandle, 'reveal' | 'scrollToOffset' | 'scrollToEnd' | 'resolvePageTarget'>>;
 type _VirtualizerRequestHasNoNativeRefOrSelectionWriter = Assert<
   Extract<keyof CollectionVirtualizerRequest<unknown>, 'ref' | 'setSelection' | 'setFocus' | 'store'> extends never ? true : false
 >;

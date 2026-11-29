@@ -1,4 +1,4 @@
-import type { HappierRovingEntry } from './semantics.js';
+import { resolveHappierRovingSelection, type HappierRovingEntry } from './semantics.js';
 
 /**
  * The ONE keyed multi-selection rule for a Happier collection.
@@ -499,13 +499,17 @@ export function resolveHappierListMultiSelectionKeyboardIntent(
   if (!input.ctrlKey && !input.metaKey
     && (input.key === ' ' || input.key === 'Spacebar' || input.key.toLowerCase() === 'x')) return { kind: 'toggleFocused' };
   if (!input.shiftKey) return null;
+  if (input.currentIndex < 0) return null;
+  if (input.key === 'Home' || input.key === 'End') {
+    const toIndex = resolveHappierRovingSelection(input);
+    return toIndex === null ? null : { kind: 'extendRange', toIndex };
+  }
   const step = input.key === 'ArrowDown' || (input.key === 'ArrowRight' && !input.rtl) || (input.key === 'ArrowLeft' && input.rtl)
     ? 1
     : input.key === 'ArrowUp' || (input.key === 'ArrowLeft' && !input.rtl) || (input.key === 'ArrowRight' && input.rtl)
       ? -1
       : 0;
   if (step === 0) return null;
-  if (input.currentIndex < 0) return null;
   const toIndex = nextEnabledIndex(input.entries, input.currentIndex, step);
   return toIndex === null ? null : { kind: 'extendRange', toIndex };
 }

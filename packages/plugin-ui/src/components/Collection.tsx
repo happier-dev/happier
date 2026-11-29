@@ -3118,7 +3118,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     ...(sheetShown && !gridScroll && palette !== null ? { sheet: palette } : {}),
     focus: { key: model.focusKey, tabStopKey, request: model.focusRequest,
       onRequestHandled: model.actions.consumeFocusRequest,
-      ...(singleChoice === undefined ? { onKey: (key: string, from: string, event: unknown) => {
+      ...(singleChoice === undefined ? { onKey: (key: string, from: string, event: unknown, pageTargetKey?: string) => {
         if (onTableCellKey(key, from, event)) return true;
         if (treeNodes !== null && (key === 'ArrowRight' || key === 'ArrowLeft') && !hasKeyModifier(event)) {
           const intent = resolveHappierTreeKeyIntent(treeNodes, from, key);
@@ -3128,6 +3128,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         }
         const peek = (key === ' ' || key === 'Spacebar') && canPeek(from);
         return model.actions.navigate({ key, from, event, presentation, peek,
+          ...(pageTargetKey === undefined ? {} : { pageTargetKey }),
           store: multipleStore, eligibleKeys: navigationKeys });
       } } : {}) },
     scroll: { offsetRef: scrollOffsetRef, request: view.scrollRequest ?? viewportScrollRequest },

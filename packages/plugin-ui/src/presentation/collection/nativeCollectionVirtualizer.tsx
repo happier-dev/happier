@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
-import { FlatList, Platform, SectionList, type FlatListProps, type ListRenderItemInfo, type NativeScrollEvent, type NativeSyntheticEvent, type SectionListRenderItemInfo } from 'react-native';
+import { FlatList, Platform, SectionList, type FlatListProps, type ListRenderItemInfo, type NativeScrollEvent, type NativeSyntheticEvent, type SectionListRenderItemInfo, type ViewToken } from 'react-native';
 
 import { useContainingHappierMaterialRole } from '../layout/Surface.js';
 import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
@@ -32,6 +32,12 @@ function NativeCollectionVirtualizer<Item>({ request }: Readonly<{ request: Coll
   } | null>(null);
   const requestRef = useRef(request);
   requestRef.current = request;
+  // The platform already measures clipping for its viewability projection, including partially visible edge rows.
+  const visibleRowCount = useRef(0);
+  const onViewableItemsChanged = useCallback(({ viewableItems }: Readonly<{ viewableItems: ViewToken<Item>[] }>) => {
+    visibleRowCount.current = viewableItems.filter(item => item.isViewable && item.index !== null).length;
+  }, []);
+  const viewabilityConfig = useMemo(() => ({ itemVisiblePercentThreshold: 0 }), []);
   const handle = useMemo<CollectionVirtualizerHandle>(() => ({
     reveal: (location) => {
       const { index, sectionIndex } = location;
@@ -53,6 +59,24 @@ function NativeCollectionVirtualizer<Item>({ request }: Readonly<{ request: Coll
       else flat.current?.scrollToOffset({ offset, animated: false });
     },
     scrollToEnd: () => { flat.current?.scrollToEnd({ animated: false }); },
+    resolvePageTarget: (location, direction) => {
+      const count = visibleRowCount.current;
+      if (count === 0) return null;
+      const current = requestRef.current;
+      if (current.kind === 'flat') return { index: Math.max(0, Math.min(current.items.length - 1, location.index + direction * count)) };
+      let from = location.index;
+      let total = 0;
+      current.sections.forEach((section, index) => {
+        if (index < (location.sectionIndex ?? 0)) from += section.data.length;
+        total += section.data.length;
+      });
+      let target = Math.max(0, Math.min(total - 1, from + direction * count));
+      for (const [sectionIndex, section] of current.sections.entries()) {
+        if (target < section.data.length) return { sectionIndex, index: target };
+        target -= section.data.length;
+      }
+      return null;
+    },
   }), [sectioned]);
   useLayoutEffect(() => {
     request.onHandle(handle);
@@ -115,6 +139,8 @@ function NativeCollectionVirtualizer<Item>({ request }: Readonly<{ request: Coll
     contentContainerStyle: request.contentContainerStyle,
     keyboardShouldPersistTaps: 'handled' as const,
     extraData: request.extraData,
+    onViewableItemsChanged,
+    viewabilityConfig,
     // Keep overscan below the platform default; mounted work is characterized
     // against collection size, including the platform's retained initial batch.
     windowSize: 3,

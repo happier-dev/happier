@@ -209,6 +209,8 @@ export function resolveHappierRovingSelection(input: Readonly<{
    * focus always sits on a row leaves this off and claims nothing from an entry it does not know.
    */
   enterFromNone?: boolean;
+  /** A physical viewport target supplied by the collection's positioning adapter. */
+  pageTargetIndex?: number;
 }>): number | null {
   const enabled = input.entries.flatMap((entry, index) => entry.disabled ? [] : [index]);
   if (enabled.length === 0) return null;
@@ -225,6 +227,15 @@ export function resolveHappierRovingSelection(input: Readonly<{
   if (input.key === ' ' || input.key === 'Spacebar') return input.currentIndex;
   if (input.key === 'Home') return enabled[0] ?? null;
   if (input.key === 'End') return enabled.at(-1) ?? null;
+  if (input.key === 'PageDown' || input.key === 'PageUp') {
+    if (input.pageTargetIndex === undefined) return null;
+    const target = Math.max(0, Math.min(input.entries.length - 1, input.pageTargetIndex));
+    const direction = input.key === 'PageDown' ? 1 : -1;
+    for (let index = target; index >= 0 && index < input.entries.length; index += direction) {
+      if (input.entries[index]?.disabled !== true) return index;
+    }
+    return (direction === 1 ? enabled.at(-1) : enabled[0]) ?? null;
+  }
   const key = input.listNavigationKeys === true && (input.key === 'j' || input.key === 'k')
     ? input.key === 'j' ? 'ArrowDown' : 'ArrowUp'
     : input.key;

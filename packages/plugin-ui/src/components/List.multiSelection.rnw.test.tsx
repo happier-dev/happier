@@ -384,6 +384,17 @@ describe('List multi-selection capability', () => {
     mounted.unmount();
   });
 
+  it('extends from the focused row to each end while preserving its anchor and skipping ineligible rows', async () => {
+    const mounted = mount(<Harness />);
+    await pressKey(mounted.container, 'Bravo', 'End', { shiftKey: true });
+    expect(selectedLabels(mounted.container)).toEqual(['Bravo', 'Delta', 'Echo']);
+    expect(document.activeElement?.textContent).toContain('Echo');
+    await pressKey(mounted.container, 'Echo', 'Home', { shiftKey: true });
+    expect(selectedLabels(mounted.container)).toEqual(['Alpha', 'Bravo']);
+    expect(document.activeElement?.textContent).toContain('Alpha');
+    mounted.unmount();
+  });
+
   it('selects every visible eligible row with the command modifier and clears with Escape', async () => {
     const mounted = mount(<Harness />);
 

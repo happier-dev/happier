@@ -42,6 +42,8 @@ export function resolveHappierCollectionGridRows<Item>(input: Readonly<{
 export function resolveHappierCollectionSpatialFocus(input: Readonly<{
   key: string;
   from: string;
+  /** Viewport position supplied by the active presentation; navigation eligibility stays here. */
+  pageTargetKey?: string;
   sections: readonly (readonly string[])[];
   presentation: 'table' | 'list' | 'board' | 'grid';
   columns?: number;
@@ -75,6 +77,7 @@ export function resolveHappierCollectionSpatialFocus(input: Readonly<{
     }
     const section = input.sections[column]!;
     const next = resolveHappierRovingSelection({ entries: section.map(key => ({ disabled: !enabled(key) })), currentIndex: row,
+      ...(input.pageTargetKey === undefined ? {} : { pageTargetIndex: section.indexOf(input.pageTargetKey) }),
       key: input.key, rtl: input.rtl, listNavigationKeys: input.listNavigationKeys !== false });
     return next === null ? null : section[next] ?? input.from;
   }
@@ -92,6 +95,7 @@ export function resolveHappierCollectionSpatialFocus(input: Readonly<{
     return input.from;
   }
   const next = resolveHappierRovingSelection({ entries: keys.map(key => ({ disabled: !enabled(key) })), currentIndex: index,
+    ...(input.pageTargetKey === undefined ? {} : { pageTargetIndex: keys.indexOf(input.pageTargetKey) }),
     key: input.key, rtl: input.rtl, listNavigationKeys: input.listNavigationKeys !== false });
   return next === null ? null : keys[next] ?? input.from;
 }

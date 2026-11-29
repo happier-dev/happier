@@ -81,6 +81,7 @@ it.each(['flat', 'sections'] as const)('keeps the %s mounted window independent 
   // the platform's initial scroll-to-top batch is characterized, not forbidden.
   const characterize = async (count: number) => {
     const items = Array.from({ length: count }, (_, index) => ({ index }));
+    let handle: CollectionVirtualizerHandle | null = null;
     const view = mountThroughReactNativeWeb(NATIVE_COLLECTION_VIRTUALIZER.render<(typeof items)[number]>({
       ...(kind === 'flat' ? { kind, items } : {
         kind,
@@ -94,7 +95,7 @@ it.each(['flat', 'sections'] as const)('keeps the %s mounted window independent 
       renderItem: item => <View testID={`entry-${item.index}`} style={{ height: rowHeight }}><Text>{item.index}</Text></View>,
       role: 'list',
       testID: 'window',
-      onHandle: () => {},
+      onHandle: next => { handle = next; },
     }));
     try {
       const scroll = view.container.querySelector<LayoutNode>('[data-testid="window"]')!;
@@ -119,7 +120,8 @@ it.each(['flat', 'sections'] as const)('keeps the %s mounted window independent 
               const entry = child.querySelector('[data-testid^="entry-"]');
               const heading = child.querySelector('[data-testid^="heading-"]');
               const height = entry !== null || heading !== null ? rowHeight : Number.parseFloat(child.style.height) || 0;
-              report(child, y, height);
+              // RNW wraps a sticky header in a positioning View; the cell's measured boundary is inside it.
+              report(child.__reactLayoutHandler === undefined && heading !== null ? child.firstElementChild as LayoutNode : child, y, height);
               y += height;
             }
             contentHeight = y;
@@ -129,6 +131,10 @@ it.each(['flat', 'sections'] as const)('keeps the %s mounted window independent 
         }
       };
       await settle();
+      // The viewport ends inside a row. The platform includes that clipped edge row, while a section header is not a row.
+      expect(handle!.resolvePageTarget?.({ index: 0, ...(kind === 'sections' ? { sectionIndex: 0 } : {}) }, 1))
+        .toEqual({ index: kind === 'flat' ? Math.ceil(viewportHeight / rowHeight) : Math.ceil(viewportHeight / rowHeight) - 1,
+          ...(kind === 'sections' ? { sectionIndex: 0 } : {}) });
       expect(view.container.querySelector('[data-testid="entry-0"]')).not.toBeNull();
       const initial = view.container.querySelectorAll('[data-testid^="entry-"]').length;
       const targetOffset = viewportHeight * 4;

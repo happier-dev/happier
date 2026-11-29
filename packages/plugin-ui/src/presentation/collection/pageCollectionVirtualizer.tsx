@@ -223,7 +223,23 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     },
     scrollToOffset: position,
     scrollToEnd: () => position([...cells].reverse().find(cell => !cell.header)?.offset ?? 0),
-  }), [cells, position]);
+    resolvePageTarget: (location, direction) => {
+      const viewport = tracker.getVisibleWindow?.();
+      if (viewport == null) return null;
+      const height = viewport.bottom - viewport.top - (span?.pinnedHeaderHeight ?? 0);
+      if (height <= 0) return null;
+      const rows = cells.filter(cell => !cell.header);
+      const from = rows.find(cell => location.index >= cell.index && location.index < cell.index + cell.count
+        && cell.sectionIndex === (location.sectionIndex ?? null));
+      if (from === undefined) return null;
+      const offset = from.offset + direction * height;
+      const target = direction === 1 ? rows.find(cell => cell.offset >= offset) ?? rows.at(-1)
+        : [...rows].reverse().find(cell => cell.offset <= offset) ?? rows[0];
+      if (target === undefined) return null;
+      return { index: target.index + Math.min(location.index - from.index, target.count - 1),
+        ...(target.sectionIndex === null ? {} : { sectionIndex: target.sectionIndex }) };
+    },
+  }), [cells, position, span?.pinnedHeaderHeight, tracker]);
   useLayoutEffect(() => {
     request.onHandle(handle);
     return () => request.onHandle(null);

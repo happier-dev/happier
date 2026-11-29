@@ -4,10 +4,32 @@ import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import type { PluginUiScrollActivityTracker } from '../../presentationHost/scrollActivity.js';
-import type { CollectionVirtualizerRequest } from './collectionVirtualizer.js';
+import type { CollectionVirtualizerHandle, CollectionVirtualizerRequest } from './collectionVirtualizer.js';
 import { PageCollectionVirtualizer } from './pageCollectionVirtualizer.js';
 
 describe('page collection initial geometry', () => {
+  it('pages through unequal row heights and section headings using the visible viewport height', () => {
+    const viewport = { top: 0, bottom: 110 };
+    const overscan = { top: -500, bottom: 1000 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, subscribe: () => () => {},
+      getWindow: () => overscan, getVisibleWindow: () => viewport,
+      measureSpan: async () => null, invalidateLayout() {}, getLayoutRevision: () => 0,
+    };
+    let handle: CollectionVirtualizerHandle | null = null;
+    const request: CollectionVirtualizerRequest<string> = {
+      kind: 'sections', sections: [{ key: 'first', data: ['a', 'b'] }, { key: 'second', data: ['c', 'd', 'e'] }],
+      keyForItem: item => item, renderItem: item => <Text>{item}</Text>, renderSectionHeader: () => null,
+      onHandle: next => { handle = next; }, role: 'list',
+    };
+    const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer request={request} tracker={tracker}
+      geometry={{ rowHeight: key => key === 'b' ? 90 : 30, headerHeight: 20, width: 390, defaultRowHeight: 30 }} tabStopKey="a" />);
+    try {
+      expect(handle!.resolvePageTarget?.({ sectionIndex: 0, index: 0 }, 1)).toEqual({ sectionIndex: 1, index: 0 });
+      expect(handle!.resolvePageTarget?.({ sectionIndex: 1, index: 1 }, -1)).toEqual({ sectionIndex: 0, index: 1 });
+      expect(handle!.resolvePageTarget?.({ sectionIndex: 1, index: 2 }, 1)).toEqual({ sectionIndex: 1, index: 2 });
+    } finally { mount.unmount(); }
+  });
   it('paints its first window at the page top before the page position is known, and keeps it once placed', async () => {
     // Physical page measurement is the asynchronous platform boundary.
     let resolveSpan!: (span: Readonly<{ top: number }>) => void;

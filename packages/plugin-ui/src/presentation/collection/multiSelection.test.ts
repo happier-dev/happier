@@ -487,6 +487,12 @@ describe('resolveHappierListMultiSelectionKeyboardIntent', () => {
     });
   });
 
+  it('extends to the first or last eligible row with Shift+Home/End', () => {
+    expect(intent({ key: 'Home', shiftKey: true, currentIndex: 2 })).toEqual({ kind: 'extendRange', toIndex: 0 });
+    expect(intent({ key: 'End', shiftKey: true, currentIndex: 2 })).toEqual({ kind: 'extendRange', toIndex: 3 });
+    expect(intent({ key: 'End', shiftKey: true, currentIndex: -1 })).toBeNull();
+  });
+
   it('stops at the collection edge instead of wrapping a range around it', () => {
     expect(intent({ key: 'ArrowUp', shiftKey: true, currentIndex: 0 })).toBeNull();
     expect(intent({ key: 'ArrowDown', shiftKey: true, currentIndex: 3 })).toBeNull();

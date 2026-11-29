@@ -1548,10 +1548,18 @@ function VirtualizedList<Item>(
         ? focusedIndex
         : fromIndex;
     const controlledNavigation = collectionControl?.focus;
+    const currentRow = rows[currentRowIndex];
+    const pageLocation = currentRow !== undefined && (key === 'PageDown' || key === 'PageUp')
+      ? virtualizerHandle.current?.resolvePageTarget?.({ index: currentRow.index,
+          ...(currentRow.sectionKey === null ? {} : { sectionIndex: currentRow.sectionIndex }) }, key === 'PageDown' ? 1 : -1)
+      : null;
+    const pageTargetIndex = pageLocation == null ? undefined : rows.findIndex(row => row.index === pageLocation.index
+      && (row.sectionKey === null ? undefined : row.sectionIndex) === pageLocation.sectionIndex);
+    const pageTargetKey = pageTargetIndex === undefined ? undefined : rows[pageTargetIndex]?.key;
     if (controlledNavigation !== undefined) {
       const from = rows[currentRowIndex]?.key;
       if (from === undefined) return false;
-      if (controlledNavigation.onKey?.(key, from, event)) return true;
+      if (controlledNavigation.onKey?.(key, from, event, pageTargetKey)) return true;
       if (singleChoice === undefined)
         return collectionControl?.onRowKey?.(key, from) === true;
     }
@@ -1623,6 +1631,7 @@ function VirtualizedList<Item>(
       key,
       rtl,
       listNavigationKeys: singleChoice === undefined,
+      ...(pageTargetIndex === undefined || pageTargetIndex < 0 ? {} : { pageTargetIndex }),
     });
     if (next === null || (next === currentIndex && singleChoice === undefined))
       return false;

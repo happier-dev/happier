@@ -7,6 +7,8 @@ export type CollectionVirtualizerHandle = Readonly<{
   reveal(location: Readonly<{ index: number; sectionIndex?: number }>): void;
   scrollToOffset(offset: number): void;
   scrollToEnd(): void;
+  /** Resolve one physical viewport of navigation; absent until the adapter knows its viewport. */
+  resolvePageTarget?(location: Readonly<{ index: number; sectionIndex?: number }>, direction: -1 | 1): Readonly<{ index: number; sectionIndex?: number }> | null;
 }>;
 
 type CollectionVirtualizerBase<Item> = Readonly<{

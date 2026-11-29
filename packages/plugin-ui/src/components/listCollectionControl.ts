@@ -21,7 +21,7 @@ export type ListCollectionControl = Readonly<{
     tabStopKey: string | null;
     request: Readonly<{ key: string }> | null;
     onRequestHandled?: (request: Readonly<{ key: string }>) => void;
-    onKey?(key: string, itemKey: string, event: unknown): boolean;
+    onKey?(key: string, itemKey: string, event: unknown, pageTargetKey?: string): boolean;
   }>;
   /** A column must not narrow the shared selection inventory to its own mounted rows. */
   ownsSelectionRows?: boolean;

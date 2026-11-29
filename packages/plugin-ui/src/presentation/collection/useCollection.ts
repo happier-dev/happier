@@ -97,6 +97,8 @@ export type HappierCollectionActions = Readonly<{
   navigate: (input: Readonly<{
     key: string;
     from: string;
+    /** Viewport position resolved by the active presentation's virtualizer. */
+    pageTargetKey?: string;
     presentation: 'table' | 'list' | 'board' | 'grid';
     /** This rendered row offers the table's Space peek. */
     peek?: boolean;
@@ -340,6 +342,7 @@ export function useHappierCollection<Item>(input: HappierCollectionModelInput<It
     }
     const next = intent?.kind === 'extendRange' ? allKeys[intent.toIndex] ?? null
       : resolveHappierCollectionSpatialFocus({ key: input.key, from, sections: sectionKeys,
+        ...(input.pageTargetKey === undefined ? {} : { pageTargetKey: input.pageTargetKey }),
         presentation: input.presentation, ...(input.columns === undefined ? {} : { columns: input.columns }),
         ...(input.gridRows === undefined ? {} : { gridRows: input.gridRows }),
         ...(eligible === null ? {} : { eligibleKeys: eligible }), listNavigationKeys: input.onValueChange === undefined, rtl });

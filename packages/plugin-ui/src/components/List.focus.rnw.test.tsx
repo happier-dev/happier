@@ -34,10 +34,15 @@ vi.mock('react-native', async () => {
       ListFooterComponent?: React.ReactNode;
       role?: 'list' | 'listbox';
       ref?: React.Ref<unknown>;
+      onViewableItemsChanged?: (input: { viewableItems: Array<{ index: number; item: unknown; isViewable: boolean; key: string }> }) => void;
     }>) {
       const [windowStart, setWindowStart] = React.useState(0);
       const maximumWindowStart = Math.max(0, props.data.length - VIRTUALIZED_WINDOW_SIZE);
       const boundedWindowStart = Math.min(windowStart, maximumWindowStart);
+      React.useEffect(() => {
+        props.onViewableItemsChanged?.({ viewableItems: props.data.slice(boundedWindowStart, boundedWindowStart + 5)
+          .map((item, offset) => ({ index: boundedWindowStart + offset, item, isViewable: true, key: props.keyExtractor(item, boundedWindowStart + offset) })) });
+      }, [boundedWindowStart, props.onViewableItemsChanged, props.data]);
       // The scheduled move is stored rather than applied: the test decides when
       // the revealed cell mounts, exactly as native layout timing decides it.
       const scheduleWindow = React.useCallback((index: number) => {
@@ -162,6 +167,21 @@ function renderReviewList(
 }
 
 describe('virtualized List focus and selection are independent', () => {
+  it('pages by the measured visible rows without selecting, and clamps at the collection ends', async () => {
+    const selectedKeys: string[] = [];
+    const mount = renderReviewList(selectedKeys);
+    await pressKey(optionNamed(mount, 'Review 01'), 'PageDown');
+    await settleReveals();
+    expect(document.activeElement).toBe(optionNamed(mount, 'Review 06'));
+    await pressKey(optionNamed(mount, 'Review 06'), 'PageUp');
+    await settleReveals();
+    expect(document.activeElement).toBe(optionNamed(mount, 'Review 01'));
+    await pressKey(optionNamed(mount, 'Review 01'), 'PageUp');
+    await settleReveals();
+    expect(document.activeElement).toBe(optionNamed(mount, 'Review 00'));
+    expect(selectedKeys).toEqual([]);
+    mount.unmount();
+  });
   it('moves logical focus with the arrow keys without changing the selected row', async () => {
     const selectedKeys: string[] = [];
     const mount = renderReviewList(selectedKeys);

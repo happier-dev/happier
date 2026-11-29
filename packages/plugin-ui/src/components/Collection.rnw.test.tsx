@@ -45,10 +45,16 @@ vi.mock('react-native', async () => {
         }) => void;
         onContentSizeChange?: (width: number, height: number) => void;
         onScrollToIndexFailed?: (info: Readonly<{ averageItemLength: number; index: number }>) => void;
+        onViewableItemsChanged?: (input: { viewableItems: Array<{ index: number; item: unknown; isViewable: boolean; key: string }> }) => void;
       }>,
     ) {
       scrollCapture.observe = props.onScroll ?? null;
       scrollCapture.contentSizeChange = props.onContentSizeChange ?? null;
+      React.useEffect(() => {
+        props.onViewableItemsChanged?.({ viewableItems: props.sections.flatMap(section => section.data.map((item, index) => ({
+          index, item, isViewable: true, key: props.keyExtractor(item, index),
+        }))).slice(0, 2) });
+      }, [props.sections, props.onViewableItemsChanged]);
       React.useImperativeHandle(
         props.ref,
         () => ({
@@ -1609,6 +1615,32 @@ describe('Collection table', () => {
       }
     },
   );
+
+  it('pages the collection cursor by its visible viewport and extends from that cursor to the eligible ends', async () => {
+    const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+    const view = mount({ detail: 'none', selection: { multiple: { store, isItemSelectable: item => item.id !== 'b' } } });
+    try {
+      view.measure(1440);
+      const key = async (from: string, key: string, shiftKey = false) => {
+        await act(async () => {
+          view.query(`row:${from}`)!.focus();
+          view.query(`row:${from}`)!.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }));
+        });
+      };
+      await key('a', 'PageDown');
+      expect(document.activeElement).toBe(view.query('row:c'));
+      expect(store.getSnapshot().count).toBe(0);
+      await key('c', 'PageUp');
+      expect(document.activeElement).toBe(view.query('row:a'));
+      await key('a', 'End', true);
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['a', 'c']);
+      expect(document.activeElement).toBe(view.query('row:c'));
+      await key('c', 'Home', true);
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['a']);
+      expect(document.activeElement).toBe(view.query('row:a'));
+      expect(view.openChanges).toEqual([]);
+    } finally { view.unmount(); }
+  });
 
   it('peeks with idle table Space and selects with X and selection-mode Space', async () => {
     const store = createListMultiSelectionStore({
