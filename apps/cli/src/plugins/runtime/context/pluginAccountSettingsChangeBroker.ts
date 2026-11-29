@@ -156,12 +156,17 @@ function collectionWatchIdentityKey(input: Readonly<{
 }
 
 function projectFullCollectionInvalidationForSubscription(
-    invalidation: PluginAccountCollectionWatchFullInvalidation,
-    subscription: PluginAccountCollectionWatchSubscription | PluginAccountCollectionPresenceWatchSubscription,
+    invalidation: PluginAccountCollectionWatchExactInvalidation | PluginAccountCollectionWatchFullInvalidation,
+    subscription?: PluginAccountCollectionWatchSubscription | PluginAccountCollectionPresenceWatchSubscription,
 ): PluginAccountCollectionWatchFullInvalidation {
     return Object.freeze({
-        ...invalidation,
-        contractDigest: subscription.contractDigest ?? invalidation.contractDigest,
+        kind: 'collection',
+        accountScopeKey: invalidation.accountScopeKey,
+        pluginId: invalidation.pluginId,
+        collectionId: invalidation.collectionId,
+        contractDigest: subscription?.contractDigest ?? invalidation.contractDigest,
+        changeCursor: invalidation.changeCursor,
+        full: true,
     });
 }
 
@@ -187,7 +192,11 @@ function coalesceCollectionInvalidation(
     // advanced by a following exact hint from the newly rebased domain.
     if (next.kind === 'reset') return next;
     if (pending.kind === 'reset') return pending;
-    return pending.changeCursor >= next.changeCursor ? pending : next;
+    if (pending.changeCursor >= next.changeCursor) return pending;
+    if (next.full) return next;
+    const nextRowIds = next.rowIds;
+    if (!pending.full && pending.rowIds && nextRowIds && pending.rowIds.every(id => nextRowIds.includes(id))) return next;
+    return projectFullCollectionInvalidationForSubscription(next);
 }
 
 function scheduleCollectionListener(
@@ -424,13 +433,7 @@ export function subscribePluginAccountCollectionWatchInvalidation(
                 // The existing retained collection cursor coalesces intervening
                 // changes. A later unrelated row must not hide an earlier
                 // relevant change between the initial read and registration.
-                scheduleCollectionListener(registration, subscription.rowId || subscription.indexSelection
-                    ? projectFullCollectionInvalidationForSubscription({
-                        kind: 'collection', accountScopeKey: latest.accountScopeKey,
-                        pluginId: latest.pluginId, collectionId: latest.collectionId,
-                        contractDigest: latest.contractDigest, full: true, changeCursor: latest.changeCursor,
-                    }, subscription)
-                    : latest);
+                scheduleCollectionListener(registration, projectFullCollectionInvalidationForSubscription(latest, subscription));
             }
         }
     }

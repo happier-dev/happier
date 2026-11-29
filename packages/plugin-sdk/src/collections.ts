@@ -213,10 +213,16 @@ export type PluginCollectionBatchResult<_TValue extends Readonly<Record<string, 
  * after a change or reset rather than treating this as a FIFO row stream.
  */
 export type PluginCollectionInvalidation = Readonly<{
-    kind: 'changed' | 'reset';
     /** AccountChange cursor, not a page or row revision. */
     changeCursor: number;
-}>;
+}> & (
+    | Readonly<{
+        kind: 'changed';
+        /** Complete mutation row IDs when available, including any outside the watch's selector. */
+        rowIds?: readonly string[];
+    }>
+    | Readonly<{ kind: 'reset' }>
+);
 
 export type PluginCollectionWatchQuery<
     TIndexes extends readonly PluginCollectionIndexV1[],

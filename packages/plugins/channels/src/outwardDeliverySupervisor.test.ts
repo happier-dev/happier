@@ -1777,6 +1777,51 @@ describe('Channels outward-delivery supervisor', () => {
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
   });
 
+  it('rereads only the changed outward binding and uses full discovery on reset', async () => {
+    vi.useFakeTimers();
+    const generation = new AbortController();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    const notices = new Set<(notice: Parameters<Parameters<typeof state.watch>[1]>[0]) => void>();
+    state.watch = (query, listener) => {
+      if ('index' in query && query.index === CHANNEL_STATE_INDEX_ID.byKind) notices.add(listener);
+      return { dispose() { notices.delete(listener); } };
+    };
+    await seedProjectionState(state);
+    await state.put({ ...connectionRow(), id: 'connection-2', 'connection-id': 'connection-2' }, { expectedRevision: 'absent' });
+    await state.put({
+      ...bindingRow(), id: 'binding-2', 'binding-id': 'binding-2', 'connection-id': 'connection-2',
+    }, { expectedRevision: 'absent' });
+    const reads = vi.spyOn(state, 'get');
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const context = { ...backgroundContext({ state, deliveries, execute: vi.fn(async () => emptyPendingPermissionPage()),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() }), signal: generation.signal };
+    const running = supervisor.run(context);
+    const bindingReads = () => new Set(reads.mock.calls.map(([id]) => id).filter(id => id.startsWith('binding-')));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bindingReads()).toEqual(new Set(['binding-1', 'binding-2']));
+      reads.mockClear();
+      const changed = { kind: 'changed', changeCursor: 1, rowIds: ['binding-1'] } as const;
+      for (const notify of notices) notify(changed);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bindingReads()).toEqual(new Set(['binding-1']));
+      reads.mockClear();
+      for (const notify of notices) notify({ kind: 'changed', changeCursor: 2, rowIds: ['connection-2'] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bindingReads()).toEqual(new Set(['binding-2']));
+      reads.mockClear();
+      for (const notify of notices) notify({ kind: 'reset', changeCursor: 3 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bindingReads()).toEqual(new Set(['binding-1', 'binding-2']));
+    } finally {
+      generation.abort();
+      await running;
+      await supervisor.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not fan foreign-placement invalidations into binding reads and parks without changes', async () => {
     vi.useFakeTimers();
     const generation = new AbortController();

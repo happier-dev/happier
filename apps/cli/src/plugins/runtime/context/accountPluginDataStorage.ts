@@ -2676,7 +2676,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                         && hint.collectionId === collection.contract.collectionId
                                         && hint.contractDigest === collection.contract.contractDigest
                                     ) {
-                                        listener(Object.freeze({ kind: 'changed', changeCursor: hint.changeCursor }));
+                                        listener(!hint.full && hint.rowIds
+                                            ? Object.freeze({ kind: 'changed', changeCursor: hint.changeCursor, rowIds: Object.freeze([...hint.rowIds]) })
+                                            : Object.freeze({ kind: 'reset', changeCursor: hint.changeCursor }));
                                     }
                                 };
                                 let currentness: void | Promise<void>;

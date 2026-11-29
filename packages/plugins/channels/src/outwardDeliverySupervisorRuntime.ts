@@ -91,6 +91,7 @@ export function createConversationOutwardDeliverySupervisorRuntime(
     const pendingIngressObservations = new Map<string, { dispose(): void }>();
     let discoverBindings = true;
     const changedBindingIds = new Set<string>();
+    const changedStateRowIds = new Set<string>();
     const retryBindingIds = new Set<string>();
     const sessions = createOutwardBindingObservation({ ...context, signal: supervisorController.signal }, bindingIds => {
       for (const bindingId of bindingIds) changedBindingIds.add(bindingId);
@@ -168,8 +169,12 @@ export function createConversationOutwardDeliverySupervisorRuntime(
           index: CHANNEL_STATE_INDEX_ID.byKind,
           prefixes: [CHANNEL_STATE_RECORD_KIND.connection, CHANNEL_STATE_RECORD_KIND.binding].map(kind => [kind]),
           order: 'asc',
-        }, () => {
-          discoverBindings = true;
+        }, notice => {
+          if (notice?.kind === 'changed' && notice.rowIds) {
+            for (const rowId of notice.rowIds) changedStateRowIds.add(rowId);
+          } else {
+            discoverBindings = true;
+          }
           deleteFinalizationInvalidated = true;
           deliveryScanInvalidated = true;
           invalidate();
@@ -220,6 +225,8 @@ export function createConversationOutwardDeliverySupervisorRuntime(
           }
           const fullBindingDiscovery = discoverBindings;
           discoverBindings = false;
+          const stateRowIds = [...changedStateRowIds];
+          changedStateRowIds.clear();
           const runDeleteFinalization = deleteFinalizationInvalidated || fullBindingDiscovery || hasPendingDeletes;
           deleteFinalizationInvalidated = false;
           let runDeliveryScan = deliveryScanInvalidated || fullBindingDiscovery || deliveryCursor !== undefined || hasPendingRetainedDeliveries;
@@ -295,7 +302,7 @@ export function createConversationOutwardDeliverySupervisorRuntime(
                 });
                 inFlightWork.set(workKey, { bindingId, pending, rescan: false });
               },
-              ...(fullBindingDiscovery ? {} : { bindingIds: [...bindingIds] }),
+              ...(fullBindingDiscovery ? {} : { bindingIds: [...bindingIds], changedStateRowIds: stateRowIds }),
               runDeleteFinalization,
               runDeliveryScan,
               observeSession: async (sessionId, bindingId, target) => {
@@ -358,7 +365,7 @@ export function createConversationOutwardDeliverySupervisorRuntime(
             // a durable row. The next wake repeats canonical discovery.
             if (!supervisorController.signal.aborted) {
               logOutwardDeliverySupervisorCycleFailure(workerContext, error);
-              if (fullBindingDiscovery) discoverBindings = true;
+              if (fullBindingDiscovery || stateRowIds.length > 0) discoverBindings = true;
               else for (const bindingId of bindingIds) retryBindingIds.add(bindingId);
               if (runDeleteFinalization) deleteFinalizationInvalidated = true;
               if (runDeliveryScan) deliveryScanInvalidated = true;

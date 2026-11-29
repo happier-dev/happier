@@ -405,6 +405,7 @@ describe('Account plugin Collection watch broker', () => {
                 collectionId: 'rows',
                 contractDigest: 'b'.repeat(43),
                 changeCursor: initialCursor + 2,
+                full: true,
             });
         } finally {
             unsubscribe();
@@ -489,7 +490,7 @@ describe('Account plugin Collection watch broker', () => {
                 startingCursor: lowerReset.changeCursor,
             }, replayListener);
             await Promise.resolve();
-            expect(replayListener).toHaveBeenCalledExactlyOnceWith(lowerChange);
+            expect(replayListener).toHaveBeenCalledExactlyOnceWith({ ...lowerChange, full: true });
         } finally {
             unsubscribeReplay?.();
             unsubscribeActive();

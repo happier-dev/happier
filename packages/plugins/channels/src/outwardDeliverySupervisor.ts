@@ -105,6 +105,8 @@ export type ConversationOutwardDeliveryCycleOptions = Readonly<{
   createAttemptId?: () => string;
   /** Omitted for structural discovery; delivery-only wakes supply an empty list. */
   bindingIds?: readonly string[];
+  /** Physical state rows that may represent bindings or their connections. */
+  changedStateRowIds?: readonly string[];
   /** Defaults to true for direct cycle callers; false on transcript-only wakes. */
   runDeleteFinalization?: boolean;
   /** Defaults to true for direct cycle callers; false on transcript-only wakes. */
@@ -355,6 +357,30 @@ async function readCurrentBindingIds(context: BackgroundServiceContext): Promise
   return bindings.filter(({ connectionId }) => placedConnections.has(connectionId)).map(({ bindingId }) => bindingId);
 }
 
+async function readBindingsForChangedStateRows(
+  context: BackgroundServiceContext,
+  rowIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  // Deleted rows still need exact binding cleanup. The relation index
+  // finds bindings affected by changes to their connection.
+  const bindingIds = new Set(rowIds);
+  const prefixes = rowIds.map(rowId => [rowId, CHANNEL_STATE_RECORD_KIND.binding]);
+  let cursor: string | undefined;
+  do {
+    const page = await collection.query({
+      index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+      prefixes,
+      order: 'asc',
+      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      ...(cursor === undefined ? {} : { cursor }),
+    }, { signal: context.signal });
+    for (const row of page.rows) bindingIds.add(row.rowId);
+    cursor = page.nextCursor;
+  } while (cursor !== undefined && !context.signal.aborted);
+  return bindingIds;
+}
+
 /**
  * Runs one bounded, durable-only outward wake. The sole cursor is generation
  * local fairness state for the existing `channelDeliveries` index; binding and
@@ -561,6 +587,10 @@ export async function runConversationOutwardDeliveryCycle(
   let bindingIds: readonly string[];
   try {
     bindingIds = input.bindingIds ?? await readCurrentBindingIds(context);
+    if (input.changedStateRowIds?.length) {
+      const affected = await readBindingsForChangedStateRows(context, input.changedStateRowIds);
+      bindingIds = [...new Set([...bindingIds, ...affected])];
+    }
   } catch (error) {
     bindingDiscoveryFailed = true;
     workFailed('binding-discovery', { error });

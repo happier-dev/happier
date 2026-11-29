@@ -2333,7 +2333,7 @@ describe('Account plugin Data storage host', () => {
             publish(1_001, ['task-1']);
             await Promise.resolve();
             await expect(Promise.all(reads)).resolves.toEqual([null]);
-            expect(invalidations).toEqual([{ kind: 'changed', changeCursor: 1_001 }]);
+            expect(invalidations).toEqual([{ kind: 'changed', changeCursor: 1_001, rowIds: ['task-1'] }]);
             expect(calls).toEqual([{ url: 'https://data.example.test/v1/plugins/data/get',
                 body: expect.objectContaining({ pluginId: PLUGIN_ID, collectionId: contract.collectionId, rowId: 'task-1' }) }]);
             expect(() => account.collection(definitions[0]!).watch({ kind: 'row', rowId: '' }, () => undefined)).toThrow();
@@ -2348,6 +2348,35 @@ describe('Account plugin Data storage host', () => {
             await Promise.allSettled(reads);
             retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
             vi.useRealTimers();
+        }
+    });
+
+    it('delivers row IDs for exact Collection changes and a reset when coalescing loses earlier IDs', async () => {
+        retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        const account = bindHost({ post: async () => { throw new Error('Unexpected mutation'); } });
+        const invalidations: unknown[] = [];
+        const watcher = account.collection(collectionDefinition).watch({ kind: 'collection' }, notice => invalidations.push(notice));
+        const publish = (cursor: number, rowId: string) => {
+            const [hint] = readPluginAccountCollectionWatchInvalidations([{
+                cursor, kind: 'pluginDomain', entityId: `pluginDomain/${PLUGIN_ID}/data-collection/${COLLECTION_ID}`, changedAt: cursor,
+                hint: { pluginDomain: 'dataCollection', pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                    contractDigest: admitted.contractDigest, revision: cursor, rowIds: [rowId] },
+            }]);
+            if (!hint) throw new Error('Expected admitted Collection hint');
+            publishPluginAccountCollectionWatchInvalidation({ accountScopeKey: ACCOUNT_SCOPE_KEY, ...hint });
+        };
+        try {
+            publish(1, 'task-1');
+            await Promise.resolve();
+            expect(invalidations).toEqual([{ kind: 'changed', changeCursor: 1, rowIds: ['task-1'] }]);
+
+            publish(2, 'task-2');
+            publish(3, 'task-3');
+            await Promise.resolve();
+            expect(invalidations.at(-1)).toEqual({ kind: 'reset', changeCursor: 3 });
+        } finally {
+            watcher.dispose();
+            retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
         }
     });
 
@@ -2371,7 +2400,7 @@ describe('Account plugin Data storage host', () => {
             await Promise.resolve();
             expect(invalidations).toEqual([]);
             admit(true);
-            await vi.waitFor(() => expect(invalidations).toEqual([{ kind: 'changed', changeCursor: 1 }]));
+            await vi.waitFor(() => expect(invalidations).toEqual([{ kind: 'changed', changeCursor: 1, rowIds: ['task-1'] }]));
         } finally {
             watcher.dispose();
             retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
@@ -2457,6 +2486,7 @@ describe('Account plugin Data storage host', () => {
             collectionId: COLLECTION_ID,
             contractDigest: admitted.contractDigest,
             changeCursor: 17,
+            rowIds: ['task-2'],
         });
         emitChange({
             accountScopeKey: ACCOUNT_SCOPE_KEY,
@@ -2470,7 +2500,7 @@ describe('Account plugin Data storage host', () => {
         watcher.dispose();
 
         expect(invalidations).toEqual([
-            { kind: 'changed', changeCursor: 17 },
+            { kind: 'changed', changeCursor: 17, rowIds: ['task-2'] },
             { kind: 'reset', changeCursor: 19 },
         ]);
     });

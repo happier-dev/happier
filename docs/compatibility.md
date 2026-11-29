@@ -10944,6 +10944,14 @@ Collection GET responses require the producer's `absenceEpoch`, including when
 `row` is null. A missing epoch is invalid; readers do not invent epoch zero for
 an unpublished intermediate response.
 
+On the 0.3 development SDK, an exact Account Collection watch can include
+`rowIds` on a `changed` notice. The IDs cover the mutation and can include rows
+outside the watch's selector. Read those rows through the bound Collection
+before using their state. If catch-up or coalescing loses earlier row IDs, the
+host sends `reset`; reread the watched selection on reset or if a host omits IDs.
+The callback carries no row values. AccountChange and stored Collection formats
+keep their existing versions.
+
 Exact answering-client selection is authority-bearing and cannot be an optional
 field an older relay silently ignores. The canonical reverse RPC transport uses
 the `answering-client.v1/` method prefix plus a closed `answeringClient` envelope.
