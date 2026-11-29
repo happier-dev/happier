@@ -18218,7 +18218,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.attachEvidence`
 
-**Attach review comment evidence** — Operate on durable review comments through the shared review-comment substrate.
+**Attach review comment evidence** — Add proof to a review comment, such as a failing test or a file reference.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -18241,7 +18241,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.bulkTransition`
 
-**Bulk transition review comments** — Operate on durable review comments through the shared review-comment substrate.
+**Bulk transition review comments** — Move several review comments along in one step.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -18269,7 +18269,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.claimPublicationDispatch`
 
-**Claim review comment publication dispatch** — Operate on durable review comments through the shared review-comment substrate.
+**Claim review comment publication dispatch** — Reserve review comments for posting to the pull request, so they are posted only once.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -18288,7 +18288,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.create`
 
-**Create review comment** — Operate on durable review comments through the shared review-comment substrate.
+**Create review comment** — Add a comment to a review, on a line or on the whole change.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -18330,7 +18330,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.edit`
 
-**Edit review comment** — Operate on durable review comments through the shared review-comment substrate.
+**Edit review comment** — Change the text of a review comment.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -18355,7 +18355,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.get`
 
-**Get review comment** — Operate on durable review comments through the shared review-comment substrate.
+**Get review comment** — Read one review comment and its replies.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `none` result; `deferred` flow.
@@ -18371,7 +18371,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.list`
 
-**List review comments** — Operate on durable review comments through the shared review-comment substrate.
+**List review comments** — See the comments on a review.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `none` result; `deferred` flow.
@@ -18396,6 +18396,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `filePath` (text): File path
 - `folderPath` (text): Folder path
 - `severity` (select): Severity
+- `findingSeverity` (select): Finding severity
 - `taxonomyIds` (text_list): Taxonomy ids
 - `includeHistory` (boolean): Include history
 - `cursor` (text): Cursor
@@ -18404,7 +18405,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.redact`
 
-**Redact review comment** — Operate on durable review comments through the shared review-comment substrate.
+**Redact review comment** — Hide the text of a review comment that should not be shown, keeping its place in the review.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -18428,7 +18429,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.reply`
 
-**Reply to review comment** — Operate on durable review comments through the shared review-comment substrate.
+**Reply to review comment** — Answer a review comment.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -18452,7 +18453,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.setDisposition`
 
-**Set review comment disposition** — Operate on durable review comments through the shared review-comment substrate.
+**Set review comment disposition** — Record what was decided about a review comment, such as whether it must be fixed.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -18475,7 +18476,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.transition`
 
-**Transition review comment** — Operate on durable review comments through the shared review-comment substrate.
+**Transition review comment** — Move a review comment along, for example from proposed to open, or to resolved.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.

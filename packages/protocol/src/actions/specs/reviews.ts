@@ -94,6 +94,7 @@ function createReviewActionSpecs(): readonly [
     description: 'Consume the admitted first round or prepare the next round and capture its comparison before reviewers run.',
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
     bindings: { mcpToolName: 'review_prepare_round', voiceClientToolName: 'review_prepare_round' },
+    cli: { acceptsServerId: true, commands: [{ path: ['review', 'prepare-round'], visibility: 'canonical' }] },
     inputSchema: ReviewPrepareRoundInputV1Schema, outputSchema: ReviewPreparedRoundV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
@@ -102,6 +103,7 @@ function createReviewActionSpecs(): readonly [
     description: 'Settle one admitted Review round from its host-published reviewer outcomes.',
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
     bindings: { mcpToolName: 'review_settle_round', voiceClientToolName: 'review_settle_round' },
+    cli: { acceptsServerId: true, commands: [{ path: ['review', 'settle-round'], visibility: 'canonical' }] },
     inputSchema: ReviewSettleRoundInputV1Schema, outputSchema: ReviewRoundBindingV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
@@ -115,6 +117,7 @@ function createReviewActionSpecs(): readonly [
     description: 'Review current code in the same Review, reusing the accepted workflow or retained native reviewer.',
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
     bindings: { mcpToolName: 'review_new_round', voiceClientToolName: 'review_new_round' },
+    cli: { acceptsServerId: true, commands: [{ path: ['review', 'new-round'], visibility: 'canonical' }] },
     inputSchema: ReviewNewRoundInputV1Schema, outputSchema: ReviewNewRoundResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
@@ -172,6 +175,7 @@ function createReviewActionSpecs(): readonly [
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
     slash: { tokens: ['/review', '/h.review'] },
     bindings: { voiceClientToolName: 'startReview', mcpToolName: 'review_start' },
+    cli: { acceptsServerId: true, commands: [{ path: ['review', 'start'], visibility: 'canonical' }] },
     inputHints: {
       title: 'Start a code review',
       description: 'Choose an ordered roster of engines, Sessions, models and requested people for a Review.',
@@ -290,6 +294,7 @@ function createReviewActionSpecs(): readonly [
     placements: [],
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     bindings: { mcpToolName: 'review_apply', voiceClientToolName: 'review_apply' },
+    cli: { acceptsServerId: true, commands: [{ path: ['review', 'apply'], visibility: 'canonical' }] },
     approvalPresentation: {
       referenceForField: (path, value) => path === 'reviewId' && typeof value === 'string'
         ? { kind: 'artifact', id: value, unavailableWithoutName: true } : undefined,

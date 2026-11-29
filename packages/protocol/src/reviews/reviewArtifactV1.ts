@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { readActionErrorCodeV1 } from '../actions/actionErrorClassV1.js';
 import { ActionActorV1Schema, type ActionActorV1 } from '../actions/actionActorV1.js';
 import { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import {
@@ -229,10 +230,9 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
     },
     async start(input: ReviewRoundStartV1): Promise<ReviewRoundBindingV1> {
       input.signal?.throwIfAborted();
-      const row = await transport.read(input.reviewId, { signal: input.signal });
+      const row = input.newRound ? await transport.read(input.reviewId, { signal: input.signal }) : null;
       const previous = row ? openReviewArtifactV1(row) : null;
       const lastOrdinal = previous?.rounds.at(-1)?.ordinal ?? 0;
-      if (previous && !input.newRound) return { reviewId: input.reviewId, roundOrdinal: lastOrdinal };
       const ordinal = lastOrdinal + 1;
       // A selected retry omits other slots; their admitted identities still belong to
       // the retained roster when a later round includes them again.
@@ -269,7 +269,16 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           finishedAt: null, reviewerIds: [...input.reviewerIds], runs: [],
           ...(Object.keys(reviewerDisplayNames).length ? { reviewerDisplayNames } : {}),
           ...(Object.keys(reviewerAgentIds).length ? { reviewerAgentIds } : {}) }] };
-      if (!row) await transport.create({ artifactId: input.reviewId, ...content(next), reviewMetadata, signal: input.signal });
+      if (!row) {
+        try {
+          await transport.create({ artifactId: input.reviewId, ...content(next), reviewMetadata, signal: input.signal });
+        } catch (error) {
+          if (input.newRound || readActionErrorCodeV1(error) !== 'conflict') throw error;
+          const existing = await transport.read(input.reviewId, { signal: input.signal });
+          if (!existing) throw error;
+          return { reviewId: input.reviewId, roundOrdinal: openReviewArtifactV1(existing).rounds.at(-1)?.ordinal ?? 0 };
+        }
+      }
       else {
         const result = await transport.update({ artifactId: input.reviewId, expectedRevision: row.revision, ...content(next), reviewMetadata, signal: input.signal });
         if (!result.ok) refused(result.errorCode);

@@ -25,6 +25,27 @@ function fixture() {
 }
 
 describe('durable Review rounds', () => {
+  it('creates a fresh Review without a preliminary read and reads only a create conflict for replay', async () => {
+    const f = fixture();
+    const read = f.transport.read;
+    const create = f.transport.create;
+    let reads = 0;
+    f.transport.read = async (...args) => { reads++; return read(...args); };
+    f.transport.create = async input => {
+      if (await read(input.artifactId)) throw Object.assign(new Error('conflict'), { code: 'conflict' });
+      return create(input);
+    };
+    const input = { reviewId: 'fresh-review', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
+    expect(await f.records.start(input)).toEqual({ reviewId: input.reviewId, roundOrdinal: 1 });
+    expect(reads).toBe(0);
+    expect(await f.records.start(input)).toEqual({ reviewId: input.reviewId, roundOrdinal: 1 });
+    expect(reads).toBe(1);
+    expect(f.writes()).toBe(1);
+    f.transport.create = async () => { throw Object.assign(new Error('refused'), { code: 'permission_denied' }); };
+    await expect(f.records.start({ ...input, reviewId: 'refused' })).rejects.toMatchObject({ code: 'permission_denied' });
+    expect(reads).toBe(1);
+  });
   it('keeps the original requester through settlement and a new round started by its custodian, while older records stay unknown', async () => {
     const f = fixture();
     const start = { reviewId: 'requester-review', title: 'Working tree changes', subjectKind: 'comparison' as const,

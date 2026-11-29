@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ReviewFindingExtensionsSchema } from '../findingExtensions.js';
 
-const WorkspaceRelativeReviewPathV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(4096), z.refine((value) => {
+const WorkspaceRelativeReviewPathV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine((value) => {
   const normalized = value.replaceAll('\\', '/');
   if (normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)) return false;
   return !normalized.split('/').some((segment) => segment === '..');
@@ -29,13 +29,13 @@ const ReviewCommentProposalAnchorV1Schema = lazyZodSchema(() => z.discriminatedU
 ]));
 
 export const ReviewCommentProposalV1Schema = lazyZodSchema(() => z.strictObject({
-  findingId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
-  body: z.string().check(z.trim(), z.minLength(1), z.maxLength(65_536)),
+  findingId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  body: z.string().check(z.trim(), z.minLength(1)),
   anchor: ReviewCommentProposalAnchorV1Schema,
   severity: z.optional(z.enum(['info', 'warning', 'error', 'critical'])),
   extensions: z.optional(ReviewFindingExtensionsSchema),
-  taxonomyIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))).check(z.maxLength(32))),
-  tags: z.optional(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))).check(z.maxLength(32))),
+  taxonomyIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
+  tags: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
 }));
 export type ReviewCommentProposalV1 = z.infer<typeof ReviewCommentProposalV1Schema>;
 

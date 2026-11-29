@@ -69,6 +69,7 @@ export type ReviewCommentsActionInputById = {
         filePath?: string | undefined;
         folderPath?: string | undefined;
         severity?: 'critical' | 'error' | 'info' | 'warning' | undefined;
+        findingSeverity?: 'blocker' | 'high' | 'low' | 'medium' | 'nit' | undefined;
         taxonomyIds?: unknown;
         includeHistory?: boolean | undefined;
         cursor?: string | undefined;

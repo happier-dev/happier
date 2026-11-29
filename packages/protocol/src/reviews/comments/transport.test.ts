@@ -22,6 +22,52 @@ const create = { workspace, anchor: { kind: 'file' as const, filePath: 'a.ts' },
   metadata: { tags: ['PRIVATE-tag'], taxonomyIds: ['PRIVATE-taxonomy'] } };
 
 describe('canonical Review Comment client transport', () => {
+  it('filters finding severity independently of metadata severity and binds continuation to both', async () => {
+    const stored = (id: string, findingSeverity: 'high' | 'low', severity: 'error' | 'warning'): StoredReviewCommentV1 => {
+      const comment: ReviewCommentV1 = { v: 1, id, accountId: context.accountId, workspace,
+        anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: create.snapshot, body: id, bodyVersion: 1,
+        edits: [], author: actor, state: 'open', flags: {}, dispositions: {}, threadId: id,
+        findingSeverity, metadata: { severity }, transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
+      const split = splitReviewCommentV1(comment);
+      return { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
+        ...split, mode: 'e2ee', material: context.material!, randomBytes: length => new Uint8Array(length).fill(88),
+      }) };
+    };
+    const queries: Record<string, unknown>[] = [];
+    const read = (findingSeverity: 'high' | 'low', cursor?: string) => executeReviewCommentTransportV1({
+      actionId: 'reviews.comments.list', input: { workspace, findingSeverity, severity: 'error', ...(cursor ? { cursor } : {}) },
+      context, actor, randomBytes: length => new Uint8Array(length), request: async ({ query }) => {
+        queries.push(query ?? {});
+        return { items: [stored('high-error', 'high', 'error'), stored('low-error', 'low', 'error'),
+          stored('high-warning', 'high', 'warning')], cursor: 'next-candidates' };
+      },
+    }).then(result => ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(result));
+    const first = await read('high');
+    expect(first.items.map(comment => comment.id)).toEqual(['high-error']);
+    expect(queries[0]).not.toHaveProperty('findingSeverity');
+    expect(queries[0]).not.toHaveProperty('severity');
+    expect(first.cursor).toEqual(expect.any(String));
+    await expect(read('low', first.cursor!)).rejects.toMatchObject({ code: 'review_comment_invalid_filter' });
+    expect(queries).toHaveLength(1);
+  });
+  it('resolves each Review context once across all candidate pages of a list request', async () => {
+    const comment: ReviewCommentV1 = { v: 1, id: 'comment', accountId: context.accountId, workspace,
+      anchor: create.anchor, snapshot: create.snapshot, body: 'Finding', bodyVersion: 1,
+      edits: [], author: actor, state: 'open', flags: {}, dispositions: {}, threadId: 'comment',
+      transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
+    const split = splitReviewCommentV1(comment);
+    const stored = { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
+      ...split, mode: 'e2ee', material: context.material!, randomBytes: length => new Uint8Array(length).fill(88),
+    }) };
+    const resolved: (string | undefined)[] = [];
+    const result = await executeReviewCommentTransportV1({ actionId: 'reviews.comments.list',
+      input: { workspace, allPages: true }, actor, randomBytes: length => new Uint8Array(length),
+      resolveContext: async reviewId => { resolved.push(reviewId); return context; },
+      request: async ({ query }) => ({ items: [stored, stored], cursor: query?.cursor ? null : 'next' }),
+    });
+    expect(ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(result).items).toHaveLength(4);
+    expect(resolved).toEqual([undefined]);
+  });
   it.each(['plain', 'e2ee'] as const)('creates fifteen %s findings in two requests and preserves per-item refusals and content binding', async mode => {
     const batchContext = mode === 'plain' ? { ...context, mode, material: null } : context;
     const prepared = new Map<string, ReviewCommentPreparedRecordV1[]>();

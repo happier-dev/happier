@@ -2,7 +2,7 @@ import type { ReviewCommentListRequestV1 } from './actions.js';
 import type { ReviewCommentActorRefV1 } from './v1.js';
 import type { ReviewCommentV1 } from './v1.js';
 
-export type ReviewCommentQueryRecordV1 = Pick<ReviewCommentV1, 'reviewId' | 'roundOrdinal' | 'appearances' | 'workspace' | 'workspaceId' | 'projectId' | 'sessionId' | 'runId' | 'engineId' | 'state' | 'flags' | 'tombstone' | 'author' | 'metadata' | 'id' | 'updatedAt' | 'serverRevision'> & Readonly<{ anchor: Readonly<{ kind?: ReviewCommentV1['anchor']['kind']; filePath?: string; folderPath?: string }> }>;
+export type ReviewCommentQueryRecordV1 = Pick<ReviewCommentV1, 'reviewId' | 'roundOrdinal' | 'appearances' | 'workspace' | 'workspaceId' | 'projectId' | 'sessionId' | 'runId' | 'engineId' | 'state' | 'flags' | 'tombstone' | 'author' | 'metadata' | 'findingSeverity' | 'id' | 'updatedAt' | 'serverRevision'> & Readonly<{ anchor: Readonly<{ kind?: ReviewCommentV1['anchor']['kind']; filePath?: string; folderPath?: string }> }>;
 
 export type ReviewCommentCanonicalFilters = Readonly<{
     reviewId?: string;
@@ -20,6 +20,7 @@ export type ReviewCommentCanonicalFilters = Readonly<{
     filePath?: string;
     folderPath?: string;
     severity?: string;
+    findingSeverity?: ReviewCommentV1['findingSeverity'];
     taxonomyIds: readonly string[];
     includeHistory: boolean;
 }>;
@@ -44,6 +45,7 @@ export function canonicalReviewCommentListFilters(
         filePath: normalized.filePath,
         folderPath: normalized.folderPath,
         severity: normalized.severity,
+        findingSeverity: normalized.findingSeverity,
         taxonomyIds: [...(normalized.taxonomyIds ?? [])].sort(),
         includeHistory: normalized.includeHistory,
     };
@@ -128,6 +130,7 @@ export function matchesReviewCommentListFilters(
     }
     if (normalized.folderPath && !matchesFolderFilter(comment, normalized.folderPath)) return false;
     if (normalized.severity && comment.metadata?.severity !== normalized.severity) return false;
+    if (normalized.findingSeverity && comment.findingSeverity !== normalized.findingSeverity) return false;
     if (
         normalized.taxonomyIds
         && normalized.taxonomyIds.length > 0

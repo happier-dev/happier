@@ -175,6 +175,7 @@ export const ReviewCommentListRequestV1Schema = lazyZodSchema(() => z.strictObje
   filePath: z.optional(z.string().check(z.minLength(1))),
   folderPath: z.optional(z.string().check(z.minLength(1))),
   severity: z.optional(z.enum(['info', 'warning', 'error', 'critical'])),
+  findingSeverity: ReviewCommentV1Schema.shape.findingSeverity,
   taxonomyIds: ReviewCommentListTaxonomyIdsV1Schema,
   includeHistory: z._default(z.boolean(), false),
   cursor: z.optional(z.string().check(z.minLength(1))),

@@ -147,9 +147,19 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
     }
     if (params.actionId === 'reviews.comments.list') {
         const parsed = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
-        const context = 'resolveContext' in params ? await params.resolveContext(parsed.reviewId) : params.context;
+        const contexts = new Map<string | undefined, Promise<ReviewCommentTransportContextV1>>();
+        const resolveContext = (reviewId: string | undefined) => {
+            if (!('resolveContext' in params)) return Promise.resolve(params.context);
+            let resolved = contexts.get(reviewId);
+            if (!resolved) {
+                resolved = params.resolveContext(reviewId);
+                contexts.set(reviewId, resolved);
+            }
+            return resolved;
+        };
+        const context = await resolveContext(parsed.reviewId);
         if ('resolveContext' in params) assertInputContext(context, parsed.reviewId);
-        const { allPages, filePath: _file, folderPath: _folder, severity: _severity, taxonomyIds: _taxonomy, cursor: _cursor, ...publicFilters } = parsed;
+        const { allPages, filePath: _file, folderPath: _folder, severity: _severity, findingSeverity: _findingSeverity, taxonomyIds: _taxonomy, cursor: _cursor, ...publicFilters } = parsed;
         const filterKey = digest(context, 'list-filters', canonicalReviewCommentListFilters(parsed));
         let serverCursor = decodeCursor(parsed.cursor, filterKey);
         const items: ReviewCommentV1[] = [];
@@ -161,8 +171,7 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
                     ...(serverCursor ? { cursor: serverCursor } : {}),
                 } }));
             for (const record of page.items) {
-                const recordContext = 'resolveContext' in params
-                    ? await params.resolveContext(parsed.reviewId ?? record.structural.reviewId) : context;
+                const recordContext = await resolveContext(parsed.reviewId ?? record.structural.reviewId);
                 if ('resolveContext' in params) assertInputContext(recordContext, parsed.reviewId ?? record.structural.reviewId);
                 const comment = await open(record, recordContext);
                 if (matchesReviewCommentListFilters(comment, parsed))

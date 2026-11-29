@@ -1668,6 +1668,12 @@ Session access remain authoritative. The old `reviews.comments.write.direct`
 capability stays parseable for stored grant rows and carries no write authority;
 Review panels no longer request or display these grants.
 
+Review comment proposals retain the canonical comment material without additional
+proposal-only length or collection caps. `reviews.comments.list` accepts independent
+`severity` (comment metadata) and `findingSeverity` (finding classification) filters.
+The shared transport applies both after opening comment content and binds them
+to the continuation cursor; neither filter is forwarded to the Home candidate read.
+
 Linking or selecting one's own Saved Secret for a plugin or Setting is the
 approval for that plugin's `credentials.materialize.raw` use. The materializer
 reads the link and lists no permission grant, so built-in and external plugins

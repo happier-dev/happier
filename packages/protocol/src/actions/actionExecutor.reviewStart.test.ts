@@ -78,6 +78,29 @@ const workflowStartContext: AgentStartContextV1 = {
 };
 
 describe('createActionExecutor (review.start)', () => {
+  it.each(['human', 'workflow', 'native'] as const)('preserves %s launch refusal when failure settlement also fails', async path => {
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    const records = createReviewRecordPortV1({
+      read: async () => row,
+      create: async input => (row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }),
+      update: async () => { throw Object.assign(new Error('Storage unavailable'), { code: 'storage_unavailable' }); },
+    });
+    const executor = createActionExecutor({ reviewRecords: () => records,
+      workflowAction: async () => ({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => ({ ok: false, errorCode: 'provider_auth_required', error: 'Sign in required',
+        details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } }),
+    });
+    const engine = { kind: 'engine', engineId: 'codex' } as const;
+    const result = await executor.execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: path === 'human' ? [{ kind: 'person', principal: { kind: 'account', accountId: 'reviewer' }, required: true }]
+        : path === 'workflow' ? [engine, engine] : [engine],
+    }, { surface: 'ui' });
+    expect(result).toMatchObject(path === 'human'
+      ? { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:review.reviewers.set' }
+      : path === 'workflow' ? { ok: false, errorCode: 'content_unavailable' }
+        : { ok: true, result: { results: [{ ok: false, errorCode: 'provider_auth_required' }] } });
+  });
   it.each(['native', 'workflow'] as const)('retains the Project association read cause before %s Review admission', async mode => {
     const failureCause = { phase: 'session.project_context.read', errorClass: 'HttpStatusError',
       errorCode: 'storage_unavailable', httpStatus: 503 } as const;

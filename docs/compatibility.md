@@ -1,5 +1,16 @@
 # Compatibility and version skew
 
+## Review comment finding severity filter (unreleased 0.3)
+
+`reviews.comments.list` adds optional `findingSeverity`, using the existing finding
+classification. The existing `severity` metadata filter retains its meaning. The
+closed Action input and generated SDK DTO load together under the unpublished
+0.3 direct cut; older development readers reject the added field. The shared
+transport filters opened comments and omits the field from Home requests, so the
+HTTP reader and stored format are unchanged. The scoped-clean `../0.2` frontier
+`59a9f5cd7533194df3fdd4838f0e0789f5a6743b` has no Review Comment transport.
+
+
 ## Shared-Machine Workflow Review findings (unreleased 0.3)
 
 Load the requester-bound host and Home's assignment verification together.

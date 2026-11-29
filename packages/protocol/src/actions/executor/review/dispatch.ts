@@ -535,8 +535,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             const requested = await executeHostChild(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers,
               { ...reviewRound, reviewers: people }, ctx);
             if (!requested.ok) {
-              await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
-                finishedAt: Date.now(), runs: [], ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+              try {
+                await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
+                  finishedAt: Date.now(), runs: [], ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+              } catch { /* Failure cleanup must preserve the human-request refusal. */ }
               return requested;
             }
           }
@@ -567,8 +569,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           });
           if (!started.ok) {
             if (!isActionOutcomeUnknownErrorCodeV1(started.errorCode)) {
-              await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
-                finishedAt: Date.now(), runs: [], ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+              try {
+                await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
+                  finishedAt: Date.now(), runs: [], ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+              } catch { /* Failure cleanup must preserve the Workflow launch refusal. */ }
             }
             return started;
           }
@@ -809,13 +813,17 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (results.length > 0 && results.every(result => !result.ok
           && readExecutionRunStartRunCreation(result.details) === 'noRunCreated')) {
           if (workflowReviewRound && !ctx.signal?.aborted) return completedLaunchRefusals(results);
-          if (!reviewInput.reviewRound) await reviewRecords!.settle({ ...reviewRound,
-            outcome: ctx.signal?.aborted ? 'cancelled' : 'failed', finishedAt: Date.now(), runs: [],
-            reviewerOutcomes: collectReviewRoundOutcomes({ reviewRound, reviewerResults: [
-              reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId, results, reviewRound }, []),
-            ] }).map(outcome => ctx.signal?.aborted
-              ? { ...outcome, outcome: 'cancelled' as const } : outcome),
-            ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+          if (!reviewInput.reviewRound) {
+            try {
+              await reviewRecords!.settle({ ...reviewRound,
+                outcome: ctx.signal?.aborted ? 'cancelled' : 'failed', finishedAt: Date.now(), runs: [],
+                reviewerOutcomes: collectReviewRoundOutcomes({ reviewRound, reviewerResults: [
+                  reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId, results, reviewRound }, []),
+                ] }).map(outcome => ctx.signal?.aborted
+                  ? { ...outcome, outcome: 'cancelled' as const } : outcome),
+                ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+            } catch { /* Failure cleanup must preserve the per-reviewer typed launch refusals. */ }
+          }
         }
         if (!narrationRequested) return { ok: true, result: { ...privateTarget, intent: 'review', sessionId, results, ...(reviewRound ? { reviewRound } : {}) } };
         const reviewRunIds = results.flatMap((item) => item.ok && typeof readRecord(item.result).runId === 'string'

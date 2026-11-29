@@ -21,7 +21,7 @@ export function createInMemoryReviewRecordPortV1(): ReviewRecordPortV1 & Readonl
     },
     create: async input => {
       input.signal?.throwIfAborted();
-      if (rows.has(input.artifactId)) throw new Error('artifact_already_exists');
+      if (rows.has(input.artifactId)) throw Object.assign(new Error('artifact_already_exists'), { code: 'conflict' });
       const row: Row = { artifactId: input.artifactId, header: input.header, body: input.body,
         reviewMetadata: ReviewMetadataV1Schema.parse(input.reviewMetadata),
         revision: { headerVersion: 1, bodyVersion: 1 } };
