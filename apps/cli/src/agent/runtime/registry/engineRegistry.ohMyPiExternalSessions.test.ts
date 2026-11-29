@@ -145,11 +145,7 @@ describe('engineRegistry (Oh My Pi External Sessions)', () => {
             ...(request.cursor ? { cursor: request.cursor } : {}),
           }),
         });
-        let queried = await queryCandidates();
-        for (let attempt = 0; queried.preparation && attempt < 3; attempt += 1) {
-          queried = await queryCandidates();
-        }
-        expect(queried.preparation).toBeUndefined();
+        const queried = await queryCandidates();
         expect(queried).toMatchObject({
           candidates: [{
             remoteSessionId,

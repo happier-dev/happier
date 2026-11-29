@@ -131,12 +131,12 @@ describe('External Sessions Browse route feature gate', () => {
             scopeKind: 'spawn',
             serverId: 'server-1',
         });
-        expect(daemonProjectionSpy).toHaveBeenCalledWith({
+        expect(daemonProjectionSpy).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine-1',
             serverId: 'server-1',
             enabled: true,
             refreshKey: 0,
-        });
+        }));
     });
 
     it('keeps the predecessor route only as a gated redirect to the canonical Browse route', async () => {

@@ -6,7 +6,7 @@ import { HappyError } from '@/utils/errors/errors';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => params?.agent ? `${key}:${String(params.agent)}` : key });
 });
 
 import {
@@ -45,6 +45,18 @@ describe('externalSessionBrowseErrorPresentation', () => {
             .toBe('externalSessions.browseAgentFailed');
         expect(resolveExternalSessionBrowseRpcErrorMessage('internal_error', 'link'))
             .toBe('externalSessions.browseLinkFailed');
+    });
+    it('names the catalog Agent when this Happier version cannot read its session format, in every locale', () => {
+        expect(resolveExternalSessionBrowseRpcErrorMessage('agent_format_unsupported', 'list', { retryable: false, agentName: 'Cursor' }))
+            .toBe('externalSessions.browseAgentFormatUnsupported:Cursor');
+        expect(resolveExternalSessionBrowseRpcErrorMessage('agent_format_unsupported', 'link', { agentName: 'Cursor' }))
+            .toBe('externalSessions.browseAgentFormatUnsupported:Cursor');
+        for (const [locale, copy] of Object.entries(externalSessionOperationTranslations)) {
+            const message = (copy as { browseAgentFormatUnsupported?: (p: { agent: string }) => string }).browseAgentFormatUnsupported;
+            expect(typeof message, locale).toBe('function');
+            expect(message!({ agent: 'AgentName' }), locale).toContain('AgentName');
+        }
+        expect(Object.keys(externalSessionOperationTranslations)).toHaveLength(12);
     });
     it('distinguishes an unavailable selected Agent or source from machine and daemon connectivity failures', () => {
         expect(resolveExternalSessionBrowseRpcErrorMessage('agent_unavailable', 'list'))

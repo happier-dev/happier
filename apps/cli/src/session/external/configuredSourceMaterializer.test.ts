@@ -255,7 +255,7 @@ async function listCandidateIndexFiles(activeServerDir: string): Promise<string[
     for (const entry of entries) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) await walk(path);
-      else if (entry.name === 'index.json') files.push(path);
+      else if (entry.name === 'row-state.json') files.push(path);
     }
   };
   await walk(root);
@@ -1609,31 +1609,23 @@ describe('configured external-session source materializer', () => {
     await expect(adapter.authorService.list()).rejects.toMatchObject({ code: 'plugin_generation_retired' });
   });
 
-  it('routes preparation chunks through the canonical candidate-index owner before publishing candidates', async () => {
+  it('serves activity-ordered Agent pages through the canonical candidate owner and keeps their checkpoints across compositions', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-configured-candidate-index-'));
     try {
-      const listCandidates = vi.fn<ExternalSessionProviderOps['listCandidates']>(async ({ cursor, searchTerm }) => (
-        searchTerm
-          ? {
-              candidates: [{
-                remoteSessionId: searchTerm,
-                title: `Hydrated ${searchTerm}`,
-                updatedAtMs: searchTerm === 'newest' ? 2 : 1,
-              }],
-              nextCursor: null,
-            }
-          : cursor
-          ? {
-              candidates: [{ remoteSessionId: 'newest', title: 'Private title', updatedAtMs: 2 }],
-              nextCursor: null,
-              preparation: { kind: 'building_candidate_index', scanned: 2 },
-            }
-          : {
-              candidates: [{ remoteSessionId: 'oldest', title: 'Private title', updatedAtMs: 1 }],
-              nextCursor: 'scan:2',
-              preparation: { kind: 'building_candidate_index', scanned: 1 },
-            }
-      ));
+      const checkpointsSeen: unknown[] = [];
+      const listCandidates = vi.fn<ExternalSessionProviderOps['listCandidates']>(async ({ cursor, readCandidateIndexState }) => {
+        const rows = [
+          { remoteSessionId: 'newest', updatedAtMs: 2 },
+          { remoteSessionId: 'oldest', updatedAtMs: 1 },
+        ];
+        const offset = cursor === 'after:1' ? 1 : 0;
+        const row = rows[offset]!;
+        checkpointsSeen.push(readCandidateIndexState?.({ remoteSessionId: row.remoteSessionId }) ?? null);
+        return {
+          candidates: [{ ...row, title: 'Private title', candidateIndexState: { v: 1, head: row.remoteSessionId } }],
+          nextCursor: offset === 0 ? 'after:1' : null,
+        };
+      });
       const ops: ExternalSessionProviderOps = {
         validateSource: async ({ source }) => ({ ok: true, source }),
         listCandidates,
@@ -1646,7 +1638,7 @@ describe('configured external-session source materializer', () => {
         }),
         readAfterTranscript: async () => ({ outcome: 'already_current' }),
       };
-      const adapter = await createConfiguredPluginExternalSessionsAdapter({
+      const createAdapter = async () => await createConfiguredPluginExternalSessionsAdapter({
         agents: [agent()],
         account: { connectedServicesV2: [] },
         basis: { accountSettingsRevision: 'account:1' },
@@ -1657,52 +1649,32 @@ describe('configured external-session source materializer', () => {
         activeServerDir,
         resolveProviderOps: async () => ops,
       });
+      const adapter = await createAdapter();
 
-      const firstPreparation = await adapter.authorService.list();
-      expect(firstPreparation.items).toEqual([]);
-      expect(firstPreparation.nextCursor).toMatch(/^plugin_external_sessions_v1_/);
-      const secondPreparation = await adapter.authorService.list({ cursor: firstPreparation.nextCursor! });
-      expect(secondPreparation.items).toEqual([]);
-      expect(secondPreparation.nextCursor).toMatch(/^plugin_external_sessions_v1_/);
-      await expect(adapter.authorService.list({ cursor: secondPreparation.nextCursor! })).resolves.toMatchObject({
-        items: [
-          { ref: { remoteSessionId: 'newest' }, title: 'Private title' },
-          { ref: { remoteSessionId: 'oldest' }, title: 'Private title' },
-        ],
+      // Each public page is one Agent call in the Agent's activity order; no
+      // preparation round-trips precede the first rows.
+      const firstPage = await adapter.authorService.list();
+      expect(firstPage.items).toMatchObject([{ ref: { remoteSessionId: 'newest' }, title: 'Private title' }]);
+      expect(firstPage.nextCursor).toMatch(/^plugin_external_sessions_v1_/);
+      await expect(adapter.authorService.list({ cursor: firstPage.nextCursor! })).resolves.toMatchObject({
+        items: [{ ref: { remoteSessionId: 'oldest' }, title: 'Private title' }],
       });
       expect(listCandidates.mock.calls
         .filter(([request]) => request.searchTerm === undefined)
-        .map(([request]) => request.cursor ?? null)).toEqual([
-        null,
-        null,
-        'scan:2',
-        null,
-        'scan:2',
-      ]);
+        .map(([request]) => request.cursor ?? null)).toEqual([null, 'after:1']);
+      expect(checkpointsSeen).toEqual([null, null]);
       expect(await listCandidateIndexFiles(activeServerDir)).toHaveLength(1);
       adapter.dispose();
       await delay(50);
       expect(await listCandidateIndexFiles(activeServerDir)).toHaveLength(1);
 
-      const successor = await createConfiguredPluginExternalSessionsAdapter({
-        agents: [agent()],
-        account: { connectedServicesV2: [] },
-        basis: { accountSettingsRevision: 'account:1' },
-        readCurrentBasis: () => ({
-          accountSettingsRevision: 'account:1',
-        }),
-        isCurrent: () => true,
-        activeServerDir,
-        resolveProviderOps: async () => ops,
-      });
-      // The cold composition advanced the build through its public cursors. The
-      // successor reuses the retained index instead of rebuilding it.
+      // A successor composition hands the Agent the checkpoints the first one
+      // recorded, so no shown row's head is read again.
+      const successor = await createAdapter();
       await expect(successor.authorService.list()).resolves.toMatchObject({
-        items: [
-          { ref: { remoteSessionId: 'newest' }, title: 'Private title' },
-          { ref: { remoteSessionId: 'oldest' }, title: 'Private title' },
-        ],
+        items: [{ ref: { remoteSessionId: 'newest' }, title: 'Private title' }],
       });
+      expect(checkpointsSeen.at(-1)).toEqual({ v: 1, head: 'newest' });
       successor.dispose();
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
@@ -1723,8 +1695,7 @@ describe('configured external-session source materializer', () => {
           await release;
           return {
             candidates: [{ remoteSessionId: 'retired', updatedAtMs: 1 }],
-            nextCursor: 'scan:2',
-            preparation: { kind: 'building_candidate_index', scanned: 1, total: 2 },
+            nextCursor: 'after:1',
           };
         },
         resolveLinkIdentity: async ({ source, remoteSessionId }) => ({ source, remoteSessionId }),
@@ -1753,8 +1724,10 @@ describe('configured external-session source materializer', () => {
       ]);
       adapter.dispose();
       releaseResolve();
+      // The admitted query finishes with the Agent's page; the disposed
+      // composition is not revived for a later request.
       await expect(listing).resolves.toMatchObject({
-        items: [],
+        items: [{ ref: { remoteSessionId: 'retired' } }],
         nextCursor: expect.stringMatching(/^plugin_external_sessions_v1_/),
       });
       await expect(adapter.authorService.list()).rejects.toMatchObject({ code: 'plugin_generation_retired' });
@@ -3703,24 +3676,24 @@ describe('configured external-session source materializer', () => {
       let holdWorkQuery = false;
       let workQueryStarted = deferred<void>();
       let releaseWorkQuery = deferred<void>();
-      const listCandidates = vi.fn<ExternalSessionProviderOps['listCandidates']>(async ({ cursor, source }) => {
+      let agentCalls = 0;
+      const listCandidates = vi.fn<ExternalSessionProviderOps['listCandidates']>(async ({ source }) => {
         const slot = (source as { connectedServiceProfileId?: string }).connectedServiceProfileId ?? 'user';
         if (holdWorkQuery && slot === 'work') {
           holdWorkQuery = false;
           workQueryStarted.resolve();
           await releaseWorkQuery.promise;
         }
-        return cursor
-          ? {
-              candidates: [{ remoteSessionId: `${slot}-newest`, title: 'Private title', updatedAtMs: 2 }],
-              nextCursor: null,
-              preparation: { kind: 'building_candidate_index' as const, scanned: 2 },
-            }
-          : {
-              candidates: [{ remoteSessionId: `${slot}-oldest`, title: 'Private title', updatedAtMs: 1 }],
-              nextCursor: 'scan:2',
-              preparation: { kind: 'building_candidate_index' as const, scanned: 1 },
-            };
+        // A fresh checkpoint on every call, so each served page attempts a
+        // checkpoint-store write for its source.
+        agentCalls += 1;
+        return {
+          candidates: [
+            { remoteSessionId: `${slot}-newest`, title: 'Private title', updatedAtMs: 2, candidateIndexState: { v: 1, call: agentCalls } },
+            { remoteSessionId: `${slot}-oldest`, title: 'Private title', updatedAtMs: 1, candidateIndexState: { v: 1, call: agentCalls } },
+          ],
+          nextCursor: null,
+        };
       });
       const ops: ExternalSessionProviderOps = {
         validateSource: async ({ source }) => ({ ok: true, source }),
@@ -3741,19 +3714,10 @@ describe('configured external-session source materializer', () => {
         resolveProviderOps: async () => ops,
       });
       const firstLifecycle = await createLifecycle();
-      const listPreparedSource = async (sourceId: string) => {
-        const firstPreparation = await firstLifecycle.authorService.list({ sourceId });
-        expect(firstPreparation.items).toEqual([]);
-        expect(firstPreparation.nextCursor).toMatch(/^plugin_external_sessions_v1_/);
-        const secondPreparation = await firstLifecycle.authorService.list({ sourceId, cursor: firstPreparation.nextCursor! });
-        expect(secondPreparation.items).toEqual([]);
-        expect(secondPreparation.nextCursor).toMatch(/^plugin_external_sessions_v1_/);
-        return await firstLifecycle.authorService.list({ sourceId, cursor: secondPreparation.nextCursor! });
-      };
       let retainedSourceIndexes: string[] = [];
       try {
         expect(firstLifecycle.candidateIndexIdentities).toHaveLength(1);
-        const userPage = await listPreparedSource('codexHome:user:::');
+        const userPage = await firstLifecycle.authorService.list({ sourceId: 'codexHome:user:::' });
         expect(userPage).toMatchObject({
           items: [{ ref: { remoteSessionId: 'user-newest' } }, { ref: { remoteSessionId: 'user-oldest' } }],
         });
@@ -3765,19 +3729,13 @@ describe('configured external-session source materializer', () => {
 
       // This new daemon process admits the retained user source plus a newly
       // connected work source. An aggregate B1 list call attempts each source
-      // head once; it preserves the completed user index while building work.
+      // head once; it keeps the user checkpoint store and starts one for work.
       account = connectedAccount;
       revision = 'settings:2';
       const expandedLifecycle = await createLifecycle();
       try {
         expect(expandedLifecycle.candidateIndexIdentities).toHaveLength(2);
-        const initial = await expandedLifecycle.authorService.list();
-        expect(initial.items).toEqual([]);
-        expect(initial.nextCursor).toMatch(/^plugin_external_sessions_v1_/);
-        const continued = await expandedLifecycle.authorService.list({ cursor: initial.nextCursor! });
-        expect(continued.items).toEqual([]);
-        expect(continued.nextCursor).toMatch(/^plugin_external_sessions_v1_/);
-        const complete = await expandedLifecycle.authorService.list({ cursor: continued.nextCursor! });
+        const complete = await expandedLifecycle.authorService.list();
         expect(complete.items.map((candidate) => candidate.ref.remoteSessionId).sort()).toEqual([
           'user-newest', 'user-oldest', 'work-newest', 'work-oldest',
         ].sort());
@@ -3787,7 +3745,7 @@ describe('configured external-session source materializer', () => {
       }
 
       // A third process no longer admits work. Rebuild reconciliation discovers
-      // and removes that cold on-disk index while retaining the user index.
+      // and removes that cold on-disk store while retaining the user store.
       account = { connectedServicesV2: [] };
       revision = 'settings:3';
       const restartedLifecycle = await createLifecycle();
@@ -3816,15 +3774,18 @@ describe('configured external-session source materializer', () => {
         await liveRemoval.authorService.capabilities();
         await vi.waitFor(() => expect(liveRemoval.candidateIndexIdentities).toHaveLength(1));
         releaseWorkQuery.resolve();
-        await expect(admittedQuery).resolves.toMatchObject({ items: [] });
-        await vi.waitFor(async () => {
-          expect(await listCandidateIndexFiles(activeServerDir)).toEqual(retainedSourceIndexes);
+        // The admitted query still settles, but it does not recreate the
+        // checkpoint store of the source the live owner already retired.
+        await expect(admittedQuery).resolves.toMatchObject({
+          items: [{ ref: { remoteSessionId: 'work-newest' } }, { ref: { remoteSessionId: 'work-oldest' } }],
         });
+        await delay(50);
+        expect(await listCandidateIndexFiles(activeServerDir)).toEqual(retainedSourceIndexes);
         await expect(liveRemoval.authorService.list({ sourceId: workSourceId }))
           .rejects.toMatchObject({ code: 'plugin_external_source_unavailable' });
 
         // Replacing a composition while retaining the same exact source is
-        // different: its admitted query may still publish the shared index.
+        // different: its admitted query may still record the shared store.
         account = connectedAccount;
         revision = 'settings:6';
         await liveRemoval.authorService.capabilities();
@@ -3838,8 +3799,12 @@ describe('configured external-session source materializer', () => {
         await liveRemoval.authorService.capabilities();
         await vi.waitFor(() => expect(liveRemoval.candidateIndexIdentities).toHaveLength(2));
         releaseWorkQuery.resolve();
-        await expect(retainedQuery).resolves.toMatchObject({ items: [] });
-        expect(await listCandidateIndexFiles(activeServerDir)).toHaveLength(2);
+        await expect(retainedQuery).resolves.toMatchObject({
+          items: [{ ref: { remoteSessionId: 'work-newest' } }, { ref: { remoteSessionId: 'work-oldest' } }],
+        });
+        await vi.waitFor(async () => {
+          expect(await listCandidateIndexFiles(activeServerDir)).toHaveLength(2);
+        });
       } finally {
         releaseWorkQuery.resolve();
         liveRemoval.dispose();

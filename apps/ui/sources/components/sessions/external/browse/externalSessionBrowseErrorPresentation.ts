@@ -24,7 +24,7 @@ function fallbackMessage(operation: ExternalSessionBrowseOperation): string {
 export function resolveExternalSessionBrowseRpcErrorMessage(
     errorCode: ExternalSessionsRpcErrorCode,
     operation: ExternalSessionBrowseOperation,
-    options?: Readonly<{ retryable?: boolean }>,
+    options?: Readonly<{ retryable?: boolean; agentName?: string | null }>,
 ): string {
     const agentFailed = () => t(options?.retryable === false
         ? 'externalSessions.browseAgentFailedNoRetry'
@@ -38,6 +38,9 @@ export function resolveExternalSessionBrowseRpcErrorMessage(
             return t('externalSessions.browseAgentTimedOut');
         case 'agent_error':
             return agentFailed();
+        case 'agent_format_unsupported':
+            // Any Agent can answer this; the catalog name says which one needs a newer Happier.
+            return t('externalSessions.browseAgentFormatUnsupported', { agent: options?.agentName?.trim() || t('externalSessions.browseThisAgent') });
         case 'internal_error':
             // A host fault while reading an Agent's sessions has the same next step as the Agent's own fault.
             return operation === 'list' ? agentFailed() : fallbackMessage(operation);

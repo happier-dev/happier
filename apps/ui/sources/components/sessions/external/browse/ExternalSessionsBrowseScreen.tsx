@@ -438,6 +438,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         searchTerm: candidateSearchTerm,
         accountLifetime: props.accountLifetime,
         includeThreads,
+        agentName: selectedAgentProjection?.title ?? null,
         enabled: daemonMergedProjectionReady && effectiveSelectedMachineId !== null && searchTarget === 'metadata',
     });
     const credentialServerId = resolveServerProfileScopeIdForIdentifier(effectiveSelectedServerId ?? activeServerId);
@@ -489,40 +490,37 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         searchAugmenting,
         searchIncomplete,
         annotationsIncomplete,
-        preparation,
-        preparationStopped,
         cancelled,
         autoLinkPolicyScope,
         error,
         candidateDeleteSupported,
         loadMore,
-        cancelPreparation,
+        stopContentSearch,
         reload,
         removeCandidate,
-    } = searchTarget === 'metadata' ? metadataResults : {
+    } = searchTarget === 'metadata' ? { ...metadataResults, cancelled: false, stopContentSearch: undefined } : {
         candidates: contentCandidates, candidatesAuthoritative: contentResults.result !== null && contentLifetime?.isCurrent() === true,
         publishedSearchTerm: contentResults.result ? searchQuery : null,
         nextCursor: contentContinuation?.cursor ?? null,
         paginationRequestKey: contentContinuation ? JSON.stringify([candidateActionAuthorityKey, searchQuery, contentContinuation]) : null,
         loading: contentResults.loading && contentCandidates.length === 0, loadingMore: contentResults.loading && contentCandidates.length > 0,
-        searchAugmenting: false, searchIncomplete: false, annotationsIncomplete: false, preparation: null, preparationStopped: false,
+        searchAugmenting: false, searchIncomplete: false, annotationsIncomplete: false,
         cancelled: contentResults.cancelled === true, autoLinkPolicyScope: null, candidateDeleteSupported: false,
         error: contentFailure ? resolveExternalSessionBrowseRpcErrorMessage(contentFailure.errorCode, 'list', { retryable: contentFailure.retryable })
             : contentResults.error ? resolveExternalSessionBrowseThrownErrorMessage(contentResults.error, 'list') : null,
         loadMore: () => contentContinuation ? contentResults.loadMore(contentContinuation) : Promise.resolve(),
-        cancelPreparation: contentResults.cancel, reload: contentResults.reload, removeCandidate: metadataResults.removeCandidate,
+        stopContentSearch: contentResults.cancel, reload: contentResults.reload, removeCandidate: metadataResults.removeCandidate,
     };
     const contentCoverage = contentResults.result?.machines[0]?.status === 'ok' ? 'complete' as const : 'partial' as const;
     /**
      * Whether a candidate on screen may be acted on. This is a capability fact about
      * the listing's authority, not a liveness fact about how much of it has arrived:
      * linking needs a machine, an Agent, a source and the candidate's own identity,
-     * and a row the current scope's still-building index has already served carries
-     * all four. Such a row opens while the rest of the index keeps building.
+     * and every row the current scope's listing has served carries all four.
      *
-     * `loading` must never gate this. It is also true for every progress round-trip
-     * of an in-progress index — thousands of them on a large corpus — and the rows
-     * that index serves are live throughout. Rows retained from a superseded request
+     * `loading` must never gate this: it is also true while a further page or a
+     * full search is still on its way, and the rows already served stay live
+     * throughout. Rows retained from a superseded request
      * keep their inert treatment through `candidatesAuthoritative`, which is false
      * until the request owning the current scope has published.
      *
@@ -534,7 +532,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
      *
      * A reported error is deliberately not a second gate here. A root refresh that
      * failed never published, so it already leaves the retained rows unauthoritative;
-     * the errors that survive a publication — a cancelled index build, a full search
+     * the errors that survive a publication — a stopped content search, a full search
      * whose continuation failed — describe how complete the listing is, not whether
      * the rows in it are real. Reading the error again would strand the user with a
      * visible, correct, inert list.
@@ -564,6 +562,9 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         };
     }
     const candidateActionAuthorityGeneration = candidateActionAuthorityRef.current.generation;
+    const previousAdministrationTargetKey = React.useRef<string | null>(null);
+    const storedTarget = lockScope ? null : administrationTargetSelection.selectedTarget;
+    const administrationTargetKey = storedTarget ? JSON.stringify([storedTarget.serverIdentityId, storedTarget.machineId]) : null;
     const deleteRequestTokenRef = React.useRef(0);
     const deletingCandidateKeyRef = React.useRef<string | null>(null);
     const autoLinkPolicyEnabled = React.useMemo(() => {
@@ -643,17 +644,23 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
      * pending row.
      */
     React.useEffect(() => {
-        cancelExternalSessionCandidateOpen(candidateOpenStateRef.current);
+        const previousTargetKey = previousAdministrationTargetKey.current;
+        previousAdministrationTargetKey.current = administrationTargetKey;
+        // An inventory update can leave the same selected Machine unavailable. A change of
+        // selection can temporarily have no executable target while its Home loads.
+        const interrupted = presentationActive && effectiveSelectedMachineId === null
+            && administrationTargetKey !== null && previousTargetKey === administrationTargetKey;
+        cancelExternalSessionCandidateOpen(candidateOpenStateRef.current, interrupted ? 'interrupted' : undefined);
         setLinkingSessionId(null);
         deleteRequestTokenRef.current += 1;
         deletingCandidateKeyRef.current = null;
         setDeletingCandidateKey(null);
         return () => {
-            cancelExternalSessionCandidateOpen(candidateOpenStateRef.current);
             deleteRequestTokenRef.current += 1;
             deleteControllerRef.current?.abort();
         };
-    }, [candidateActionAuthorityGeneration, presentationActive]);
+    }, [candidateActionAuthorityGeneration, presentationActive, effectiveSelectedMachineId, administrationTargetKey]);
+    React.useEffect(() => () => cancelExternalSessionCandidateOpen(candidateOpenStateRef.current), []);
 
     const candidateAccountCurrentness = props.accountLifetime ?? captureActiveServerAccountScopeCurrentness();
     const handleOpenCandidate = React.useCallback(async (
@@ -1028,8 +1035,6 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                     searchAugmenting={searchAugmenting}
                     searchIncomplete={searchIncomplete}
                     annotationsIncomplete={annotationsIncomplete}
-                    preparation={preparation}
-                    preparationStopped={preparationStopped}
                     cancelled={cancelled}
                     linkingSessionId={linkingSessionId}
                     deletingCandidateKey={deletingCandidateKey}
@@ -1081,7 +1086,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                         }
                         : {})}
                     onLoadMore={() => { void loadMore(); }}
-                    onCancelPreparation={cancelPreparation}
+                    onStopContentSearch={stopContentSearch}
                     onRetry={searchTarget === 'content' && contentFailure?.retryable === false ? undefined : () => {
                         if (daemonMergedProjection.phase !== 'ready' && effectiveSelectedMachineId) {
                             setDaemonProjectionRefreshKey((current) => current + 1);

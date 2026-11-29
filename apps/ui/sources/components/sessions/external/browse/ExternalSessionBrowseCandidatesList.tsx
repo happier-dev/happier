@@ -12,13 +12,11 @@ import {
     resolveExternalSessionStatusPillState,
 } from '@/components/sessions/presentation/externalSessionRuntimePresentation';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
-import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
-import { ExternalSessionSearchProgress } from './ExternalSessionSearchProgress';
 import { resolveBrowseProjectionFailureCopy } from './browseProjectionFailureCopy';
 import { ConversationHitStatus, ConversationHitSummary, isConversationHitStatusInMeta, resolveConversationHitSnippet, resolveConversationHitStatusLabel } from './ConversationHitSummary';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -52,7 +50,6 @@ import {
     readExternalSessionBrowseCandidateKey,
     readExternalSessionBrowseCandidatePath,
     type ExternalSessionBrowseCandidate,
-    type ExternalSessionBrowsePreparation,
 } from './useExternalSessionBrowseCandidates';
 import type { ExternalSessionsBrowseInteraction } from './ExternalSessionsBrowseScreen';
 import { isExternalSessionBrowseCandidateOfflineInert } from './resolveExternalSessionBrowseCandidateOfflineInert';
@@ -89,11 +86,6 @@ const styles = StyleSheet.create((theme: AppTheme) => ({
         color: theme.colors.text.secondary,
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s8,
-    },
-    // Indexing: a 2px line across the list's top edge and one status line under it, with Stop at its
-    // end. Rows the index has already served stay live below it.
-    indexing: {
-        width: '100%',
     },
     noMatchesClear: {
         ...Typography.variant('meta'),
@@ -631,50 +623,21 @@ function buildCandidateVirtualizedSource(params: Readonly<{
 }
 
 /**
- * Loading and indexing, one presentation. Before anything arrives the list shows skeleton rows in
- * place of the results (no "Loading…" text). While a candidate index builds, a 2px progress line and
- * one status line with Stop sit on the list's top edge, above the rows it has already served (or
- * above the skeleton rows while it has served none); the progress region and Stop never appear twice.
+ * Before anything arrives the list shows skeleton rows in place of the results (no "Loading…" text).
  */
-function BrowseLoadingState(props: Readonly<{
-    preparation: ExternalSessionBrowsePreparation | null;
-    onCancelPreparation?: () => void;
-    /** `banner` sits above served rows; `content` fills the empty list area. */
-    placement?: 'content' | 'banner';
-}>): React.ReactElement {
-    const isBanner = props.placement === 'banner';
-    const preparation = props.preparation;
-    const total = preparation?.total;
-    // A source that cannot count ahead (Codex rollouts) still reports how many it has indexed.
-    const progressLabel = total !== undefined
-        ? t('externalSessions.browseIndexingProgress', { scanned: preparation!.scanned, total })
-        : preparation && preparation.scanned > 0
-            ? t('externalSessions.browseIndexingScanned', { scanned: preparation.scanned })
-            : t('externalSessions.browseIndexing');
-    const skeleton = isBanner ? null : (
-        <SkeletonRows rows={7} {...SELECTION_LIST_SKELETON_ROW_SHAPE} rowTestID={(index) => `direct-session-candidates:loading:row-${index}`} />
-    );
-    if (!preparation) {
-        return (
-            <View style={styles.loading}>
-                <View
-                    testID="direct-session-candidates:loading"
-                    style={styles.loadingProgressRegion}
-                    accessibilityRole="text"
-                    accessibilityLabel={t('common.loading')}
-                    accessibilityLiveRegion="polite"
-                    {...({ role: 'status', 'aria-live': 'polite' } as Record<string, unknown>)}
-                >
-                    {skeleton}
-                </View>
-            </View>
-        );
-    }
+function BrowseLoadingState(): React.ReactElement {
     return (
-        <View style={isBanner ? styles.indexing : [styles.indexing, styles.loading]}>
-            <ExternalSessionSearchProgress label={progressLabel} scanned={preparation.scanned} total={total}
-                onStop={props.onCancelPreparation} testID="direct-session-candidates:indexing" stopTestID="direct-session-candidates:indexing:cancel" />
-            {skeleton}
+        <View style={styles.loading}>
+            <View
+                testID="direct-session-candidates:loading"
+                style={styles.loadingProgressRegion}
+                accessibilityRole="text"
+                accessibilityLabel={t('common.loading')}
+                accessibilityLiveRegion="polite"
+                {...({ role: 'status', 'aria-live': 'polite' } as Record<string, unknown>)}
+            >
+                <SkeletonRows rows={7} {...SELECTION_LIST_SKELETON_ROW_SHAPE} rowTestID={(index) => `direct-session-candidates:loading:row-${index}`} />
+            </View>
         </View>
     );
 }
@@ -706,8 +669,6 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     searchAugmenting: boolean;
     searchIncomplete: boolean;
     annotationsIncomplete: boolean;
-    preparation: ExternalSessionBrowsePreparation | null;
-    preparationStopped?: boolean;
     cancelled?: boolean;
     linkingSessionId: string | null;
     deletingCandidateKey?: string | null;
@@ -734,7 +695,8 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     ) => void;
     onLoadMore: () => void;
     onRetry?: () => void;
-    onCancelPreparation?: () => void;
+    /** Stops a running Conversations (content) search. */
+    onStopContentSearch?: () => void;
     onRequestClose?: () => void;
     agentIdentity?: BrowseAgentIdentity | null;
     agentLabel?: string | null;
@@ -869,9 +831,8 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
             count: props.candidates.length,
         })
         : null;
-    // Statuses are still being established while the index builds: the progress row says so. Only a
-    // listing that finished and still could not confirm some statuses shows the notice.
-    const showAnnotationsIncomplete = props.annotationsIncomplete && props.candidates.length > 0 && props.preparation === null;
+    // A listing that could not confirm some statuses says so.
+    const showAnnotationsIncomplete = props.annotationsIncomplete && props.candidates.length > 0;
     const annotationsIncompleteAnnouncement = showAnnotationsIncomplete
         ? t('externalSessions.browseAnnotationsIncomplete')
         : null;
@@ -904,13 +865,6 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     }, [props.candidates.length, props.onLoadMore]);
     const nothingNewFromMore = isContentSearch && hasLoadedRows && askedAtRows !== null && !props.loading && !props.loadingMore
         && !props.error && !props.cancelled && props.candidates.length <= askedAtRows;
-    /**
-     * Once the preparing index serves rows, the full-height loading state stands down
-     * and this banner takes over the same progress region and the same cancel
-     * affordance, so a multi-thousand-round-trip build stays explained and stoppable
-     * instead of silently continuing behind the rows it has published.
-     */
-    const indexingBannerVisible = hasLoadedRows && props.preparation !== null;
     const projectionPhase = props.projectionPhase ?? 'ready';
     const scope = props.scope ?? READY_SCOPE;
     const projectionFailureCopy = projectionPhase === 'unsupported' || projectionPhase === 'error'
@@ -923,24 +877,11 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     // Retained rows stay usable; the footer line names what failed beside Retry.
     const projectionFailureMessage = projectionFailureCopy?.title ?? null;
     // The visible loading state is a live region on web/Android; iOS mirrors it.
-    // An index build is announced by the hidden status below instead, because its
-    // visible progress deliberately is not live (count ticks must not speak).
-    const loadingAnnouncement = !props.preparation
-        && !hasLoadedRows && (projectionPhase === 'loading' || props.loading || props.loadingMore
+    const loadingAnnouncement = !hasLoadedRows && (projectionPhase === 'loading' || props.loading || props.loadingMore
             || (scope.kind === 'inventory' && scope.status === 'loading'))
         ? t('common.loading')
         : null;
     useIosAccessibilityAnnouncement(loadingAnnouncement);
-    /**
-     * An index build that stopped before completing leaves a prefix of the source on
-     * screen, not the whole of it. The rows stay live, so this rides the pagination
-     * status the list already owns: it replaces the end-of-list marker that would
-     * otherwise claim the listing is finished, and carries the same retry that
-     * restarts the build.
-     */
-    const stoppedIndexNotice = props.preparationStopped === true && hasLoadedRows
-        ? t(isContentSearch ? 'externalSessions.browseContentStopped' : 'externalSessions.browseIndexingCancelled')
-        : null;
     const presentationError = props.offline
         ? t('externalSessions.browseMachineOfflineBody')
         : props.error;
@@ -989,7 +930,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 : undefined}
         />
     ) : scope.kind === 'inventory' && scope.status === 'loading' ? (
-        <BrowseLoadingState preparation={null} />
+        <BrowseLoadingState />
     ) : scope.kind === 'inventory' ? (
         <SurfaceStateCard
             testID="direct-session-candidates:inventory-unavailable"
@@ -1021,7 +962,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
             action={scope.kind === 'offline' ? chooseAnother : retry}
         />
     ) : projectionPhase === 'loading' ? (
-        <BrowseLoadingState preparation={null} />
+        <BrowseLoadingState />
     ) : projectionPhase === 'unsupported' || projectionPhase === 'error' ? (
         <SurfaceStateCard
             testID={projectionPhase === 'unsupported'
@@ -1070,11 +1011,8 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 ? t('externalSessions.browseContentSearchReady', { query: trimmedQuery })
                 : t('externalSessions.browseContentSearchPrompt')}
         />
-    ) : props.loading || props.loadingMore || props.preparation !== null ? (
-        <BrowseLoadingState
-            preparation={props.preparation}
-            onCancelPreparation={isContentSearch ? undefined : props.onCancelPreparation}
-        />
+    ) : props.loading || props.loadingMore ? (
+        <BrowseLoadingState />
     ) : props.cancelled ? (
         <SurfaceStateCard
             testID="direct-session-candidates:cancelled"
@@ -1082,7 +1020,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
             // A stopped search is incomplete history, not a missing thing: the shared history glyph, never the bare stop square.
             iconName="clock-counter-clockwise"
             accessibilitySemantics="status"
-            title={t(isContentSearch ? 'externalSessions.browseContentStopped' : 'externalSessions.browseIndexingCancelled')}
+            title={t('externalSessions.browseContentStopped')}
             action={retry}
         />
     ) : props.error && props.nextCursor === null ? (
@@ -1145,8 +1083,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
      */
     // Stop belongs to a search the user started; the quiet lookup behind a typed phrase still offers Search.
     const contentSearchRunning = props.contentSearchSubmitted === true && (props.loading || props.loadingMore === true);
-    const hasStatusRows = indexingBannerVisible
-        || (showContentCoverage && props.candidates.length === 0)
+    const hasStatusRows = (showContentCoverage && props.candidates.length === 0)
         || (!isContentSearch && props.candidates.length > 0 && props.searchIncomplete === true)
         || showAnnotationsIncomplete;
     const statusRows = hasStatusRows ? (
@@ -1159,13 +1096,6 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 >
                     {contentCoverageLine}
                 </Text>
-            ) : null}
-            {indexingBannerVisible ? (
-                <BrowseLoadingState
-                    placement="banner"
-                    preparation={props.preparation}
-                    onCancelPreparation={isContentSearch ? undefined : props.onCancelPreparation}
-                />
             ) : null}
             {!isContentSearch && props.searchIncomplete && props.candidates.length > 0 ? (
                 <Text
@@ -1194,11 +1124,6 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
 
     return (
         <View testID="direct-session-candidates-root" style={styles.root} onLayout={handleRootLayout}>
-            <PoliteAccessibilityStatus
-                announcement={props.preparation ? t('externalSessions.browseIndexing') : ''}
-                statusTestID="direct-session-candidates:indexing:a11y-status"
-                transitionKey={props.preparation ? 'indexing' : 'idle'}
-            />
             <SelectionList
                 rootStep={rootStep}
                 inputMode={isContentSearch ? 'value' : 'search'}
@@ -1225,9 +1150,9 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                                 display="secondary"
                                 title={t(contentSearchRunning ? 'externalSessions.browseIndexingStop' : 'externalSessions.browseContentSubmit')}
                                 disabled={props.contentSearchSupported !== true
-                                    || (contentSearchRunning ? !props.onCancelPreparation : !props.onSearchSubmit || !props.searchQuery.trim())}
+                                    || (contentSearchRunning ? !props.onStopContentSearch : !props.onSearchSubmit || !props.searchQuery.trim())}
                                 onPress={() => {
-                                    if (contentSearchRunning) props.onCancelPreparation?.();
+                                    if (contentSearchRunning) props.onStopContentSearch?.();
                                     else props.onSearchSubmit?.(props.searchQuery);
                                 }}
                             />
@@ -1262,7 +1187,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                     // Retained rows outlive the connection. Without the offline
                     // presentation here the footer falls through to the end-of-list
                     // marker and asserts the listing is complete while it is stale.
-                    error: presentationError ?? projectionFailureMessage ?? stoppedIndexNotice,
+                    error: presentationError ?? projectionFailureMessage,
                     onEndReached: isContentSearch ? searchMoreConversations : props.onLoadMore,
                     moreNotice: nothingNewFromMore && props.nextCursor !== null ? t('conversationSearch.moreNothingNew') : null,
                     onRetry: props.onRetry,

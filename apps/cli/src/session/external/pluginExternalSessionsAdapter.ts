@@ -63,6 +63,7 @@ export type PluginExternalSessionsProviderOps = Pick<
   | 'externalLinkedTakeoverWriterSafety'
   | 'externalSessionTakeoverAdmitted'
   | 'readAfterTranscript'
+  | 'hydrateCandidates'
   | 'materializeTranscriptMedia'
   | 'resolveLinkIdentity'
 >>;
@@ -1051,23 +1052,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
           throw new MalformedExternalSessionCandidatePageError();
         }
         assertNotAborted(sourceSignal);
-        if (page.preparation && !params.queryCandidates) {
-          fail('plugin_external_candidate_index_owner_unavailable');
-        }
-        /**
-         * Preparation is an incomplete source head, not a publishable page: its
-         * candidate order may still change. It nevertheless consumed this public
-         * list call's one leaf attempt, so preserve any continuation it supplies
-         * (or the requested one when it supplies none) and let the next public
-         * cursor attempt the source again.
-         */
-        if (page.preparation) {
-          const nextCursor = page.nextCursor ?? undefined;
-          if (nextCursor) {
-            retainProviderContinuation(sourceState, requestedCursor, nextCursor);
-          }
-          return;
-        }
         if (page.candidates.length > limit) {
           throw new MalformedExternalSessionCandidatePageError();
         }

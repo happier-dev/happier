@@ -13,6 +13,8 @@ export const en = {
     browseAgentTimedOut: 'The selected Agent on this machine didn’t answer in time. It may be busy or still indexing, so try again.',
     browseAgentFailed: 'Happier couldn’t read the selected Agent’s sessions on this machine. Try again; if it keeps failing, check the Agent and daemon logs on that machine.',
     browseAgentFailedNoRetry: 'Happier couldn’t read this source’s session data. Check the Agent and daemon logs on that machine before searching again.',
+    browseAgentFormatUnsupported: ({ agent }: { agent: string }) => `This version of Happier can’t read ${agent}’s session format on this machine. Update Happier to browse and open these sessions.`,
+    browseThisAgent: 'this Agent',
     browseSourceInvalid: 'This history source could not be read. Check the selected account and Agent home on this machine, then choose the source again.',
     operationTitleMaterialize: 'Import into Happier',
     operationTitleTakeoverLinked: 'Take over and continue linked',

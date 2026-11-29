@@ -95,6 +95,25 @@ describe('openExternalSessionCandidate', () => {
         expect(boundary.ensure).toHaveBeenCalledOnce();
         expect(homes.requestsFor('/v2/account/settings').filter(request => request.input !== null)).toEqual([]);
     });
+    it.each([
+        { reason: 'interrupted' as const, alerts: 1 },
+        { reason: undefined, alerts: 0 },
+    ])('alerts only when an open is cancelled without a successor: $reason', async ({ reason, alerts }) => {
+        const { cancelExternalSessionCandidateOpen } = await import('./openExternalSessionCandidate');
+        const pending = createDeferred<{ ok: true; sessionId: string; created: boolean }>();
+        boundary.ensure.mockImplementationOnce(() => pending.promise);
+        const params = input();
+        const opening = openExternalSessionCandidate(params);
+        await vi.waitFor(() => expect(boundary.ensure).toHaveBeenCalledOnce());
+        // The Browse scope lost its Machine (a presence/inventory refresh) rather
+        // than the person choosing another target: nobody superseded this open.
+        cancelExternalSessionCandidateOpen(params.state, reason);
+        expect(boundary.alert).toHaveBeenCalledTimes(alerts);
+        pending.resolve({ ok: true, sessionId: 'late-session', created: true });
+        expect(await opening).toBe('ignored');
+        expect(boundary.alert).toHaveBeenCalledTimes(alerts);
+        expect(params.openSession).not.toHaveBeenCalled();
+    });
     beforeEach(async () => {
         await homes.reset();
         network.resetRequests();

@@ -3,7 +3,6 @@ import { chmod, mkdir, opendir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type {
-    ExternalSessionsSource,
     PluginContributionIdentityV1,
     PluginSourceCustodyV1,
 } from '@happier-dev/protocol';
@@ -13,10 +12,8 @@ import { resolveExternalSessionCandidateIdentityKey } from '@happier-dev/plugin-
 import {
     ExternalSessionProviderFailureError,
     type ExternalSessionCandidatesPage,
-    type ExternalSessionExecutionSurface,
 } from '@/session/external/providerOps';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
-import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
 import { isManagedSessionDirectoryPath } from '@/session/creation/managedSessionDirectories';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
@@ -36,7 +33,6 @@ import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
  */
 
 const RETIRED_INDEX_CURSOR_PREFIX = 'happier_external_candidate_index_v1:';
-const HYDRATION_CONTINUATION_CALL_LIMIT = 250;
 const ROW_STATE_STORE_VERSION = 1;
 
 type StrictJson =
@@ -369,109 +365,6 @@ async function hydrateSelectedPage(
 }
 
 export { resolveExternalSessionCandidateIdentityKey };
-
-export async function hydrateExternalSessionCandidateThroughAgentSource(params: Readonly<{
-    source: ExternalSessionsSource;
-    candidate: Readonly<{
-        remoteSessionId: string;
-        updatedAtMs: number;
-        createdAtMs?: number;
-        archived?: boolean;
-        linkData?: StrictJsonObject;
-        candidateIndexState?: StrictJsonObject;
-    }>;
-    providerOps: Pick<ExternalSessionExecutionSurface, 'listCandidates' | 'resolveLinkIdentity'>;
-    maxBytes?: number;
-    signal?: AbortSignal;
-}>): Promise<ExternalSessionCandidatesPage['candidates'][number]> {
-    if (!params.providerOps.resolveLinkIdentity || !params.providerOps.listCandidates) {
-        throw new ExternalSessionProviderFailureError({
-            code: 'agent_unavailable',
-            operation: 'listCandidates',
-            message: 'External-session candidate hydration is unavailable',
-            retryable: true,
-        });
-    }
-    const resolved = await params.providerOps.resolveLinkIdentity({
-        source: params.source,
-        remoteSessionId: params.candidate.remoteSessionId,
-        metadata: params.candidate.linkData === undefined
-            ? {}
-            : { linkData: params.candidate.linkData },
-        ...(params.signal === undefined ? {} : { signal: params.signal }),
-    });
-    if (
-        resolved.remoteSessionId !== params.candidate.remoteSessionId
-        || !preservesExternalSessionSourceIdentity(params.source, resolved.source)
-    ) {
-        throw new ExternalSessionProviderFailureError({
-            code: 'source_invalid',
-            operation: 'resolveLinkIdentity',
-            message: 'External-session candidate identity rewrote admitted source identity',
-        });
-    }
-    const expectedIdentity = resolveExternalSessionCandidateIdentityKey(params.candidate);
-    let page = await params.providerOps.listCandidates({
-        source: resolved.source,
-        limit: 1,
-        searchTerm: params.candidate.remoteSessionId,
-        searchMode: 'fast',
-        // An admitted row may be one of the Agent's internal threads.
-        includeThreads: true,
-        ...(params.candidate.candidateIndexState === undefined
-            ? {}
-            : {
-                readCandidateIndexState: (candidate) => (
-                    resolveExternalSessionCandidateIdentityKey(candidate) === expectedIdentity
-                        ? params.candidate.candidateIndexState
-                        : undefined
-                ),
-            }),
-        ...(params.maxBytes === undefined ? {} : { maxBytes: params.maxBytes }),
-        ...(params.signal === undefined ? {} : { signal: params.signal }),
-    });
-    let continuationCalls = 0;
-    const continuationCursors = new Set<string>();
-    while (true) {
-        const hydrated = page.candidates.find(
-            (candidate) => resolveExternalSessionCandidateIdentityKey(candidate) === expectedIdentity,
-        );
-        if (hydrated) return hydrated;
-        if (
-            page.nextCursor === null
-            || continuationCalls >= HYDRATION_CONTINUATION_CALL_LIMIT
-        ) break;
-        const cursor = page.nextCursor;
-        if (continuationCursors.has(cursor)) break;
-        continuationCursors.add(cursor);
-        continuationCalls += 1;
-        page = await params.providerOps.listCandidates({
-            source: resolved.source,
-            cursor,
-            limit: 1,
-            searchTerm: params.candidate.remoteSessionId,
-            searchMode: 'fast',
-            includeThreads: true,
-            ...(params.candidate.candidateIndexState === undefined
-                ? {}
-                : {
-                    readCandidateIndexState: (candidate) => (
-                        resolveExternalSessionCandidateIdentityKey(candidate) === expectedIdentity
-                            ? params.candidate.candidateIndexState
-                            : undefined
-                    ),
-                }),
-            ...(params.maxBytes === undefined ? {} : { maxBytes: params.maxBytes }),
-            ...(params.signal === undefined ? {} : { signal: params.signal }),
-        });
-    }
-    throw new ExternalSessionProviderFailureError({
-        code: 'candidate_not_found',
-        operation: 'listCandidates',
-        message: 'External-session candidate disappeared while hydrating a selected row',
-        retryable: true,
-    });
-}
 
 function publishCandidatePage(
     page: ExternalSessionCandidatesPage,

@@ -75,7 +75,7 @@ const agentIdentity = {
 };
 
 type CandidatePresentationReadCounts = {
-  candidateKey: number;
+  candidateKeys: Set<string>;
   title: number;
   details: number;
   updatedAtMs: number;
@@ -110,8 +110,9 @@ function createInstrumentedCandidates(
       candidateKey: {
         enumerable: true,
         get: () => {
-          reads.candidateKey += 1;
-          return `candidate-${index}`;
+          const key = `candidate-${index}`;
+          reads.candidateKeys.add(key);
+          return key;
         },
       },
       title: {
@@ -159,7 +160,6 @@ function defaultProps() {
     searchAugmenting: false,
     searchIncomplete: false,
     annotationsIncomplete: false,
-    preparation: null,
     linkingSessionId: null,
     searchQuery: '',
     onSearchQueryChange: vi.fn(),
@@ -167,7 +167,7 @@ function defaultProps() {
     onSelectCandidate: vi.fn(),
     onLoadMore: vi.fn(),
     onRetry: vi.fn(),
-    onCancelPreparation: vi.fn(),
+    onStopContentSearch: vi.fn(),
   } as const;
 }
 
@@ -459,7 +459,7 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
 
   it('offers Stop only for a conversation search the user started; a typed phrase still offers Search', async () => {
     const onSearchSubmit = vi.fn();
-    const onCancelPreparation = vi.fn();
+    const onStopContentSearch = vi.fn();
     const base = {
       ...defaultProps(),
       candidates: [],
@@ -468,7 +468,7 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
       contentSearchSupported: true,
       loading: true,
       onSearchSubmit,
-      onCancelPreparation,
+      onStopContentSearch,
     };
     // The quiet indexed lookup behind a typed phrase is not a search the user asked for.
     const typed = await renderScreen(
@@ -487,7 +487,7 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
     expect(label(typed)).toContain('externalSessions.browseContentSubmit');
     await typed.pressByTestIdAsync('direct-session-candidates-content-submit');
     expect(onSearchSubmit).toHaveBeenCalledWith('flaky e2e');
-    expect(onCancelPreparation).not.toHaveBeenCalled();
+    expect(onStopContentSearch).not.toHaveBeenCalled();
 
     const searching = await renderScreen(
       <ExternalSessionBrowseCandidatesList {...base} contentSearchSubmitted />,
@@ -576,7 +576,7 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
   it('keeps candidate options and pending-state projection within the virtualized window', async () => {
     const props = defaultProps();
     const reads: CandidatePresentationReadCounts = {
-      candidateKey: 0,
+      candidateKeys: new Set(),
       title: 0,
       details: 0,
       updatedAtMs: 0,
@@ -594,13 +594,14 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
     expect(screen.findAllByType('LegendListItem' as never)).toHaveLength(20);
     // Project grouping is structural and may read every candidate path. The
     // rest of the candidate projection must stay inside the mounted window.
+    // The virtualizer may ask for the same mounted key more than once.
     expect(reads.details).toBe(10_000);
-    expect(reads.candidateKey).toBeLessThan(200);
+    expect(reads.candidateKeys.size).toBeLessThan(200);
     expect(reads.title).toBeLessThan(200);
     expect(reads.updatedAtMs).toBeLessThan(200);
     expect(reads.activity).toBeLessThan(200);
 
-    reads.candidateKey = 0;
+    reads.candidateKeys.clear();
     reads.title = 0;
     reads.details = 0;
     reads.updatedAtMs = 0;
@@ -615,7 +616,7 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
     );
 
     expect(reads.details).toBe(0);
-    expect(reads.candidateKey).toBeLessThan(200);
+    expect(reads.candidateKeys.size).toBeLessThan(200);
     expect(reads.title).toBeLessThan(200);
     expect(reads.updatedAtMs).toBeLessThan(200);
     expect(reads.activity).toBeLessThan(200);
@@ -791,40 +792,6 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
     expect(props.onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('marks a stopped index build incomplete with a retry instead of an end-of-list marker', async () => {
-    const props = defaultProps();
-    const screen = await renderScreen(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        nextCursor={null}
-        paginationRequestKey={null}
-        preparation={null}
-        preparationStopped
-      />,
-    );
-
-    const candidateRow = screen.findByTestId(
-      'direct-session-candidate:session-1',
-    );
-    expect(candidateRow).not.toBeNull();
-    expect(candidateRow?.props.disabled).toBeFalsy();
-    expect(
-      screen.findByTestId('direct-session-candidates:pagination:end'),
-    ).toBeNull();
-    const notice = screen.findByTestId(
-      'direct-session-candidates:pagination:error',
-    );
-    expect(
-      notice?.findAllByProps({
-        children: 'externalSessions.browseIndexingCancelled',
-      }).length,
-    ).toBeGreaterThan(0);
-    await screen.pressByTestIdAsync(
-      'direct-session-candidates:pagination:retry',
-    );
-    expect(props.onRetry).toHaveBeenCalledTimes(1);
-  });
-
   it('presents incomplete link and import annotations without disabling candidate actions', async () => {
     const props = defaultProps();
     const screen = await renderScreen(
@@ -846,32 +813,6 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
     expect(
       screen.findByTestId('direct-session-candidate:session-1')?.props.disabled,
     ).toBeFalsy();
-  });
-
-  it('shows only the progress row while indexing, and the status notice only once indexing is done', async () => {
-    const props = defaultProps();
-    const screen = await renderScreen(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        annotationsIncomplete
-        preparation={{ kind: 'building_candidate_index', scanned: 50 } as never}
-      />,
-    );
-    // Statuses are still being established while the index builds: not a notice yet.
-    expect(
-      screen.findByTestId('direct-session-candidates-annotations-incomplete'),
-    ).toBeNull();
-
-    await screen.update(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        annotationsIncomplete
-        preparation={null}
-      />,
-    );
-    expect(
-      screen.findByTestId('direct-session-candidates-annotations-incomplete'),
-    ).not.toBeNull();
   });
 
   it('uses automatic end reach without rendering a manual Load More row', async () => {
@@ -1223,202 +1164,7 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
     expect(screen.getTextContent()).not.toContain('MacBook Pro');
   });
 
-  it('renders mounted cold-index progress instead of an empty result', async () => {
-    const props = defaultProps();
-    const screen = await renderScreen(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        candidates={[]}
-        loading
-        nextCursor={null}
-        preparation={{
-          kind: 'building_candidate_index',
-          scanned: 50,
-          total: 100,
-        }}
-      />,
-    );
-
-    const progress = screen.findByTestId('direct-session-candidates:indexing');
-    expect(progress).not.toBeNull();
-    expect(progress?.props.accessibilityLabel).toBe(
-      'externalSessions.browseIndexingProgress',
-    );
-    expect(
-      progress?.findAllByProps({
-        testID: 'direct-session-candidates:indexing:cancel',
-      }),
-    ).toHaveLength(0);
-    expect(screen.findByTestId('direct-session-candidates:loading')).toBeNull();
-    await screen.pressByTestIdAsync(
-      'direct-session-candidates:indexing:cancel',
-    );
-    expect(props.onCancelPreparation).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps indexing progress and its cancel affordance reachable beside served rows', async () => {
-    const props = defaultProps();
-    const screen = await renderScreen(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        candidates={[candidate]}
-        loading
-        nextCursor={null}
-        preparation={{
-          kind: 'building_candidate_index',
-          scanned: 50,
-          total: 100,
-        }}
-      />,
-    );
-
-    expect(
-      screen.findByTestId('direct-session-candidate:session-1'),
-    ).not.toBeNull();
-    const progress = screen.findByTestId('direct-session-candidates:indexing');
-    expect(progress).not.toBeNull();
-    expect(progress?.props.accessibilityLabel).toBe(
-      'externalSessions.browseIndexingProgress',
-    );
-    expect(
-      screen.findAllHostsByTestId('direct-session-candidates:indexing'),
-    ).toHaveLength(1);
-    expect(screen.findByTestId('direct-session-candidates:loading')).toBeNull();
-
-    await screen.pressByTestIdAsync(
-      'direct-session-candidates:indexing:cancel',
-    );
-    expect(props.onCancelPreparation).toHaveBeenCalledTimes(1);
-  });
-
-  it('renders accessible bounded indeterminate progress when the total is unknown', async () => {
-    const props = defaultProps();
-    const screen = await renderScreen(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        candidates={[]}
-        loading
-        nextCursor={null}
-        preparation={{
-          kind: 'building_candidate_index',
-          scanned: 50,
-        }}
-      />,
-    );
-
-    const progress = screen.findByTestId('direct-session-candidates:indexing');
-    expect(progress?.props.accessibilityRole).toBe('progressbar');
-    // A source that cannot count ahead still reports how far it got.
-    expect(progress?.props.accessibilityLabel).toBe(
-      'externalSessions.browseIndexingScanned',
-    );
-    expect(progress?.props.accessibilityValue).toBeUndefined();
-    expect(progress?.props.accessibilityLiveRegion).toBeUndefined();
-    expect(progress?.props['aria-live']).toBeUndefined();
-    expect(
-      progress?.findAllByProps({
-        accessibilityElementsHidden: true,
-        importantForAccessibility: 'no-hide-descendants',
-        'aria-hidden': true,
-      }),
-    ).toHaveLength(1);
-  });
-
-  it('coalesces indexing announcements while keeping the current progress value queryable', async () => {
-    const props = defaultProps();
-    // The live region is mounted before the index build starts, so the build's
-    // arrival is inserted into an existing region and actually spoken.
-    const screen = await renderScreen(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        candidates={[]}
-        loading
-        nextCursor={null}
-        preparation={null}
-      />,
-    );
-    const silentRegion = screen.findByTestId(
-      'direct-session-candidates:indexing:a11y-status',
-    );
-    expect(
-      (
-        silentRegion?.props.children as
-          | { props?: { children?: unknown } }
-          | undefined
-      )?.props?.children,
-    ).toBe('');
-
-    await screen.update(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        candidates={[]}
-        loading
-        nextCursor={null}
-        preparation={{
-          kind: 'building_candidate_index',
-          scanned: 50,
-          total: 100,
-        }}
-      />,
-    );
-
-    const announcement = screen.findByTestId(
-      'direct-session-candidates:indexing:a11y-status',
-    );
-    expect(announcement?.props).toMatchObject({
-      accessibilityLiveRegion: 'polite',
-      role: 'status',
-      'aria-live': 'polite',
-      'aria-atomic': true,
-    });
-    expect(
-      (
-        announcement?.props.children as
-          | { props?: { children?: unknown } }
-          | undefined
-      )?.props?.children,
-    ).toBe('externalSessions.browseIndexing');
-
-    const progress = screen.findByTestId('direct-session-candidates:indexing');
-    expect(progress?.props.accessibilityLiveRegion).toBeUndefined();
-    expect(progress?.props['aria-live']).toBeUndefined();
-    expect(progress?.props.accessibilityValue).toEqual({
-      min: 0,
-      max: 100,
-      now: 50,
-    });
-
-    await screen.update(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        candidates={[]}
-        loading
-        nextCursor={null}
-        preparation={{
-          kind: 'building_candidate_index',
-          scanned: 75,
-          total: 100,
-        }}
-      />,
-    );
-
-    const updatedAnnouncement = screen.findByTestId(
-      'direct-session-candidates:indexing:a11y-status',
-    );
-    expect(
-      (
-        updatedAnnouncement?.props.children as
-          | { props?: { children?: unknown } }
-          | undefined
-      )?.props?.children,
-    ).toBe('externalSessions.browseIndexing');
-    expect(
-      screen.findByTestId('direct-session-candidates:indexing')?.props
-        .accessibilityValue,
-    ).toEqual({ min: 0, max: 100, now: 75 });
-  });
-
-  it('announces indexing and incomplete candidate-status changes on iOS', async () => {
+  it('announces loading and incomplete candidate-status changes on iOS', async () => {
     accessibilityPlatform.os = 'ios';
     const props = defaultProps();
     const screen = await renderScreen(
@@ -1427,7 +1173,6 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
         candidates={[]}
         scope={{ kind: 'inventory', status: 'loading' }}
         nextCursor={null}
-        preparation={null}
       />,
     );
 
@@ -1439,58 +1184,12 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
     await screen.update(
       <ExternalSessionBrowseCandidatesList
         {...props}
-        candidates={[]}
-        loading
-        nextCursor={null}
-        preparation={{
-          kind: 'building_candidate_index',
-          scanned: 50,
-          total: 100,
-        }}
-      />,
-    );
-
-    expect(
-      screen.findByTestId('direct-session-candidates:indexing:a11y-status'),
-    ).toBeNull();
-    expect(announceForAccessibilityMock).toHaveBeenCalledTimes(2);
-    expect(announceForAccessibilityMock).toHaveBeenLastCalledWith(
-      'externalSessions.browseIndexing',
-    );
-
-    await screen.update(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
-        candidates={[]}
-        loading
-        nextCursor={null}
-        preparation={{
-          kind: 'building_candidate_index',
-          scanned: 75,
-          total: 100,
-        }}
-      />,
-    );
-
-    const updatedProgress = screen.findByTestId(
-      'direct-session-candidates:indexing',
-    );
-    expect(updatedProgress?.props.accessibilityValue).toEqual({
-      min: 0,
-      max: 100,
-      now: 75,
-    });
-    expect(announceForAccessibilityMock).toHaveBeenCalledTimes(2);
-
-    await screen.update(
-      <ExternalSessionBrowseCandidatesList
-        {...props}
         candidates={[candidate]}
         searchIncomplete
       />,
     );
 
-    expect(announceForAccessibilityMock).toHaveBeenCalledTimes(3);
+    expect(announceForAccessibilityMock).toHaveBeenCalledTimes(2);
     expect(announceForAccessibilityMock).toHaveBeenLastCalledWith(
       'externalSessions.browseSearchIncomplete',
     );
@@ -1504,7 +1203,7 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
       />,
     );
 
-    expect(announceForAccessibilityMock).toHaveBeenCalledTimes(4);
+    expect(announceForAccessibilityMock).toHaveBeenCalledTimes(3);
     expect(announceForAccessibilityMock).toHaveBeenLastCalledWith(
       'externalSessions.browseSearchIncomplete externalSessions.browseAnnotationsIncomplete',
     );

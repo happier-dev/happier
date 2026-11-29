@@ -199,9 +199,6 @@ export function createAgentExternalSessionsExecutionSurface(
                     ? {}
                     : { searchIncomplete: result.searchIncomplete }),
                 ...(result.contentCoverage === undefined ? {} : { contentCoverage: result.contentCoverage }),
-                ...(result.preparation === undefined
-                    ? {}
-                    : { preparation: result.preparation }),
             };
         },
         ...(contribution.supportsCandidateHydration ? {

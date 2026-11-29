@@ -21,14 +21,25 @@ export type ExternalSessionCandidateOpenState = {
     requestToken: number;
     linkingCandidateKey: string | null;
     controller?: AbortController;
+    onInterrupted?(): void;
 };
 
-/** Withdraw this browser's interest; an admitted machine import remains machine-owned. */
-export function cancelExternalSessionCandidateOpen(state: ExternalSessionCandidateOpenState): void {
+/**
+ * Withdraw this browser's interest; an admitted machine import remains machine-owned.
+ * `interrupted` means nothing superseded the open (its scope lost its Machine while
+ * the person stayed on Browse), so the open reports a failure instead of vanishing.
+ */
+export function cancelExternalSessionCandidateOpen(
+    state: ExternalSessionCandidateOpenState,
+    reason?: 'interrupted',
+): void {
+    const onInterrupted = state.onInterrupted;
+    state.onInterrupted = undefined;
     state.requestToken += 1;
     state.controller?.abort();
     state.controller = undefined;
     state.linkingCandidateKey = null;
+    if (reason === 'interrupted') onInterrupted?.();
 }
 
 /** The browser and Search share the same guarded link/open operation. */
@@ -84,6 +95,7 @@ export async function openExternalSessionCandidate(params: Readonly<{
     }
     const requestToken = ++state.requestToken;
     state.linkingCandidateKey = readExternalSessionBrowseCandidateKey(candidate);
+    state.onInterrupted = () => Modal.alert(t('common.error'), resolveExternalSessionBrowseRpcErrorMessage('internal_error', 'link'), undefined, { commandBridge: params.commandBridge });
     params.onLinkingChange(state.linkingCandidateKey);
     const accountCurrentness = params.accountCurrentness ?? captureActiveServerAccountScopeCurrentness();
     const controller = new AbortController();
@@ -138,6 +150,7 @@ export async function openExternalSessionCandidate(params: Readonly<{
         params.actionContext?.signal?.removeEventListener('abort', abort);
         if (state.controller === controller) state.controller = undefined;
         if (state.requestToken === requestToken) {
+            state.onInterrupted = undefined;
             state.linkingCandidateKey = null;
             params.onLinkingChange(null);
         }

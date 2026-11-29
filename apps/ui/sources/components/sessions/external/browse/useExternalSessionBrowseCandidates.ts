@@ -45,9 +45,6 @@ export type ExternalSessionBrowseCandidate = Readonly<{
     match?: Readonly<Omit<NonNullable<Extract<ExternalSessionsCandidatesListResponse, { ok: true }>['candidates'][number]['match']>, 'messageIndex'> & { messageIndex?: number }>;
 }>;
 
-export type ExternalSessionBrowsePreparation = NonNullable<
-    Extract<ExternalSessionsCandidatesListResponse, { ok: true }>['preparation']
->;
 export type ExternalSessionBrowseAutoLinkPolicyScope = NonNullable<
     Extract<ExternalSessionsCandidatesListResponse, { ok: true }>['autoLinkPolicyScopeV1']
 >;
@@ -216,10 +213,15 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
     callerContext?: ActionExecutorContext;
     /** List the Agent's internal threads too (the "Sub-agent threads" filter). */
     includeThreads?: boolean;
+    /** Catalog name of the selected Agent, for failures that name it. */
+    agentName?: string | null;
     enabled?: boolean;
 }>) {
     const presentationActive = useLayoutPresentationActive();
     const { accountLifetime, callerContext, machineId, providerId, searchTerm, source, serverId } = params;
+    // Read when a failure arrives; a renamed catalog entry does not restart the listing.
+    const agentNameRef = React.useRef(params.agentName ?? null);
+    agentNameRef.current = params.agentName ?? null;
     const accountScope = accountLifetime?.scope;
     const execute = React.useMemo(() => createFrontDoorActionExecute(), []);
     const includeThreads = params.includeThreads === true;
@@ -270,22 +272,17 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
     const [searchAugmenting, setSearchAugmenting] = React.useState(false);
     const [searchIncomplete, setSearchIncomplete] = React.useState(false);
     const [annotationsIncomplete, setAnnotationsIncomplete] = React.useState(false);
-    const [preparation, setPreparation] = React.useState<ExternalSessionBrowsePreparation | null>(null);
     const [autoLinkPolicyScope, setAutoLinkPolicyScope] =
         React.useState<ExternalSessionBrowseAutoLinkPolicyScope | null>(null);
     const [error, setError] = React.useState<string | null>(null);
-    const [cancelled, setCancelled] = React.useState(false);
     const [loadedScopeKey, setLoadedScopeKey] = React.useState<string | null>(null);
     /**
      * Whether the rows on screen were published by the request that owns the current
      * scope, rather than retained from a superseded one while a new request
      * re-establishes authority.
      *
-     * This is a statement about the listing's provenance, never about how much of the
-     * candidate index is built: a still-building index publishes its digest-verified
-     * prefix through this same request, so rows it has already served are
-     * authoritative while `loading` stays true for every remaining progress
-     * round-trip.
+     * This is a statement about the listing's provenance, never about how much of
+     * the source it covers.
      */
     const [candidatesAuthoritative, setCandidatesAuthoritative] = React.useState(false);
     /**
@@ -294,14 +291,6 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
      * a failed, superseded or capability-free listing leaves this false.
      */
     const [candidateDeleteSupported, setCandidateDeleteSupported] = React.useState(false);
-    /**
-     * Whether the rows on screen come from a candidate-index build that stopped
-     * before it completed — a crawl that stopped advancing, or one that exhausted the
-     * bounded request budget. The rows stay live and actionable, but the listing is a
-     * prefix of the source rather than all of it, so the surface keeps saying so and
-     * offers the retry that restarts the build instead of declaring the list finished.
-     */
-    const [preparationStopped, setPreparationStopped] = React.useState(false);
 
     const loadGenerationRef = React.useRef(0);
     const loadedScopeKeyRef = React.useRef<string | null>(null);
@@ -359,11 +348,8 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 setLoading(false);
                 setLoadingMore(false);
                 setSearchAugmenting(false);
-                setPreparation(null);
-                setPreparationStopped(false);
                 setAutoLinkPolicyScope(null);
                 setError(null);
-                setCancelled(false);
             }
             return unchanged;
         }
@@ -396,11 +382,8 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 setSearchAugmenting(false);
                 setSearchIncomplete(false);
                 setAnnotationsIncomplete(false);
-                setPreparation(null);
-                setPreparationStopped(false);
                 setAutoLinkPolicyScope(null);
                 setError(null);
-                setCancelled(false);
                 return unchanged;
             }
             abortController = new AbortController();
@@ -421,8 +404,6 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 setAutoLinkPolicyScope(null);
                 setAnnotationsIncomplete(false);
                 setSearchIncomplete(false);
-                setPreparation(null);
-                setPreparationStopped(false);
                 setError(null);
                 setLoading(false);
                 setLoadingMore(false);
@@ -468,15 +449,10 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
             setLoadingMore(false);
             setSearchAugmenting(false);
             setSearchIncomplete(false);
-            setPreparation(null);
-            setPreparationStopped(false);
             setError(null);
-            setCancelled(false);
         }
 
         const shouldStartWithFastSearch = !append && !requestedContinuation && normalizedSearchTerm.length > 0;
-        let requestObservedPreparation = false;
-        let preparationRowsServed = false;
         const requestCandidates = async (
             searchMode?: CandidateSearchMode,
             cursor: string | null = requestedCursor,
@@ -518,12 +494,10 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                     return false;
                 }
                 if (!append) setCandidateDeleteSupported(false);
-                setPreparation(null);
-                if (preparationRowsServed) setPreparationStopped(true);
                 if (!append) setAutoLinkPolicyScope(null);
-                setError(resolveExternalSessionBrowseRpcErrorMessage(result.errorCode, 'list'));
+                setError(resolveExternalSessionBrowseRpcErrorMessage(result.errorCode, 'list', { agentName: agentNameRef.current }));
                 if (!append) {
-                    if (!preserveExistingCandidatesOnFailure && !preparationRowsServed) {
+                    if (!preserveExistingCandidatesOnFailure) {
                         setCandidates([]);
                         setAnnotationsIncomplete(false);
                     }
@@ -557,15 +531,13 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
             setLoadedScopeKey(currentScopeKey);
             /**
              * Published rows are what confer authority. A merge that carries none only
-             * keeps whatever is already on screen — an index rebuilding from a drifted
-             * source republishes exactly that — so it must not re-authorize rows this
+             * keeps whatever is already on screen, so it must not re-authorize rows this
              * request never served.
              */
             if (mode !== 'merge' || nextItems.length > 0) setCandidatesAuthoritative(true);
             if (mode !== 'append') {
                 setCandidateDeleteSupported(result.capabilities?.deleteCandidate === true);
             }
-            setPreparation(null);
             if (mode !== 'append') {
                 setAutoLinkPolicyScope(result.autoLinkPolicyScopeV1 ?? null);
             }
@@ -627,90 +599,22 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
         const requestCandidatePage = async (
             searchMode?: CandidateSearchMode,
             cursor: string | null = requestedCursor,
-        ): Promise<Readonly<{
-            result: ExternalSessionsCandidatesListResponse;
-            prepared: boolean;
-        }> | null> => {
-            let prepared = false;
-            let lastPreparationScanned: number | null = null;
-            let lastServedPreparationResult:
-                ExternalSessionsCandidatesListResponse | null = null;
-            // The daemon owns each preparation work slice and signals completion by
-            // omitting preparation. Keep advancing until then, a stall, or cancellation.
-            while (true) {
-                const result = await requestCandidates(searchMode, cursor);
-                if (
-                    abortController.signal.aborted
-                    || loadGenerationRef.current !== currentGeneration
-                    || !accountScopeIsCurrent()
-                ) {
-                    return null;
-                }
-                if (!result.ok || !result.preparation || append || cursor !== null) {
-                    return { result, prepared };
-                }
-                const previousScanned = lastPreparationScanned;
-                lastPreparationScanned = result.preparation.scanned;
-                /**
-                 * A preparing index only ever grows the digest-verified prefix it
-                 * serves, so a response that serves nothing after one already served
-                 * rows — or one whose scanned count went backwards — reports a source
-                 * generation that restarted, not more progress on the generation those
-                 * rows came from. They stay on screen so a rebuild never blanks the
-                 * listing, but they describe a superseded generation: they lose their
-                 * authority and stop counting as this crawl's served prefix, so no later
-                 * stop can present them as the current generation's finished result.
-                 */
-                const generationRestarted = lastServedPreparationResult !== null
-                    && (result.candidates.length === 0
-                        || (previousScanned !== null && result.preparation.scanned < previousScanned));
-                if (generationRestarted) {
-                    lastServedPreparationResult = null;
-                    preparationRowsServed = false;
-                    setCandidatesAuthoritative(false);
-                }
-                if (result.candidates.length > 0) {
-                    lastServedPreparationResult = result;
-                    preparationRowsServed = true;
-                }
-                /**
-                 * A crawl that stopped advancing is only a failure while the index has
-                 * nothing to show. With served rows in hand it is a stop-polling
-                 * condition, so the listing keeps them — flagged as the incomplete
-                 * prefix they are — instead of being destroyed. A restart is progress on
-                 * a new generation, not a stall, so it keeps the crawl going.
-                 */
-                const crawlStalled = !generationRestarted
-                    && previousScanned !== null
-                    && result.preparation.scanned <= previousScanned;
-                if (crawlStalled) {
-                    if (!lastServedPreparationResult) {
-                        throw new Error(t('externalSessions.browseFailedToLoad'));
-                    }
-                    setPreparationStopped(true);
-                    return { result: lastServedPreparationResult, prepared };
-                }
-
-                prepared = true;
-                requestObservedPreparation = true;
-                /**
-                 * A preparation response carries the digest-verified rows the index has
-                 * already built, so it publishes through the same candidate path a
-                 * completed page uses. An empty response merges instead of replacing so
-                 * an in-progress rebuild never blanks rows already on screen.
-                 */
-                applyResult(result, result.candidates.length > 0 ? 'replace' : 'merge', searchMode);
-                setPreparation(result.preparation);
-                setLoading(true);
-                setSearchAugmenting(false);
+        ): Promise<ExternalSessionsCandidatesListResponse | null> => {
+            const result = await requestCandidates(searchMode, cursor);
+            if (
+                abortController.signal.aborted
+                || loadGenerationRef.current !== currentGeneration
+                || !accountScopeIsCurrent()
+            ) {
+                return null;
             }
+            return result;
         };
 
         try {
             const initialSearchMode = shouldStartWithFastSearch ? 'fast' : requestedSearchMode;
-            const pageResult = await requestCandidatePage(initialSearchMode);
-            if (!pageResult) return cancelled;
-            const { result } = pageResult;
+            const result = await requestCandidatePage(initialSearchMode);
+            if (!result) return cancelled;
 
             /**
              * The daemon answered that the continuation this request carried can no
@@ -738,17 +642,16 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
             setLoading(false);
             setSearchAugmenting(true);
             try {
-                requestObservedPreparation = false;
                 let augmentedPageResult = await requestCandidatePage('full');
                 if (!augmentedPageResult) return cancelled;
                 const observedEmptySearchCursors = new Set<string>();
                 while (
-                    augmentedPageResult.result.ok
-                    && augmentedPageResult.result.searchIncomplete
-                    && augmentedPageResult.result.candidates.length === 0
-                    && augmentedPageResult.result.nextCursor
+                    augmentedPageResult.ok
+                    && augmentedPageResult.searchIncomplete
+                    && augmentedPageResult.candidates.length === 0
+                    && augmentedPageResult.nextCursor
                 ) {
-                    const continuationCursor = augmentedPageResult.result.nextCursor;
+                    const continuationCursor = augmentedPageResult.nextCursor;
                     if (observedEmptySearchCursors.has(continuationCursor)) {
                         throw new Error(t('externalSessions.browseFailedToLoad'));
                     }
@@ -757,16 +660,11 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                     if (!continuationPage) return cancelled;
                     augmentedPageResult = continuationPage;
                 }
-                const fullSearchIsComplete = augmentedPageResult.result.ok
-                    && !augmentedPageResult.result.searchIncomplete
-                    && !augmentedPageResult.result.preparation;
+                const fullSearchIsComplete = augmentedPageResult.ok
+                    && !augmentedPageResult.searchIncomplete;
                 applyResult(
-                    augmentedPageResult.result,
-                    augmentedPageResult.prepared
-                        ? 'replace'
-                        : fullSearchIsComplete
-                            ? 'republish'
-                            : 'merge',
+                    augmentedPageResult,
+                    fullSearchIsComplete ? 'republish' : 'merge',
                     'full',
                 );
             } catch (augmentationError) {
@@ -777,22 +675,7 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 ) {
                     return cancelled;
                 }
-                if (requestObservedPreparation) {
-                    /**
-                     * The full search's index published digest-verified rows for this
-                     * request's own scope and generation before it failed. They are
-                     * exactly as valid as the prefix a deliberately stopped build
-                     * leaves behind, so the failure retires the crawl and is reported
-                     * on its own instead of destroying rows the user is already
-                     * reading. Rows a restarted generation orphaned lost their
-                     * authority where that restart was observed and keep it lost here.
-                     */
-                    setNextPage(null);
-                    setPreparation(null);
-                    setPreparationStopped(true);
-                    setError(resolveExternalSessionBrowseThrownErrorMessage(augmentationError, 'list'));
-                }
-                // Otherwise keep fast search results visible if slower augmentation fails.
+                // Keep fast search results visible if slower augmentation fails.
             }
             return loaded;
         } catch (loadError) {
@@ -805,11 +688,9 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
             }
             loadedScopeKeyRef.current = currentScopeKey;
             setLoadedScopeKey(currentScopeKey);
-            setPreparation(null);
-            if (preparationRowsServed) setPreparationStopped(true);
             setError(resolveExternalSessionBrowseThrownErrorMessage(loadError, 'list'));
             if (!append) {
-                if (!preserveExistingCandidatesOnFailure && !preparationRowsServed) {
+                if (!preserveExistingCandidatesOnFailure) {
                     setCandidates([]);
                     setAnnotationsIncomplete(false);
                 }
@@ -845,22 +726,6 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
         if (!nextPage || loadingMore) return { ok: true, value: { status: 'unchanged' } } as const;
         return loadCandidates({ continuation: nextPage, append: true, callerContext });
     }, [loadCandidates, loadingMore, nextPage]);
-    const cancelPreparation = React.useCallback(() => {
-        loadGenerationRef.current += 1;
-        activeScopeAbortControllerRef.current?.abort();
-        activeScopeAbortControllerRef.current = null;
-        activePageRequestKeysRef.current.clear();
-        loadedScopeKeyRef.current = currentScopeKey;
-        setLoadedScopeKey(currentScopeKey);
-        setNextPage(null);
-        setLoading(false);
-        setLoadingMore(false);
-        setSearchAugmenting(false);
-        setPreparation(null);
-        setPreparationStopped(true);
-        setError(t('externalSessions.browseIndexingCancelled'));
-        setCancelled(true);
-    }, [currentScopeKey]);
     const reload = React.useCallback(async () => {
         await loadCandidates();
     }, [loadCandidates]);
@@ -903,13 +768,9 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
         searchAugmenting: scopeMatches ? searchAugmenting : false,
         searchIncomplete: scopeMatches ? searchIncomplete : false,
         annotationsIncomplete: scopeMatches ? annotationsIncomplete : false,
-        preparation: scopeMatches ? preparation : null,
-        preparationStopped: scopeMatches ? preparationStopped : false,
         autoLinkPolicyScope: scopeMatches ? autoLinkPolicyScope : null,
         error: scopeMatches ? error : null,
-        cancelled: scopeMatches ? cancelled : false,
         loadMore,
-        cancelPreparation,
         reload,
         removeCandidate,
     } as const;

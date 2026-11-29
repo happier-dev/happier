@@ -95,7 +95,7 @@ describe('createPluginExternalSessionsAdapter', () => {
           listCandidates: async ({ cursor }) => {
             if (method !== 'listContinuation' || cursor) await hold();
             return {
-              candidates: [{ remoteSessionId: method === 'listContinuation' && !cursor ? 'remote-first' : 'remote-1' }],
+              candidates: [{ remoteSessionId: method === 'listContinuation' && !cursor ? 'remote-first' : 'remote-1', updatedAtMs: 1 }],
               nextCursor: method === 'listContinuation' && !cursor ? 'provider-next' : null,
             };
           },
@@ -1808,112 +1808,6 @@ describe('createPluginExternalSessionsAdapter', () => {
     });
   });
 
-  it('keeps candidate-index preparation cursor-bounded without misordering buffered source heads', async () => {
-    const indexedCursors: Array<string | undefined> = [];
-    const nativeCursors: Array<string | undefined> = [];
-    let indexedAttempts = 0;
-    const directListCandidates = vi.fn(async () => ({
-      candidates: [{ remoteSessionId: 'bypass', updatedAtMs: 99 }],
-      nextCursor: null,
-    }));
-    const adapter = createPluginExternalSessionsAdapter({
-      isCurrent: () => true,
-      sources: [
-        { agentId: 'codex', sourceId: 'indexed', source: { kind: 'codexHome', home: 'user' } },
-        { agentId: 'codex', sourceId: 'native', source: { kind: 'codexHome', home: 'connectedService' } },
-      ],
-      resolveProviderOps: async () => ({
-        validateSource: async ({ source }: Readonly<{ source: ExternalSessionsSource }>) => ({ ok: true as const, source }),
-        listCandidates: directListCandidates,
-        pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: null, hasMore: false, truncated: false }),
-      }),
-      queryCandidates: async ({ cursor, entry }) => {
-        if (entry.sourceId === 'indexed') {
-          indexedAttempts += 1;
-          indexedCursors.push(cursor);
-          if (indexedAttempts === 1) {
-            return {
-              candidates: [],
-              nextCursor: 'indexed-preparing-next',
-              preparation: { kind: 'building_candidate_index', scanned: 50 },
-            };
-          }
-          if (cursor !== 'indexed-preparing-next') {
-            throw new Error('Expected the preparation continuation to be retained');
-          }
-          return {
-            candidates: [{ remoteSessionId: 'indexed-newer', updatedAtMs: 2 }],
-            nextCursor: null,
-          };
-        }
-        nativeCursors.push(cursor);
-        return {
-          candidates: [{ remoteSessionId: 'native-older', updatedAtMs: 1 }],
-          nextCursor: null,
-        };
-      },
-    });
-
-    const first = await adapter.authorService.list({ limit: 1 });
-    expect(first.items).toEqual([]);
-    expect(indexedCursors).toEqual([undefined]);
-    expect(nativeCursors).toEqual([undefined]);
-
-    const second = await adapter.authorService.list({ cursor: requireListCursor(first), limit: 1 });
-    expect(second.items.map((item) => item.ref.remoteSessionId)).toEqual(['indexed-newer']);
-    expect(indexedCursors).toEqual([undefined, 'indexed-preparing-next']);
-    expect(nativeCursors).toEqual([undefined]);
-
-    const third = await adapter.authorService.list({ cursor: requireListCursor(second), limit: 1 });
-    expect(third.items.map((item) => item.ref.remoteSessionId)).toEqual(['native-older']);
-    expect(third.nextCursor).toBeUndefined();
-    expect(directListCandidates).not.toHaveBeenCalled();
-  });
-
-  it('returns an incomplete cursor after one candidate-index preparation attempt', async () => {
-    let indexedAttempts = 0;
-    let nativeAttempts = 0;
-    const adapter = createPluginExternalSessionsAdapter({
-      isCurrent: () => true,
-      sources: [
-        { agentId: 'codex', sourceId: 'indexed', source: { kind: 'codexHome', home: 'user' } },
-        { agentId: 'codex', sourceId: 'native', source: { kind: 'codexHome', home: 'connectedService' } },
-      ],
-      resolveProviderOps: async () => ({
-        validateSource: async ({ source }: Readonly<{ source: ExternalSessionsSource }>) => ({ ok: true as const, source }),
-        listCandidates: async () => ({ candidates: [], nextCursor: null }),
-        pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: null, hasMore: false, truncated: false }),
-      }),
-      queryCandidates: async ({ entry }) => {
-        if (entry.sourceId !== 'indexed') {
-          nativeAttempts += 1;
-          return { candidates: [{ remoteSessionId: 'native-older', updatedAtMs: 1 }], nextCursor: null };
-        }
-        indexedAttempts += 1;
-        return indexedAttempts === 1
-          ? {
-              candidates: [],
-              nextCursor: null,
-              preparation: { kind: 'building_candidate_index', scanned: 50 },
-            }
-          : {
-              candidates: [{ remoteSessionId: 'indexed-newer', updatedAtMs: 2 }],
-              nextCursor: null,
-            };
-      },
-    });
-
-    const first = await adapter.authorService.list({ limit: 1 });
-    expect(first.items).toEqual([]);
-    expect(indexedAttempts).toBe(1);
-    expect(nativeAttempts).toBe(1);
-
-    const second = await adapter.authorService.list({ cursor: requireListCursor(first), limit: 1 });
-    expect(second.items.map((item) => item.ref.remoteSessionId)).toEqual(['indexed-newer']);
-    expect(indexedAttempts).toBe(2);
-    expect(nativeAttempts).toBe(1);
-  });
-
   it('keeps empty source continuations live across public cursors without misordering ready heads', async () => {
     const emptyContinuationPages = 10;
     const calls: string[] = [];
@@ -2383,7 +2277,7 @@ describe('createPluginExternalSessionsAdapter', () => {
     retirement.abort();
     release({
       validateSource: async ({ source }) => ({ ok: true, source }),
-      listCandidates: async () => ({ candidates: [{ remoteSessionId: 'remote-1' }], nextCursor: null }),
+      listCandidates: async () => ({ candidates: [{ remoteSessionId: 'remote-1', updatedAtMs: 1 }], nextCursor: null }),
       pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: null, hasMore: false, truncated: false }),
     });
     await expect(pending).resolves.toMatchObject({ items: [expect.objectContaining({ ref })] });

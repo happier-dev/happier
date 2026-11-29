@@ -10777,13 +10777,13 @@ delivery; exact-file observation remains for paths outside those admitted trees.
 index, settings, privacy and cross-machine coordination contracts.
 
 The optional `hydrateCandidates` operation enriches only an already-selected
-Browse page, including a partial preparation page. The host supplies the admitted
-source, selected candidates and the existing invocation controls. Count, order,
+Browse page. The host supplies the admitted source, selected candidates and the
+existing invocation controls. Count, order,
 identity, timestamps, thread classification and link/index data remain unchanged;
 only `title`, `cwd` and `messageCount` may change. The bounded owner validates both
 sides and advertises the facet positively. Providers without it retain existing
-listing and selected-row hydration. Enrichment is a response projection, never an
-index writer; existing titled indexes still pass through it on each selected page.
+listing. Enrichment is a response projection and leaves the Agent’s private row
+checkpoints unchanged.
 
 The External Sessions surface inherits caller cancellation and any caller deadline;
 the host does not add a shorter auxiliary-operation cutoff. Serialized-result

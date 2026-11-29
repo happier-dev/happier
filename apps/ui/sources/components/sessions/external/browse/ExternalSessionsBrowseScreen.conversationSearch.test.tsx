@@ -264,13 +264,13 @@ describe('History unified conversation search', () => {
         const readList = () => screen.findAllByType(ExternalSessionBrowseCandidatesList)[0];
         await waitForHomeGovernance(async () => { await flush(); expect(readList().props.loading).toBe(false); });
         const original = storage.getState().machines['machine-1']!;
+        const scope = { serverId, accountId: 'history-account' };
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         await act(async () => {
             const offline = { ...original, active: false, activeAt: Date.now() - 120_000 };
-            storage.setState({ machines: { ...storage.getState().machines, [offline.id]: offline },
-                machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: [offline] } });
+            await publishMachineInventoryForTest(scope, [offline]);
         });
         expect(readList().props.offline).toBe(true);
-        const scope = { serverId, accountId: 'history-account' };
         await act(async () => withdrawMachinePresenceForScope(scope));
         expect(readList().props.offline).toBe(true);
         await act(async () => captureMachinePresenceObservation(scope)(['machine-1']));

@@ -26,11 +26,6 @@ export type ExternalSessionCandidatesPage = Readonly<{
   nextCursor: string | null;
   searchIncomplete?: boolean;
   contentCoverage?: 'complete' | 'partial' | 'unsupported';
-  preparation?: Readonly<{
-    kind: 'building_candidate_index';
-    scanned: number;
-    total?: number;
-  }>;
 }>;
 
 export type ExternalSessionTranscriptPage = TranscriptSourcePage<ExternalSessionTranscriptRawMessageV1 | AgentExternalSessionTerminalObservation>

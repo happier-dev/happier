@@ -13767,9 +13767,11 @@ count, order and all other candidate facts are checked against the admitted inpu
 The host derives one positive support facet from the current registration and
 returns typed unsupported when absent. Matching development host and SDK source
 are required; no method-presence version fallback, new wire epoch, persisted index
-format, migration or reverse-development adapter is introduced. Existing v2
-indexes remain readable because enrichment happens after selection and is never
-persisted. The 0.2 predecessor has no plugin SDK External Sessions author operation.
+format, migration or reverse-development adapter is introduced. Current 0.3
+Browse uses native activity
+pages and keeps only private row checkpoints. Old development cursors for the
+retired host index restart at page one. The 0.2 predecessor has no plugin SDK
+External Sessions author operation and still uses its existing Browse RPC shapes.
 
 The unpublished 0.3 ACP author contract adds optional
 `AgentAcpRuntimeDefinition.allowExplicitUnlistedModels` and optional

@@ -34,7 +34,6 @@ import {
 } from '@/plugins/projection/registry/externalSessionSources';
 import {
   executeExternalSessionCandidateQuery,
-  hydrateExternalSessionCandidateThroughAgentSource,
   reconcileExternalSessionCandidateIndexes,
 } from '@/session/actions/externalSessions/candidateQuery';
 
@@ -951,27 +950,9 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
           maxBytes,
           signal,
         };
-        if (!entry.agentIdentity) {
-          const page = await ops.listCandidates(request);
-          if (page.preparation) {
-            throw new PluginError({
-              code: 'plugin_external_candidate_index_identity_unavailable',
-              message: 'plugin_external_candidate_index_identity_unavailable',
-            });
-          }
-          return page;
-        }
+        if (!entry.agentIdentity) return await ops.listCandidates(request);
         const sourceCustody = params.resolveAgentSourceCustody?.(entry.agentId) ?? null;
-        if (!sourceCustody) {
-          const page = await ops.listCandidates(request);
-          if (page.preparation) {
-            throw new PluginError({
-              code: 'plugin_external_candidate_index_identity_unavailable',
-              message: 'plugin_external_candidate_index_identity_unavailable',
-            });
-          }
-          return page;
-        }
+        if (!sourceCustody) return await ops.listCandidates(request);
         return await executeExternalSessionCandidateQuery({
           activeServerDir: candidateIndexServerDir,
           agentIdentity: entry.agentIdentity,
@@ -996,15 +977,6 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
               source, candidates, maxBytes, signal,
             }),
           } : {}),
-          hydrateCandidate: async (candidate) => (
-            await hydrateExternalSessionCandidateThroughAgentSource({
-              source,
-              candidate,
-              providerOps: ops,
-              maxBytes,
-              signal,
-            })
-          ),
         });
       }
     : undefined;

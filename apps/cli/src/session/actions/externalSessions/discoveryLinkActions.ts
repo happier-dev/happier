@@ -17,7 +17,6 @@ import { readMemorySettingsFromDisk } from '@/settings/memorySettings';
 import { annotateExternalSessionCandidates } from './candidateAnnotations';
 import {
     executeExternalSessionCandidateQuery,
-    hydrateExternalSessionCandidateThroughAgentSource,
     isExternalSessionCandidateIndexCursorResetError,
 } from './candidateQuery';
 import {
@@ -98,20 +97,12 @@ export async function executeExternalSessionCandidatesListAction(
                     ...(options.deadlineAtMs === undefined ? {} : { deadlineAtMs: options.deadlineAtMs }),
                 }),
             } : {}),
-            hydrateCandidate: async (candidate) => (
-                await hydrateExternalSessionCandidateThroughAgentSource({
-                    source,
-                    candidate,
-                    providerOps,
-                    ...(options.signal ? { signal: options.signal } : {}),
-                })
-            ),
         });
         /**
          * The destructive-capability fact belongs to this one listing request:
          * the host lifecycle scopes the query so the answer comes from the
          * connection(s) that actually served these rows, never from a previous
-         * request or a page this request read out of the candidate index.
+         * request.
          */
         const listing = validatedSource.candidateLifecycle
             ? await validatedSource.candidateLifecycle.runListingRequest(runCandidateQuery)
@@ -134,33 +125,15 @@ export async function executeExternalSessionCandidatesListAction(
                 canonicalResolvedSourceKey: sourceKeyOwner.sourceKey,
             }),
         };
-        /**
-         * Link/import annotation retrieves Account encryption currentness and scans the
-         * bounded active and archived Session pages. A preparing index republishes the
-         * same partial prefix on every progress round-trip — hundreds of them for one
-         * browse open — so annotating a partial page repeats that whole retrieval for
-         * rows that are already presented as partial and carry no title either. It runs
-         * for a complete generation only; `link.ensure` is idempotent, so opening an
-         * already-linked partial row still resolves to its existing Session.
-         */
-        const annotationResult = res.preparation
-            ? {
-                candidates: res.candidates,
-                // A partial candidate index has no matching complete Session
-                // annotation pass. Its missing positive link/import projections
-                // are therefore intentionally typed as incomplete rather than
-                // interpreted as negative facts by a consumer.
-                annotationsIncomplete: res.candidates.length > 0,
-            }
-            : await annotateExternalSessionCandidates({
-                credentials,
-                machineId: parsed.data.machineId,
-                agentId,
-                source,
-                candidates: res.candidates,
-                sourceKeyOwner,
-                ...(options.signal ? { signal: options.signal } : {}),
-            });
+        const annotationResult = await annotateExternalSessionCandidates({
+            credentials,
+            machineId: parsed.data.machineId,
+            agentId,
+            source,
+            candidates: res.candidates,
+            sourceKeyOwner,
+            ...(options.signal ? { signal: options.signal } : {}),
+        });
         logger.debug('[externalSessions.actions.candidates] list finished', {
             agentId,
             elapsedMs: Date.now() - startedAtMs,
@@ -172,16 +145,12 @@ export async function executeExternalSessionCandidatesListAction(
             hasNextCursor: Boolean(res.nextCursor),
             searchIncomplete: Boolean(res.searchIncomplete),
             annotationsIncomplete: annotationResult.annotationsIncomplete,
-            preparation: res.preparation?.kind,
-            preparationScanned: res.preparation?.scanned,
             heapDeltaBytes: process.memoryUsage().heapUsed - startMemory.heapUsed,
             rssBytes: process.memoryUsage().rss,
         });
         /**
-         * Destructive candidate controls are advertised only by the
-         * host-synthesized lifecycle for this exact source, and only when the
-         * Agent negotiated them on the connection that served this listing. A
-         * plugin-contributed source has no lifecycle and never advertises one.
+         * The occurrence's lifecycle owns both the destructive capability
+         * advertised for this listing and the effect invoked by delete.
          */
         const capabilities = listing.negotiatedDeleteSupport
             ? { deleteCandidate: true as const }
@@ -194,7 +163,6 @@ export async function executeExternalSessionCandidatesListAction(
             ...(res.searchIncomplete ? { searchIncomplete: true } : {}),
             ...(res.contentCoverage ? { contentCoverage: res.contentCoverage } : {}),
             ...(annotationResult.annotationsIncomplete ? { annotationsIncomplete: true } : {}),
-            ...(res.preparation ? { preparation: res.preparation } : {}),
             autoLinkPolicyScopeV1,
         } satisfies ExternalSessionsCandidatesListResponse;
     } catch (error) {
