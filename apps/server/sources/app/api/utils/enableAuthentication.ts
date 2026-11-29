@@ -1,5 +1,4 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { ExternalActionExecutionAuthorizationVerifyRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { z } from "zod/mini";
 
 import type { Fastify } from "../types";
@@ -251,9 +250,7 @@ export function enableAuthentication(app: Fastify) {
             if (routeSessionIds === null && !verified.actionBrokerAdmission) {
                 return refuseExecution('verification_purpose');
             }
-            const verificationPurpose = authorizationCurrentnessActionId !== null
-                ? ExternalActionExecutionAuthorizationVerifyRequestV1Schema.safeParse(request.body) : null;
-            if (verificationPurpose?.success && verificationPurpose.data.nativePurpose && !verified.machineNpmProfileAdmission) {
+            if (verified.currentnessResponse?.nativePurpose && !verified.machineNpmProfileAdmission) {
                 return refuseExecution();
             }
             if (verified.machineNpmProfileAdmission?.kind === 'denied') {
@@ -277,6 +274,7 @@ export function enableAuthentication(app: Fastify) {
                 return reply.code(403).send({ error: "credential_origin_denied" });
             }
             request.externalActionExecutionAuthorized = true;
+            request.externalActionCurrentnessResponse = verified.currentnessResponse;
             if (proof.sessionRouteTarget || verified.sessionSnapshotBatchAdmitted) request.externalActionSessionAccessAdmitted = true;
             request.externalActionExecutionAuthorizationBinding = verified.binding;
             request.externalActionManagedGuestActivity = verified.managedGuestActivity;

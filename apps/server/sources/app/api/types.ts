@@ -154,6 +154,7 @@ declare module 'fastify' {
         sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
         /** Exact Machine-bound external Action proof admitted this request. */
         externalActionExecutionAuthorized?: true;
+        externalActionCurrentnessResponse?: VerifiedExternalActionExecutionRequest['currentnessResponse'];
         /** All declared Session operands passed captured-resource admission at the signed owner. */
         externalActionSessionAccessAdmitted?: true;
         /** Exact immutable binding admitted by the installed execution proof. */

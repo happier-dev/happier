@@ -3,7 +3,7 @@ import Fastify from 'fastify';
 import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import nacl from 'tweetnacl';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import {
     ExternalActionExecutionAuthorizationV1Schema,
@@ -67,9 +67,10 @@ async function startActionBodyReceiver() {
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const actionId = 'machines.services.list';
         const target = { kind: 'machine' as const, machineId };
-        const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+        const mint = () => app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
             headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId,
                 envelope: { v: 1, requestId: randomUUID(), target, input: { serverId: process.env.HAPPIER_SERVER_IDENTITY_ID, machineId } } } });
+        const minted = await mint();
         expect(minted.statusCode, minted.body).toBe(200);
         const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
         const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
@@ -93,7 +94,7 @@ async function startActionBodyReceiver() {
         expect(legacy.statusCode, legacy.body).toBe(200);
         const encodedFrame = encodeExternalActionHttpBodyV1(legacyHeaders, body);
         if (encodedFrame === null) throw new Error('Expected valid signed carrier');
-        return { app, path, body, authorization, legacyHeaders, token, readScopedHookCalls: () => scopedHookCalls,
+        return { app, path, body, authorization, legacyHeaders, token, mint, readScopedHookCalls: () => scopedHookCalls,
             encodedFrame,
             frame: { v: 1, authorization, body },
             close: async () => { try { await app.close(); } finally { await harness.close(); } } };
@@ -107,10 +108,28 @@ let receiver: Awaited<ReturnType<typeof startActionBodyReceiver>>;
 beforeAll(async () => { receiver = await startActionBodyReceiver(); }, 120_000);
 afterAll(async () => { if (receiver) await receiver.close(); });
 
-it('unwraps a signed body carrier before route schema validation and verifies the original body', async () => {
-    const response = await receiver.app.inject({ method: 'POST', url: receiver.path,
-        headers: { 'x-happier-action-body': 'v1' }, payload: receiver.encodedFrame });
-    expect(response.statusCode, response.body).toBe(200);
+it('mints an authorization carrier without re-parsing the issued binding', async () => {
+    const parseCarrier = vi.spyOn(ExternalActionExecutionAuthorizationV1Schema, 'parse');
+    try {
+        const response = await receiver.mint();
+        expect(response.statusCode, response.body).toBe(200);
+        expect(parseCarrier.mock.calls.length).toBe(0);
+    } finally {
+        parseCarrier.mockRestore();
+    }
+});
+
+it('unwraps a signed body carrier and verifies the original body with one schema parse', async () => {
+    const bodyParse = vi.spyOn(ExternalActionExecutionAuthorizationVerifyRequestV1Schema, 'safeParse');
+    try {
+        const response = await receiver.app.inject({ method: 'POST', url: receiver.path,
+            headers: { 'x-happier-action-body': 'v1' }, payload: receiver.encodedFrame });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toEqual({ ok: true });
+        expect(bodyParse).toHaveBeenCalledTimes(1);
+    } finally {
+        bodyParse.mockRestore();
+    }
 });
 
 it('gives Fastify route schema validation the original body rather than the frame', async () => {

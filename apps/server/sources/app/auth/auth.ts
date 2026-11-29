@@ -1055,9 +1055,7 @@ class AuthModule {
                     ? { sessionActionSource: context.managedCreationAdmission.sessionActionSource } : {}),
                 ...('workflowActionOrigin' in principal && principal.workflowActionOrigin ? { workflowActionOrigin: principal.workflowActionOrigin } : {}),
             });
-            const token = await this.externalActionExecutionAuthorizationTokens.generator.new({ user: supplied.accountId,
-                extras: { externalActionExecutionAuthorizationV1: supplied } });
-            return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding: supplied });
+            return this.issueExternalActionExecutionAuthorization(supplied);
         }
         if ('authentication' in supplied) {
             const { isOriginalTerminalExecutionAction, hasCurrentOriginalSessionActionTargetInTx, hasCurrentExternalActionSessionSource,
@@ -1116,11 +1114,7 @@ class AuthModule {
                     authenticationEvidence: supplied.authentication.evidence, tokenEpoch: supplied.authentication.tokenEpoch } })) {
                 throw refuse('browser_session', 'target_unavailable');
             }
-            const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
-                user: supplied.accountId,
-                extras: { externalActionExecutionAuthorizationV1: supplied },
-            });
-            return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding: supplied });
+            return this.issueExternalActionExecutionAuthorization(supplied);
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1174,12 +1168,18 @@ class AuthModule {
                 authenticationEvidence: principal.authenticationEvidence, apiTokenGrant: principal.grant } })) {
             throw refuse('api_browser_session', 'target_unavailable');
         }
-        const binding = supplied;
+        return this.issueExternalActionExecutionAuthorization(supplied);
+    }
+
+    private async issueExternalActionExecutionAuthorization(
+        binding: ExternalActionExecutionAuthorizationBindingV1,
+    ): Promise<ExternalActionExecutionAuthorizationV1> {
+        if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
         const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
             user: binding.accountId,
             extras: { externalActionExecutionAuthorizationV1: binding },
         });
-        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding });
+        return { v: 1, token: ExternalActionExecutionAuthorizationV1Schema.shape.token.parse(token), binding };
     }
 
     /** Derive only an exact private phase of the original signed bounded handoff. */
@@ -1210,10 +1210,7 @@ class AuthModule {
                 : { handoffContinuation: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
                     handoffId: phase.handoffId } }) });
         if (!hasAdmittedExternalActionHandoffScope(binding)) throw refuse('scope');
-        if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
-        const token = await this.externalActionExecutionAuthorizationTokens.generator.new({ user: binding.accountId,
-            extras: { externalActionExecutionAuthorizationV1: binding } });
-        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding });
+        return this.issueExternalActionExecutionAuthorization(binding);
     }
 
     async verifyExternalActionExecutionAuthorization(

@@ -1274,6 +1274,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
         { sessionId: string; machineId?: string; homeAdmittedAbort?: never }
         | { sessionId: string; machineId?: never; homeAdmittedAbort: true }
     >;
+    /** Response facts projected from the body of this verified currentness request. */
+    currentnessResponse?: Readonly<{ nativePurpose?: 'machine_npm_profile_acquisition' }>;
     /** One private acquisition admission; HTTP authentication consumes its typed result. */
     machineNpmProfileAdmission?: Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>;
     /** The ordinary child Action's admission, consumed by the RPC router once. */
@@ -2081,6 +2083,7 @@ async function verifyBackupReceiverSetupRunHttp(proof: ExternalActionExecutionRe
 
 async function verifyCommon(
     proof: ExternalActionExecutionRequestProof,
+    readCurrentnessBody = () => ExternalActionExecutionAuthorizationVerifyRequestV1Schema.safeParse(proof.body),
 ): Promise<VerifiedSignedChildRequest | null> {
     const effectActionId = ExternalActionActionIdV1Schema.safeParse(proof.effectActionId);
     const target = decodeExternalActionResolvedTargetV1(proof.encodedTarget);
@@ -2197,7 +2200,7 @@ async function verifyCommon(
     if (!childPurpose.effectFamilyAdmitted) return refuse('effect_family');
     if (childPurpose.deploymentReferenceRead === false) return refuse('verification_purpose');
     if (binding.serverIdentityId !== await initializeServerIdentityCache()) return refuse('server_identity');
-    const currentnessBody = ExternalActionExecutionAuthorizationVerifyRequestV1Schema.safeParse(proof.body);
+    const currentnessBody = readCurrentnessBody();
     const machineNpmProfilePurpose = currentnessBody.success ? currentnessBody.data.nativePurpose : undefined;
     if (machineNpmProfilePurpose && (proof.method.toUpperCase() !== 'POST'
         || proof.path !== bindExternalActionExecutionAuthorizationVerifyHttpPathV1(binding.actionId)
@@ -6846,7 +6849,11 @@ export async function verifyExternalActionMachineRpcExecution(
 export async function verifyExternalActionExecutionAuthorizationCurrentness(
     proof: ExternalActionExecutionRequestProof & Readonly<{ outerActionId: string }>,
 ): Promise<VerifiedExternalActionExecutionRequest | null> {
-    const verified = await verifyCommon(proof);
+    // Authentication and the route consume only response facts from this parse.
+    // Signature verification still uses the original request body.
+    let parsed: ReturnType<typeof ExternalActionExecutionAuthorizationVerifyRequestV1Schema.safeParse> | undefined;
+    const readCurrentnessBody = () => parsed ??= ExternalActionExecutionAuthorizationVerifyRequestV1Schema.safeParse(proof.body);
+    const verified = await verifyCommon(proof, readCurrentnessBody);
     if (!verified) return null;
     if (verified.binding.actionId !== proof.outerActionId) return refuseExternalActionExecutionRequest('outer_action', proof);
     const verifiesExecution = verified.binding.requesterOperationRead
@@ -6866,7 +6873,9 @@ export async function verifyExternalActionExecutionAuthorizationCurrentness(
         // execution floors remain enforced by the domain and RPC owners.
         surface: readExternalActionSessionProposalSurface(verified.binding) }).ok) return refuseExternalActionExecutionRequest('credential_action_admission', proof);
     const { signedChildPurpose: _signedChildPurpose, ...publicVerified } = verified;
-    return publicVerified;
+    const verification = readCurrentnessBody();
+    return verification.success ? { ...publicVerified, currentnessResponse: verification.data.nativePurpose
+        ? { nativePurpose: verification.data.nativePurpose } : {} } : publicVerified;
 }
 import { doesWorkspaceSyncCopyRetirementRootMatchV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
