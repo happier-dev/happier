@@ -758,11 +758,12 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['ios', 'web'] as const)('switches the shown embedded page through the real open Action on %s', async platform => {
+    it.each(['ios', 'web', 'fallback'] as const)('switches the shown embedded page through the real open Action on %s', async scenario => {
+        const platform = scenario === 'fallback' ? 'web' : scenario;
         const { BrowserShell } = await import('../BrowserShell');
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected Browser Account');
-        const currentUrl = 'https://docs.happier.test/guide?section=browser';
+        const currentUrl = scenario === 'fallback' ? 'http://127.0.0.1:36227/login' : 'https://docs.happier.test/guide?section=browser';
         browserFeatures = createRootLayoutFeaturesResponse({ features: { browser: {
             enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
         } } });
@@ -785,7 +786,9 @@ describe('BrowserSurfaceHost', () => {
                     adapterKind: 'chromiumSidecar', events: [{ ...managedDiscoveryOpening({ browserSessionId: command.browserSessionId, viewId: command.viewId }, platform),
                         target: command.target, currentUrl }] } } });
         };
-        const initialBrowserState = openBrowserTarget(createBrowserViewState(), externalTarget, {
+        const { resolveExternalUrlTargetFromInput } = await import('@/sync/domains/browser/shell');
+        const target = scenario === 'fallback' ? resolveExternalUrlTargetFromInput(currentUrl)! : externalTarget;
+        const initialBrowserState = openBrowserTarget(createBrowserViewState(), target, {
             platform, currentUrl, targetPolicyDecision: allowedExternalPolicy,
         });
         const screen = await renderScreen(<BrowserSurfaceHost browserSessionId="browser_session_default" platform={platform}
@@ -793,6 +796,10 @@ describe('BrowserSurfaceHost', () => {
                 diagnosticsEnabled: false, contextEnabled: false }} localServicePreviewState={createLocalServicePreviewState()}
             pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: scope.serverId }}
             testID="engine-switch" />);
+        if (scenario === 'fallback') {
+            await act(async () => screen.findByType('iframe').props.onError());
+            expect(screen.getTextContent()).toContain('browserShell.nonFramable.title');
+        }
         await screen.pressByTestIdAsync('engine-switch-overflow');
         expect(screen.getTextContent()).toContain('browserShell.engineSwitch.signInAgain');
         await screen.pressByTestIdAsync('engine-switch-overflow-item-open-in-managed-browser');

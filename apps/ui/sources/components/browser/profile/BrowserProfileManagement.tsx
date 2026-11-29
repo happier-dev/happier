@@ -114,7 +114,8 @@ export function BrowserProfileManagement(props: Readonly<{
         try {
             const actionId = selection.actionId ?? 'browser.profile.select';
             const result = PUBLIC_ACTION_OUTPUT_SCHEMAS[actionId].parse(await executeValue(actionId, {
-                ...selection.command, commandId: randomUUID(), machineId: source.machineId, profileId: profile.profileId,
+                ...selection.command, commandId: randomUUID(), profileId: profile.profileId,
+                ...(actionId === 'browser.profile.select' ? { machineId: source.machineId } : {}),
             }, operation));
             if (result.status === 'unavailable') throw new HappyError(result.code, false, { code: result.code });
             if (result.status === 'failed') throw new HappyError(result.error.message, false, { code: result.error.code });

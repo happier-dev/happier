@@ -32,7 +32,7 @@ const harness = createWebListDomHarness({ rowSelector: '[data-testid^="profiles-
 afterEach(async () => { await standardCleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); await homes.reset(); });
 afterAll(async () => { await network.dispose(); });
 
-it.each(['none', 'select', 'delete', 'unavailable', 'refused', 'closed', 'sandbox', 'list-failure'] as const)('delivers saved-profile mutations and reasons during %s', async (retireDuring) => {
+it.each(['open', 'none', 'select', 'delete', 'unavailable', 'refused', 'closed', 'sandbox', 'list-failure'] as const)('delivers saved-profile mutations and reasons during %s', async (retireDuring) => {
     vi.stubGlobal('crypto', globalThis.crypto ?? webcrypto);
     const serverUrl = 'https://saved-profile-controls.test';
     const serverIdentityId = 'srv_saved_profile_controls';
@@ -50,10 +50,15 @@ it.each(['none', 'select', 'delete', 'unavailable', 'refused', 'closed', 'sandbo
     let listRecovered = false;
     let releaseSelection!: () => void;
     const selectionReceipt = new Promise<void>(resolve => { releaseSelection = resolve; });
-    for (const actionId of ['browser.profile.list', 'browser.profile.create', 'browser.profile.select', 'browser.profile.delete']) {
-        homes.answer(serverId, `/v1/actions/${actionId}`, { select: (body, requestContext) => {
+    const selectAction = retireDuring === 'open' ? 'browser.view.open' : 'browser.profile.select';
+    for (const actionId of ['browser.view.open', 'browser.profile.list', 'browser.profile.create', 'browser.profile.select', 'browser.profile.delete']) {
+        homes.answer(serverId, `/v1/actions/${actionId}`, { select: async (body, requestContext) => {
             const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
             expect(request.target).toEqual({ kind: 'machine', machineId: 'machine' });
+            if (actionId === 'browser.view.open') {
+                const { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/specs/browser');
+                BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId].parse(request.input);
+            }
             const input = request.input as { profileId: string; displayName: string; commandId: string };
             if (actionId === 'browser.profile.list' && retireDuring === 'list-failure' && !listRecovered) {
                 return { body: { v: 1, actionId, requestId: request.requestId, execution: {
@@ -77,7 +82,7 @@ it.each(['none', 'select', 'delete', 'unavailable', 'refused', 'closed', 'sandbo
             if (actionId === 'browser.profile.create') profiles = [{ profileId: input.profileId, displayName: input.displayName,
                 storageMode: 'user', owner: { kind: 'user', id: input.profileId }, lifecycleState: 'active', cleanupOnSessionClose: false }];
             if (actionId === 'browser.profile.delete') { profiles = []; deleteSignal = requestContext.signal; }
-            const result = actionId === 'browser.profile.select' ? { v: 1, commandId: input.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] }
+            const result = (actionId === 'browser.profile.select' || actionId === 'browser.view.open') ? { v: 1, commandId: input.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] }
                 : actionId === 'browser.profile.list' ? { status: 'ready', profiles }
                 : actionId === 'browser.profile.create' ? { status: 'created', profile: profiles[0] }
                     : { status: 'deleted', profileId: input.profileId };
@@ -104,7 +109,8 @@ it.each(['none', 'select', 'delete', 'unavailable', 'refused', 'closed', 'sandbo
     const onSelected = vi.fn();
     await act(async () => harness.root.render(<div id="virtualized-list-host"><BrowserProfileStatus testID="profiles" model={{ profile: null,
         management: { source: { scope, machineId: 'machine', selection: retireDuring === 'closed' ? undefined : {
-            command: { kind: 'openView', browserSessionId: 'session', viewId: 'view', platform: 'web',
+            actionId: selectAction,
+            command: { ...(retireDuring === 'open' ? { engineOverride: 'managed' as const } : {}), kind: 'openView', browserSessionId: 'session', viewId: 'view', platform: 'web',
                 target: { kind: 'externalUrl', targetId: 'page', url: 'https://example.test' } }, onSelected,
     } } } }} /></div>));
     try {
@@ -162,14 +168,14 @@ it.each(['none', 'select', 'delete', 'unavailable', 'refused', 'closed', 'sandbo
             expect(harness.container.querySelector(`[data-testid="profiles-profile-select-${profileId}"]`)?.getAttribute('aria-disabled')).not.toBe('true');
         });
         await act(async () => harness.container.querySelector<HTMLElement>(`[data-testid="profiles-profile-select-${profileId}"]`)!.click());
-        await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/actions/browser.profile.select')).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(homes.requestsFor(`/v1/actions/${selectAction}`)).toHaveLength(1));
         if (retireDuring === 'sandbox') {
             const { t } = await import('@/text');
             await waitForHomeGovernance(() => expect(alert.mock.calls.at(-1)?.[2]?.some(
                 button => button.text === t('approvals.technicalDetails'))).toBe(true));
             expect(alert.mock.calls.at(-1)?.[1]).toBe(t('browserShell.unavailable.sandboxUnavailable'));
             expect(onSelected).not.toHaveBeenCalled();
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(homes.requestsFor('/v1/actions/browser.profile.select')[0]!.input);
+            const request = ExternalActionRequestEnvelopeV1Schema.parse(homes.requestsFor(`/v1/actions/${selectAction}`)[0]!.input);
             expect(alert.mock.calls.at(-1)?.[1]).not.toContain(request.requestId);
             await act(async () => { alert.mock.calls.at(-1)![2]!.find(button => button.text === t('approvals.technicalDetails'))!.onPress!(); });
             expect(readActionFailureDetails((alert.mock.calls.at(-1)?.[1]))).toMatchObject({ code: 'sandbox_unavailable',
@@ -184,8 +190,8 @@ it.each(['none', 'select', 'delete', 'unavailable', 'refused', 'closed', 'sandbo
             releaseSelection();
         }
         await waitForHomeGovernance(() => expect(onSelected).toHaveBeenCalledWith(profiles[0], []));
-        expect(homes.requestsFor('/v1/actions/browser.profile.select')[0]?.input).toMatchObject({
-            input: { profileId, machineId: 'machine', kind: 'openView', browserSessionId: 'session', viewId: 'view' },
+        expect(homes.requestsFor(`/v1/actions/${selectAction}`)[0]?.input).toMatchObject({
+            input: { profileId, ...(retireDuring === 'open' ? {} : { machineId: 'machine' }), kind: 'openView', browserSessionId: 'session', viewId: 'view' },
         });
         if (retireDuring !== 'select') {
             await waitForHomeGovernance(async () => {
