@@ -12,6 +12,13 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
         : null;
 }
 
+/** Resource references used to bind a narrowed declaration view to the same copy source. */
+export function readPluginUiTranslationResourceIds(
+    entry: PluginUiProjectionModel['translationsByPluginId'][string] | undefined,
+): readonly unknown[] {
+    return Object.values(readRecord(entry?.resourceIdsByLocale) ?? {});
+}
+
 const EMPTY_TRANSLATION_BUNDLE: Readonly<Record<string, string>> = Object.freeze({});
 type TranslationBundle = Readonly<Record<string, string>>;
 
@@ -136,7 +143,7 @@ export function createPluginUiTranslationRuntime(params: Readonly<{
         const entry = previous.translationsByPluginId[pluginId];
         if (entry !== next.translationsByPluginId[pluginId]
             || previous.installedPackagesById[pluginId] !== next.installedPackagesById[pluginId]) return false;
-        return Object.values(readRecord(entry?.resourceIdsByLocale) ?? {}).every(resourceId => {
+        return readPluginUiTranslationResourceIds(entry).every(resourceId => {
             if (typeof resourceId !== 'string') return false;
             const key = buildQualifiedPluginContributionKey({ pluginId, localId: resourceId });
             return previous.resourcesById[key] === resources[key];

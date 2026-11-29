@@ -2,7 +2,8 @@ import * as React from 'react';
 import type { CollectionField } from '@happier-dev/plugin-ui';
 import { admitPluginListFilterFieldV1, admitPluginListFilterFieldValueV1, type AdmittedPluginListFilterFieldV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginCollectionListExtensionV1 } from '@happier-dev/protocol/plugins/contributions/ui';
-import { useAppShellPluginUiDeclarationProjection, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellCollectionListExtensionProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t, usePreferredLanguage } from '@/text';
 import { resolveCollectionExtensionColumnLayout } from './collectionColumns';
 
@@ -19,24 +20,26 @@ export type CollectionListExtensions<Row> = Readonly<{
     details: readonly RowDetail<Row>[];
 }>;
 
+const EMPTY_COLLECTION_LIST_EXTENSIONS = Object.freeze({ columns: [], details: [] });
+
 export function useCollectionListExtensions<Row>(
     entity: PluginCollectionListExtensionV1['entity'],
     readFacts: ReadonlyMap<string, Reader<Row>>,
 ): CollectionListExtensions<Row> {
-    const projection = useAppShellPluginUiDeclarationProjection();
-    const localize = useProjectedPluginLocalizedTextResolver();
-    const language = usePreferredLanguage();
+    const projection = useAppShellCollectionListExtensionProjection(entity);
+    const localize = usePluginLocalizedTextResolver({ projection, enabled: projection !== null });
+    const language = usePreferredLanguage(projection !== null);
     return React.useMemo(() => {
-        const extensions = Object.values(projection?.listExtensionsById ?? {})
-            .filter(extension => extension.listExtension.entity === entity);
+        if (!projection) return EMPTY_COLLECTION_LIST_EXTENSIONS;
+        const extensions = Object.values(projection.listExtensionsById);
         const fields = new Map<string, Readonly<{
             pluginId: string;
             field: AdmittedPluginListFilterFieldV1;
             render: (row: Row) => string | null;
         }>>();
         const columns: CollectionField<Row>[] = [];
-        const dates = new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
-        const numbers = new Intl.NumberFormat(language);
+        let dates: Intl.DateTimeFormat | undefined;
+        let numbers: Intl.NumberFormat | undefined;
         const factKeys = new Set(readFacts.keys());
         for (const extension of extensions) {
             const { pluginId } = extension;
@@ -57,8 +60,13 @@ export function useCollectionListExtensions<Row>(
                     const scalar = admitted.value;
                     if (typeof scalar === 'boolean') return scalar ? t('common.yes') : t('common.no');
                     if (typeof scalar === 'number') {
-                        if (field.value.kind === 'number') return `${numbers.format(scalar)} ${field.value.unit}`;
-                        return Number.isFinite(new Date(scalar).getTime()) ? dates.format(scalar) : null;
+                        if (field.value.kind === 'number') {
+                            numbers ??= new Intl.NumberFormat(language);
+                            return `${numbers.format(scalar)} ${field.value.unit}`;
+                        }
+                        if (!Number.isFinite(new Date(scalar).getTime())) return null;
+                        dates ??= new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
+                        return dates.format(scalar);
                     }
                     if (typeof scalar === 'string') return optionLabels?.get(scalar) ?? scalar;
                     return scalar?.map(option => optionLabels?.get(option) ?? option).join(', ') || null;
@@ -71,7 +79,7 @@ export function useCollectionListExtensions<Row>(
                         title: localize(pluginId, column.title ?? field.title),
                         ...(column.qualifier ? { subtitle: localize(pluginId, column.qualifier) } : {}),
                         description: localize(pluginId, field.title),
-                        source: projection?.installedPackagesById[pluginId]?.displayName ?? pluginId,
+                        source: projection.installedPackagesById[pluginId]?.displayName ?? pluginId,
                         ...resolveCollectionExtensionColumnLayout(column),
                         align: column.align,
                         defaultHidden: column.defaultHidden ?? true,
@@ -92,7 +100,7 @@ export function useCollectionListExtensions<Row>(
                 slot: mark.slot, render: field.render });
         }
         return { columns, details };
-    }, [entity, language, localize, projection?.installedPackagesById, projection?.listExtensionsById, readFacts]);
+    }, [language, localize, projection, readFacts]);
 }
 
 export function readCollectionPluginDetails<Row>(

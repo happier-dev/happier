@@ -111,6 +111,8 @@ import {
 } from '@/sync/domains/plugins/ui/i18n';
 import { createPluginUiTranslationResourceByteReader } from '@/sync/domains/plugins/availability/translationResourceBytes';
 import { getActivePluginAccountPackageAssetSource } from '@/sync/api/plugins/availability/activePluginAccountPackageAssetRead';
+import type { PluginCollectionListExtensionV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import { createCollectionListExtensionPublication } from './collectionListExtensionPublication';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 export type AppShellPluginUiProjectionValue = Readonly<{
@@ -241,6 +243,8 @@ export type AppShellPluginUiDeclarationSources = Readonly<{
 }>;
 const EMPTY_DECLARATION_SOURCES: AppShellPluginUiDeclarationSources = Object.freeze({ projection: null,
     skillSourceIdentity: EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY, accountLifetime: null, ready: true });
+const CollectionListExtensionContext = React.createContext<ReturnType<typeof createCollectionListExtensionPublication> | null>(null);
+
 const AppShellPluginUiDeclarationProjectionContext = React.createContext<Readonly<{
     current: AppShellPluginUiDeclarationSources;
     retired: AppShellPluginUiDeclarationSources;
@@ -346,6 +350,14 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
         retired: Object.freeze({ projection: null, skillSourceIdentity: EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY,
             accountLifetime: currentDeclarations.accountLifetime, ready: false }),
     }), [currentDeclarations]);
+    const collectionListExtensions = React.useMemo(createCollectionListExtensionPublication, [lifetime]);
+    React.useLayoutEffect(() => {
+        const retirement = lifetime?.onRetire(() => collectionListExtensions.publish(null));
+        return () => { retirement?.dispose(); };
+    }, [lifetime, collectionListExtensions]);
+    React.useLayoutEffect(() => {
+        collectionListExtensions.publish(isCurrentAccountLifetime(lifetime) ? currentDeclarations.projection : null);
+    }, [lifetime, collectionListExtensions, currentDeclarations.projection]);
     const translationProjection = currentDeclarations.projection ?? EMPTY_PLUGIN_UI_PROJECTION;
     const translationProjectionRef = React.useRef(translationProjection);
     translationProjectionRef.current = translationProjection;
@@ -449,7 +461,9 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
                     target={{ kind: 'app' }}
                     pluginUiProjection={props.value.pluginUiProjection}
                 >
+                    <CollectionListExtensionContext.Provider value={collectionListExtensions}>
                     {props.children}
+                </CollectionListExtensionContext.Provider>
                 </PluginPageLaunchInputScope>
                 </PluginUiTranslationRuntimeProvider>
             </AppShellPluginUiProjectionContext.Provider>
@@ -1142,6 +1156,14 @@ export function useAppShellPluginUiDeclarationProjection(): PluginUiProjectionMo
 export function useAppShellPluginUiDeclarationSources(): AppShellPluginUiDeclarationSources {
     const sources = React.useContext(AppShellPluginUiDeclarationProjectionContext);
     return sources.current.accountLifetime && !sources.current.accountLifetime.isCurrent() ? sources.retired : sources.current;
+}
+
+export function useAppShellCollectionListExtensionProjection(entity: PluginCollectionListExtensionV1['entity']) {
+    const publication = React.useContext(CollectionListExtensionContext);
+    const getSnapshot = React.useCallback(() => publication?.getSnapshot(entity) ?? null, [entity, publication]);
+    const subscribe = React.useCallback((listener: () => void) => publication?.subscribe(entity, listener) ?? (() => {}),
+        [entity, publication]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function useProjectedConnectedServicesRegistry(): ConnectedServiceRegistrySnapshot {
