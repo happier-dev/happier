@@ -17,6 +17,7 @@ import { selectMachineSetupRecipeItemsV1,
 import { runElevatedEffect, runElevatedMachineSetupIntent, type MachineElevationDependencies } from '../adminAccess/runElevatedEffect';
 import { resolveMachineSetupNativeEffects } from './machineSetupNativeEffects';
 import { createSetupOperationSnapshot, machineSetupScriptStepId } from './setupOperationSnapshot';
+import { createCloudflaredArchiveEffects } from './cloudflaredArchiveEffects';
 import { readMachineSetupSessionRefreshRequirement, describeMachineSetupSessionRefresh,
   type DaemonGroupRefreshNative } from '@/daemon/service/userManagerGroups';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -316,6 +317,10 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
     const plans = input.plans.map(plan => ({ plan }));
     let daemonRestartRequired = false;
     const requiresAdministrator = machineSetupPlansRequireAdministratorV1(input.plans);
+    if ((requiresAdministrator || input.boundTarget)
+      && input.plans.some(plan => plan.steps.some(step => step.kind === 'cloudflaredArchive'))) {
+      return fail('cloudflared_daemon_setup_required');
+    }
     if (input.boundTarget && requiresAdministrator && !input.boundTarget.administrator) return fail('admin_access_unavailable');
     if (requiresAdministrator && !input.boundTarget) {
       if (!input.elevation) return fail('admin_access_unavailable');
@@ -342,7 +347,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       const result = input.boundTarget
         ? await input.boundTarget.applyPlans!(input.plans, signal, onProgress)
         : await applyMachineSetupEffectPlans({ plans, signal,
-        backend: createMachineSetupNativeBackend({ signal, platform, run: async command => {
+        backend: createMachineSetupNativeBackend({ signal, platform, cloudflaredArchive: createCloudflaredArchiveEffects({ signal, platform }), run: async command => {
           signal.throwIfAborted();
           const env = input.produceProcessEnvironment ? (await input.produceProcessEnvironment({ ...hostEnv, ...command.env }, signal)).environment : command.env;
           return runMachineSetupNativeCommand({ ...command, ...(env ? { env } : {}) }, { terminateOnAbort: terminateProcessTree });

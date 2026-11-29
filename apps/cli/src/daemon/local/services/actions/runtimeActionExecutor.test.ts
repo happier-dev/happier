@@ -112,23 +112,25 @@ it.each([403, 503])('preserves a public exposure audit refusal through real HTTP
         details: { reasonCode: 'audit_sink_unavailable', httpStatus: status } });
 });
 
-it('does not report creation refusal when creation succeeded and its status read failed', async () => {
+it('returns the created share without needing a subsequent status read', async () => {
     const { createLocalServicesDaemonRuntimeActionExecutor } = await import('./runtimeActionExecutor');
     const statusError = new AxiosError('Status refused', undefined, undefined, undefined, {
         data: { error: 'public_preview_denied', reasonCode: 'session_not_authorized' }, status: 403,
         statusText: 'Refused', headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() },
     });
+    const post = vi.fn(async (url: string) => {
+        if (url.endsWith('/status')) throw statusError;
+        return { data: { exposure: publicExposure } };
+    });
     const routes = createLocalServicePublicPreviewServerRoutes({ token: 'fixture-token', http: {
-        async post(url) {
-            if (url.endsWith('/status')) throw statusError;
-            return { data: { exposure: publicExposure } };
-        }, async delete() { throw new Error('unexpected delete'); },
+        post, async delete() { throw new Error('unexpected delete'); },
     } });
     const execute = createLocalServicesDaemonRuntimeActionExecutor({ routes: { publicPreviewRoutes: routes }, featureGate: enabledFeatureGate });
     await expect(execute(runtimeArgs({ actionId: 'localServices.publicPreview.create', input: {
         machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', mode: 'secret_link', ttlMs: 600_000,
         confirmation: { acknowledged: true },
-    } }))).rejects.toMatchObject({ rpcErrorCode: 'session_not_authorized' });
+    }, context: { surface: 'ui' } }))).resolves.toMatchObject({ exposure: publicExposure });
+    expect(post).toHaveBeenCalledOnce();
 });
 
 const inventorySnapshot: NormalizedLocalServiceInventorySnapshot = {
@@ -615,7 +617,7 @@ describe('daemon local-services runtime action executor', () => {
                 },
                 async delete() {
                     currentExposure = { ...currentExposure, state: 'revoked', revokedAt: 3_100 };
-                    return { data: { ok: true } };
+                    return { data: { snapshot: { ...publicPreviewSnapshot, exposures: [currentExposure] } } };
                 },
             } });
         const execute = mod.createLocalServicesDaemonRuntimeActionExecutor({

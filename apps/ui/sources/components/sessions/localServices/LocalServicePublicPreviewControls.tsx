@@ -32,14 +32,21 @@ import {
     type LocalServicePublicPreviewActionTarget,
 } from '@/components/sessions/localServices/publicPreviewActions';
 import {
+    isLocalServicePublicExposureLive,
     selectLocalServicePublicExposureExpiry,
     selectLocalServicePublicPreviewRows,
     selectLocalServicePublicPreviewRowsForPreview,
     type LocalServicePublicPreviewState,
+    type LocalServiceTemporaryAddressOffer,
 } from '@/sync/domains/local/services/publicPreview/store';
 import {
     resolveLocalServicePreviewUnavailableSubtitle,
     resolveLocalServicePublicPreviewCreateDisabledSubtitle,
+    temporaryAddressAudienceLabel,
+    temporaryAddressProviderLabel,
+    temporaryAddressReach,
+    temporaryAddressStoppedSubtitle,
+    temporaryAddressUnavailableSubtitle,
 } from '@/sync/domains/local/services/publicPreview/presentation';
 import { t } from '@/text';
 import { isActionApprovalRequiredForHome } from '@/sync/domains/settings/actionsSettings';
@@ -293,13 +300,13 @@ function resolveTtlChoices(maxTtlMs: number | undefined): readonly number[] {
 }
 
 /** The modes and lifetimes the consequence sheet offers, from the server's policy. */
-function resolvePublicLinkChoices(state: LocalServicePublicPreviewState): Readonly<{
+function resolvePublicLinkChoices(state: LocalServicePublicPreviewState, homeDisabledSubtitle: string | null): Readonly<{
     modeChoices: readonly LocalServiceExposureModeChoice[];
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
 }> {
     const allowedModes = state.policy?.allowedModes ?? [];
     return {
-        modeChoices: (allowedModes.length > 0 ? allowedModes : (['secret_link'] as const))
+        modeChoices: homeDisabledSubtitle ? [] : (allowedModes.length > 0 ? allowedModes : (['secret_link'] as const))
             .map((mode) => ({ mode, label: modeLabel(mode) })),
         ttlChoices: resolveTtlChoices(state.policy?.maxTtlMs)
             .map((ttlMs) => ({ ttlMs, label: ttlChoiceLabel(ttlMs) })),
@@ -315,6 +322,8 @@ async function requestPublicLink(input: Readonly<{
     target: PublicPreviewTarget;
     modeChoices: readonly LocalServiceExposureModeChoice[];
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
+    temporaryOffers?: readonly LocalServiceTemporaryAddressOffer[];
+    homeDisabledSubtitle: string | null;
     actions: LocalServicePublicPreviewActions;
     run: LocalServiceActionRunner['run'];
 }>): Promise<void> {
@@ -341,7 +350,7 @@ async function requestPublicLink(input: Readonly<{
     try {
         // Deliberately probe only the UI surface: adding the host stamp would
         // treat this as direct human execution and silently skip the exposure review.
-        confirmationRequired = registrationRequired
+        confirmationRequired = registrationRequired || Boolean(input.temporaryOffers?.length)
             || await isActionApprovalRequiredForHome('localServices.publicPreview.create', { surface: 'ui' }, input.actions.serverId);
     } catch (error) {
         await input.run({ id: `create:${target.targetKey}`, failureTitle: t('localServices.actions.failureTitle.expose'),
@@ -354,6 +363,8 @@ async function requestPublicLink(input: Readonly<{
         serviceTitle: target.title,
         modeChoices: input.modeChoices,
         ttlChoices: input.ttlChoices,
+        temporaryOffers: input.temporaryOffers,
+        homeUnavailableSubtitle: input.homeDisabledSubtitle,
         testIDPrefix: `local-service-exposure-sheet:${target.targetKey}`,
         ...(input.actions.serverId ? { serverId: input.actions.serverId } : {}),
     }) : input.ttlChoices[0]
@@ -376,12 +387,33 @@ export type LocalServicePublicLinkOffer =
     | Readonly<{ kind: 'create'; request: (actions: LocalServicePublicPreviewActions, run: LocalServiceActionRunner['run']) => Promise<void> }>
     | Readonly<{ kind: 'disabled'; subtitle: string }>;
 
-function createLocalServicePublicLinkOffer(
+function publicLinkOfferForTarget(
     target: PublicPreviewTarget,
     state: LocalServicePublicPreviewState,
-): Extract<LocalServicePublicLinkOffer, { kind: 'create' }> {
-    const choices = resolvePublicLinkChoices(state);
-    return { kind: 'create', request: (actions, run) => requestPublicLink({ target, ...choices, actions, run }) };
+    activeExposureCount: number,
+    capabilityDisabledReasons: LocalServiceCapabilityDisabledReasons | undefined,
+): LocalServicePublicLinkOffer {
+    const homeDisabledSubtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
+        state,
+        activeExposureCount,
+        previewId: target.previewId,
+        homeFeatureEnabled: capabilityDisabledReasons?.sharing?.home,
+        capabilityDisabledReasons: capabilityDisabledReasons?.publicPreview,
+    });
+    if (!canPreparePreview(target)) {
+        return { kind: 'disabled', subtitle: homeDisabledSubtitle ?? resolveLocalServicePreviewUnavailableSubtitle({
+            capabilityDisabledReasons: capabilityDisabledReasons?.preview,
+        }) };
+    }
+    const temporaryOffers = capabilityDisabledReasons?.sharing?.temporary === false ? undefined : state.temporaryOffers;
+    if (!homeDisabledSubtitle || temporaryOffers?.some((offer) => offer.availability === 'available')) {
+        return { kind: 'create', request: (actions, run) => requestPublicLink({
+            target, ...resolvePublicLinkChoices(state, homeDisabledSubtitle), temporaryOffers, homeDisabledSubtitle, actions, run,
+        }) };
+    }
+    const unavailable = temporaryOffers?.map((offer) =>
+        `${temporaryAddressProviderLabel(offer.provider)}: ${temporaryAddressUnavailableSubtitle(offer)}`).join(' ');
+    return { kind: 'disabled', subtitle: unavailable ? `${homeDisabledSubtitle} ${unavailable}` : homeDisabledSubtitle };
 }
 
 export function resolveLocalServicePublicLinkOffer(input: Readonly<{
@@ -391,23 +423,12 @@ export function resolveLocalServicePublicLinkOffer(input: Readonly<{
 }>): LocalServicePublicLinkOffer | null {
     const { state } = input;
     const [target] = publicPreviewTargets([input.launchTarget]);
-    if (!state || !target || visibleExposuresForTarget(state, target).length > 0) return null;
+    if (!state || !target || visibleExposuresForTarget(state, target).some((exposure) =>
+        !exposure.temporaryRoute || (exposure.state !== 'stopped' && exposure.state !== 'expired'))) return null;
     const activeExposureCount = selectLocalServicePublicPreviewRows(state)
         .filter((exposure) => exposure.state === 'active')
         .length;
-    const createDisabledSubtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
-        state,
-        activeExposureCount,
-        previewId: target.previewId,
-        capabilityDisabledReasons: input.capabilityDisabledReasons?.publicPreview,
-    });
-    if (canPreparePreview(target) && !createDisabledSubtitle) {
-        return createLocalServicePublicLinkOffer(target, state);
-    }
-    const subtitle = createDisabledSubtitle ?? (canPreparePreview(target) ? null : resolveLocalServicePreviewUnavailableSubtitle({
-        capabilityDisabledReasons: input.capabilityDisabledReasons?.preview,
-    }));
-    return subtitle ? { kind: 'disabled', subtitle } : null;
+    return publicLinkOfferForTarget(target, state, activeExposureCount, input.capabilityDisabledReasons);
 }
 
 function pad2(value: number): string {
@@ -463,15 +484,19 @@ function useExposureCountdown(exposure: LocalServicePublicExposureV1): Readonly<
     expired: boolean;
     remainingMs: number;
     live: boolean;
+    ready: boolean;
 }> {
     const [ticking, setTicking] = React.useState(true);
     // ONE derivation of "how long is left" — B1's canonical selector. Reading `expiresAt` directly
     // to decide whether to tick would be a second, subtly different answer to the same question.
-    const expiry = selectLocalServicePublicExposureExpiry(exposure, Date.now());
+    const now = Date.now();
+    const expiry = selectLocalServicePublicExposureExpiry(exposure, now);
+    const ready = isLocalServicePublicExposureLive(exposure, now);
     // Presentation only: a retained pane that is hidden keeps this row mounted, so it stops ticking
     // there (F-PLAN-22). Shown again, it re-renders and reads the clock afresh from the selector.
     const presented = useLayoutPresentationActive();
-    const shouldTick = presented && ticking && !expiry.expired && expiry.remainingMs <= LIVE_COUNTDOWN_WINDOW_MS;
+    const live = ready && expiry.remainingMs <= LIVE_COUNTDOWN_WINDOW_MS;
+    const shouldTick = presented && ticking && live;
     // The return value is unused on purpose: the hook is only the tick source. Each tick re-renders,
     // and the reading above is recomputed from the selector against the current clock.
     useElapsedTime(shouldTick ? exposure.issuedAt : null);
@@ -485,7 +510,8 @@ function useExposureCountdown(exposure: LocalServicePublicExposureV1): Readonly<
     return {
         expired: expiry.expired,
         remainingMs: expiry.remainingMs,
-        live: !expiry.expired && expiry.remainingMs <= LIVE_COUNTDOWN_WINDOW_MS,
+        live,
+        ready,
     };
 }
 
@@ -566,8 +592,14 @@ function ExposureRow(props: Readonly<{
         })();
     }, [exposure, props]);
 
-    const detail = countdown.expired
+    const temporaryRoute = exposure.temporaryRoute;
+    const stopped = exposure.state === 'stopped';
+    const detail = stopped
+        ? temporaryAddressStoppedSubtitle(exposure.stopReason)
+        : countdown.expired
         ? t('localServices.publicPreview.expiredSubtitle')
+        : temporaryRoute && exposure.state === 'pending'
+            ? t('localServices.publicPreview.temporary.pending')
         : countdown.live
             ? t('localServices.publicPreview.expiresInClock', {
                 clock: formatCountdownClock(countdown.remainingMs),
@@ -579,7 +611,7 @@ function ExposureRow(props: Readonly<{
     const namedAudience = exposure.mode === 'people' && audienceNames
         ? (exposure.audience ?? []).map((ref) => audienceNames.get(sharePrincipalKey(ref))).filter((name): name is string => Boolean(name))
         : [];
-    const reach = exposure.mode !== 'people'
+    const reach = temporaryRoute ? temporaryAddressReach(temporaryRoute) : exposure.mode !== 'people'
         ? t('localServices.publicPreview.consequenceReach')
         : namedAudience.length > 0 && namedAudience.length === (exposure.audience ?? []).length
             ? t('localServices.publicPreview.consequenceReachNamed', { names: joinList(namedAudience) })
@@ -589,12 +621,12 @@ function ExposureRow(props: Readonly<{
         <Animated.View style={entrance.style}>
             <View testID={props.testID} style={styles.link}>
                 <View style={styles.linkHeader}>
-                    <Text style={styles.linkLabel}>{exposureLinkTitle(exposure.mode)}</Text>
+                    <Text style={styles.linkLabel}>{temporaryRoute ? temporaryAddressAudienceLabel(temporaryRoute) : exposureLinkTitle(exposure.mode)}</Text>
                     <Text
                         testID={`${props.testID}-countdown`}
                         style={[
                             styles.clock,
-                            !countdown.expired && countdown.remainingMs <= URGENT_COUNTDOWN_WINDOW_MS
+                            countdown.ready && countdown.remainingMs <= URGENT_COUNTDOWN_WINDOW_MS
                                 ? styles.clockUrgent
                                 : null,
                         ]}
@@ -627,6 +659,7 @@ function ExposureRow(props: Readonly<{
                                 : t('localServices.publicPreview.revealUrlA11y')}
                             variant="plain"
                             size={24}
+                            disabled={Boolean(temporaryRoute) && !countdown.ready}
                             interactiveTargetGapPx={4}
                             onPress={() => setRevealed((current) => !current)}
                         />
@@ -637,7 +670,7 @@ function ExposureRow(props: Readonly<{
                             variant="plain"
                             size={24}
                             // Copying a link that has already expired hands someone a dead URL.
-                            disabled={countdown.expired}
+                            disabled={!countdown.ready}
                             interactiveTargetGapPx={4}
                             onPress={onCopy}
                         />
@@ -646,7 +679,7 @@ function ExposureRow(props: Readonly<{
                 <View style={styles.linkFooter}>
                     <Text style={styles.reach}>{reach}</Text>
                     {/* Revoke is a deliberate, confirmed act, not an alarm: a quiet button, red only in its confirmation. */}
-                    <RoundButton
+                    {!stopped ? <RoundButton
                         testID={`${props.testID}-revoke`}
                         size="mini"
                         display="secondary"
@@ -654,11 +687,11 @@ function ExposureRow(props: Readonly<{
                         accessibilityLabel={t('localServices.publicPreview.revokeActionA11y')}
                         loading={props.pending}
                         onPress={onRevoke}
-                    />
+                    /> : null}
                 </View>
             </View>
             {/* The QR carries the secret link, so it appears only once the user reveals the link. */}
-            {revealed && !countdown.expired ? (
+            {revealed && countdown.ready ? (
                 <View style={styles.qrRow}>
                     <View testID={`${props.testID}-qr`} style={styles.qrTile}>
                         <QRCode data={exposure.publicUrl} size={PUBLIC_LINK_QR_SIZE_PX} />
@@ -666,6 +699,7 @@ function ExposureRow(props: Readonly<{
                     <Text style={styles.qrHint}>{t('localServices.pane.publicLinkScanHint')}</Text>
                 </View>
             ) : null}
+            {!temporaryRoute ? <Text style={styles.note}>{t('localServices.publicPreview.groupFooter')}</Text> : null}
         </Animated.View>
     );
 }
@@ -785,31 +819,15 @@ export function LocalServicePublicPreviewControls(props: Readonly<{
     const targetRows = targets.map((target) => ({
         target,
         exposures: visibleExposuresForTarget(state, target),
-        createDisabledSubtitle: resolveLocalServicePublicPreviewCreateDisabledSubtitle({
-            state,
-            activeExposureCount,
-            previewId: target.previewId,
-            capabilityDisabledReasons: capabilityDisabledReasons?.publicPreview,
-        }),
+        offer: publicLinkOfferForTarget(target, state, activeExposureCount, capabilityDisabledReasons),
     }));
     const exposureRows = targetRows.flatMap((row) => row.exposures);
-    const creatableTargets: readonly PublicPreviewTarget[] = targetRows
-        .filter((row) => !row.createDisabledSubtitle)
-        .map((row) => row.target)
-        .filter(canPreparePreview);
+    const hostedCreatableTargets = props.shareInActionLine ? [] : targetRows.flatMap(({ target, offer }) =>
+        offer.kind === 'create' ? [{ target, offer }] : []);
     const allDisabledTargets: readonly PublicPreviewDisabledTarget[] = targetRows
-        .filter((row) => row.exposures.length === 0)
-        .map((row): PublicPreviewDisabledTarget | null => {
-            const subtitle = canPreparePreview(row.target)
-                ? row.createDisabledSubtitle
-                : (row.createDisabledSubtitle ?? resolveLocalServicePreviewUnavailableSubtitle({
-                    capabilityDisabledReasons: capabilityDisabledReasons?.preview,
-                }));
-            return subtitle ? { ...row.target, subtitle } : null;
-        })
-        .filter((target): target is PublicPreviewDisabledTarget => Boolean(target));
+        .flatMap(({ target, exposures, offer }) => exposures.length === 0 && offer.kind === 'disabled'
+            ? [{ ...target, subtitle: offer.subtitle }] : []);
     const disabledTargets = props.reasonsInList ? [] : allDisabledTargets;
-    const hostedCreatableTargets = props.shareInActionLine ? [] : creatableTargets;
     if (exposureRows.length === 0 && hostedCreatableTargets.length === 0 && disabledTargets.length === 0) {
         return null;
     }
@@ -829,11 +847,11 @@ export function LocalServicePublicPreviewControls(props: Readonly<{
                     testID={`${testID}-exposure:${exposure.exposureId}`}
                 />
             ))}
-            {hostedCreatableTargets.map((target) => (
+            {hostedCreatableTargets.map(({ target, offer }) => (
                 <View key={`create:${target.targetKey}`} style={styles.shareRow}>
                     <LocalServiceShareLinkButton
                         testID={`${testID}-target:${target.targetKey}-create`}
-                        offer={createLocalServicePublicLinkOffer(target, state)}
+                        offer={offer}
                         actions={actions}
                     />
                 </View>
@@ -847,13 +865,6 @@ export function LocalServicePublicPreviewControls(props: Readonly<{
                     {target.subtitle}
                 </Text>
             ))}
-            {/*
-              * The Confirm beat's missing fact: a public link is audited, and the user is entitled
-              * to know that at the moment they are looking at one.
-              */}
-            {exposureRows.length > 0 || hostedCreatableTargets.length > 0
-                ? <Text style={styles.note}>{t('localServices.publicPreview.groupFooter')}</Text>
-                : null}
         </View>
     );
 }

@@ -27,6 +27,7 @@ export type MachineSetupSecretGrantMaterial = Readonly<{
 type FileStep = Extract<MachineRecipeStepV1, { kind: 'file' }>;
 type DirectoryStep = Extract<MachineRecipeStepV1, { kind: 'directory' }>;
 type RailpackArchiveStep = Extract<MachineRecipeStepV1, { kind: 'railpackArchive' }>;
+type CloudflaredArchiveStep = Extract<MachineRecipeStepV1, { kind: 'cloudflaredArchive' }>;
 type Identity = Readonly<{ uid: number; gid: number }> | Readonly<{ missingIdentity: string[] }>;
 
 function assertPortableFileTarget(path: string) {
@@ -110,6 +111,10 @@ export function createMachineSetupNativeBackend(options: Readonly<{
     railpackArchive?: Readonly<{
         observe(step: RailpackArchiveStep): Promise<MachineSetupStepObservationV1>;
         apply(step: RailpackArchiveStep): Promise<void>;
+    }>;
+    cloudflaredArchive?: Readonly<{
+        observe(step: CloudflaredArchiveStep): Promise<MachineSetupStepObservationV1>;
+        apply(step: CloudflaredArchiveStep): Promise<void>;
     }>;
 }> = {}): MachineSetupBackend {
     const invocationFiles = new Map<string, Uint8Array>();
@@ -303,6 +308,9 @@ export function createMachineSetupNativeBackend(options: Readonly<{
                 if (missing) return missing;
                 if (step.kind === 'firewall') { await requireProtectedDaemon(); return await firewall.observe(step); }
                 if (step.kind === 'railpackArchive' && options.railpackArchive) return await options.railpackArchive.observe(step);
+                if (step.kind === 'cloudflaredArchive') return options.cloudflaredArchive
+                    ? await options.cloudflaredArchive.observe(step)
+                    : { stepId: step.id, status: 'unsupported', reason: 'required_fact_unavailable', facts: { requiredFact: 'cloudflared_daemon_install' } };
                 if (step.kind === 'command') return await inspectCommand(step);
                 if (step.kind === 'workspaceAccess' || step.kind === 'pathTraversal') return await workspace.observe(step);
                 if (step.kind === 'file') return await inspectFile(step);
@@ -347,6 +355,10 @@ export function createMachineSetupNativeBackend(options: Readonly<{
             if (missing) throw new MachineSetupEffectError(missing.reason === 'needs_admin_to_check' ? 'needs_admin_to_check' : 'required_fact_unavailable');
             if (step.kind === 'firewall') { await requireProtectedDaemon(); await firewall.apply(step); return; }
             if (step.kind === 'railpackArchive' && options.railpackArchive) return options.railpackArchive.apply(step);
+            if (step.kind === 'cloudflaredArchive') {
+                if (!options.cloudflaredArchive) throw new MachineSetupEffectError('required_fact_unavailable');
+                return options.cloudflaredArchive.apply(step);
+            }
             if (step.kind === 'command' && 'kind' in step.check) {
                 const observation = await inspectCommand(step);
                 if (observation.status === 'satisfied') return;

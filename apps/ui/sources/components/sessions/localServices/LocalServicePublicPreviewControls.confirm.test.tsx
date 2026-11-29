@@ -10,7 +10,7 @@ import type {
     LocalServicePublicPreviewSnapshotV1,
 } from '@happier-dev/protocol/local/services/public/v1';
 
-import { renderWithAppProviders } from '@/dev/testkit';
+import { pressTestInstanceAsync, renderScreen, renderWithAppProviders } from '@/dev/testkit';
 import type { IModal } from '@/modal/types';
 import {
     applyLocalServicePublicPreviewSnapshot,
@@ -506,6 +506,60 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
+    it('requires a provider choice and confirmation before creating a temporary route when Home sharing is unavailable', async () => {
+        storage.setState({ settings: { ...originalSettings, actionsSettingsV1: {
+            v: 1, actions: {}, approvalWaivedSurfaces: { 'localServices.publicPreview.create': ['ui'] },
+        } } });
+        const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot,
+            policy: { ...snapshot.policy, enabled: false },
+            temporaryOffers: [
+                { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
+                { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' },
+            ],
+        });
+        const runtimeActionExecute = vi.fn<RuntimeActionExecute>(async () => undefined);
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => true });
+        const result = await renderWithAppProviders(
+            <LocalServicePublicPreviewControls launchTargets={[target]} state={state} actions={actions} />,
+        );
+        try {
+            const { act } = await import('react-test-renderer');
+            await act(async () => {
+                const share = findCreatePressable(result);
+                expect(share, 'an available provider must offer sharing with Home sharing disabled').toBeTruthy();
+                await share.props.onPress();
+                await flushCreateChain();
+            });
+            const config = modalSpies.show.mock.calls[0]?.[0];
+            if (!config) throw new Error('the consequence sheet was never shown');
+            const sheet = await renderScreen(React.createElement(
+                config.component as React.ComponentType<Record<string, unknown>>,
+                { ...config.props, onClose: () => {} },
+            ));
+            const prefix = 'local-service-exposure-sheet:preview_1';
+            const commit = () => sheet.findByTestId(`${prefix}-commit`);
+            expect(commit()?.props.disabled).toBe(true);
+            expect(runtimeActionExecute).not.toHaveBeenCalled();
+
+            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-route:tailscaleServe`), 'Tailscale Serve');
+            expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachTailnet'));
+            await pressTestInstanceAsync(sheet.findByTestId(`${prefix}-route:cloudflareQuick`), 'Cloudflare Quick Tunnel');
+            expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.temporary.reachPublic'));
+            expect(runtimeActionExecute).not.toHaveBeenCalled();
+
+            await pressTestInstanceAsync(commit(), 'create temporary link');
+            await flushCreateChain();
+            expect(runtimeActionExecute).toHaveBeenCalledWith(expect.objectContaining({
+                actionId: 'localServices.publicPreview.create',
+                input: { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', mode: 'public',
+                    temporaryProvider: 'cloudflareQuick', ttlMs: 600_000, confirmation: { acknowledged: true } },
+            }));
+        } finally {
+            await result.unmount();
+        }
+    });
+
     it('keeps public preview controls visible with a disabled reason when the exposure limit is reached', async () => {
         const result = await renderWithAppProviders(
             <LocalServicePublicPreviewControls
@@ -731,6 +785,26 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             && node.props?.disabled !== undefined)[0];
         expect(copy?.props.disabled).toBe(true);
         await result.unmount();
+    });
+
+    it('keeps the provider exit visible, disables copy and lets the person choose a replacement', async () => {
+        const now = Date.now();
+        const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot,
+            policy: { ...snapshot.policy, enabled: false },
+            temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
+            exposures: [{ ...activeCurrentPreviewExposure, issuedAt: now - 60_000, expiresAt: now + 60_000, mode: 'public',
+                rateLimitProfileId: undefined, state: 'stopped', stopReason: 'connector_exited',
+                temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false } }],
+        });
+        const screen = await renderScreen(
+            <LocalServicePublicPreviewControls launchTargets={[target]} state={state}
+                actions={{ create: vi.fn(), copyUrl: vi.fn(), revoke: vi.fn() }} shareInActionLine />,
+        );
+        expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.tailnet'));
+        expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.providerExited'));
+        expect(screen.findByTestId('local-service-public-preview-controls-exposure:public_preview_1-copy')?.props.disabled).toBe(true);
+        expect(resolveLocalServicePublicLinkOffer({ state, launchTarget: target })?.kind).toBe('create');
     });
 
     it('renders the active exposure mode as localized product copy, not a raw protocol id', async () => {

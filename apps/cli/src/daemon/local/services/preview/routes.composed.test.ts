@@ -99,6 +99,46 @@ function inventoryRegistryWith(entries: readonly NormalizedLocalServiceInventory
 }
 
 describe('createLocalServicePreviewRoutes lifecycle', () => {
+    it('uses the admitted temporary share binding and retires its origin on preview unregister', async () => {
+        const backend = createServer((_req, res) => res.end('TEMPORARY_SHARE_BYTES'));
+        await new Promise<void>(resolve => backend.listen(0, '127.0.0.1', resolve));
+        const address = backend.address();
+        if (!address || typeof address === 'string') throw new Error('missing fixture listener');
+        const registry = createLocalServicePreviewRegistry();
+        const registered = registerLocalServicePreview(registry, {
+            previewId: 'temporary-preview', machineId: MACHINE_ID, sessionId: 'owner-session',
+            owner: { kind: 'session', id: 'owner-session' }, target: { scheme: 'http', host: '127.0.0.1', port: address.port },
+            initialPath: { pathname: '/', search: '' }, display: { title: 'Dev server', addressLabel: 'loopback fixture' }, originMode: 'host',
+        }, { isCurrent: () => backend.listening });
+        if (!registered.ok) throw new Error(registered.reasonCode);
+        const { resource } = registered;
+        const routes = createRoutes({ machineId: MACHINE_ID, accountId: 'owner', registry,
+            server: { token: 'fixture-token', serverBaseUrl: 'https://home.example.test', http: {
+                async post(url, input) {
+                    expect(url).toBe('https://home.example.test/v1/local-services/public');
+                    expect(input).toMatchObject({ temporaryProvider: 'cloudflareQuick', sessionId: 'owner-session' });
+                    return { data: { binding: localServicePreviewDirectBindingV1(resource), ttlMs: 30_000 } };
+                }, async delete() { return { data: { ok: true } }; },
+            } },
+        });
+        let origin: Awaited<ReturnType<NonNullable<typeof routes.acquireTemporaryApplication>>> | undefined;
+        const request = { machineId: MACHINE_ID, sessionId: resource.sessionId, previewId: resource.previewId,
+            mode: 'public', temporaryProvider: 'cloudflareQuick', ttlMs: 60_000, confirmation: { acknowledged: true } } as const;
+        try {
+            origin = await routes.acquireTemporaryApplication!(request);
+            expect(origin.ttlMs).toBe(30_000);
+            const served = await fetch(origin.url, { headers: { connection: 'close' } });
+            expect(await served.text()).toBe('TEMPORARY_SHARE_BYTES');
+            await routes.revoke({ machineId: MACHINE_ID, previewId: resource.previewId });
+            expect(origin.signal.aborted).toBe(true);
+            await expect(fetch(origin.url)).rejects.toThrow();
+        } finally {
+            await origin?.close();
+            backend.closeAllConnections();
+            await new Promise<void>(resolve => backend.close(() => resolve()));
+        }
+    });
+
     it.each([
         { response: 'success', change: 'revoke' },
         { response: 'failure', change: 'revoke' },

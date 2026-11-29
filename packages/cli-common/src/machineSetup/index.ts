@@ -86,6 +86,8 @@ export function readMachineSetupStepExecutionUserV1(step: MachineRecipeStepV1 | 
     switch (step.kind) {
         case 'package':
             return step.manager === 'brew' || step.manager === 'winget' ? 'daemon' : 'administrator';
+        case 'cloudflaredArchive':
+            return 'daemon';
         case 'packageHold':
         case 'user':
         case 'group':

@@ -10,7 +10,7 @@ import type {
     LocalServicePublicExposureV1,
     LocalServicePublicPreviewSnapshotV1,
 } from '@happier-dev/protocol';
-import { DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema, LocalServicePublicExposureV1Schema, LocalServicePublicPreviewSnapshotV1Schema, LocalServicePublicPreviewCreateFailureV1Schema, type LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
+import { DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema, LocalServicePublicExposureV1Schema, LocalServicePublicPolicyV1Schema, LocalServicePublicPreviewSnapshotV1Schema, LocalServicePublicPreviewCreateFailureV1Schema, type LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import axios from '@/api/client/credentialAxios';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -19,6 +19,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { assertLocalServiceCredentialAdmission, assertLocalServiceReadCustody } from '../credentialAdmission';
+import { createTemporaryPreviewRoutes, type TemporaryPreviewInput } from './temporaryRoutes';
 
 /** Positive refusal of the create request, never a later status-read failure. */
 export class LocalServicePublicPreviewCreateRefusal extends RpcError {
@@ -29,7 +30,7 @@ export class LocalServicePublicPreviewCreateRefusal extends RpcError {
 }
 
 /** Only the HTTP control boundary interprets HTTP refusals; callers keep the canonical RPC code. */
-function throwPublicPreviewHttpFailure(error: unknown, createRequest = false): never {
+export function throwPublicPreviewHttpFailure(error: unknown, createRequest = false): never {
     if (axios.isAxiosError<unknown>(error)) {
         const status = error.response?.status;
         if (status === 404) {
@@ -72,6 +73,7 @@ export type LocalServicePublicPreviewRoutes = Readonly<{
         request: DaemonLocalServicePublicPreviewCopyUrlRequestV1,
         context?: RpcHandlerContext,
     ): Promise<DaemonLocalServicePublicPreviewCopyUrlResponseV1>;
+    readNativeRoutes?: ReturnType<typeof createTemporaryPreviewRoutes>['readActiveRoutes'];
 }>;
 
 type PublicPreviewHttpTransport = Readonly<{
@@ -91,6 +93,8 @@ export type CreateLocalServicePublicPreviewServerRoutesInput = Readonly<{
     accountId?: string;
     serverBaseUrl?: string;
     http?: PublicPreviewHttpTransport;
+    temporary?: TemporaryPreviewInput;
+    homeEnabled?: () => boolean;
 }>;
 
 function trimTrailingSlash(value: string): string {
@@ -173,26 +177,55 @@ export function createLocalServicePublicPreviewServerRoutes(
     const resolveBaseUrl = () => input.serverBaseUrl ?? resolveServerHttpBaseUrl();
     const assertCredentialAdmission = (machineId: string, context?: RpcHandlerContext) =>
         assertLocalServiceCredentialAdmission({ accountId: input.accountId, machineId, context });
+    const temporary = input.temporary && createTemporaryPreviewRoutes(input.temporary, input.accountId);
+    const homeEnabled = input.homeEnabled ?? (() => true);
 
-    async function getStatus(
-        request: DaemonLocalServicePublicPreviewStatusRequestV1,
-        context?: RpcHandlerContext,
-    ): Promise<LocalServicePublicPreviewSnapshotV1> {
-        await assertLocalServiceReadCustody({ accountId: input.accountId, machineId: request.machineId, context });
-        const response = await http.post(
-            endpoint(resolveBaseUrl(), '/v1/local-services/public/status'),
-            request,
-            { headers },
-        ).catch((error: unknown) => throwPublicPreviewHttpFailure(error));
+    function localSnapshot(request: DaemonLocalServicePublicPreviewStatusRequestV1, context?: RpcHandlerContext): LocalServicePublicPreviewSnapshotV1 {
+        const { machineId, sessionId, previewId } = request;
+        return { v: 1, machineId, ...(sessionId ? { sessionId } : {}), ...(previewId ? { previewId } : {}),
+            generatedAt: (input.temporary?.now ?? Date.now)(), refreshState: 'idle',
+            policy: LocalServicePublicPolicyV1Schema.parse({}), diagnostics: [], exposures: temporary?.getExposures(request, context) ?? [] };
+    }
+
+    async function getHomeStatus(request: DaemonLocalServicePublicPreviewStatusRequestV1, context?: RpcHandlerContext) {
+        // Status-only disabled reads have no Home exposure data to fetch.
+        if (!homeEnabled()) return undefined;
+        const response = await http.post(endpoint(resolveBaseUrl(), '/v1/local-services/public/status'), request, { headers })
+            .catch((error: unknown) => throwPublicPreviewHttpFailure(error));
         const snapshot = DaemonLocalServicePublicPreviewStatusResponseV1Schema.parse(response.data).snapshot;
         await assertLocalServiceReadCustody({ accountId: input.accountId, machineId: request.machineId, context });
         assertStatusSnapshotBinding(snapshot, request);
         return snapshot;
     }
 
+    async function getStatus(
+        request: DaemonLocalServicePublicPreviewStatusRequestV1,
+        context?: RpcHandlerContext,
+    ): Promise<LocalServicePublicPreviewSnapshotV1> {
+        const requesterOnly = await assertLocalServiceReadCustody({ accountId: input.accountId, machineId: request.machineId, context });
+        if (!temporary || request.machineId !== input.temporary?.machineId) {
+            const home = requesterOnly ? undefined : await getHomeStatus(request, context);
+            if (!home) throw new RpcError('public_preview_disabled', 'public_preview_disabled');
+            return home;
+        }
+        const [home, offers] = await Promise.all([
+            requesterOnly || request.exposureId && temporary.has(request.exposureId) ? undefined : getHomeStatus(request, context),
+            request.exposureId ? undefined : temporary.getOffers(context?.signal),
+        ]);
+        const local = localSnapshot(request, context);
+        return home ? { ...home, exposures: [...home.exposures, ...local.exposures], ...(offers ? { temporaryOffers: offers } : {}) }
+            : { ...local, ...(offers ? { temporaryOffers: offers } : {}) };
+    }
+
     return {
         getStatus,
+        ...(temporary ? { readNativeRoutes: temporary.readActiveRoutes } : {}),
         async createExposure(request, context) {
+            if (request.temporaryProvider) {
+                if (!temporary) throw new RpcError('public_preview_disabled', 'public_preview_disabled');
+                const exposure = await temporary.create({ ...request, temporaryProvider: request.temporaryProvider }, context);
+                return DaemonLocalServicePublicPreviewCreateResponseV1Schema.parse({ protocolVersion: 1, exposure });
+            }
             await assertCredentialAdmission(request.machineId, context);
             const response = await http.post(
                 endpoint(resolveBaseUrl(), '/v1/local-services/public'),
@@ -215,6 +248,12 @@ export function createLocalServicePublicPreviewServerRoutes(
             });
         },
         async revokeExposure(request, context) {
+            if (temporary?.has(request.exposureId)) {
+                await assertLocalServiceReadCustody({ accountId: input.accountId, machineId: request.machineId, context });
+                const revokedAt = await temporary.revoke(request, context);
+                return DaemonLocalServicePublicPreviewRevokeResponseV1Schema.parse({ protocolVersion: 1,
+                    exposureId: request.exposureId, revokedAt, snapshot: localSnapshot(request, context) });
+            }
             await assertCredentialAdmission(request.machineId, context);
             const response = await http.delete(
                 endpoint(resolveBaseUrl(), `/v1/local-services/public/${encodeURIComponent(request.exposureId)}`),

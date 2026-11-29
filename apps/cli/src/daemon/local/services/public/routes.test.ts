@@ -43,6 +43,41 @@ const snapshot: LocalServicePublicPreviewSnapshotV1 = {
 };
 
 describe('createLocalServicePublicPreviewServerRoutes', () => {
+    it('opens an explicitly selected temporary route against the admitted preview and settles on connector exit', async () => {
+        const origin = new AbortController();
+        const { promise: settled, resolve: settle } = Promise.withResolvers<{ reason: 'connector_exited' }>();
+        const close = vi.fn(async () => {});
+        const acquire = vi.fn(async () => ({ url: 'http://127.0.0.1:39101', signal: origin.signal, close }));
+        const open = vi.fn(async () => ({ kind: 'ready' as const, handle: {
+            route: { url: 'https://fixture.trycloudflare.com', audience: 'public' as const, testOnly: true },
+            settled, stop: async () => ({ reason: 'stopped_by_request' as const }),
+        } }));
+        const post = vi.fn(async () => { throw new Error('Unexpected Home HTTP request'); });
+        const routes = createLocalServicePublicPreviewServerRoutes({ token: 'fixture-token', accountId: 'account_owner', homeEnabled: () => false,
+            http: { post, async delete() { throw new Error('Unexpected revoke'); } },
+            temporary: { machineId: exposure.machineId, signal: origin.signal, isEnabled: () => true,
+                acquire, open, inspect: async () => ({ kind: 'available' }), now: () => 5_000 },
+        });
+        const binding = { machineId: exposure.machineId, sessionId: exposure.sessionId, previewId: exposure.previewId };
+        const created = await routes.createExposure({ ...binding, temporaryProvider: 'cloudflareQuick', mode: 'public', ttlMs: 60_000,
+            confirmation: { acknowledged: true } });
+        expect(created.exposure).toMatchObject({ publicUrl: 'https://fixture.trycloudflare.com', state: 'active',
+            temporaryRoute: { provider: 'cloudflareQuick', audience: 'public', testOnly: true } });
+        expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ ...binding, temporaryProvider: 'cloudflareQuick' }), undefined);
+        expect(open).toHaveBeenCalledWith('cloudflareQuick', expect.objectContaining({ url: 'http://127.0.0.1:39101' }), undefined);
+        expect(routes.readNativeRoutes?.('account_owner')).toEqual([{ kind: 'visible', audience: 'public',
+            target: { ...binding, exposureId: created.exposure.exposureId },
+        }]);
+        expect(routes.readNativeRoutes?.('account_other')).toEqual([{ kind: 'restricted' }]);
+        settle({ reason: 'connector_exited' });
+        const state = await routes.getStatus(binding);
+        expect(state.exposures).toEqual([expect.objectContaining({ state: 'stopped', stopReason: 'connector_exited' })]);
+        expect(routes.readNativeRoutes?.('account_owner')).toEqual([]);
+        await expect(routes.copyUrl({ ...binding, exposureId: created.exposure.exposureId })).rejects.toThrow();
+        expect(close).toHaveBeenCalledOnce();
+        expect(post).not.toHaveBeenCalled();
+    });
+
     it.each(['session', 'managed_service'] as const)('forwards selected people through the strict HTTP create contract (%s)', async binding => {
         const audience = [{ kind: 'account' as const, accountId: 'recipient_1' },
             { kind: 'team' as const, teamId: 'team_1' },

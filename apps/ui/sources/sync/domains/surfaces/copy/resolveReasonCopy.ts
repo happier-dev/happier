@@ -267,12 +267,20 @@ const PUBLIC_PREVIEW_POLICY_REASON_KEYS = {
     confirmation_required: 'localServices.actions.failure.refused',
     preview_binding_mismatch: 'localServices.actions.failure.unavailable',
     audience_not_eligible: 'localServices.actions.failure.unavailable',
-} as const satisfies Record<LocalServicePublicPreviewCreateFailureReasonV1, TranslationKey>;
+    cloudflared_setup_required: 'localServices.publicPreview.temporary.cloudflareSetup',
+    cloudflared_unsupported_platform: 'localServices.publicPreview.temporary.cloudflareUnsupported',
+    cloudflared_install_conflict: 'localServices.publicPreview.temporary.cloudflareConflict',
+    provider_not_installed: 'localServices.publicPreview.temporary.providerNotInstalled',
+    tailscale_not_running: 'localServices.publicPreview.temporary.tailscaleNotRunning',
+    tailscale_root_slot_conflict: 'localServices.publicPreview.temporary.tailscaleSlotOccupied',
+    tailscale_serve_approval_required: 'localServices.publicPreview.temporary.tailscaleApproval',
+    origin_unreachable: 'localServices.publicPreview.temporary.originUnreachable',
+} as const satisfies Record<LocalServicePublicPreviewCreateFailureReasonV1, TranslationKey> & Record<string, TranslationKey>;
 
 /** The same server refusal has one sentence in a disabled control and an Action failure. */
 export function resolveLocalServicePublicPreviewPolicyReasonText(reasonCode: string): string | null {
-    const key = PUBLIC_PREVIEW_POLICY_REASON_KEYS[reasonCode as LocalServicePublicPreviewCreateFailureReasonV1];
-    return key ? t(key) : null;
+    if (!Object.hasOwn(PUBLIC_PREVIEW_POLICY_REASON_KEYS, reasonCode)) return null;
+    return t(PUBLIC_PREVIEW_POLICY_REASON_KEYS[reasonCode as keyof typeof PUBLIC_PREVIEW_POLICY_REASON_KEYS]);
 }
 
 const LOCAL_SERVICE_ACTION_KEYS = {

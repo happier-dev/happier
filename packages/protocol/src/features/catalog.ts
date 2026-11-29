@@ -411,6 +411,18 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['localServices.preview'],
     representation: 'server',
   },
+  'localServices.temporaryPreview': {
+    description: 'Explicit sharing of local service previews through a temporary native provider.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['localServices.preview'],
+    representation: 'server',
+  },
+  'localServices.temporaryPreview.quickTunnel': {
+    description: 'Explicit public Quick Tunnel sharing when the Home has no isolated public origin.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['localServices.temporaryPreview'],
+    representation: 'server',
+  },
   // Core browser product gates are server-represented + default-allow (see browserFeature.ts):
   // on by default, the server can disable browser surfaces for its users.
   browser: {

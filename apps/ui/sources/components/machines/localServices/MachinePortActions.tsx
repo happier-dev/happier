@@ -98,7 +98,7 @@ function PortServicesHost(
     onServices: (services: PortServices | null) => void;
   }>,
 ) {
-  const { localServicesArm, publicPreviewFeatureEnabled: publicPreviewEnabled, publicPreviewCapabilityDisabledReasons: capabilityDisabledReasons } = useLocalServicePresentationFeatures(props.serverId);
+  const { localServicesArm, publicPreviewStatusEnabled: publicPreviewEnabled, publicPreviewCapabilityDisabledReasons: capabilityDisabledReasons } = useLocalServicePresentationFeatures(props.serverId);
   const feeds = useLocalServiceLiveFeeds({
     available: localServicesArm === 'available',
     machineId: props.machineId,

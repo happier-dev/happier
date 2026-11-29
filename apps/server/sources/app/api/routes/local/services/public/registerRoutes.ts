@@ -1,5 +1,7 @@
 import type { DaemonLocalServicePublicPreviewCreateRequestV1, DaemonLocalServicePublicPreviewRevokeRequestV1, DaemonLocalServicePublicPreviewStatusRequestV1, LocalServicePublicExposureAudienceV1, LocalServicePublicExposureModeV1, LocalServicePublicExposureV1, LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { LocalServiceTemporaryPreviewAdmissionV1Schema, type LocalServiceTemporaryProviderV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { LocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
 import { isDeepStrictEqual } from 'node:util';
 import { DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema, isLocalServicePublicPreviewCreateConfirmed, LocalServicePublicPreviewAdmissionResponseV1Schema, resolveLocalServicePublicPreviewCreateFailureV1 } from '@happier-dev/protocol/local/services/public/v1';
@@ -97,6 +99,8 @@ export type RegisterLocalServicePublicRoutesOptions = Readonly<{
     openTunnel?: OpenLocalServicePreviewTunnel;
     /** The request is the one being served, so the decision reads that request's Home configuration. */
     featureEnabled?: (request: object) => boolean | Promise<boolean>;
+    temporaryAdmission?: (request: object, provider: LocalServiceTemporaryProviderV1) =>
+        { maxTtlMs?: number } | null | Promise<{ maxTtlMs?: number } | null>;
     observability?: LocalServicePublicWebSocketUpgradeOptions["observability"];
     proxyHttp?: (input: Parameters<typeof proxyLocalServicePreviewHttpRequest>[0]) => Promise<ProxyLocalServicePreviewHttpRequestResult>;
     proxyWebSocket?: LocalServicePublicWebSocketUpgradeOptions["proxyWebSocket"];
@@ -442,12 +446,14 @@ async function handleCreateExposure(
     reply: RouteReply,
     options: RegisterLocalServicePublicRoutesOptions,
 ): Promise<void> {
-    if (!await isPublicPreviewFeatureEnabled(options, request)) {
+    const parsed = DaemonLocalServicePublicPreviewCreateRequestV1Schema.safeParse(request.body);
+    const temporaryProvider = parsed.success ? parsed.data.temporaryProvider : undefined;
+    const temporary = temporaryProvider ? await options.temporaryAdmission?.(request, temporaryProvider) : undefined;
+    if (temporaryProvider ? !temporary : !await isPublicPreviewFeatureEnabled(options, request)) {
         sendFeatureDisabled(reply);
         return;
     }
 
-    const parsed = DaemonLocalServicePublicPreviewCreateRequestV1Schema.safeParse(request.body);
     if (!parsed.success) {
         sendError(reply, 400, "invalid_public_preview_request", "invalid_request");
         return;
@@ -474,6 +480,18 @@ async function handleCreateExposure(
     try {
         if (!await isPreviewAuthorized(request, options, preview, 'public_exposure')) {
             sendError(reply, 403, "public_preview_denied", "session_not_authorized");
+            return;
+        }
+
+        if (temporary) {
+            const binding = localServicePreviewDirectBindingV1(preview);
+            const current = options.resolvePreview(binding.previewId);
+            if (!current || mintAccess?.signal.aborted || !isDeepStrictEqual(localServicePreviewDirectBindingV1(current), binding)) {
+                sendError(reply, 403, 'public_preview_denied', 'preview_binding_mismatch');
+                return;
+            }
+            reply.code?.(200).send?.(LocalServiceTemporaryPreviewAdmissionV1Schema.parse({ binding,
+                ttlMs: Math.min(createRequest.ttlMs, temporary.maxTtlMs ?? createRequest.ttlMs) }));
             return;
         }
 
@@ -697,6 +715,7 @@ export function registerLocalServicePublicRoutes(
     app: Fastify,
     options: RegisterLocalServicePublicRoutesOptions,
     controlApp: Fastify = app,
+    createApp: Fastify = controlApp,
 ): void {
     // Node ignores the listener's Promise; contain admission failures as well as forwarding.
     // Returning the contained Promise still lets registration callers await completion.
@@ -705,7 +724,7 @@ export function registerLocalServicePublicRoutes(
             .catch(() => { socket.destroy?.(); })
     ));
 
-    controlApp.post(PUBLIC_CONTROL_ROUTE_PATH, {
+    createApp.post(PUBLIC_CONTROL_ROUTE_PATH, {
         preHandler: app.authenticate,
         config: {
             restrictedCredentialBinding: {

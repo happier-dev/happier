@@ -18,6 +18,7 @@ import {
     previewIdForInventoryEntry,
     registerLocalServicePreview,
     resolveLocalServicePreviewApplication,
+    retainLocalServicePreviewLifetime,
     selectLocalServicePreviewForInventoryEntry,
     unregisterLocalServicePreview,
     type LocalServicePreviewRegistry,
@@ -38,6 +39,13 @@ import { isProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/loc
 import { formatLocalServiceLauncherTitle } from '../launch/suggestions';
 import { readProcessCensus } from '@/processes/census/processCensus';
 import { normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
+import type { DaemonLocalServicePublicPreviewCreateRequestV1 } from '@happier-dev/protocol/local/services/public/v1';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { assertLocalServiceCredentialAdmission } from '../credentialAdmission';
+
+export function previewLifecycleFailure(reasonCode: string): ActionExecuteFailure {
+    return { ok: false, errorCode: reasonCode, error: `local_service_preview_lifecycle_refused:${reasonCode}` };
+}
 
 export type LocalServicePreviewLifecycleResult<TResponse> =
     | Readonly<{ ok: true; response: TResponse }>
@@ -47,6 +55,9 @@ export type LocalServicePreviewRoutes = Readonly<{
     resolveApplication(binding: LocalServicePreviewDirectBindingV1): Promise<LocalServicePreviewResourceV1>;
     acquireNativeApplication(binding: LocalServicePreviewDirectBindingV1, grantId: string, signal?: AbortSignal): Promise<Readonly<{
         destination: Readonly<{ host: string; port: number }>; signal: AbortSignal; close: () => Promise<void>;
+    }>>;
+    acquireTemporaryApplication?(request: DaemonLocalServicePublicPreviewCreateRequestV1, context?: RpcHandlerContext): Promise<Readonly<{
+        url: string; signal: AbortSignal; close(): Promise<void>; ttlMs: number;
     }>>;
     getSnapshot(context?: RpcHandlerContext): Promise<LocalServicePreviewSnapshotV1>;
     openOrCreate(
@@ -179,6 +190,36 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
 
     return {
         resolveApplication: binding => resolveLocalServicePreviewApplication(input.registry, binding),
+        async acquireTemporaryApplication(request, context) {
+            const deny = () => new RpcError('public_preview_denied', RPC_ERROR_CODES.FORBIDDEN);
+            if (!request.temporaryProvider || request.machineId !== input.machineId) throw deny();
+            const session = context?.requesterSessionBootstrap;
+            const requester = session?.attribution.accountId === context?.machineAdmission?.actorAccountId && session;
+            // The guest's held Session may authorize only its own bound Session. Other
+            // requester scopes go through the ordinary Preview admission owner.
+            const admission = requester && !context?.callerInputAuthorization ? null : await admitRequest(context, true);
+            if (requester && !admission) {
+                if (request.sessionId !== requester.getBoundSessionId() || !input.server) throw deny();
+                await assertLocalServiceCredentialAdmission({ accountId: requester.attribution.accountId, machineId: input.machineId, context });
+            }
+            const shareServer = admission?.server ?? (requester && input.server ? createLocalServicePreviewServerRoutes({
+                ...input.server, token: requester.credentials.token, serverBaseUrl: requester.serverHttpBaseUrl,
+            }) : null);
+            if (!shareServer) throw deny();
+            const { binding, ttlMs } = await shareServer.admitTemporaryShare(request, context?.signal);
+            if (binding.machineId !== input.machineId || binding.previewId !== request.previewId || binding.sessionId !== request.sessionId
+                || !isDeepStrictEqual(binding.serviceTarget, request.serviceTarget)) throw deny();
+            const resource = await resolveLocalServicePreviewApplication(input.registry, binding);
+            context?.signal.throwIfAborted();
+            const lifetime = retainLocalServicePreviewLifetime(input.registry, binding.previewId);
+            const signal = input.signal ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal;
+            try {
+                const adapter = await startLocalServicePreviewNativeAdapter({ preview: resource, signal, externalProtocol: 'https',
+                    resolvePreview: () => resolveLocalServicePreviewApplication(input.registry, binding) });
+                return { url: `http://127.0.0.1:${adapter.port}`, ttlMs, signal,
+                    close: async () => { lifetime.close(); await adapter.close(); } };
+            } catch (error) { lifetime.close(); throw error; }
+        },
         async acquireNativeApplication(binding, grantId, signal) {
             const resource = await resolveLocalServicePreviewApplication(input.registry, binding);
             if (!server || !resource || binding.machineId !== input.machineId
@@ -266,7 +307,7 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
                     display: existing?.display ?? { title: formatLocalServiceLauncherTitle(selection.kind === 'manifest' ? selection.name : selection.source.target),
                         addressLabel: `${endpoint.host === '::1' ? '[::1]' : endpoint.host}:${endpoint.port}` },
                     originMode: 'host', ...(existing?.policy ? { policy: existing.policy } : {}),
-                }, { async isCurrent(observation) {
+                }, { retirementSignal: handle.retirementSignal, async isCurrent(observation) {
                     if (!handle.isCurrent() || handle.retirementSignal.aborted) return false;
                     // Native adapters (including external plugins) supply lifecycle
                     // evidence through the existing managed-process owner, not HTTP

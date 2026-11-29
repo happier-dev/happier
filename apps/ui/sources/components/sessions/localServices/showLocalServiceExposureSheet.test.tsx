@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import type { IModal } from '@/modal/types';
+import type { LocalServiceTemporaryOfferV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { t } from '@/text';
 
 const modalSpies = vi.hoisted(() => ({
@@ -25,12 +26,14 @@ type ShownSheet = Readonly<{
 function openSheet(input: Readonly<{
     modes: readonly ('secret_link' | 'people')[];
     ttls: readonly number[];
+    temporaryOffers?: readonly LocalServiceTemporaryOfferV1[];
     onDecision?: (decision: unknown) => void;
 }>): ShownSheet {
     void showLocalServiceExposureSheet({
         serviceTitle: 'web',
         modeChoices: input.modes.map((mode) => ({ mode, label: mode === 'secret_link' ? 'Secret link' : 'Specific people' })),
         ttlChoices: input.ttls.map((ttlMs) => ({ ttlMs, label: `${ttlMs / 60_000} min` })),
+        temporaryOffers: input.temporaryOffers,
         testIDPrefix: 'sheet',
     }).then((decision) => input.onDecision?.(decision));
     const config = modalSpies.show.mock.calls.at(-1)?.[0] as unknown as ShownSheet | undefined;
@@ -82,6 +85,24 @@ describe('showLocalServiceExposureSheet', () => {
         await pressTestInstanceAsync(screen.findByTestId('sheet-commit'), 'create link').catch(() => undefined);
         await Promise.resolve();
         expect(decisions).toEqual([]);
+    });
+
+    it('keeps Home as the default and shows why an occupied tailnet address cannot be selected', async () => {
+        const decisions: unknown[] = [];
+        const screen = await renderSheet(openSheet({
+            modes: ['secret_link', 'people'],
+            ttls: [600_000],
+            temporaryOffers: [{
+                provider: 'tailscaleServe', audience: 'tailnet', testOnly: false,
+                availability: 'unavailable', reasonCode: 'tailscale_root_slot_conflict',
+            }],
+            onDecision: (decision) => decisions.push(decision),
+        }));
+        expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.tailscaleSlotOccupied'));
+        expect(screen.findByTestId('sheet-route:tailscaleServe')?.props.accessibilityState?.disabled).toBe(true);
+
+        await pressTestInstanceAsync(screen.findByTestId('sheet-commit'), 'create the default Home link');
+        expect(decisions).toEqual([{ mode: 'secret_link', ttlMs: 600_000 }]);
     });
 
     it('shows the one allowed lifetime as a fact instead of hiding it when there is nothing to choose', async () => {

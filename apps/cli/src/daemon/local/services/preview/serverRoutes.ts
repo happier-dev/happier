@@ -7,6 +7,8 @@ import { LocalServicePreviewSnapshotRowV1Schema, localServicePreviewDirectBindin
 import type { LocalServicePreviewResourceV1, LocalServicePreviewSnapshotRowV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { LocalServiceTemporaryPreviewAdmissionV1Schema, type DaemonLocalServicePublicPreviewCreateRequestV1 } from '@happier-dev/protocol/local/services/public/v1';
+import { throwPublicPreviewHttpFailure } from '../public/routes';
 
 export type LocalServicePreviewServerInput = Readonly<{
     token: string;
@@ -22,6 +24,11 @@ export function createLocalServicePreviewServerRoutes(input: LocalServicePreview
     const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.token}` };
     const endpoint = (path: string) => `${(input.serverBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/u, '')}${path}`;
     return {
+        async admitTemporaryShare(request: DaemonLocalServicePublicPreviewCreateRequestV1, signal?: AbortSignal) {
+            const response = await http.post(endpoint('/v1/local-services/public'), request, { headers, signal })
+                .catch((error: unknown) => throwPublicPreviewHttpFailure(error, true));
+            return LocalServiceTemporaryPreviewAdmissionV1Schema.parse(response.data);
+        },
         async acquireNativeRegistration(binding: LocalServicePreviewDirectBindingV1, grantId: string, signal?: AbortSignal): Promise<Readonly<{ signal: AbortSignal; close: () => void }>> {
             const abort = new AbortController();
             const cancel = () => abort.abort(signal?.reason);

@@ -10486,7 +10486,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `localServices.publicPreview.create`
 
-**Create public local service preview** — Share a local service preview: mode people with an audience of Accounts, Teams or Groups (no Machine sharing), or a secret link (asks first by default; the user can change approval policy).
+**Create public local service preview** — Share an admitted local service preview. Choose people with an audience of Accounts, Teams or Groups, a secret link, or select an offered temporaryProvider in public mode. Cloudflare Quick Tunnel is public and test only. Tailscale Serve is tailnet only.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
@@ -10504,6 +10504,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `audience` (json): Audience
 - `ttlMs` (integer, required): Ttl ms
 - `rateLimitProfileId` (text): Rate limit profile id
+- `temporaryProvider` (select): Temporary provider
 - `confirmation` (json): Confirmation
 
 ## `localServices.publicPreview.revoke`
@@ -10526,7 +10527,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `localServices.publicPreview.status`
 
-**Get public local service preview status** — Read the status of a local service public exposure.
+**Get public local service preview status** — Read active local service shares and available temporary address offers.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.

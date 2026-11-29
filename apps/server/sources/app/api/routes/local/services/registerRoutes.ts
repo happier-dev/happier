@@ -305,13 +305,19 @@ export function registerLocalServiceRoutes(
         authorizeServiceAccess: async ({ userId, preview }) => Boolean(await readLocalServicePreviewAdmission({ accountId: userId, resource: preview })),
         dnsTlsValid: resolveLocalServicePublicDnsTlsValid(env),
         featureEnabled: (request) => isServerFeatureEnabledForHome("localServices.publicPreview", { env, request }),
+        temporaryAdmission: async (request, provider) => {
+            const homeEnv = await readRequestHomeEnv(request);
+            const feature = provider === 'cloudflareQuick' ? 'localServices.temporaryPreview.quickTunnel' : 'localServices.temporaryPreview';
+            if (!await isServerFeatureEnabledForHome(feature, { env, request })) return null;
+            return { maxTtlMs: readLocalServicesFeatureEnv(homeEnv).publicPolicy.maxTtlMs };
+        },
         openTunnel,
         observability: routeApp.peerMediationObservability,
     };
     // Every authenticated control uses one typed refusal; public application traffic stays concealed.
     const { statusCode, ...disabledControl } = resolveLocalServicePublicPreviewCreateFailureV1('public_preview_disabled');
     registerLocalServicePublicRoutes(publicRouteApp, publicRouteOptions,
-        createServerFeatureGatedRouteApp(app, 'localServices.publicPreview', env, disabledControl, statusCode));
+        createServerFeatureGatedRouteApp(app, 'localServices.publicPreview', env, disabledControl, statusCode), app);
     registerLocalServiceHostRoutes(app, featureEnv.previewHostOriginBaseDomain, async (request, reply) => {
         const hostname = readLocalServiceRequestHostname((request as { headers?: Record<string, unknown> }).headers);
         return hostname && runtimes.public.resolveExposureByHost(hostname)

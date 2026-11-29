@@ -23,6 +23,10 @@ export const RAILPACK_RECIPE_REF_V1 = Object.freeze({
     pluginId: DOCKER_ENGINE_RECIPE_REF_V1.pluginId, recipeId: 'railpack', revision: '0.44.0',
 } as const) satisfies MachineRecipeReferenceV1;
 
+export const CLOUDFLARED_RECIPE_REF_V1 = Object.freeze({
+    pluginId: DOCKER_ENGINE_RECIPE_REF_V1.pluginId, recipeId: 'cloudflared', revision: '2026.11.2',
+} as const) satisfies MachineRecipeReferenceV1;
+
 /** Shared receiver selection for native setup and the deployment configure composition. */
 export const BACKUP_RECEIVER_RECIPE_REF_V1 = Object.freeze({
     pluginId: 'happier.machine.recipes', recipeId: 'backup-receiver', revision: '1',

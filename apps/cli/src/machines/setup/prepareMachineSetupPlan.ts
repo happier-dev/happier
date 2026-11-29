@@ -22,6 +22,7 @@ import { readProtectedMachineFirewall } from './readProtectedMachineFirewall';
 import type { MachineElevationDependencies } from '../adminAccess/runElevatedEffect';
 import { readMachineSetupSessionRefreshRequirement, type DaemonGroupRefreshNative } from '@/daemon/service/userManagerGroups';
 import { createRailpackArchiveEffects } from './railpackArchiveEffects';
+import { createCloudflaredArchiveEffects } from './cloudflaredArchiveEffects';
 
 // Native planning consumes locally opened copies. The Action owner projects
 // their opaque identities only after the complete local review has finished.
@@ -45,7 +46,8 @@ export function createReviewedMachineSetupBackend(params: Readonly<{
   runNative?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>;
 }>) {
   const native = createMachineSetupNativeBackend({ ...(params.signal ? { signal: params.signal } : {}),
-    ...(params.runNative ? { run: params.runNative } : {}), railpackArchive: createRailpackArchiveEffects({ signal: params.signal }) });
+    ...(params.runNative ? { run: params.runNative } : {}), railpackArchive: createRailpackArchiveEffects({ signal: params.signal }),
+    cloudflaredArchive: createCloudflaredArchiveEffects({ signal: params.signal }) });
   const firewall = params.firewallObservation;
   return { ...native, async observe(step: Parameters<typeof native.observe>[0]): ReturnType<typeof native.observe> {
     if (step.kind !== 'firewall') return native.observe(step);

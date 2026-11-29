@@ -16,6 +16,7 @@ import { lanRelayAccessProvider } from './providers/lan/index.js';
 import { tailscaleServeRelayAccessProvider } from './providers/tailscaleServe/index.js';
 import { tailscaleFunnelRelayAccessProvider } from './providers/tailscaleFunnel/index.js';
 import { cloudflareNamedRelayAccessProvider } from './providers/cloudflareNamed/index.js';
+import { cloudflareQuickRelayAccessProvider } from './providers/cloudflareQuick/index.js';
 
 export { getRelayAccessProviderDescriptor, relayAccessProviderDescriptors, relayAccessProviderDescriptorsById, relayAccessProviderIds };
 export { createBuiltinRelayAccessSelection, parseRelayAccessConfig, readBuiltinRelayAccessProviderId, filterRelayAccessProviderDescriptors,
@@ -23,7 +24,7 @@ export { createBuiltinRelayAccessSelection, parseRelayAccessConfig, readBuiltinR
 
 /** Static native codecs; installed contributions execute through host role admission. */
 export const relayAccessProviders: readonly RelayAccessProvider[] = [localOnlyRelayAccessProvider, lanRelayAccessProvider,
-    tailscaleServeRelayAccessProvider, tailscaleFunnelRelayAccessProvider, cloudflareNamedRelayAccessProvider, tailscaleRelayAccessProvider,
+    tailscaleServeRelayAccessProvider, tailscaleFunnelRelayAccessProvider, cloudflareQuickRelayAccessProvider, cloudflareNamedRelayAccessProvider, tailscaleRelayAccessProvider,
     caddyRelayAccessProvider];
 
 export function getRelayAccessProvider(provider: AccessProviderRefV1): RelayAccessProvider {

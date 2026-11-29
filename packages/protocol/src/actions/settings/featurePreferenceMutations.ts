@@ -300,6 +300,12 @@ export const UI_FEATURE_REGISTRY = {
     'localServices.publicPreview': {
         settingsToggle: undefined,
     },
+    'localServices.temporaryPreview': {
+        settingsToggle: undefined,
+    },
+    'localServices.temporaryPreview.quickTunnel': {
+        settingsToggle: undefined,
+    },
     browser: {
         settingsToggle: {
             showInSettings: true,

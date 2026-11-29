@@ -66,6 +66,20 @@ default is a development-source contract, not a stable or preview availability c
   there is no separate “until review” activation switch.
 </Callout>
 
+## Worktree destinations (0.3 development)
+
+The worktree integration is unreleased and still undergoing integrated
+validation. An assigned port describes the worktree's planned address, not proof
+that its app is listening. A private worktree destination identifies the selected
+service declaration; opening it resolves that service's current serving instance
+through the existing preview access flow.
+
+Stopping and explicitly restarting the service preserves the destination while
+creating a new serving instance. An old access grant remains tied to its original
+instance: another program binding the former port must not become its preview.
+The worktree destination is not a permanent application origin for OAuth
+callbacks or frontend environment configuration.
+
 ## What you need first
 
 - A relay you control the environment of. All of this is server-side; **nothing is
@@ -417,6 +431,22 @@ is removed from the address before the request reaches the service.
 Revocation and expiry close existing preview connections even when the audit sink is
 unavailable. The exposure status records the audit failure; new access still requires
 working audit storage.
+
+### Temporary Dev server addresses in 0.3 development
+
+In unreleased 0.3 builds, the same public exposure switch lets you choose a temporary
+address for an admitted Dev server. The share dialog shows the audience before you confirm.
+
+- **Cloudflare Quick Tunnel** is offered when the Home has no usable isolated preview
+  origin and the Machine has `cloudflared` from its reviewed Setup action. Anyone with
+  the address can open the service. Use it for testing.
+- **Tailscale Serve** is offered on an eligible Machine for viewers on its tailnet. If the
+  HTTPS root is occupied, the dialog shows the conflict and the existing route keeps serving.
+
+The selected connector serves the admitted application. Use the share controls to copy the
+address or stop the route. Expiry, connector exit or retirement of the preview ends the route.
+Home-relayed sharing still applies its own audience, audit and rate-limit policy. A failed
+Home share keeps its reason and you can review a temporary address separately.
 
 ## Stored-content public links in 0.3 development
 

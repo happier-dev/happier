@@ -451,6 +451,8 @@ import type { LocalServicesRuntimeActionRoutes } from '../local/services/actions
 import type { DaemonLocalServicesMachineRpcRoutes } from '@/rpc/handlers/daemonLocalServices';
 import type { LocalServicePreviewRoutes } from '../local/services/preview/routes';
 import { createLocalServicePublicPreviewServerRoutes } from '../local/services/public/routes';
+import { getTemporaryRelayAccessOffer, inspectTemporaryRelayAccess, openTemporaryRelayAccess } from '@happier-dev/cli-common/relayAccess';
+import { resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
 import { resolveHostedWebStaticAssetLifecycleSource } from '../local/services/plugins/staticAssets/source';
 import { createOnChildExited, type ChildExit, type SessionNativeCredentialLifetimeAccount } from '../sessions/onChildExited';
 import { collectEndedExecutionRunMarkers } from '../lifecycle/heartbeat';
@@ -9334,6 +9336,11 @@ export async function startDaemonSessionControlRuntime(
   let managedServiceEndpointReadOwner: ReturnType<
     typeof createDaemonManagedServiceEndpointReadOwner
   > | null = null;
+  const acquireTemporaryPreview = localServicesRuntime.previewRoutes.acquireTemporaryApplication;
+  const temporaryRelayContext = {
+    env: params.processEnv,
+    resolveCloudflared: () => resolveCloudflaredExecutable({ env: params.processEnv }),
+  };
   const localServicesRuntimeActionRoutes: LocalServicesRuntimeActionRoutes = {
     inventoryRoutes: localServicesRuntime.inventoryRoutes,
     launcherRoutes: localServicesRuntime.launcherRoutes,
@@ -9343,6 +9350,17 @@ export async function startDaemonSessionControlRuntime(
       token: params.credentials.token,
       accountId: readPreviewAccountIdFromToken(params.credentials.token) ?? undefined,
       get serverBaseUrl() { return params.serverBaseUrl; },
+      homeEnabled: () => localServicesActionFeatureGate.isEnabled('localServices.publicPreview'),
+      temporary: acquireTemporaryPreview && {
+        get machineId() { return params.machineId; },
+        signal: shutdownCancellationDomains.daemonWorkSignal,
+        isEnabled: provider => localServicesActionFeatureGate.isEnabled(provider === 'cloudflareQuick'
+          ? 'localServices.temporaryPreview.quickTunnel' : 'localServices.temporaryPreview'),
+        describe: id => getTemporaryRelayAccessOffer({ kind: 'builtin', id }),
+        inspect: (id, signal) => inspectTemporaryRelayAccess({ provider: { kind: 'builtin', id }, ctx: temporaryRelayContext, signal }),
+        acquire: (request, context) => acquireTemporaryPreview(request, context),
+        open: (id, origin, signal) => openTemporaryRelayAccess({ provider: { kind: 'builtin', id }, origin, ctx: temporaryRelayContext, signal }),
+      },
     }),
     relocateService: createProjectServiceRelocationRoute({
       get serverBaseUrl() { return params.serverBaseUrl; },

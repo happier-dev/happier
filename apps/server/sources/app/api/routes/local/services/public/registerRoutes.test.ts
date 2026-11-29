@@ -303,6 +303,33 @@ describe("local service public exposure routes", () => {
         expect(reply.send).toHaveBeenCalledWith({ exposure });
     });
 
+    it('admits the exact temporary share preview through the existing public authorization without minting a Home link', async () => {
+        const { registerLocalServicePublicRoutes } = await import('./registerRoutes');
+        const app = createFakeRouteApp();
+        const createExposure = vi.fn(() => ({ ok: true as const, exposure }));
+        const authorizeSessionAccess = allowSessionAccess();
+        registerLocalServicePublicRoutes(app as never, {
+            ...publicRouteFixture(), resolvePreview: () => preview, createExposure, authorizeSessionAccess,
+            revokeExposure: vi.fn(() => ({ ok: true as const })), validateAccess: vi.fn(() => ({ ok: true as const, preview })),
+            featureEnabled: () => false, temporaryAdmission: () => ({ maxTtlMs: 60_000 }),
+        });
+        const handler = getRouteHandler(app, 'POST', '/v1/local-services/public');
+        const request = { authAuthority: 'present_user', userId: 'user_1', body: { machineId: preview.machineId,
+            sessionId: preview.sessionId, previewId: preview.previewId, mode: 'public', ttlMs: 120_000,
+            confirmation: { acknowledged: true }, temporaryProvider: 'cloudflareQuick' } };
+        const reply = createReplyStub();
+        await handler(request, reply);
+        expect(reply.statusCode).toBe(200);
+        expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: 60_000,
+            binding: expect.objectContaining({ previewId: preview.previewId, target: preview.target }) }));
+        expect(authorizeSessionAccess).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'public_exposure', userId: 'user_1' }));
+        expect(createExposure).not.toHaveBeenCalled();
+        const foreign = createReplyStub();
+        await handler({ ...request, body: { ...request.body, sessionId: 'other-session' } }, foreign);
+        expect(foreign.statusCode).toBe(403);
+        expect(foreign.send).toHaveBeenCalledWith({ error: 'public_preview_denied', reasonCode: 'preview_binding_mismatch' });
+    });
+
     it("rejects every restricted Runner public-preview control request for a sibling Session before resource lookup", async () => {
         const mod = await loadPublicRoutesModule();
         expect(mod?.registerLocalServicePublicRoutes).toBeTypeOf("function");

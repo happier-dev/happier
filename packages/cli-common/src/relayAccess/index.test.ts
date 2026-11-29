@@ -17,6 +17,7 @@ describe('relayAccess public entrypoint', () => {
             'lan',
             'tailscaleServe',
             'tailscaleFunnel',
+            'cloudflareQuick',
             'cloudflareNamed',
             'tailscale',
             'caddy',

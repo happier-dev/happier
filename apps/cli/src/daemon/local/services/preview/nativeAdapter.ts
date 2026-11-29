@@ -17,6 +17,7 @@ function requestLocation(target: string | undefined): URL | null {
 export async function startLocalServicePreviewNativeAdapter(input: Readonly<{
     preview: LocalServicePreviewResourceV1;
     signal: AbortSignal;
+    externalProtocol?: 'http' | 'https';
     resolvePreview(): Promise<LocalServicePreviewResourceV1>;
 }>): Promise<Readonly<{ port: number; close: () => Promise<void> }>> {
     input.signal.throwIfAborted();
@@ -61,7 +62,7 @@ export async function startLocalServicePreviewNativeAdapter(input: Readonly<{
         void proxyLocalServicePreviewHttpRequest({
             preview: input.preview,
             request: { method: request.method ?? 'GET', path: location.pathname, search: location.search,
-                headers: request.headers, body: request, signal: abort.signal, externalProtocol: 'http' },
+                headers: request.headers, body: request, signal: abort.signal, externalProtocol: input.externalProtocol ?? 'http' },
             response: {
                 writeHead: (status, message, headers) => {
                     const outgoingHeaders: Record<string, string | string[]> = {};
@@ -87,7 +88,7 @@ export async function startLocalServicePreviewNativeAdapter(input: Readonly<{
         void proxyLocalServicePreviewWebSocketUpgrade({
             preview: input.preview,
             request: { path: location.pathname, search: location.search, headers: request.headers,
-                rawHeaders: request.rawHeaders, head, client: createLocalServicePreviewUpgradeClient(socket), externalProtocol: 'http' },
+                rawHeaders: request.rawHeaders, head, client: createLocalServicePreviewUpgradeClient(socket), externalProtocol: input.externalProtocol ?? 'http' },
             openTunnel,
         }).catch(() => socket.destroy());
     });

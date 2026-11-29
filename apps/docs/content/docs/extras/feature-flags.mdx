@@ -135,6 +135,8 @@ behaviour but still needs the server to advertise the capability.
 | `localServices.managed` | Managed local service launch, naming, health, and lifecycle surfaces. | server | `localServices.inventory` | `HAPPIER_FEATURE_LOCAL_SERVICES_MANAGED__ENABLED` |
 | `localServices.preview` | Private session-scoped local service preview resources and UI surfaces. | server | `localServices.inventory` | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED` |
 | `localServices.publicPreview` | Explicit public exposure for selected local service previews. | server | `localServices.preview` | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` |
+| `localServices.temporaryPreview` | Explicit sharing of local service previews through a temporary native provider. | server | `localServices.preview` | — |
+| `localServices.temporaryPreview.quickTunnel` | Explicit public Quick Tunnel sharing when the Home has no isolated public origin. | server | `localServices.temporaryPreview` | — |
 | `machines` | Machine control-plane transport capabilities. | client | — | — |
 | `machines.liveStream` | Machine live stream control plane. | client | `machines` | — |
 | `machines.liveStream.directPeer` | Direct peer machine live stream capability. | server | `machines.liveStream` | `HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED` |

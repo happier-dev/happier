@@ -110,6 +110,7 @@ export function isPublicPreviewCreateResponseForRequest(
     request: DaemonLocalServicePublicPreviewCreateRequestV1,
 ): boolean {
     return exposureMatchesRequest(response.exposure, request)
+        && response.exposure.temporaryRoute?.provider === request.temporaryProvider
         && (!response.snapshot || snapshotMatchesRequest(response.snapshot, request));
 }
 

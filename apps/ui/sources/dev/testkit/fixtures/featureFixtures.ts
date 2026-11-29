@@ -154,6 +154,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
             actions: { enabled: false, terminate: { enabled: false } },
             preview: { enabled: false },
             publicPreview: { enabled: false },
+            temporaryPreview: FeatureGatesSchema.shape.localServices.parse(undefined).temporaryPreview,
         },
         browser: {
             enabled: false,

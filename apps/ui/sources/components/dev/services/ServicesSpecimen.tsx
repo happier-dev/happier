@@ -12,6 +12,7 @@ import {
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { DetectedLocalServicesPane, type ServicesScope } from '@/components/sessions/localServices/DetectedLocalServicesPane';
 import { WorktreePortsLine } from '@/components/sessions/localServices/WorktreePortsLine';
+import type { LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { WorktreePortsResultV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
@@ -145,7 +146,7 @@ const PORTS_UNAVAILABLE: WorktreePortsResultV1 = { kind: 'unavailable', code: 'p
 
 /** The server allows both link types and up to a day; `web` already has a live link, `storybook` has none. */
 const PREVIEW_NOW_MS = Date.now();
-const PUBLIC_PREVIEW = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+const PUBLIC_PREVIEW_SNAPSHOT = {
     v: 1,
     machineId: MACHINE,
     generatedAt: PREVIEW_NOW_MS,
@@ -172,7 +173,64 @@ const PUBLIC_PREVIEW = applyLocalServicePublicPreviewSnapshot(createLocalService
         rateLimitProfileId: 'default',
     }],
     diagnostics: [],
-});
+} satisfies LocalServicePublicPreviewSnapshotV1;
+const PUBLIC_PREVIEW = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), PUBLIC_PREVIEW_SNAPSHOT);
+
+export type ServicesSpecimenTemporaryState = 'choose' | 'occupied' | 'stopped';
+
+function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
+    return applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+        ...PUBLIC_PREVIEW_SNAPSHOT,
+        policy: { ...PUBLIC_PREVIEW_SNAPSHOT.policy, enabled: false },
+        temporaryOffers: [
+            { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
+            { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false,
+                ...(variant === 'occupied'
+                    ? { availability: 'unavailable', reasonCode: 'tailscale_root_slot_conflict' }
+                    : { availability: 'available' }) },
+        ],
+        exposures: variant === 'stopped' ? [{
+            exposureId: 'exposure-web',
+            previewId: 'preview-web',
+            machineId: MACHINE,
+            mode: 'public',
+            sessionId: SESSION,
+            state: 'stopped',
+            stopReason: 'connector_exited',
+            temporaryRoute: { provider: 'cloudflareQuick', audience: 'public', testOnly: true },
+            publicUrl: 'https://quick-tunnel.example.test',
+            issuedAt: PREVIEW_NOW_MS,
+            expiresAt: PREVIEW_NOW_MS + 42 * 60 * 1000,
+            auditEventIds: [],
+        }, {
+            exposureId: 'exposure-storybook',
+            previewId: 'preview-storybook',
+            machineId: MACHINE,
+            mode: 'public',
+            sessionId: STORYBOOK_SESSION,
+            state: 'active',
+            temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
+            publicUrl: 'https://storybook.tailnet.example.test',
+            issuedAt: PREVIEW_NOW_MS,
+            expiresAt: PREVIEW_NOW_MS + 42 * 60 * 1000,
+            auditEventIds: [],
+        }] : [],
+        diagnostics: [{
+            v: 1,
+            code: 'public_policy_denied',
+            scope: 'publicPreview',
+            severity: 'error',
+            emittedAtMs: PREVIEW_NOW_MS,
+            details: { reasonCode: 'public_origin_unavailable' },
+        }],
+    });
+}
+
+const TEMPORARY_PREVIEWS = {
+    choose: temporaryPreviewState('choose'),
+    occupied: temporaryPreviewState('occupied'),
+    stopped: temporaryPreviewState('stopped'),
+};
 const PUBLIC_PREVIEW_ACTIONS: LocalServicePublicPreviewActions = {
     create: async () => undefined,
     copyUrl: async () => true,
@@ -232,6 +290,7 @@ const LAUNCHER_STARTABLE = applyLocalServiceLauncherSnapshot(createLocalServiceL
 export function ServicesSpecimen(props: Readonly<{ phone: boolean; scan?: 'denied'; remote?: boolean; ports?: 'own' | 'unavailable';
     /** Start fails with this retained establishment cause (press a row's Start). */
     startFailure?: ServicesSpecimenStartFailure;
+    temporary?: ServicesSpecimenTemporaryState;
     /** A Home that does not offer Local services (`server_disabled`, `unsupported`, `unknown`). */
     availability?: FeatureAvailabilityArm }>): React.ReactElement {
     const [scope, setScope] = React.useState<ServicesScope>('workspace');
@@ -272,7 +331,7 @@ export function ServicesSpecimen(props: Readonly<{ phone: boolean; scan?: 'denie
                                 onTerminateDetectedService={NOOP}
                                 onForgetDetectedService={onForget}
                                 onCopyServiceUrl={async () => true}
-                                publicPreviewState={PUBLIC_PREVIEW}
+                                publicPreviewState={props.temporary ? TEMPORARY_PREVIEWS[props.temporary] : PUBLIC_PREVIEW}
                                 {...(props.remote ? { previewState: PREVIEWS_UNREACHABLE } : {})}
                                 publicPreviewActions={PUBLIC_PREVIEW_ACTIONS}
                                 onRefresh={() => undefined}

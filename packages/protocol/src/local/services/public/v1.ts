@@ -4,7 +4,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { isUnsafeTelemetryDataKey } from '../../../common/sensitiveKeys.js';
 import { PrincipalRefV1Schema } from '../../../teams/principal.js';
 import { LocalServicePreviewDiagnosticV1Schema } from '../preview/diagnostics/v1.js';
-import { LocalServicePreviewServiceTargetV1Schema, refineLocalServicePreviewServiceBindingV1,
+import { LocalServicePreviewDirectBindingV1Schema, LocalServicePreviewServiceTargetV1Schema, refineLocalServicePreviewServiceBindingV1,
   type LocalServicePreviewServiceTargetV1 } from '../preview/v1.js';
 
 function refinePublicServiceBinding(value: Readonly<{ machineId: string; sessionId?: string; serviceTarget?: LocalServicePreviewServiceTargetV1 }>, context: z.core.$RefinementCtx): void {
@@ -74,7 +74,22 @@ function refineExposureAudience(
   }
 }
 
-export const LocalServicePublicExposureStateV1Schema = lazyZodSchema(() => z.enum(['pending', 'active', 'revoked', 'expired', 'rate_limited']));
+export const LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1 = ['cloudflareQuick', 'tailscaleServe'] as const;
+export const LocalServiceTemporaryProviderV1Schema = lazyZodSchema(() => z.enum(LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1));
+export type LocalServiceTemporaryProviderV1 = z.infer<typeof LocalServiceTemporaryProviderV1Schema>;
+
+const LocalServiceTemporaryRouteV1Schema = lazyZodSchema(() => z.strictObject({
+    provider: LocalServiceTemporaryProviderV1Schema,
+    audience: z.enum(['public', 'tailnet']),
+    testOnly: z.boolean(),
+}));
+const LocalServiceTemporaryOfferV1Schema = lazyZodSchema(() => z.extend(LocalServiceTemporaryRouteV1Schema, {
+    availability: z.enum(['available', 'unavailable']),
+    reasonCode: z.optional(z.string()),
+}));
+export type LocalServiceTemporaryOfferV1 = z.infer<typeof LocalServiceTemporaryOfferV1Schema>;
+
+export const LocalServicePublicExposureStateV1Schema = lazyZodSchema(() => z.enum(['pending', 'active', 'revoked', 'expired', 'rate_limited', 'stopped']));
 export type LocalServicePublicExposureStateV1 = z.infer<typeof LocalServicePublicExposureStateV1Schema>;
 
 export const LocalServicePublicPolicyV1Schema = lazyZodSchema(() => z.strictObject({
@@ -143,11 +158,19 @@ export const LocalServicePublicExposureV1Schema = lazyZodSchema(() => z.strictOb
     expiresAt: z.number().check(z.int(), z.nonnegative()),
     revokedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
     auditEventIds: z._default(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))), []),
-    rateLimitProfileId: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
+    rateLimitProfileId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
+    temporaryRoute: z.optional(LocalServiceTemporaryRouteV1Schema),
+    stopReason: z.optional(z.enum(['connector_exited', 'origin_stopped', 'stopped_by_request'])),
     policyDiagnostics: z.optional(LocalServicePublicPolicyDiagnosticsV1Schema),
   }).check(z.superRefine((exposure, context) => {
     refinePublicServiceBinding(exposure, context);
     refineExposureAudience(exposure, context);
+    if (exposure.temporaryRoute ? exposure.mode !== 'public' || exposure.rateLimitProfileId !== undefined : !exposure.rateLimitProfileId) {
+      context.addIssue({ code: 'custom', path: ['rateLimitProfileId'], message: 'Home and selected-provider exposures carry distinct policy.' });
+    }
+    if ((exposure.state === 'stopped') !== Boolean(exposure.stopReason && exposure.temporaryRoute)) {
+      context.addIssue({ code: 'custom', path: ['stopReason'], message: 'A stopped selected-provider route carries its terminal cause.' });
+    }
     if (exposure.expiresAt <= exposure.issuedAt) {
       context.addIssue({
         code: "custom",
@@ -194,6 +217,7 @@ export const LocalServicePublicPreviewSnapshotV1Schema = lazyZodSchema(() => z.s
     refreshState: z.enum(['idle', 'refreshing', 'error']),
     policy: LocalServicePublicPolicyV1Schema,
     exposures: z.array(LocalServicePublicExposureV1Schema),
+    temporaryOffers: z.optional(z.array(LocalServiceTemporaryOfferV1Schema)),
     diagnostics: z._default(z.array(LocalServicePreviewDiagnosticV1Schema), []),
   }).check(z.superRefine((snapshot, context) => {
     for (const [index, exposure] of snapshot.exposures.entries()) {
@@ -283,16 +307,26 @@ export const DaemonLocalServicePublicPreviewCreateRequestV1Schema = lazyZodSchem
     audience: z.optional(LocalServicePublicExposureAudienceV1Schema),
     ttlMs: z.number().check(z.int(), z.positive()),
     rateLimitProfileId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
+    temporaryProvider: z.optional(LocalServiceTemporaryProviderV1Schema),
     // Optional on the wire (additive, back-compatible) but REQUIRED by the daemon create
     // chokepoint — see `isLocalServicePublicPreviewCreateConfirmed`.
     confirmation: z.optional(LocalServicePublicPreviewCreateConfirmationV1Schema),
   }).check(z.superRefine((request, context) => {
     refinePublicServiceBinding(request, context);
     refineExposureAudience(request, context);
+    if (request.temporaryProvider && (request.mode !== 'public' || request.rateLimitProfileId !== undefined)) {
+      context.addIssue({ code: 'custom', path: ['temporaryProvider'], message: 'Selected native routes have their own audience and request policy.' });
+    }
   })));
 export type DaemonLocalServicePublicPreviewCreateRequestV1 = z.infer<
   typeof DaemonLocalServicePublicPreviewCreateRequestV1Schema
 >;
+
+/** Home's private, finite authorization for the ordinary public-share effect. */
+export const LocalServiceTemporaryPreviewAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+    binding: LocalServicePreviewDirectBindingV1Schema,
+    ttlMs: z.number().check(z.int(), z.positive()),
+}));
 
 /**
  * The daemon-enforced consent gate for public-exposure creation. A create request is only honored

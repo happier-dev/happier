@@ -177,6 +177,20 @@ describe("local services server feature resolver", () => {
         );
     });
 
+    it("allows explicitly selected native providers when the Home has no isolated public origin", () => {
+        const env = { HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: '1',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: '1', HAPPIER_PUBLIC_SERVER_URL: 'https://app.example.test' };
+        const noHost = resolveServerFeaturePayload(env, serverFeatureRegistry);
+        expect(readServerEnabledBit(noHost, 'localServices.publicPreview')).toBe(false);
+        expect(readServerEnabledBit(noHost, 'localServices.temporaryPreview')).toBe(true);
+        expect(readServerEnabledBit(noHost, 'localServices.temporaryPreview.quickTunnel')).toBe(true);
+        const withHost = resolveServerFeaturePayload({ ...env, HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test' }, serverFeatureRegistry);
+        expect(readServerEnabledBit(withHost, 'localServices.temporaryPreview')).toBe(true);
+        expect(readServerEnabledBit(withHost, 'localServices.temporaryPreview.quickTunnel')).toBe(false);
+        const optedOut = resolveServerFeaturePayload({ ...env, HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: '0' }, serverFeatureRegistry);
+        expect(readServerEnabledBit(optedOut, 'localServices.temporaryPreview')).toBe(false);
+    });
+
     it.each([
         { publicBaseUrl: "https://app.example.test", domain: "preview.example.test" },
         { publicBaseUrl: "http://home.localhost:8181", domain: "localhost" },

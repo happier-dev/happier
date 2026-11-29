@@ -16,6 +16,7 @@ type BuiltinDeclaration = Readonly<{
     membership?: AccessProviderContributionV1['membership'];
     remedies?: RelayAccessProviderDescriptor['remedies'];
     targets: AccessProviderContributionV1['targets']; https?: AccessProviderContributionV1['https'];
+    temporary?: RelayAccessProviderDescriptor['temporary'];
 }>;
 const emptyConfig = { type: 'object', properties: {}, additionalProperties: false } as const;
 const declarations: readonly BuiltinDeclaration[] = [
@@ -29,6 +30,7 @@ const declarations: readonly BuiltinDeclaration[] = [
         configSchema: { type: 'object', properties: { url: { type: 'string', minLength: 1 } }, required: ['url'], additionalProperties: false },
         targets: ['homeRelay'], requiresUpstreamUrl: false, prerequisites: [{ kind: 'manualUrl' }] },
     { id: 'tailscaleServe', title: 'Tailscale Serve', exposure: 'privateNetwork', homeAccessMethod: 'tailscale_serve', configSchema: emptyConfig,
+        temporary: { audience: 'tailnet', testOnly: false },
         icon: 'shield-check', homeUi: { titleKey: 'settings.relayAccess.providers.tailscaleServe.title', subtitleKey: 'settings.relayAccess.providers.tailscaleServe.subtitle', buildPolicyFeatureId: 'setup.relayAccess.allowTailscale' },
         remedies: { reasons: { tailscale_not_installed: 'tailscale.install', tailscale_command_not_found: 'tailscale.install', tailscale_serve_approval_required: 'tailscale.serve.approve' }, needsAuth: 'tailscale.login', notConfigured: 'tailscale.serve.enable' },
         targets: ['domainRoute', 'homeRelay'], https: { hostname: 'providerAssigned', ports: [443], paths: true },
@@ -38,6 +40,9 @@ const declarations: readonly BuiltinDeclaration[] = [
         remedies: { reasons: { tailscale_not_installed: 'tailscale.install', tailscale_command_not_found: 'tailscale.install', tailscale_funnel_approval_required: 'tailscale.funnel.approve' }, needsAuth: 'tailscale.login', missingShareUrl: 'tailscale.funnel.approve' },
         targets: ['domainRoute', 'homeRelay'], https: { hostname: 'providerAssigned', ports: [443], paths: true },
         requiresUpstreamUrl: true, homeSetupTaskKind: 'secureAccess.tailscale.v1', prerequisites: [{ kind: 'tailscaleInstalled' }, { kind: 'tailscaleAuth' }] },
+    { id: 'cloudflareQuick', title: 'Cloudflare Quick Tunnel', exposure: 'public', configSchema: emptyConfig,
+        icon: 'cloud', targets: ['domainRoute'], https: { hostname: 'providerAssigned', ports: [443], paths: false },
+        temporary: { audience: 'public', testOnly: true }, requiresUpstreamUrl: true, prerequisites: [] },
     { id: 'cloudflareNamed', title: 'Cloudflare (named tunnel)', exposure: 'public', homeAccessMethod: 'cloudflare_tunnel',
         icon: 'cloud', homeUi: { titleKey: 'settings.relayAccess.providers.cloudflareNamed.title', subtitleKey: 'settings.relayAccess.providers.cloudflareNamed.subtitle', buildPolicyFeatureId: 'setup.relayAccess.allowCloudflareTunnel',
             credentialBindings: [{ purpose: 'tunnel.manage', kind: 'connectedAccount', service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, settingKey: 'cloudflareToken' }], configStep: {
@@ -100,6 +105,7 @@ export const relayAccessProviderDescriptors: readonly RelayAccessProviderDescrip
     return Object.freeze({ id: declaration.id, title: declaration.title, provider: { kind: 'builtin' as const, id: declaration.id }, definition,
         exposure: declaration.exposure === 'public' ? 'public' as const : 'private' as const,
         prerequisites: declaration.prerequisites, requiresUpstreamUrl: declaration.requiresUpstreamUrl,
+        ...(declaration.temporary ? { temporary: declaration.temporary } : {}),
         ...(declaration.homeUi ? { homeUi: declaration.homeUi } : {}),
         ...(declaration.remedies ? { remedies: declaration.remedies } : {}),
         ...(declaration.homeSetupTaskKind ? { homeSetupTaskKind: declaration.homeSetupTaskKind } : {}) });

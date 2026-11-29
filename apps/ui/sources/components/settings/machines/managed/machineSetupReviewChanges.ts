@@ -161,6 +161,9 @@ function visitMachineSetupTargetChanges(target: MachineSetupReviewChangeTarget,
                 case 'railpackArchive':
                     add('packages', line(`Railpack ${step.version}`));
                     break;
+                case 'cloudflaredArchive':
+                    add('packages', line(`cloudflared ${step.version}`));
+                    break;
                 case 'packageSource':
                     // Where packages come from, listed with them but not one to install.
                     add('packages', line(`${step.manager} · ${step.url}${step.manager === 'apt' ? ` ${step.suite}` : ''}`), 0);

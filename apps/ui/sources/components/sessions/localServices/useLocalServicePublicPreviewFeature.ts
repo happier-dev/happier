@@ -26,6 +26,8 @@ export type LocalServiceCapabilityDisabledReasons = Readonly<{
     preview: readonly string[];
     /** `capabilities.localServices.publicPreview.disabledReasons` */
     publicPreview: readonly string[];
+    /** Decisions from the same Home snapshot as the reasons. */
+    sharing?: Readonly<{ home: boolean; temporary: boolean }>;
 }>;
 
 const NO_DISABLED_REASONS: LocalServiceCapabilityDisabledReasons = {
@@ -61,7 +63,7 @@ export function useLocalServicePresentationFeatures(
      * the turned-off, unsupported or unknown state instead of an empty list.
      */
     localServicesArm: FeatureAvailabilityArm;
-    publicPreviewFeatureEnabled: boolean;
+    publicPreviewStatusEnabled: boolean;
     /** The decided state, or null while this Home's features are not yet known. */
     publicPreviewFeatureState: FeatureState | null;
     publicPreviewCapabilityDisabledReasons: LocalServiceCapabilityDisabledReasons;
@@ -87,7 +89,7 @@ export function useLocalServicePresentationFeatures(
     return useMemo(() => {
         if (!enabled) return {
             localServicesArm,
-            publicPreviewFeatureEnabled: false,
+            publicPreviewStatusEnabled: false,
             publicPreviewFeatureState: null,
             publicPreviewCapabilityDisabledReasons: NO_DISABLED_REASONS,
         };
@@ -97,15 +99,23 @@ export function useLocalServicePresentationFeatures(
             snapshot,
             scope: featureScope(normalizedServerId),
         });
+        const temporary = resolveRuntimeFeatureDecisionFromSnapshot({
+            featureId: 'localServices.temporaryPreview',
+            settings,
+            snapshot,
+            scope: featureScope(normalizedServerId),
+        })?.state === 'enabled';
+        const home = decision?.state === 'enabled';
         const localServices = snapshot.status === 'ready' ? snapshot.features.capabilities.localServices : null;
         return {
             localServicesArm,
-            publicPreviewFeatureEnabled: decision?.state === 'enabled',
+            publicPreviewStatusEnabled: home || temporary,
             publicPreviewFeatureState: decision?.state ?? null,
-            publicPreviewCapabilityDisabledReasons: localServices ? {
-                preview: localServices.preview.disabledReasons,
-                publicPreview: localServices.publicPreview.disabledReasons,
-            } : NO_DISABLED_REASONS,
+            publicPreviewCapabilityDisabledReasons: {
+                preview: localServices?.preview.disabledReasons ?? NO_DISABLED_REASONS.preview,
+                publicPreview: localServices?.publicPreview.disabledReasons ?? NO_DISABLED_REASONS.publicPreview,
+                sharing: { home, temporary },
+            },
         };
     }, [enabled, localServicesArm, normalizedServerId, settings, snapshot]);
 }

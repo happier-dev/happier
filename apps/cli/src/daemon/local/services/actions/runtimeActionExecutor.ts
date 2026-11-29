@@ -136,9 +136,6 @@ function requiredFeatureGateIds(
     if (actionId.startsWith('localServices.preview.')) {
         return ['localServices.preview'];
     }
-    if (actionId.startsWith('localServices.publicPreview.')) {
-        return ['localServices.publicPreview'];
-    }
     if (actionId.startsWith('localServices.actions.')) {
         if (actionId === 'localServices.actions.openPreview') {
             return ['localServices.actions', 'localServices.preview'];
@@ -158,6 +155,10 @@ function resolveFeatureGateRefusal(
     gate: LocalServicesDaemonFeatureGate,
     actionId: RuntimeActionExecuteArgs['actionId'],
 ): LocalServicesDaemonFeatureGateId | null {
+    if (actionId.startsWith('localServices.publicPreview.')) {
+        return gate.isEnabled('localServices.publicPreview') || gate.isEnabled('localServices.temporaryPreview')
+            ? null : 'localServices.publicPreview';
+    }
     for (const featureId of requiredFeatureGateIds(actionId)) {
         if (!gate.isEnabled(featureId)) return featureId;
     }

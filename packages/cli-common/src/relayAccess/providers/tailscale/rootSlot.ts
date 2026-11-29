@@ -8,8 +8,9 @@ export async function readTailscaleRelayRootSlot(
     params: Parameters<typeof runTailscaleServeStatus>[0],
     deps: Parameters<typeof runTailscaleServeStatus>[1],
     httpsPort?: number,
+    requireVacantListener?: boolean,
 ) {
-    return classifyTailscaleServeRootSlot(await runTailscaleServeStatus(params, deps), upstream, { httpsPort });
+    return classifyTailscaleServeRootSlot(await runTailscaleServeStatus(params, deps), upstream, { httpsPort, requireVacantListener });
 }
 
 /** Signed-in Home Relay teardown uses the admitted upstream, even if the native mount was replaced. */

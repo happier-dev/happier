@@ -87,7 +87,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     // Resolved once for the whole surface: the server names which prerequisite is unmet, and the
     // rows render it instead of one generic sentence for eleven different causes (audit P1-3).
     // The same observation decides whether this Home offers Local services at all: nothing scans while it does not.
-    const { localServicesArm, publicPreviewFeatureEnabled, publicPreviewCapabilityDisabledReasons } = useLocalServicePresentationFeatures(serverId);
+    const { localServicesArm, publicPreviewStatusEnabled, publicPreviewCapabilityDisabledReasons } = useLocalServicePresentationFeatures(serverId);
     const feeds = useLocalServiceLiveFeeds({
         available: localServicesArm === 'available',
         machineId,
@@ -226,7 +226,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
             publicPreviewState={props.publicPreviewState}
             sourceMachineId={machineId}
             serverId={serverId}
-            publicPreviewEnabled={publicPreviewFeatureEnabled}
+            publicPreviewEnabled={publicPreviewStatusEnabled}
             publicPreviewStatusClient={props.publicPreviewStatusClient}
             sessionId={sessionId}
             scope={scope}

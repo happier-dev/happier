@@ -55,7 +55,7 @@ export type { PluginWebhookHeartbeatManageInputV1, PluginWebhookHeartbeatManageR
 export { PluginWebhookHeartbeatManageInputV1ProtocolSchema, PluginWebhookHeartbeatManageResultV1ProtocolSchema } from './healthCheckKinds.js';
 export type { MachineRecipeV1, MachineRecipeStepV1, MachineRecipeSelectionV1, MachineSetupV1, MachineSetupScriptV1, MachinePresetItemV1, MachineSetupPresetContributionV1, StoredAppPresetInputV1 } from './machineSetup.js';
 export { createDockerMembershipStep } from './machineSetup.js';
-export { DOCKER_ENGINE_RECIPE_REF_V1, RAILPACK_RECIPE_REF_V1 } from './machineSetup.js';
+export { DOCKER_ENGINE_RECIPE_REF_V1, RAILPACK_RECIPE_REF_V1, CLOUDFLARED_RECIPE_REF_V1 } from './machineSetup.js';
 export { createCaddyContainerSetupDeclarations, nativeCaddyProfile } from './machineSetup.js';
 export { getMachineFirewallExposureInputSchemaV1, getMachineFirewallOpenPortsInputSchemaV1 } from './machineSetup.js';
 export { createDockerEngineSetupSteps, dockerEnginePresenceCheck, dockerEngineAccessModeInputSchema } from './machineSetup.js';

@@ -1,6 +1,7 @@
 import type { AccessProviderContributionV1, AccessProviderRefV1, AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { AccessProviderMembershipIntentV1, AccessProviderRoleResultV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { runTailscaleStatusJson } from '../tailscale/commandRunner.js';
+import type { PrepareTemporaryRelayAccess } from './temporary.js';
 
 /** Builtins name existing host Actions; these are never same-plugin local ids. */
 export type BuiltinAccessProviderDefinition = AccessProviderContributionV1 & Readonly<{
@@ -117,6 +118,7 @@ export type RelayAccessProviderDescriptor = Readonly<{
     provider: AccessProviderRefV1;
     definition: BuiltinAccessProviderDefinition;
     requiresUpstreamUrl: boolean;
+    temporary?: Readonly<{ audience: 'public' | 'tailnet'; testOnly: boolean }>;
     homeSetupTaskKind?: 'secureAccess.tailscale.v1';
     homeUi?: RelayAccessHomeUi;
     remedies?: Readonly<{
@@ -164,6 +166,7 @@ export type RelayAccessConfig = AccessProviderSelectionV1;
 
 export type RelayAccessProvider = Readonly<{
     descriptor: RelayAccessProviderDescriptor;
+    prepareTemporary?: PrepareTemporaryRelayAccess;
     inspect?: (params: Readonly<{ config: RelayAccessConfig | null; ctx: RelayAccessExecutionContext;
         membershipIntent?: AccessProviderMembershipIntentV1 } & RelayAccessProviderStatusOptions>) => Promise<BuiltinAccessProviderRoleResult>;
     status: (params: Readonly<{ config: RelayAccessConfig | null; ctx: RelayAccessExecutionContext } & RelayAccessProviderStatusOptions>) => Promise<RelayAccessStatus> | RelayAccessStatus;

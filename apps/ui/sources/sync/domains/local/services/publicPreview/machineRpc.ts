@@ -62,11 +62,13 @@ async function callPublicPreviewRpc(
     input: Pick<LocalServicePublicPreviewStatusClientInput, 'serverId' | 'accountId' | 'signal'>,
     method: string,
     payload: Readonly<{ machineId: string }>,
+    route: 'home' | 'temporary' | 'either' = 'either',
 ): Promise<Readonly<{ ok: true; raw: unknown }> | Extract<LocalServicePublicPreviewStatusClientResult, { ok: false }>> {
     if (input.signal?.aborted) return { ok: false, reason: 'request_failed' };
     const features = await getServerFeaturesSnapshot({ serverId: input.serverId ?? undefined, signal: input.signal });
     if (features.status !== 'ready') return { ok: false, reason: 'unavailable' };
-    const enabled = readServerEnabledBit(features.features, 'localServices.publicPreview') === true;
+    const enabled = (route !== 'temporary' && readServerEnabledBit(features.features, 'localServices.publicPreview') === true)
+        || (route !== 'home' && readServerEnabledBit(features.features, 'localServices.temporaryPreview') === true);
     if (!enabled) {
         return { ok: false, reason: 'feature_disabled' };
     }
@@ -105,7 +107,8 @@ export async function createLocalServicePublicPreviewExposureViaMachineRpc(
     }
     try {
         const payload = DaemonLocalServicePublicPreviewCreateRequestV1Schema.parse(input.request);
-        const result = await callPublicPreviewRpc(input, RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE, payload);
+        const result = await callPublicPreviewRpc(input, RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE, payload,
+            payload.temporaryProvider ? 'temporary' : 'home');
         if (!result.ok) return result;
         const parsed = DaemonLocalServicePublicPreviewCreateResponseV1Schema.safeParse(result.raw);
         return parsed.success && isPublicPreviewCreateResponseForRequest(parsed.data, payload)

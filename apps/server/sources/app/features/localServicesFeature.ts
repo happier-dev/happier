@@ -123,6 +123,10 @@ export function resolveLocalServicesFeature(env: NodeJS.ProcessEnv): FeaturesPay
                 publicPreview: {
                     enabled: publicRuntimeReady,
                 },
+                temporaryPreview: {
+                    enabled: featureConfig.publicPreviewEnabled,
+                    quickTunnel: { enabled: featureConfig.publicPreviewEnabled && !publicDnsTlsHostModeAvailable },
+                },
             },
         },
         capabilities: {

@@ -9,9 +9,11 @@ import { isLiteralLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@h
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 
 type PreviewOccurrenceObservation = 'fresh' | 'retained';
-type PreviewOccurrence = { isCurrent(observation?: PreviewOccurrenceObservation): boolean | Promise<boolean>; ended?: boolean };
+type PreviewOccurrence = { isCurrent(observation?: PreviewOccurrenceObservation): boolean | Promise<boolean>; ended?: boolean;
+    retirementSignal?: AbortSignal };
 export type LocalServicePreviewRegistry = Readonly<{
     previewsById: Map<string, LocalServicePreviewSnapshotRowV1 & { occurrence?: PreviewOccurrence }>;
+    retirements: Map<string, Set<AbortController>>;
     onRegistrationsChanged?: () => void;
 }>;
 
@@ -35,10 +37,32 @@ export async function resolveLocalServicePreviewApplication(
         || !isDeepStrictEqual(localServicePreviewDirectBindingV1(current.resource), binding)) throw unavailable();
     if (!serving && current.occurrence) {
         current.occurrence.ended = true;
+        retirePreviewLifetime(registry, binding.previewId);
         registry.onRegistrationsChanged?.();
         throw unavailable();
     }
     return current.resource;
+}
+
+function retirePreviewLifetime(registry: LocalServicePreviewRegistry, previewId: string): void {
+    const held = registry.retirements.get(previewId);
+    registry.retirements.delete(previewId);
+    for (const lifetime of held ?? []) lifetime.abort();
+}
+
+/** Retain the native occurrence controlled by this registry for an admitted route. */
+export function retainLocalServicePreviewLifetime(registry: LocalServicePreviewRegistry, previewId: string) {
+    const lifetime = new AbortController();
+    const held = registry.retirements.get(previewId) ?? new Set<AbortController>();
+    held.add(lifetime);
+    registry.retirements.set(previewId, held);
+    const native = registry.previewsById.get(previewId)?.occurrence?.retirementSignal;
+    return { signal: native ? AbortSignal.any([native, lifetime.signal]) : lifetime.signal,
+        close: () => {
+            held.delete(lifetime);
+            if (held.size === 0 && registry.retirements.get(previewId) === held) registry.retirements.delete(previewId);
+            lifetime.abort();
+        } };
 }
 
 /** Managed activity carries its exact supervisor's observation; scanned/native listeners
@@ -81,6 +105,7 @@ export function buildLocalServicePreviewBrowserTarget(resource: RegisterLocalSer
 export function createLocalServicePreviewRegistry(onRegistrationsChanged?: () => void): LocalServicePreviewRegistry {
     return {
         previewsById: new Map(),
+        retirements: new Map(),
         onRegistrationsChanged,
     };
 }
@@ -108,6 +133,9 @@ export function registerLocalServicePreview(
     }
 
     const previous = registry.previewsById.get(parsed.data.previewId);
+    if (previous && !isDeepStrictEqual(localServicePreviewDirectBindingV1(previous.resource), localServicePreviewDirectBindingV1(parsed.data))) {
+        retirePreviewLifetime(registry, parsed.data.previewId);
+    }
     const retainedOccurrence = previous?.occurrence?.ended
         && isDeepStrictEqual(localServicePreviewDirectBindingV1(previous.resource), localServicePreviewDirectBindingV1(parsed.data))
         ? previous.occurrence : occurrence;
@@ -130,6 +158,7 @@ export function unregisterLocalServicePreview(
     if (!registry.previewsById.delete(previewId)) {
         return { ok: false, reasonCode: "not_found" };
     }
+    retirePreviewLifetime(registry, previewId);
     registry.onRegistrationsChanged?.();
     return { ok: true };
 }

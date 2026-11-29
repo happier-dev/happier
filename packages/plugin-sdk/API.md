@@ -15,6 +15,7 @@
 | `.` | `BackupDestinationOpenV1` | type | any |
 | `.` | `BackupDestinationOpenV1ProtocolSchema` | value | any |
 | `.` | `BuiltinUsagePublicPresentationV1` | type | any |
+| `.` | `CLOUDFLARED_RECIPE_REF_V1` | value | any |
 | `.` | `COMPOSER_MEDIA_CONTENT_CAPABILITY_V1` | value | any |
 | `.` | `ComposerAttachmentAuthorDeclaration` | type | any |
 | `.` | `ComposerAttachmentAuthorDisplay` | type | any |

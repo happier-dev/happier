@@ -6,6 +6,7 @@ export type { BackupDestinationOpenInputV1 } from './backupDestinations.js';
 export type { BackupDestinationOpenV1 } from './backupDestinations.js';
 export { BackupDestinationOpenV1ProtocolSchema } from './backupDestinations.js';
 export type { BuiltinUsagePublicPresentationV1 } from './usage.js';
+export { CLOUDFLARED_RECIPE_REF_V1 } from './machineSetup.js';
 export { COMPOSER_MEDIA_CONTENT_CAPABILITY_V1 } from './composer.js';
 export type { ComposerAttachmentAuthorDeclaration } from './definePlugin.js';
 export type { ComposerAttachmentAuthorDisplay } from './definePlugin.js';

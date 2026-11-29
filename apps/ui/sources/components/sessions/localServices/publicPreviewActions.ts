@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, type DaemonLocalServicePublicPreviewCopyUrlRequestV1, type DaemonLocalServicePublicPreviewCreateRequestV1, type DaemonLocalServicePublicPreviewRevokeRequestV1, type LocalServicePublicExposureAudienceV1, type LocalServicePublicExposureModeV1, type LocalServicePublicExposureV1 } from '@happier-dev/protocol/local/services/public/v1';
+import { DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, type DaemonLocalServicePublicPreviewCopyUrlRequestV1, type DaemonLocalServicePublicPreviewCreateRequestV1, type DaemonLocalServicePublicPreviewRevokeRequestV1, type LocalServicePublicExposureV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { FrontDoorRuntimeActionExecute as RuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
@@ -26,12 +26,8 @@ export type LocalServicePublicPreviewActionTarget = LocalServiceLaunchTargetV1 |
  * `secret_link` + 10 minutes and offered no choice, which is what made G15's silent expiry
  * unavoidable. Both stay optional so a caller with no preference still gets a working default.
  */
-export type LocalServicePublicPreviewCreateOptions = Readonly<{
-    mode?: LocalServicePublicExposureModeV1;
-    ttlMs?: number;
-    /** Who a `people` share admits: the resource-grant principals chosen on the share sheet. */
-    audience?: LocalServicePublicExposureAudienceV1;
-}>;
+export type LocalServicePublicPreviewCreateOptions = Readonly<Partial<Pick<DaemonLocalServicePublicPreviewCreateRequestV1,
+    'mode' | 'ttlMs' | 'audience' | 'temporaryProvider'>>>;
 
 export type LocalServicePublicPreviewActions = Readonly<{
     /** Same Home used by the Action executor, including background-Home controls. */
@@ -110,29 +106,20 @@ function defaultCreateRequest(
     options?: LocalServicePublicPreviewCreateOptions,
 ): DaemonLocalServicePublicPreviewCreateRequestV1 | null {
     const preview = readLocalServicePublicPreviewBinding(target);
-    if (preview?.serviceTarget) return {
-        ...preview,
+    const exposure = {
         mode: options?.mode ?? 'secret_link',
         ...(options?.mode === 'people' && options.audience ? { audience: options.audience } : {}),
+        ...(options?.temporaryProvider ? { temporaryProvider: options.temporaryProvider } : {}),
         ttlMs: options?.ttlMs ?? DEFAULT_LOCAL_SERVICE_PUBLIC_PREVIEW_TTL_MS,
+        // The reviewed chooser or the person's configured waiver supplies explicit acknowledgement.
         confirmation: { acknowledged: true },
-    };
+    } satisfies LocalServicePublicPreviewCreateOptions & Pick<DaemonLocalServicePublicPreviewCreateRequestV1, 'confirmation'>;
+    if (preview?.serviceTarget) return { ...preview, ...exposure };
     const machineId = preview?.machineId ?? normalizeNonEmptyString(input.machineId);
     const sessionId = preview?.sessionId ?? normalizeNonEmptyString(input.sessionId);
     const previewId = preview?.previewId;
     return machineId && sessionId && previewId
-        ? {
-            machineId,
-            sessionId,
-            previewId,
-            mode: options?.mode ?? 'secret_link',
-            ...(options?.mode === 'people' && options.audience ? { audience: options.audience } : {}),
-            ttlMs: options?.ttlMs ?? DEFAULT_LOCAL_SERVICE_PUBLIC_PREVIEW_TTL_MS,
-            // The create control follows the configurable Action approval policy.
-            // This preserves the raw daemon acknowledgement format after either
-            // the user's review or their policy waiver admits the Action.
-            confirmation: { acknowledged: true },
-        }
+        ? { machineId, sessionId, previewId, ...exposure }
         : null;
 }
 

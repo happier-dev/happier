@@ -17,11 +17,13 @@ import {
 import { disableTailscaleRelayRoot, readTailscaleRelayRootSlot } from '../tailscale/rootSlot.js';
 
 import { readBuiltinRelayAccessProviderId, relayAccessProviderDescriptorsById } from '../../catalog.js';
+import { prepareTemporaryTailscaleServe } from './temporary.js';
 
 const descriptor = relayAccessProviderDescriptorsById.tailscaleServe;
 
 export const tailscaleServeRelayAccessProvider: RelayAccessProvider = {
     descriptor,
+    prepareTemporary: prepareTemporaryTailscaleServe,
     configure: async ({ config, ctx, timeoutMs, deadline, signal }) => {
         if (readBuiltinRelayAccessProviderId(config.provider) !== 'tailscaleServe') {
             return { state: 'unknown' };

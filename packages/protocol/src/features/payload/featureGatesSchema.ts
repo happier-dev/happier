@@ -197,6 +197,9 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
         })), { enabled: false, terminate: DEFAULT_GATE_DISABLED }),
       preview: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       publicPreview: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      temporaryPreview: z._default(z.optional(z.object({ enabled: z.boolean(),
+        quickTunnel: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      })), { enabled: false, quickTunnel: DEFAULT_GATE_DISABLED }),
     })), {
       enabled: false,
       inventory: DEFAULT_GATE_DISABLED,
@@ -205,6 +208,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
       actions: { enabled: false, terminate: DEFAULT_GATE_DISABLED },
       preview: DEFAULT_GATE_DISABLED,
       publicPreview: DEFAULT_GATE_DISABLED,
+      temporaryPreview: { enabled: false, quickTunnel: DEFAULT_GATE_DISABLED },
     }),
   providers: z._default(z.optional(z
     .object({

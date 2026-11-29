@@ -24,7 +24,7 @@ export function BrowserLocalPreviewPublicLinkControls(props: Readonly<{
     testID: string;
 }>): React.ReactElement | null {
     const {
-        publicPreviewFeatureEnabled: enabled,
+        publicPreviewStatusEnabled: enabled,
         publicPreviewCapabilityDisabledReasons: capabilityDisabledReasons,
     } = useLocalServicePresentationFeatures(props.serverId, { enabled: props.pageShown && Boolean(props.target.sessionId) });
     const state = useLocalServicePublicPreviewState({
@@ -69,9 +69,9 @@ export function BrowserLocalPreviewElsewhere(props: Readonly<{
 }>): React.ReactElement {
     const machineIds = React.useMemo(() => [props.machineId], [props.machineId]);
     const machineName = useMachineDisplayNamesById(machineIds)[props.machineId] ?? null;
-    const sharing = useLocalServicePresentationFeatures(props.serverId).publicPreviewFeatureState;
+    const { publicPreviewFeatureState: sharing, publicPreviewStatusEnabled } = useLocalServicePresentationFeatures(props.serverId);
     const reason = sharing === 'enabled' ? t('browserShell.unavailable.previewElsewhere')
-        : sharing === 'disabled' || sharing === 'unsupported' ? t('browserShell.unavailable.previewElsewhereSharingOff')
+        : !publicPreviewStatusEnabled && (sharing === 'disabled' || sharing === 'unsupported') ? t('browserShell.unavailable.previewElsewhereSharingOff')
             : t('browserShell.unavailable.previewElsewhereNoRoute');
     return (
         <SurfaceStateCard

@@ -24,6 +24,17 @@ it('offers Railpack as cold software with one reviewed native archive install', 
   expect(isValidPluginJsonSchemaValue(validator, { url: 'https://example.com/archive.tar.gz' })).toBe(false);
 });
 
+it('offers cloudflared as cold software with only a reviewed pinned native install', () => {
+  const parsed = parsePluginManifest(PLUGIN_MANIFEST);
+  if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
+  const recipe = parsed.manifest.contributes.machineRecipes?.find(entry => entry.id === 'cloudflared');
+  expect(recipe).toMatchObject({ software: true, steps: [{ kind: 'cloudflaredArchive', version: '2026.11.2' }] });
+  if (!recipe) throw new Error('Cloudflared recipe is absent');
+  const validator = compilePluginJsonSchema(recipe.inputSchema);
+  expect(isValidPluginJsonSchemaValue(validator, {})).toBe(true);
+  expect(isValidPluginJsonSchemaValue(validator, { url: 'https://example.com/cloudflared' })).toBe(false);
+});
+
 it('publishes both server installers with literal reviewed bodies, native first-presence footprints and scoped removals', () => {
   const parsed = parsePluginManifest(PLUGIN_MANIFEST);
   if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
