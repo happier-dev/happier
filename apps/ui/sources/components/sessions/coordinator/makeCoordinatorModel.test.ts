@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { OpenedSessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/actions';
+import type { SessionCoordinatorEffectV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorActionsV1';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
 import {
@@ -225,12 +226,12 @@ describe('Make coordinator partial outcome', () => {
         ])).toBe(next);
     });
 
-    const accepted = (operation: 'bot' | 'manager' | 'rule') => ({ operation, status: 'accepted' as const });
+    const accepted = (operation: SessionCoordinatorEffectV1['operation']) => ({ operation, status: 'accepted' as const });
 
     it('tells a refused Role apart from the other unfinished steps, keeping the done ones out of both', () => {
         const outcome = readMakeCoordinatorOutcome([
             { operation: 'role', status: 'failed', errorCode: 'role_policy_restart_required' },
-            accepted('bot'),
+            accepted('pin'),
             { operation: 'rule', ruleId: 'r1', status: 'not_attempted', errorCode: 'role_failed' },
         ]);
 
@@ -238,14 +239,14 @@ describe('Make coordinator partial outcome', () => {
     });
 
     it('counts a Role refusal alone as no other unfinished step, and a clean apply as done', () => {
-        expect(readMakeCoordinatorOutcome([{ operation: 'role', status: 'failed', errorCode: 'role_policy_restart_required' }, accepted('bot')]))
+        expect(readMakeCoordinatorOutcome([{ operation: 'role', status: 'failed', errorCode: 'role_policy_restart_required' }, accepted('pin')]))
             .toMatchObject({ done: false, roleRefusalCode: 'role_policy_restart_required', otherUnfinished: 0 });
-        expect(readMakeCoordinatorOutcome([accepted('bot'), accepted('rule')])).toEqual({ done: true, approvalPending: false, roleRefusalCode: null, otherUnfinished: 0 });
+        expect(readMakeCoordinatorOutcome([accepted('pin'), accepted('rule')])).toEqual({ done: true, approvalPending: false, roleRefusalCode: null, otherUnfinished: 0 });
     });
 
     it('keeps a step waiting for approval distinct from a failure', () => {
         const approval = { ok: true as const, status: 'approval_required' as const, approvalRequestId: 'a1' };
-        const outcome = readMakeCoordinatorOutcome([{ operation: 'manager', status: 'approval_required', approval } as never, accepted('bot')]);
+        const outcome = readMakeCoordinatorOutcome([{ operation: 'manager', status: 'approval_required', approval } as never, accepted('pin')]);
 
         expect(outcome).toMatchObject({ done: false, approvalPending: true, roleRefusalCode: null });
     });
