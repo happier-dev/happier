@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { captureAccountSettingsHistoryDestinationAuthorityV1, normalizeAccountSettingsHistoryClientV1,
   type AccountSettingsHistoryNormalizationCheckpointV1 } from './accountSettingsHistoryClientV1.js';
 import { deriveSavedSecretImportResourceIdV1 } from './savedSecretMutationOwner.js';
@@ -553,6 +553,34 @@ describe('Account Settings history destination capture', () => {
       }
     },
   );
+  it('starts all private authority reads before waiting for the first response', async () => {
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 });
+    const started: string[] = [];
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const capture = captureAccountSettingsHistoryDestinationAuthorityV1({ currentness, ports: {
+      isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+      unavailable: (_status, message): never => { throw new Error(message); },
+      request: async path => {
+        if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
+        if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
+        started.push(path);
+        await blocked;
+        return { status: 404, data: { error: 'not_found' } };
+      },
+    } });
+    try {
+      await vi.waitFor(() => {
+        expect(new Set(started)).toEqual(privateAuthorityPaths);
+        expect(started).toHaveLength(privateAuthorityPaths.size);
+      });
+    } finally {
+      release();
+      await capture;
+    }
+  });
+
   it('admits Connected presentation and exact warning history only from their own readable row revisions', async () => {
     const currentness = AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 });

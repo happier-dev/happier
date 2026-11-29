@@ -43,7 +43,7 @@ async function capturePrivateCatalogAuthority(ports: CapturePorts, currentness: 
   const revisions: AccountSettingsHistoryPrivateCatalogRevisionsV1 = {};
   const material = await ports.resolveTransferMaterial(currentness.mode);
   type PrivateRow = Readonly<{ status: string; revision?: number; content?: unknown }>;
-  const capture = async (path: string, field: keyof AccountSettingsHistoryPrivateCatalogRevisionsV1, root: string,
+  const capture = async (path: string, field: keyof AccountSettingsHistoryPrivateCatalogRevisionsV1, sourceRoots: readonly string[],
     parse: (data: unknown) => PrivateRow, opens: (content: unknown) => boolean) => {
     const response = await ports.request(path, { method: 'GET' });
     await assertCurrent(ports);
@@ -58,36 +58,41 @@ async function capturePrivateCatalogAuthority(ports: CapturePorts, currentness: 
     }
     if (row.status === 'present' && !opens(row.content)) return ports.unavailable(0, 'Private catalog authority cannot be opened');
     await assertCurrent(ports);
-    revisions[field] = row.revision;
-    roots.add(root);
+    return { field, revision: row.revision, sourceRoots };
   };
-  await capture(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, 'providerConnections', 'providerSettingsV1',
-    data => ProviderConnectionsRowReadResponseV1Schema.parse(data), content => openProviderConnectionsContentV1({
-      mode: currentness.mode, material, content }).status === 'opened');
-  await capture(ACP_CATALOG_ROWS_ROUTE_V1, 'acp', 'acpCatalogSettingsV1', data => AcpCatalogRowReadResponseV1Schema.parse(data),
-    content => openAcpCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened');
-  await capture(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, 'mcp', 'mcpServersSettingsV1', data => McpServerCatalogRowReadResponseV1Schema.parse(data),
-    content => openMcpServerCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened');
-  for (const key of ['configurations', 'purposes'] as const) {
-    const field = key === 'configurations' ? 'connectedConfigurations' : 'connectedPurposes';
-    await capture(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`, field, CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1[key],
+  const observed = await Promise.all([
+    capture(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, 'providerConnections', ['providerSettingsV1'],
+      data => ProviderConnectionsRowReadResponseV1Schema.parse(data), content => openProviderConnectionsContentV1({
+        mode: currentness.mode, material, content }).status === 'opened'),
+    capture(ACP_CATALOG_ROWS_ROUTE_V1, 'acp', ['acpCatalogSettingsV1'], data => AcpCatalogRowReadResponseV1Schema.parse(data),
+      content => openAcpCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened'),
+    capture(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, 'mcp', ['mcpServersSettingsV1'], data => McpServerCatalogRowReadResponseV1Schema.parse(data),
+      content => openMcpServerCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened'),
+    ...(['configurations', 'purposes'] as const).map(key => capture(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`,
+      key === 'configurations' ? 'connectedConfigurations' : 'connectedPurposes',
+      [CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1[key], ...CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key]],
       data => ConnectedAccountCatalogRowReadResponseV1Schema.parse(data), content => openConnectedAccountCatalogContentV1({
-        key, mode: currentness.mode, material, content }).status === 'opened');
-    if (revisions[field] !== undefined) CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key].forEach(root => roots.add(root));
+        key, mode: currentness.mode, material, content }).status === 'opened')),
+    capture(CONNECTED_PRESENTATION_ROWS_ROUTE_V1, 'connectedPresentation', CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
+      data => ConnectedPresentationRowReadResponseV1Schema.parse(data), content => openConnectedPresentationContentV1({
+        mode: currentness.mode, material, content }).status === 'opened'),
+    capture(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, 'connectedAcknowledgements', CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
+      data => ConnectedAcknowledgementsRowReadResponseV1Schema.parse(data), content => openConnectedAcknowledgementsContentV1({
+        mode: currentness.mode, material, content }).status === 'opened'),
+    capture(NOTIFICATION_CHANNELS_ROUTE_V1, 'notificationChannels', ['notificationChannelsV1'],
+      data => NotificationChannelCatalogReadResponseV1Schema.parse(data), content => openNotificationChannelCatalogContentV1({
+        mode: currentness.mode, material, content }).status === 'opened'),
+    capture(REMOTE_HOST_ROWS_ROUTE_V1, 'remoteHosts', ['remoteHostsV1'],
+      data => RemoteHostCatalogRowReadResponseV1Schema.parse(data), content => openRemoteHostCatalogContentV1({
+        mode: currentness.mode, material, content }).status === 'ready'),
+  ]);
+  await assertCurrent(ports);
+  // Keep the authority and checkpoint order stable regardless of network completion order.
+  for (const row of observed) {
+    if (!row) continue;
+    revisions[row.field] = row.revision;
+    for (const root of row.sourceRoots) roots.add(root);
   }
-  await capture(CONNECTED_PRESENTATION_ROWS_ROUTE_V1, 'connectedPresentation', CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0],
-    data => ConnectedPresentationRowReadResponseV1Schema.parse(data), content => openConnectedPresentationContentV1({
-      mode: currentness.mode, material, content }).status === 'opened');
-  await capture(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, 'connectedAcknowledgements', CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0],
-    data => ConnectedAcknowledgementsRowReadResponseV1Schema.parse(data), content => openConnectedAcknowledgementsContentV1({
-      mode: currentness.mode, material, content }).status === 'opened');
-  if (revisions.connectedAcknowledgements !== undefined) roots.add(CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[1]);
-  await capture(NOTIFICATION_CHANNELS_ROUTE_V1, 'notificationChannels', 'notificationChannelsV1',
-    data => NotificationChannelCatalogReadResponseV1Schema.parse(data), content => openNotificationChannelCatalogContentV1({
-      mode: currentness.mode, material, content }).status === 'opened');
-  await capture(REMOTE_HOST_ROWS_ROUTE_V1, 'remoteHosts', 'remoteHostsV1',
-    data => RemoteHostCatalogRowReadResponseV1Schema.parse(data), content => openRemoteHostCatalogContentV1({
-      mode: currentness.mode, material, content }).status === 'ready');
   return revisions;
 }
 
