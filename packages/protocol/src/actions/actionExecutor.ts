@@ -392,8 +392,7 @@ import {
   getActionSpecForCatalogSurface,
   pageResolvedStringActionOptions,
   projectActionDefinitionForExternalDiscovery,
-  projectActionDefinitionSummaryForExternalDiscovery,
-  searchSerializedActionSpecsForSurface,
+  searchActionDiscoveryDefinitionsForSurface,
   serializeActionFieldOptions,
 } from './actionCatalog.js';
 import { projectActionSpecSchemaSections } from './actionSpecSections.js';
@@ -6674,7 +6673,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return {
             ok: true,
             result: {
-              actionSpecs: searchSerializedActionSpecsForSurface({
+              actionSpecs: searchActionDiscoveryDefinitionsForSurface({
                 surface: ctx.surface ?? null,
                 purpose,
                 includeOutputSchema: !purpose && ctx.surface !== 'agent' && ctx.surface !== 'mcp' && ctx.surface !== 'cli' && ctx.surface !== 'voice',
@@ -6686,7 +6685,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 additionalDefinitions: listContributedActionDefinitions().filter((definition) => (
                   isContributedActionDefinitionEnabled(definition, discoveryContext)
                 )),
-              }).map(projectActionDefinitionSummaryForExternalDiscovery),
+              }),
             },
           };
         }
