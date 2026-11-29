@@ -27,6 +27,11 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
     blockComment?(range: PostgresqlStatementRange): void;
 }>) {
     const identifier = (char: string) => /[a-zA-Z0-9_$\u0080-\uFFFF]/.test(char);
+    const dollarTag = /\$(?:[a-zA-Z_\u0080-\uFFFF][a-zA-Z0-9_\u0080-\uFFFF]*)?\$/y;
+    const dollarPrefix = /\$[a-zA-Z0-9_\u0080-\uFFFF]*$/y;
+    const positionalParameter = /\$[0-9]+/y;
+    const numeric = /(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?)/y;
+    const numericTail = /(?:[eE][+-]?|[xXoObB])$/y;
     let quote: "'" | '"' | undefined;
     let escapeString = false;
     let dollar: string | undefined;
@@ -93,12 +98,13 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
             pending += chunk;
             let index = 0;
             const advance = (count = 1) => {
-                for (const char of pending.slice(index, index + count)) {
+                const end = index + count;
+                while (index < end) {
+                    const char = pending[index++]!;
                     beforePrevious = previous; previous = char;
                     if (char === '\n') physicalLineStart = true;
-                    else if (!/[ \t\r]/.test(char)) physicalLineStart = false;
+                    else if (char !== ' ' && char !== '\t' && char !== '\r') physicalLineStart = false;
                 }
-                index += count;
                 position += count;
             };
             while (index < pending.length) {
@@ -144,7 +150,7 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
                     continue;
                 }
                 if (dollar) {
-                    if (!final && dollar.startsWith(pending.slice(index)) && pending.length - index < dollar.length) break;
+                    if (!final && pending.length - index < dollar.length && dollar.startsWith(pending.slice(index))) break;
                     if (pending.startsWith(dollar, index)) {
                         advance(dollar.length); dollar = undefined;
                         emit('literal', quotedStart, position);
@@ -211,29 +217,32 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
                     escapeString = char === "'" && /e/i.test(previous) && !identifier(beforePrevious);
                     advance();
                 } else if (char === '$' && !identifier(previous)) {
-                    const remaining = pending.slice(index);
-                    const tag = /^\$(?:[a-zA-Z_\u0080-\uFFFF][a-zA-Z0-9_\u0080-\uFFFF]*)?\$/.exec(remaining)?.[0];
+                    dollarTag.lastIndex = index;
+                    const tag = dollarTag.exec(pending)?.[0];
                     if (tag) { quotedStart = position; dollar = tag; advance(tag.length); }
-                    else if (!final && /^\$[a-zA-Z0-9_\u0080-\uFFFF]*$/.test(remaining)) break;
                     else {
-                        const parameter = /^\$[0-9]+/.exec(remaining)?.[0];
+                        dollarPrefix.lastIndex = index;
+                        if (!final && dollarPrefix.test(pending)) break;
+                        positionalParameter.lastIndex = index;
+                        const parameter = positionalParameter.exec(pending)?.[0];
                         const start = position;
                         advance(parameter?.length ?? 1);
                         emit(parameter ? 'parameter' : 'symbol', start, position);
                     }
                 } else if (mode === 'statements' && (/[0-9]/.test(char) || (char === '.' && /[0-9]/.test(next ?? '')))) {
-                    const remaining = pending.slice(index);
-                    const numeric = /^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?)/.exec(remaining)![0];
+                    numeric.lastIndex = index;
+                    numeric.test(pending);
+                    numericTail.lastIndex = numeric.lastIndex;
                     // A chunk may end inside a numeric exponent or base prefix.
-                    if (!final && (numeric.length === remaining.length || /^(?:[eE][+-]?|[xXoObB])$/.test(remaining.slice(numeric.length)))) break;
-                    const start = position; advance(numeric.length); emit('literal', start, position);
+                    if (!final && (numeric.lastIndex === pending.length || numericTail.test(pending))) break;
+                    const start = position; advance(numeric.lastIndex - index); emit('literal', start, position);
                 } else if (identifier(char)) { word = char; wordStart = position; advance(); }
                 else {
                     if (char === '(') depth++; else if (char === ')') depth--;
                     const start = position; advance(); emit('symbol', start, position);
                 }
             }
-            pending = pending.slice(index);
+            pending = index === pending.length ? '' : pending.slice(index);
             if (final) {
                 flushWord();
                 if (directive && !directive.keySeen) refuse('unsupported_action', 'psql_client_command');

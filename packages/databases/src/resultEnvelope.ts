@@ -191,19 +191,24 @@ function fitCell(cell: DatabaseCellV1, build: (cell: DatabasePartialCellV1) => D
     }
 }
 
-function fitList<T>(items: T[], build: (items: T[], last: T | undefined) => DatabaseOperationResultV1,
-    fixedFramingBytes?: number): DatabaseOperationResultV1 {
+const incompleteBytes = serializedBytes(incomplete());
+function continuationBytes(next: DatabaseContinuationV1 | undefined): number {
+    return next ? serializedBytes(incomplete(next)) - incompleteBytes : 0;
+}
+
+function fitList<T>(items: readonly T[], build: (items: T[], completeness: DatabaseCompletenessV1) => DatabaseOperationResultV1,
+    next?: (item: T) => DatabaseContinuationV1): DatabaseOperationResultV1 {
+    const framingBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1(build([], incomplete()));
     let bytes = 0;
     let retained = 0;
     for (const item of items) {
         const nextBytes = bytes + serializedBytes(item) + (retained > 0 ? 1 : 0);
-        const framingBytes = fixedFramingBytes ?? measureExternalActionResultResponseEnvelopeUtf8BytesV1(build([], item));
-        if (framingBytes + nextBytes > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) break;
+        if (framingBytes + nextBytes + continuationBytes(next?.(item)) > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) break;
         bytes = nextBytes;
         retained += 1;
     }
     if (retained === 0 && items.length > 0) return unavailable;
-    const result = build(items.slice(0, retained), items[retained - 1]);
+    const result = build(items.slice(0, retained), incomplete(retained > 0 ? next?.(items[retained - 1]!) : undefined));
     return isExternalActionResultWithinResponseEnvelopeLimitV1(result) ? result : unavailable;
 }
 
@@ -250,12 +255,13 @@ function fitRows(input: DatabaseOperationInputV1, result: DatabaseRowsResultV1,
     build: (result: DatabaseRowsResultV1) => DatabaseOperationResultV1): DatabaseOperationResultV1 {
     const backward = input.operation === 'rows.read' && input.page.continuation?.kind === 'keyset' && input.page.continuation.direction === 'backward';
     const ordered = backward ? { ...result, rows: [...result.rows].reverse() } : result;
+    const framingBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1(build({ ...result, rows: [], completeness: incomplete() }));
     let bytes = 0;
     let retained = 0;
     for (const row of ordered.rows) {
         const nextBytes = bytes + serializedBytes(row) + (retained > 0 ? 1 : 0);
-        const framing = build({ ...result, rows: [], completeness: incomplete(continuation(input, ordered, retained + 1)) });
-        if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(framing) + nextBytes > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) break;
+        const next = continuation(input, ordered, retained + 1);
+        if (framingBytes + nextBytes + continuationBytes(next) > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) break;
         bytes = nextBytes;
         retained += 1;
     }
@@ -277,16 +283,16 @@ export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, resu
     if (isExternalActionResultWithinResponseEnvelopeLimitV1(result)) return result;
     if (!result.ok) return unavailable;
     if (result.operation === 'schemas.list' && input.operation === 'schemas.list') {
-        return fitList(result.schemas, (schemas, last) => ({ ...result, schemas, completeness: incomplete(last ? {
+        return fitList(result.schemas, (schemas, completeness) => ({ ...result, schemas, completeness }), last => ({
             kind: 'catalog', operation: input.operation, target: input.target, after: last.name,
             ...(input.database ? { database: input.database } : {}), ...(input.search !== undefined ? { search: input.search } : {}),
-        } : undefined) }));
+        }));
     }
     if (result.operation === 'relations.list' && input.operation === 'relations.list') {
-        return fitList(result.relations, (relations, last) => ({ ...result, relations, completeness: incomplete(last ? {
+        return fitList(result.relations, (relations, completeness) => ({ ...result, relations, completeness }), last => ({
             kind: 'catalog', operation: input.operation, target: input.target, after: last.relation.name, schema: input.schema,
             ...(input.database ? { database: input.database } : {}), ...(input.search !== undefined ? { search: input.search } : {}),
-        } : undefined) }));
+        }));
     }
     if (result.operation === 'rows.read') return fitRows(input, result.result, next => ({ ...result, result: next }));
     if (result.operation === 'cell.read') {
@@ -296,10 +302,9 @@ export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, resu
         const summaries = result.results.map(value => ({ columns: [], rows: [], completeness: incomplete(),
             ...(value.command !== undefined ? { command: value.command } : {}),
             ...(value.affectedRows !== undefined ? { affectedRows: value.affectedRows } : {}) }));
-        const buildSummaries = (entries: typeof summaries): DatabaseOperationResultV1 => ({ ...result, results: entries, completeness: incomplete() });
         // Admit acknowledgements first. If even their ordered list must be
         // shortened, do not traverse all original row/column metadata again.
-        const summaryPrefix = fitList(summaries, buildSummaries, measureExternalActionResultResponseEnvelopeUtf8BytesV1(buildSummaries([])));
+        const summaryPrefix = fitList(summaries, (entries, completeness) => ({ ...result, results: entries, completeness }));
         if (!summaryPrefix.ok || summaryPrefix.operation !== 'statement.run' || summaryPrefix.results.length < summaries.length) return summaryPrefix;
         // Reserve each later statement's metadata and incompleteness before rows.
         const results = result.results.map(value => ({ ...value, rows: [], completeness: incomplete() }));

@@ -28,6 +28,7 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
     const tokens: DatabaseLexicalToken[] = [];
     const ranges: DatabaseStatementRange[] = [];
     const sqliteParameter = /(?:\?[0-9]*|[:@$](?:::)*[\w$\u0080-\uFFFF]+(?:::[\w$\u0080-\uFFFF]*)*(?:\([^)\t\n\v\f\r ]*\))?)/y;
+    const numeric = /(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?)/y;
     let index = 0;
     let statementStart: number | undefined;
     let statementEnd = 0;
@@ -89,8 +90,10 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
             index += parameter?.length ?? 1;
             emit(parameter ? 'parameter' : 'symbol', start);
         } else if (/[0-9]/.test(char) || (char === '.' && /[0-9]/.test(next ?? ''))) {
-            const number = /^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?)/.exec(sql.slice(index))![0];
-            index += number.length; emit('literal', start);
+            numeric.lastIndex = index;
+            numeric.test(sql);
+            index = numeric.lastIndex;
+            emit('literal', start);
         } else if (/[a-zA-Z_$\u0080-\uFFFF]/.test(char)) {
             index++;
             while (/[a-zA-Z0-9_$\u0080-\uFFFF]/.test(sql[index] ?? '')) index++;
