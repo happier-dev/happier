@@ -14,6 +14,7 @@ export const CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1 = 1;
 
 /** Canonical Channels plugin identity for its own qualified contribution refs. */
 export const CONVERSATION_CORE_PLUGIN_ID_V1 = 'happier.channels';
+export const CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1 = 'connections-invalidated-v1';
 
 /** Content-free reasons retained by ingress and exposed by terminal attention reads. */
 export const CONVERSATION_NON_ADMISSION_REASONS_V1 = [

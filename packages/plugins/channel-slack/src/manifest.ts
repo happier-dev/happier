@@ -4,6 +4,9 @@ import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
+  ConversationProviderConnectionsInvalidatedV1Schema,
   ConversationProvidersContributionProtocolV1,
   ConversationProviderConnectionReconciliationSnapshotV1JsonSchema,
   ConversationProviderConnectionReconciliationSnapshotV1Schema,
@@ -172,8 +175,17 @@ function createSlackPlugin() {
           setupActionRef: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID },
         } },
       } },
-      'connections-invalidated-v1': { declaration: { kind: 'subscription', target: { kind: 'plugin',
-        event: { pluginId: 'happier.channels', localId: 'connections-invalidated-v1' } } }, handler: () => supervisor?.invalidateConnections() },
+      [CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1]: {
+        declaration: { kind: 'subscription', target: { kind: 'plugin', event: {
+          pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
+        } } },
+        handler: payload => {
+          const parsed = ConversationProviderConnectionsInvalidatedV1Schema.safeParse(payload);
+          if (!parsed.success) return;
+          const target = parsed.data.connection;
+          if (target === undefined || target.providerPluginId === SLACK_PLUGIN_ID) supervisor?.invalidateConnections(target?.connectionId);
+        },
+      },
     },
     // Machine roles (P03-MACHINE-ROLES §4.4): the Socket Mode supervisor is part of Work intake.
     machineRoles: { intake: { title: 'Slack Channels', description: 'Slack Socket Mode ingress on this Machine.', partOf: 'intake',

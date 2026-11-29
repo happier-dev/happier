@@ -101,8 +101,8 @@ export type DiscordGatewaySupervisorOptions = Readonly<{
 
 export type DiscordGatewaySupervisor = Readonly<{
   run(context: BackgroundServiceContext): Promise<void>;
-  /** Content-free manifest event hint; the current run owns the census read. */
-  invalidateConnections(): void;
+  /** Content-free manifest event hint; the current run owns the read. */
+  invalidateConnections(connectionId?: string): void;
   reconcile(context: BackgroundServiceContext): Promise<void>;
   /** One host target-Action owns each worker attempt's exact Account binding. */
   runWorkerAttempt(
@@ -288,7 +288,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
   let supervisorAbort: AbortController | null = null;
   let runPromise: Promise<void> | null = null;
   let disposed = false;
-  let invalidateSupervisor = (): void => {};
+  let invalidateSupervisor: (connectionId?: string) => void = () => {};
   let recoveryAt: number | undefined;
   let updateRequired = false;
 
@@ -647,17 +647,18 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     return true;
   };
 
-  const reconcile = async (context: BackgroundServiceContext): Promise<void> => {
-    if (updateRequired) return;
-    recoveryAt = undefined;
+  const reconcile = async (context: BackgroundServiceContext, connectionId?: string): Promise<void> => {
+    if (updateRequired || context.signal.aborted) return;
+    if (connectionId === undefined) recoveryAt = undefined;
     let source: unknown;
     try {
       source = await context.services.actions.execute(
         {
           pluginId: CHANNELS_CORE_PLUGIN_ID,
-          localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList,
+          localId: connectionId === undefined
+            ? CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList : CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,
         },
-        {},
+        connectionId === undefined ? {} : { connectionId },
         { signal: context.signal },
       );
     } catch (error) {
@@ -691,11 +692,13 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     }
     const retainedFingerprints = new Set(snapshots.map(connectionFingerprint));
     for (const entry of workers.values()) retainedFingerprints.add(entry.fingerprint);
+    const includesFingerprint = (fingerprint: string) => connectionId === undefined
+      || (JSON.parse(fingerprint) as { connectionId: string }).connectionId === connectionId;
     for (const fingerprint of terminalReasonByFingerprint.keys()) {
-      if (!retainedFingerprints.has(fingerprint)) terminalReasonByFingerprint.delete(fingerprint);
+      if (!retainedFingerprints.has(fingerprint) && includesFingerprint(fingerprint)) terminalReasonByFingerprint.delete(fingerprint);
     }
     for (const fingerprint of blockedUntilByFingerprint.keys()) {
-      if (!retainedFingerprints.has(fingerprint)) blockedUntilByFingerprint.delete(fingerprint);
+      if (!retainedFingerprints.has(fingerprint) && includesFingerprint(fingerprint)) blockedUntilByFingerprint.delete(fingerprint);
     }
     const retainedFactKeys = new Set(snapshots.map(connectionFactKey));
     for (const entry of workers.values()) retainedFactKeys.add(connectionFactKey(entry.snapshot));
@@ -704,7 +707,9 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     // it again, so retaining the payload for the rest of the daemon generation
     // only accumulates unreachable evidence under connection churn.
     for (const factKey of pendingFacts.keys()) {
-      if (!retainedFactKeys.has(factKey)) pendingFacts.delete(factKey);
+      if (retainedFactKeys.has(factKey)) continue;
+      const [id]: readonly [string, number] = JSON.parse(factKey);
+      if (connectionId === undefined || connectionId === id) pendingFacts.delete(factKey);
     }
 
     for (const snapshot of snapshots) {
@@ -764,8 +769,8 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       startWorker(snapshot, runtime, context);
     }
 
-    for (const [connectionId, entry] of workers) {
-      if (!currentIds.has(connectionId)) stopWorker(entry, 'reconcile');
+    for (const [id, entry] of workers) {
+      if ((connectionId === undefined || connectionId === id) && !currentIds.has(id)) stopWorker(entry, 'reconcile');
     }
   };
 
@@ -778,14 +783,18 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     const abortFromContext = (): void => controller.abort(context.signal.reason);
     if (context.signal.aborted) abortFromContext();
     else context.signal.addEventListener('abort', abortFromContext, { once: true });
-    let invalidated = true;
+    let discoverAll = true;
+    const changedConnections = new Set<string>();
+    const invalidated = () => discoverAll || changedConnections.size > 0;
     let resumeWait: (() => void) | undefined;
-    const wake = (): void => {
-      invalidated = true;
+    const wake = (connectionId?: string): void => {
+      if (connectionId === undefined) discoverAll = true;
+      else changedConnections.add(connectionId);
       resumeWait?.();
     };
+    const wakeOnAbort = () => wake();
     invalidateSupervisor = wake;
-    controller.signal.addEventListener('abort', wake, { once: true });
+    controller.signal.addEventListener('abort', wakeOnAbort, { once: true });
     // The manifest handler forwards content-free hints to this run's wake.
     // Initial admission reads unconditionally, and invalidations during a read
     // remain set until the next census, including at the read-to-wait boundary.
@@ -806,17 +815,20 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     runPromise = (async () => {
       try {
         while (!controller.signal.aborted) {
-          invalidated = false;
-          await reconcile({ ...context, signal: controller.signal });
+          const selected = discoverAll || changedConnections.size === 0 ? [undefined] : [...changedConnections];
+          discoverAll = false;
+          changedConnections.clear();
+          const current = { ...context, signal: controller.signal };
+          for (const connectionId of selected) await reconcile(current, connectionId);
           if (controller.signal.aborted) break;
-          if (invalidated) continue;
+          if (invalidated()) continue;
           const deadlines = [...blockedUntilByFingerprint.values()].filter(at => at > clock.now());
           if (recoveryAt !== undefined) deadlines.push(recoveryAt);
           const deadline = deadlines.length === 0 ? undefined : Math.min(...deadlines);
           const waitController = new AbortController();
           try {
             const changed = new Promise<void>(resolve => { resumeWait = resolve; });
-            if (invalidated || controller.signal.aborted) resumeWait?.();
+            if (invalidated() || controller.signal.aborted) resumeWait?.();
             if (deadline === undefined) await changed;
             else await Promise.race([
               changed,
@@ -831,7 +843,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         }
       } finally {
         invalidateSupervisor = () => {};
-        controller.signal.removeEventListener('abort', wake);
+        controller.signal.removeEventListener('abort', wakeOnAbort);
         await credentialResync.dispose();
         context.signal.removeEventListener('abort', abortFromContext);
         stopAllWorkers('generationRetired');
@@ -858,6 +870,6 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
 
   return Object.freeze({
     run, reconcile, runWorkerAttempt, dispose,
-    invalidateConnections() { invalidateSupervisor(); },
+    invalidateConnections(connectionId) { invalidateSupervisor(connectionId); },
   });
 }

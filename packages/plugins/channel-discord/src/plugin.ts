@@ -5,8 +5,11 @@ import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
   ConversationProviderConnectionReconciliationSnapshotV1JsonSchema,
   ConversationProviderConnectionReconciliationSnapshotV1Schema,
+  ConversationProviderConnectionsInvalidatedV1Schema,
   ConversationProvidersContributionProtocolV1,
 } from '@happier-dev/channels-protocol/v1';
 
@@ -86,7 +89,7 @@ const DISCORD_GATEWAY_WORKER_ATTEMPT_INPUT_SCHEMA = {
 
 type DiscordGatewayActivationBindings = Readonly<{
   run: DiscordGatewaySupervisor['run'];
-  invalidateConnections(): void;
+  invalidateConnections: DiscordGatewaySupervisor['invalidateConnections'];
   runWorkerAttempt: (
     input: unknown,
     context: Parameters<DiscordGatewaySupervisor['runWorkerAttempt']>[1],
@@ -110,8 +113,8 @@ function createDiscordGatewayActivationBindings(): DiscordGatewayActivationBindi
   };
 
   return Object.freeze({
-    invalidateConnections() {
-      currentSupervisor?.invalidateConnections();
+    invalidateConnections(connectionId) {
+      currentSupervisor?.invalidateConnections(connectionId);
     },
     async run(context) {
       await requireCurrentSupervisor().run(context);
@@ -423,17 +426,21 @@ function createDiscordPlugin() {
     },
   },
   events: {
-    'connections-invalidated-v1': {
+    [CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1]: {
       declaration: {
         kind: 'subscription',
         target: {
           kind: 'plugin',
-          event: { pluginId: 'happier.channels', localId: 'connections-invalidated-v1' },
+          event: { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1 },
         },
       },
-      handler: (_event, context) => {
+      handler: (payload, context) => {
+        const parsed = ConversationProviderConnectionsInvalidatedV1Schema.safeParse(payload);
+        if (!parsed.success) return;
+        const target = parsed.data.connection;
+        if (target !== undefined && target.providerPluginId !== DISCORD_PLUGIN_ID) return;
         context.services.logger.info('[Discord Gateway] Connections invalidated', { phase: 'connectionsInvalidated' });
-        gatewayActivationBindings.invalidateConnections();
+        gatewayActivationBindings.invalidateConnections(target?.connectionId);
       },
     },
     [DISCORD_AUTOMATION_MESSAGE_EVENT_ID]: {

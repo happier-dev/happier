@@ -26,6 +26,8 @@ import {
 import {
   CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
+  ConversationProviderConnectionsInvalidatedV1JsonSchema,
   CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationProviderConnectionReadInputV1Schema,
@@ -493,12 +495,12 @@ function createChannelsPlugin(): ChannelsPlugin {
     },
     settings: { 'pull-request-watch': SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION },
     events: {
-      'connections-invalidated-v1': {
+      [CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1]: {
         declaration: {
           kind: 'event',
           title: 'Channel connections changed',
           description: 'Content-free hint to reread the authoritative provider connection census.',
-          payloadSchema: { type: 'object', properties: {}, additionalProperties: false },
+          payloadSchema: ConversationProviderConnectionsInvalidatedV1JsonSchema,
         },
       },
     },

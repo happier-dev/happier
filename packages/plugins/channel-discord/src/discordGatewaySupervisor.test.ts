@@ -377,6 +377,37 @@ describe('Discord Gateway supervisor', () => {
     )).toEqual({ requiresFullSharedMessageContent: false });
   });
 
+  it('reads one addressed connection when Channels publishes a scoped invalidation', async () => {
+    vi.useFakeTimers();
+    const generation = new AbortController();
+    const supervisor = createDiscordGatewaySupervisor();
+    const current = snapshot({ enabled: false });
+    const selectors: unknown[] = [];
+    const actions = {
+      execute: async (action: Readonly<{ localId: string }>, input: unknown) => {
+        if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) selectors.push('all');
+        if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) selectors.push(input);
+        return { [current.connectionId]: current };
+      },
+    };
+    const context = backgroundContext({
+      actions, connectedAccounts: { watch: () => ({ dispose() {} }) }, http: {},
+    }, generation.signal);
+    const running = supervisor.run(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(selectors).toEqual(['all']);
+      supervisor.invalidateConnections(current.connectionId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(selectors).toEqual(['all', { connectionId: current.connectionId }]);
+    } finally {
+      generation.abort();
+      await running;
+      await supervisor.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('parks a configured connection census and wakes on Channels invalidation without losing an in-read change', async () => {
     vi.useFakeTimers();
     const generation = new AbortController();

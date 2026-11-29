@@ -14,6 +14,7 @@ import {
 import {
     QualifiedConnectedAccountRefSchema,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { PluginIdSchema } from '@happier-dev/plugin-sdk/manifest';
 import type {
     PluginContributionIdentity,
 } from '@happier-dev/plugin-sdk/manifest';
@@ -232,6 +233,19 @@ export type ConversationProviderConnectionReadInputV1 = ReturnType<
 >;
 export const ConversationProviderConnectionReadInputV1JsonSchema: PluginJsonSchema =
     /* @__PURE__ */ (() => ConversationProviderConnectionReadInputV1Schema.jsonSchema)();
+
+/** An omitted connection asks socket supervisors to reread their census. */
+export const ConversationProviderConnectionsInvalidatedV1Schema = defineProtocolObject({
+    connection: defineProtocolObject({
+        connectionId: ConversationConnectionIdV1ProtocolSchema,
+        providerPluginId: PluginIdSchema,
+    }, { policy: 'closed' }).optional(),
+}, { policy: 'closed' });
+export type ConversationProviderConnectionsInvalidatedV1 = ReturnType<
+    typeof ConversationProviderConnectionsInvalidatedV1Schema.parse
+>;
+export const ConversationProviderConnectionsInvalidatedV1JsonSchema: PluginJsonSchema =
+    /* @__PURE__ */ (() => ConversationProviderConnectionsInvalidatedV1Schema.jsonSchema)();
 
 /** An empty map covers absent and caller-ineligible connections without an oracle. */
 export const ConversationProviderConnectionReadResultV1Schema =

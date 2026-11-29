@@ -113,6 +113,8 @@ export {
     ConversationProviderConnectionReadResultV1Schema,
     ConversationProviderConnectionReconciliationSnapshotV1JsonSchema,
     ConversationProviderConnectionReconciliationSnapshotV1Schema,
+    ConversationProviderConnectionsInvalidatedV1JsonSchema,
+    ConversationProviderConnectionsInvalidatedV1Schema,
     ConversationProviderConnectionsListInputV1JsonSchema,
     ConversationProviderConnectionsListInputV1Schema,
     ConversationProviderConnectionsListResultV1JsonSchema,
@@ -122,6 +124,7 @@ export {
 } from './connection.js';
 export type {
     ConversationProviderConnectionInputV1,
+    ConversationProviderConnectionsInvalidatedV1,
     ConversationProviderConnectionReadInputV1,
     ConversationProviderConnectionReadResultV1,
     ConversationProviderConnectionReconciliationSnapshotV1,

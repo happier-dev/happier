@@ -1,6 +1,10 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { ConversationProvidersContributionProtocolV1 } from '@happier-dev/channels-protocol/v1';
+import {
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
+  ConversationProvidersContributionProtocolV1,
+} from '@happier-dev/channels-protocol/v1';
 import { assertConversationProviderContributionV1 } from '@happier-dev/channels-protocol/testing/v1';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -240,6 +244,44 @@ describe('Discord Channel plugin activation', () => {
       expect(authorizedMaterialize).toHaveBeenCalledTimes(1);
       expect(authorizedRequest).toHaveBeenCalledTimes(3);
     } finally {
+      await testkit.dispose();
+    }
+  });
+
+  it('routes the registered event payload to its addressed connection and ignores another provider', async () => {
+    const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    const controller = new AbortController();
+    const execute = vi.fn(async (_action: unknown, _input: unknown) => ({}));
+    const { session: _session, ...base } = providerActionContext({
+      callerPluginId: 'happier.channels', materialize: vi.fn(), request: vi.fn(),
+    });
+    const context = {
+      ...base,
+      surface: 'background' as const,
+      signal: controller.signal,
+      services: {
+        ...base.services,
+        actions: { execute } as PluginInvocationContext['services']['actions'],
+        connectedAccounts: { ...base.services.connectedAccounts, watch: () => ({ dispose() {} }) },
+        logger: { info() {}, warn() {} } as PluginInvocationContext['services']['logger'],
+      },
+    };
+    const run = testkit.registration('backgroundServices', DISCORD_GATEWAY_BACKGROUND_SERVICE_ID);
+    const invalidate = testkit.registration('events', CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1);
+    if (!run || !invalidate) throw new Error('Missing Discord runtime registration');
+    const running = run(context);
+    try {
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+      await invalidate({ connection: { connectionId: 'slack-connection', providerPluginId: 'happier.channel.slack' } }, context);
+      await invalidate({ connection: { connectionId: 'discord-connection', providerPluginId: 'happier.channel.discord' } }, context);
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+      expect(execute.mock.calls.map(([action, input]) => [action, input])).toEqual([
+        [{ pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList }, {}],
+        [{ pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead }, { connectionId: 'discord-connection' }],
+      ]);
+    } finally {
+      controller.abort();
+      await running;
       await testkit.dispose();
     }
   });

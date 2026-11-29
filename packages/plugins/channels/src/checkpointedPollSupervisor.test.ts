@@ -91,6 +91,46 @@ function backgroundContext(
 }
 
 describe('Checkpointed poll supervisor', () => {
+  it('emits the affected provider and connection for an exact change and keeps reset broad', async () => {
+    const controller = new AbortController();
+    const emit = vi.fn(async () => ({ status: 'admitted' as const, sequence: 1, subscriberCount: 2 }));
+    let notifyConnections: CollectionListener | undefined;
+    const rows = connectionRows(2).map((row, index) => ({
+      ...row,
+      value: { ...row.value, payload: { providerPluginId: index === 0
+        ? 'happier.channel.slack' : 'happier.channel.discord' } },
+    }));
+    const base = backgroundContext(controller.signal);
+    const context = { ...base, services: { ...base.services, storage: { account: { collection: () => ({
+      get: async () => null,
+      query: async (request: PollTestSelection) => ({
+        rows: request.prefix?.[0] === 'connection' ? rows : [], changeCursor: 1,
+      }),
+      watch: (selection: PollTestSelection, notify: CollectionListener) => {
+        if (selection.prefix?.[0] === 'connection') notifyConnections = notify;
+        return { dispose() {} };
+      },
+    }) } }, events: { ...base.services.events, plugin: { emit } } } } as unknown as BackgroundServiceContext;
+    const supervisor = createIngressSupervisor();
+    const running = supervisor.run(context);
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(emit).not.toHaveBeenCalled();
+      rows[0] = { ...rows[0]!, revision: 2 };
+      notifyConnections?.({ kind: 'changed', changeCursor: 2, rowIds: ['connection-1'] });
+      await vi.waitFor(() => expect(emit).toHaveBeenCalledExactlyOnceWith('connections-invalidated-v1', {
+        connection: { connectionId: 'connection-1', providerPluginId: 'happier.channel.slack' },
+      }, expect.objectContaining({ signal: expect.any(AbortSignal) })));
+      notifyConnections?.({ kind: 'reset', changeCursor: 3 });
+      await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(2));
+      expect(emit).toHaveBeenLastCalledWith('connections-invalidated-v1', {}, expect.any(Object));
+    } finally {
+      controller.abort();
+      await running;
+      await supervisor.dispose();
+    }
+  });
+
   it('skips Collection reads on Machine-only notices and wakes provider reconciliation on Event source changes', async () => {
     const controller = new AbortController();
     type SourceInvalidation = Pick<HostEventEnvelope<'@happier/automation/event-sources-invalidated'>, 'payload'>;

@@ -69,6 +69,8 @@ describe('Channels V1 provider barrel', () => {
             'ConversationProviderConnectionStopInputV1Schema',
             'ConversationProviderConnectionStopResultV1JsonSchema',
             'ConversationProviderConnectionStopResultV1Schema',
+            'ConversationProviderConnectionsInvalidatedV1JsonSchema',
+            'ConversationProviderConnectionsInvalidatedV1Schema',
             'ConversationProviderConnectionsListInputV1JsonSchema',
             'ConversationProviderConnectionsListInputV1Schema',
             'ConversationProviderConnectionsListResultV1JsonSchema',

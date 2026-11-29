@@ -70,7 +70,7 @@ export function createSlackSocketSupervisor() {
   const workers = new Map<string, WorkerEntry>();
   const pendingFacts = new Map<string, Fact[]>();
   const retryAt = new Map<string, number>();
-  let wake = (): void => {};
+  let wake: (connectionId?: string) => void = () => {};
   let running: Promise<void> | null = null;
   let abortRun: AbortController | null = null;
   let disposed = false;
@@ -210,14 +210,15 @@ export function createSlackSocketSupervisor() {
     return true;
   };
 
-  const reconcile = async (context: BackgroundServiceContext): Promise<void> => {
-    if (updateRequired) return;
-    recoveryAt = undefined;
+  const reconcile = async (context: BackgroundServiceContext, connectionId?: string): Promise<void> => {
+    if (updateRequired || context.signal.aborted) return;
+    if (connectionId === undefined) recoveryAt = undefined;
     let listed: ReturnType<typeof ConversationProviderConnectionsSnapshotV1Schema.parse>;
     try {
       listed = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute({
-        pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList,
-      }, {}, { signal: context.signal }));
+        pluginId: 'happier.channels', localId: connectionId === undefined
+          ? CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList : CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,
+      }, connectionId === undefined ? {} : { connectionId }, { signal: context.signal }));
     } catch (error) {
       if (stopOnCollectionUpdateRequired(error, context)) return;
       retryReconciliation(); return;
@@ -261,9 +262,17 @@ export function createSlackSocketSupervisor() {
         }
       })();
     }
-    for (const [id, entry] of workers) if (!current.has(id)) stopEntry(entry, 'reconcile');
-    for (const key of pendingFacts.keys()) if (!retainedFactKeys.has(key)) pendingFacts.delete(key);
-    for (const id of retryAt.keys()) if (!current.has(id)) retryAt.delete(id);
+    for (const [id, entry] of workers) {
+      if ((connectionId === undefined || connectionId === id) && !current.has(id)) stopEntry(entry, 'reconcile');
+    }
+    for (const key of pendingFacts.keys()) {
+      if (retainedFactKeys.has(key)) continue;
+      const [id]: readonly [string, number] = JSON.parse(key);
+      if (connectionId === undefined || connectionId === id) pendingFacts.delete(key);
+    }
+    for (const id of retryAt.keys()) {
+      if ((connectionId === undefined || connectionId === id) && !current.has(id)) retryAt.delete(id);
+    }
   };
 
   const run = async (context: BackgroundServiceContext): Promise<void> => {
@@ -271,9 +280,15 @@ export function createSlackSocketSupervisor() {
     if (updateRequired) return;
     const controller = new AbortController();
     abortRun = controller;
-    let invalidated = true;
+    let discoverAll = true;
+    const changedConnections = new Set<string>();
+    const invalidated = () => discoverAll || changedConnections.size > 0;
     let resume: (() => void) | undefined;
-    wake = () => { invalidated = true; resume?.(); };
+    wake = connectionId => {
+      if (connectionId === undefined) discoverAll = true;
+      else changedConnections.add(connectionId);
+      resume?.();
+    };
     const abort = () => { controller.abort(); wake(); };
     context.signal.addEventListener('abort', abort, { once: true });
     if (context.signal.aborted) abort();
@@ -285,10 +300,13 @@ export function createSlackSocketSupervisor() {
     running = (async () => {
       try {
         while (!controller.signal.aborted) {
-          invalidated = false;
-          await reconcile({ ...context, signal: controller.signal });
+          const selected = discoverAll || changedConnections.size === 0 ? [undefined] : [...changedConnections];
+          discoverAll = false;
+          changedConnections.clear();
+          const current = { ...context, signal: controller.signal };
+          for (const connectionId of selected) await reconcile(current, connectionId);
           if (controller.signal.aborted) break;
-          if (invalidated) continue;
+          if (invalidated()) continue;
           const deadlines = [...retryAt.values()].filter(at => at > Date.now());
           if (recoveryAt !== undefined) deadlines.push(recoveryAt);
           const deadline = deadlines.length === 0 ? undefined : Math.min(...deadlines);
@@ -297,7 +315,7 @@ export function createSlackSocketSupervisor() {
             await new Promise<void>(resolve => {
               resume = resolve;
               if (deadline !== undefined) timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
-              if (invalidated || controller.signal.aborted) resolve();
+              if (invalidated() || controller.signal.aborted) resolve();
             });
           } finally { clearTimeout(timer); resume = undefined; }
         }
@@ -314,7 +332,7 @@ export function createSlackSocketSupervisor() {
 
   return {
     run,
-    invalidateConnections(): void { wake(); },
+    invalidateConnections(connectionId?: string): void { wake(connectionId); },
     runWorkerAttempt,
     async dispose(): Promise<void> {
       disposed = true;

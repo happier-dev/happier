@@ -260,6 +260,13 @@ Discord consumes that result when selecting Gateway intents. Event-source
 invalidation wakes the existing connection reconciliation path, including after
 arming or disarming a standalone source.
 
+An exact Channels connection or binding change sends the affected connection
+ID and provider plugin ID through the existing connections invalidation
+event. Slack and Discord read the addressed connection through the existing
+caller-scoped Connection Action when the hint names their provider. Pairing,
+Event source definition changes and Collection reset can still require a
+provider census. The hints carry identities only.
+
 ## Channel Session status (unreleased 0.3)
 
 The Channels outward projection consumes accepted input provenance and the

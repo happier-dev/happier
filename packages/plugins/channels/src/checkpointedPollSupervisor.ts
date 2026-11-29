@@ -2,7 +2,9 @@ import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/backgroun
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, type PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
 import {
+  CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
   MAX_CONVERSATION_RECEIVE_WAIT_MS,
+  type ConversationProviderConnectionsInvalidatedV1,
 } from '@happier-dev/channels-protocol/v1';
 
 import {
@@ -139,15 +141,18 @@ function logIngressSupervisorFailure(
   });
 }
 
-async function readCurrentConnections(context: BackgroundServiceContext): Promise<readonly Readonly<{
+type ConnectionDiscoveryRow = Readonly<{
   connectionId: string;
   revision: number;
+  providerPluginId: string | undefined;
   retryAt?: number;
   durablePush?: true;
   desiredKey?: string;
-}>[]> {
+}>;
+
+async function readCurrentConnections(context: BackgroundServiceContext): Promise<readonly ConnectionDiscoveryRow[]> {
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  const result: Array<{ connectionId: string; revision: number; retryAt?: number; durablePush?: true; desiredKey?: string }> = [];
+  const result: ConnectionDiscoveryRow[] = [];
   let cursor: string | undefined;
   do {
     const page = await collection.query({
@@ -164,10 +169,12 @@ async function readCurrentConnections(context: BackgroundServiceContext): Promis
       const failure = payload !== undefined && isJsonRecord(payload) ? payload.pollFailure : undefined;
       const transport = payload !== undefined && isJsonRecord(payload) ? payload.transport : undefined;
       const origin = payload !== undefined && isJsonRecord(payload) ? payload.transportOrigin : undefined;
+      const providerPluginId = payload !== undefined && isJsonRecord(payload) ? payload.providerPluginId : undefined;
       const retryAt = failure !== undefined && isJsonRecord(failure) && failure.phase === 'retryDue'
         && typeof failure.retryNotBeforeMs === 'number' && Number.isSafeInteger(failure.retryNotBeforeMs)
         ? failure.retryNotBeforeMs : undefined;
       result.push({ connectionId, revision: row.revision, ...(retryAt === undefined ? {} : { retryAt }),
+        providerPluginId: typeof providerPluginId === 'string' ? providerPluginId : undefined,
         ...(transport !== undefined && isJsonRecord(transport) && transport.kind === 'durablePush' ? {
           durablePush: true as const,
           // Scheduling input only: the endpoint owner reads and admits current
@@ -222,9 +229,11 @@ export function createIngressSupervisor(
     const wake = createSupervisorWake(supervisorController.signal);
     // null parks a permanent boundary failure until stored input changes;
     // Infinity remains an ordinary ineligible connection awaiting its watch.
-    const pollDeadlines = new Map<string, { revision: number; deadline: number | null; retryAt?: number; durablePush?: true; desiredKey?: string; thrownFailures?: number;
-      input: WatchedPollInput; observation: { dispose(): void } }>();
+    const pollDeadlines = new Map<string, Omit<ConnectionDiscoveryRow, 'connectionId'> & {
+      deadline: number | null; thrownFailures?: number; input: WatchedPollInput; observation: { dispose(): void };
+    }>();
     let discoverConnections = true;
+    let publishConnectionChanges = false;
     const observations: Array<{ dispose(): void }> = [];
     // The polls this generation started and has not yet seen settle, keyed by
     // connection. It is the whole of the concurrency contract: a key that is
@@ -305,26 +314,30 @@ export function createIngressSupervisor(
           if (notice.kind === 'reset') reconcileHeldBots = true;
           invalidateDueWork();
         }));
-        const invalidateProviderConnections = () => {
+        const invalidateProviderConnections = (hint: ConversationProviderConnectionsInvalidatedV1 = {}) => {
           context.services.logger.info('[Channels] Provider connections invalidated', { phase: 'connectionsInvalidated' });
-          void context.services.events.plugin.emit('connections-invalidated-v1', {}, { signal: supervisorController.signal })
+          void context.services.events.plugin.emit(CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1, hint, { signal: supervisorController.signal })
             .then(result => context.services.logger.info('[Channels] Provider invalidation admitted', {
               phase: 'connectionsInvalidationAdmitted', subscriberCount: result.subscriberCount,
             }))
             .catch(error => logIngressSupervisorFailure(context, 'connection-discovery', error));
         };
-        if (options.pairing !== undefined) observations.push(options.pairing.subscribe(invalidateProviderConnections));
+        const invalidateProviderConnection = (connectionId: string, providerPluginId: string | undefined) => {
+          invalidateProviderConnections(providerPluginId === undefined ? {} : { connection: { connectionId, providerPluginId } });
+        };
+        if (options.pairing !== undefined) observations.push(options.pairing.subscribe(() => invalidateProviderConnections()));
         observations.push(context.services.events.host.subscribe({
           eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' },
         }, event => {
           if (event.payload.definitionsChanged !== false) invalidateProviderConnections();
         }));
         observations.push(collection.watch({ index: CHANNEL_STATE_INDEX_ID.byKind,
-          prefix: [CHANNEL_STATE_RECORD_KIND.connection], order: 'asc' }, () => {
+          prefix: [CHANNEL_STATE_RECORD_KIND.connection], order: 'asc' }, notice => {
           discoverConnections = true;
           // Connection placement also decides which due rows this runner owns.
           invalidateDueWork();
-          invalidateProviderConnections();
+          if (notice?.kind === 'changed' && notice.rowIds) publishConnectionChanges = true;
+          else invalidateProviderConnections();
         }));
         while (!supervisorController.signal.aborted) {
           wake.reset();
@@ -336,14 +349,27 @@ export function createIngressSupervisor(
           try {
             if (discoverConnections) {
               discoverConnections = false;
-              const connections = await readCurrentConnections(workerContext);
+              const publishChanges = publishConnectionChanges;
+              publishConnectionChanges = false;
+              const connections = await readCurrentConnections(workerContext).catch(error => {
+                publishConnectionChanges ||= publishChanges;
+                throw error;
+              });
               const currentIds = new Set(connections.map(connection => connection.connectionId));
               for (const [id, schedule] of pollDeadlines) if (!currentIds.has(id)) {
                 pollDeadlines.delete(id);
                 schedule.observation.dispose();
+                if (publishChanges) invalidateProviderConnection(id, schedule.providerPluginId);
               }
               for (const { connectionId, ...schedule } of connections) {
                 const current = pollDeadlines.get(connectionId);
+                if (publishChanges && (current?.revision !== schedule.revision
+                  || current?.providerPluginId !== schedule.providerPluginId)) {
+                  invalidateProviderConnection(connectionId, schedule.providerPluginId);
+                  if (current?.providerPluginId && current.providerPluginId !== schedule.providerPluginId) {
+                    invalidateProviderConnection(connectionId, current.providerPluginId);
+                  }
+                }
                 // An unchanged connection keeps its deadline and failure
                 // progress. Endpoints follow only their desired target.
                 const unchanged = current !== undefined && (schedule.durablePush
@@ -362,7 +388,7 @@ export function createIngressSupervisor(
                   input.pending = notice;
                   wake.wake();
                 });
-                const next = unchanged ? current : { ...schedule, input, observation, deadline: 0 };
+                const next = unchanged ? { ...current, ...schedule } : { ...schedule, input, observation, deadline: 0 };
                 pollDeadlines.set(connectionId, next);
               }
             }
@@ -399,7 +425,7 @@ export function createIngressSupervisor(
               if (input.revision !== undefined) {
                 const bindingChanged = input.revision.binding !== revision.binding;
                 const checkpointChanged = input.revision.checkpoint !== revision.checkpoint;
-                if (bindingChanged) invalidateProviderConnections();
+                if (bindingChanged) invalidateProviderConnection(connectionId, schedule.providerPluginId);
                 if ((bindingChanged && !schedule.durablePush) || (checkpointChanged && schedule.deadline === null)) {
                   pollDeadlines.set(connectionId, { ...schedule, deadline: 0, thrownFailures: 0 });
                 }

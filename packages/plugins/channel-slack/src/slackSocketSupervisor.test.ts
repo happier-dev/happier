@@ -287,7 +287,7 @@ describe('Slack socket supervisor through real target worker Action', () => {
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 
-  it('reconciles 5 connections with 1 connectionsList and 0 connectionRead RPCs', async () => {
+  it('uses one census at boot and one exact read for a connection invalidation', async () => {
     vi.useFakeTimers();
     const h = harness();
     const five = Object.fromEntries(Array.from({ length: 5 }, (_, index) => {
@@ -296,7 +296,7 @@ describe('Slack socket supervisor through real target worker Action', () => {
     }));
     const baseExecute = h.background.services.actions.execute;
     let listCalls = 0;
-    let readCalls = 0;
+    const readCalls: unknown[] = [];
     const execute = vi.fn(async (action: string | Readonly<{ pluginId: string; localId: string }>, value: unknown, options?: Readonly<{ signal?: AbortSignal }>) => {
       if (typeof action !== 'string' && action.pluginId === 'happier.channels') {
         if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) {
@@ -304,7 +304,9 @@ describe('Slack socket supervisor through real target worker Action', () => {
           return five;
         }
         if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
-          readCalls += 1;
+          readCalls.push(value);
+          const { connectionId } = value as { connectionId: string };
+          return { [connectionId]: five[connectionId] };
         }
       }
       return await baseExecute(action as never, value as never, options as never);
@@ -313,12 +315,13 @@ describe('Slack socket supervisor through real target worker Action', () => {
     const running = h.supervisor.run(context);
     try {
       await vi.waitFor(() => expect(h.socketsOpened).toBe(5));
-      expect(readCalls).toBe(0);
+      expect(readCalls).toEqual([]);
       const beforeInvalidate = listCalls;
-      h.supervisor.invalidateConnections();
+      h.supervisor.invalidateConnections('connection-2');
       await vi.advanceTimersByTimeAsync(0);
-      expect(listCalls - beforeInvalidate).toBe(1);
-      expect(readCalls).toBe(0);
+      expect(listCalls - beforeInvalidate).toBe(0);
+      expect(readCalls).toEqual([{ connectionId: 'connection-2' }]);
+      expect(h.socketsClosed).toBe(0);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 
