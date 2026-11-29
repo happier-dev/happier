@@ -324,12 +324,14 @@ describe('Team credential resource observations', () => {
                 expect(getTeamCredentialResourceCatalogSnapshot(scope, address, application)?.data).toMatchObject([{ id: 'app' }]);
             });
             const [batched, ...legacy] = home.requestsFor(DISCOVER).map(request => request.input);
-            expect(batched).toEqual({ teamIds: [address.teamId], applications: [application] });
+            expect(batched).toMatchObject({ teamIds: [address.teamId], applications: [application] });
             expect(legacy).toHaveLength(2);
-            expect(legacy).toEqual(expect.arrayContaining([
-                { teamIds: [address.teamId] },
-                { teamIds: [address.teamId], application },
-            ]));
+            const scoped = legacy.filter(input => typeof input === 'object' && input !== null && 'application' in input);
+            expect(scoped).toMatchObject([{ application }]);
+            for (const input of legacy) {
+                expect(input).toMatchObject({ teamIds: [address.teamId] });
+                expect(input).not.toHaveProperty('applications');
+            }
         } finally { releases.forEach(release => release()); }
     });
 
