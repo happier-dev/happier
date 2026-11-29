@@ -21,6 +21,7 @@ import {
   resetActiveAccountSettingsSnapshotForTests,
     setActiveAccountSettingsSnapshot,
     subscribeActiveAccountSettingsSnapshot,
+    subscribeActiveAccountLifetimeChanges,
 } from './activeAccountSettingsSnapshot';
 
 function snapshot(params: Readonly<{
@@ -47,6 +48,25 @@ const configuredExternalSessionSourceRevisions = activeAccountSettingsSnapshot a
 }>;
 
 describe('active account settings snapshot publication', () => {
+  it('wakes lifetime observers only when the bound Account changes', () => {
+    const base = snapshot({ scopeKey: 'background-account', version: 1, timing: 'after_runtime_idle' });
+    setActiveAccountSettingsSnapshot(base);
+    const listener = vi.fn();
+    const unsubscribe = subscribeActiveAccountLifetimeChanges(listener);
+    try {
+      setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 2,
+        settings: accountSettingsParse({ analyticsOptOut: true }) });
+      setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 3, source: 'cache' });
+      expect(listener).not.toHaveBeenCalled();
+      setActiveAccountSettingsSnapshot({ ...base, scopeKey: 'replacement-account' });
+      expect(listener).toHaveBeenCalledTimes(1);
+      clearActiveAccountSettingsSnapshot();
+      expect(listener).toHaveBeenCalledTimes(2);
+      setActiveAccountSettingsSnapshot(base);
+      expect(listener).toHaveBeenCalledTimes(3);
+    } finally { unsubscribe(); }
+  });
+
   it('retains Connected Account record identity when only its revision or cleanup changes', () => {
     const base = snapshot({ scopeKey: 'connected-record-sharing', version: 1, timing: 'after_runtime_idle' });
     const record = { key: 'configurations' as const, value: { v: 1 as const, entries: [] } };

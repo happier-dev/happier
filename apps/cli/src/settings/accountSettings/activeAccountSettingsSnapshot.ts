@@ -1140,6 +1140,17 @@ export function subscribeActiveAccountSettingsSnapshotChanges(
   });
 }
 
+/** Observe Account binding and retirement independently of preferences and catalogs. */
+export function subscribeActiveAccountLifetimeChanges(listener: () => void): () => void {
+  let lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+  return subscribeActiveAccountSettingsSnapshot(() => {
+    const currentLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+    if (currentLifetime === lifetime) return;
+    lifetime = currentLifetime;
+    listener();
+  });
+}
+
 export type ActiveAccountSettingsKeys = Readonly<{
   settings?: readonly string[];
   rawSettings?: readonly string[];

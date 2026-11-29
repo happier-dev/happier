@@ -34,10 +34,7 @@ import {
 } from '../sourceAuthority';
 import { createPluginDisposableRegistry } from './disposables';
 import { logger } from '@/ui/logger';
-import {
-    getActiveAccountSettingsSnapshotLifetimeToken,
-    subscribeActiveAccountSettingsSnapshotChanges,
-} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { subscribeActiveAccountLifetimeChanges } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type {
     PluginDaemonModuleNamespace,
     ResolvedPluginHookHandler,
@@ -1289,11 +1286,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         if (backgroundServicesStarted || lifecycleState !== 'active') return;
         backgroundServicesStarted = true;
         if (params.invocationServices && backgroundServiceRegistrations.some(({ refreshOnAccountLifetimeChange }) => refreshOnAccountLifetimeChange)) {
-            let accountLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-            unsubscribeBackgroundAccountLifetime = subscribeActiveAccountSettingsSnapshotChanges(() => {
-                const currentLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-                if (currentLifetime === accountLifetime) return;
-                accountLifetime = currentLifetime;
+            unsubscribeBackgroundAccountLifetime = subscribeActiveAccountLifetimeChanges(() => {
                 backgroundServiceRunnerHost.refreshAccountContexts();
             });
         }
