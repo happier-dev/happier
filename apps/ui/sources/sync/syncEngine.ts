@@ -8897,17 +8897,8 @@ class Sync {
                   ...(embedScope ? { sessionId: embedScope.scope.sessionId } : {}),
                   credentials, currentCursor: this.changesCursor, request, isCurrent,
               });
+              // Bootstrap readiness has its own signal. A baseline only establishes the feed position.
               if (cursor !== null && isCurrent() && this.changesCursor === null) this.changesCursor = cursor;
-              if (!isCurrent()) return;
-              if (!embedScope) {
-                  const refreshedServerId = this.getAppliedTransportTarget()?.serverId ?? '';
-                  // Capturing the initial cursor establishes a baseline without changing Session access.
-                  if (refreshedServerId) publishHomeAccountChange(refreshedServerId, undefined, {
-                      usageQueryAffects: false,
-                      sessionListQueryAffects: false,
-                      sessionAccessAffects: false,
-                  });
-              }
           })();
           if (embedScope) {
               this.bootstrapForegroundReady = initialBaseReady;
