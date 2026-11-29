@@ -29,10 +29,16 @@ describe('new Review creation read cost', () => {
             reviewMetadata: { projectSourceId: null, workflowId: null, subjectKind: 'repository' as const,
                 sourceKind: 'direct' as const, state: 'running' as const, currentRoundOrdinal: 1, startedAt: 10, finishedAt: null },
         };
-        const reads = { artifact: 0, metadata: 0 };
+        const reads = { identity: 0, content: 0, metadata: 0 };
         const stop = observePrismaRequests(db, { before: request => {
             if (request.action !== 'findUnique') return;
-            if (request.model === 'Artifact') reads.artifact++;
+            if (request.model === 'Artifact' && request.args && typeof request.args === 'object') {
+                const select: unknown = Reflect.get(request.args, 'select');
+                if (select && typeof select === 'object') {
+                    if (Object.keys(select).length === 1 && Reflect.get(select, 'id') === true) reads.identity++;
+                    if (Reflect.get(select, 'header') === true && Reflect.get(select, 'body') === true) reads.content++;
+                }
+            }
             if (request.model === 'ReviewMetadata') reads.metadata++;
         } });
         let created: Awaited<ReturnType<typeof createArtifact>>;
@@ -42,8 +48,8 @@ describe('new Review creation read cost', () => {
         expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({
             currentRoundOrdinal: 1, state: 'running', startedAt: new Date(10), finishedAt: null,
         });
-        // One existence read and the two publication/admission reads; no duplicate content or metadata read.
-        expect(reads).toEqual({ artifact: 3, metadata: 0 });
+        // Publication locks have provider-specific reads; count the create owner's duplicate work.
+        expect(reads).toEqual({ identity: 1, content: 0, metadata: 0 });
 
         expect(await createArtifact(input)).toMatchObject({ ok: true, didWrite: false, artifact: { id: artifactId } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
