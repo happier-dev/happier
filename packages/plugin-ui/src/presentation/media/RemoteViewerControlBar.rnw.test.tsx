@@ -10,12 +10,12 @@ import {
   type RemoteViewerControlBarHost,
   type RemoteViewerControlBarProps,
 } from './RemoteViewerControlBar.js';
-import { useRemoteViewerActions } from './useRemoteViewerActions.js';
+import { useRemoteViewerActions, type RemoteViewerModifier } from './useRemoteViewerActions.js';
 
 // The host's leaves are the seam: each host draws its own glass and buttons. These plain leaves expose
 // exactly what the shared bar hands them, so the bar's own panels, order and input intent run for real.
 const host: RemoteViewerControlBarHost = {
-  Surface: (props) => <View testID={props.testID}>{props.children}</View>,
+  Surface: (props) => <View testID={props.testID} dataSet={{ reserve: String(props.reserve) }}>{props.children}</View>,
   IconButton: (props) => (
     <Pressable
       testID={props.testID}
@@ -55,10 +55,12 @@ function Bar(
     gestures: HappierLiveStreamInputGesture[];
     handBack?: RemoteViewerControlBarProps['handBack'];
     mode?: 'direct' | 'trackpad';
+    supportedModifiers?: readonly RemoteViewerModifier[];
   }>,
 ) {
   const actions = useRemoteViewerActions({
     enabled: true,
+    supportedModifiers: props.supportedModifiers,
     sendGesture: (gesture) => {
       props.gestures.push(gesture);
     },
@@ -83,6 +85,25 @@ function Bar(
 
 function query(container: HTMLElement, testID: string) {
   return container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+}
+
+const KEY = { width: 50, height: 36 } as const;
+const GAP = 8;
+
+/**
+ * Where a key stands on its row: the row's cells share its width by their flex weight (on an equal basis), so a
+ * key's column is the weight before its cell over the row's whole weight. `width` is the rows' width.
+ */
+function columnOf(container: HTMLElement, rowTestID: string, keyTestID: string) {
+  const row = query(container, rowTestID)!;
+  const cells = [...row.children] as HTMLElement[];
+  const weights = cells.map((cell) => Number(cell.style.flexGrow || 0));
+  expect(cells.every((cell) => /^0(px|%)?$/.test(cell.style.flexBasis)), 'every cell starts from an equal basis').toBe(true);
+  const index = cells.findIndex((cell) => cell.querySelector(`[data-testid="${keyTestID}"]`));
+  expect(index, keyTestID).toBeGreaterThanOrEqual(0);
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const before = weights.slice(0, index).reduce((sum, weight) => sum + weight, 0);
+  return { start: before / total, span: weights[index]! / total, columns: total, cell: cells[index]! };
 }
 
 describe('remote viewer control bar', () => {
@@ -231,6 +252,78 @@ describe('remote viewer control bar', () => {
       expect(send.getAttribute('data-accent')).toBe('false');
       // Left-aligned like Tab and Return: send first, then receive, then the drawer's free room.
       expect(send.compareDocumentPosition(receive) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('stands every short drawer on the icon row\'s own columns, from its leading edge; Arrows keeps its eight', async () => {
+    const mounted = mountThroughReactNativeWeb(
+      <Bar gestures={[]} supportedModifiers={['shift', 'control', 'alt', 'meta']}
+        handBack={{ title: 'You have control', label: 'Hand back', onPress: () => {} }} />,
+    );
+    try {
+      const { container } = mounted;
+      const main = (id: string) => columnOf(container, 'bar-row', `bar-${id}`).start;
+      const drawer = (id: string) => columnOf(container, 'bar-drawer', `bar-${id}`);
+      expect(columnOf(container, 'bar-row', 'bar-keyboard').columns).toBe(6);
+
+      await act(async () => { query(container, 'bar-tabs:clipboard')!.click(); });
+      expect(drawer('paste').start).toBe(main('keyboard'));
+      expect(drawer('copy').start).toBe(main('key-Escape'));
+      expect(drawer('paste').span).toBe(1 / 6);
+
+      await act(async () => { query(container, 'bar-tabs:touch')!.click(); });
+      expect(drawer('mode:direct').start).toBe(main('keyboard'));
+      expect(drawer('mode:trackpad').start).toBe(main('key-Escape'));
+      expect(drawer('reset-zoom').start).toBe(main('tabs:modifiers'));
+
+      await act(async () => { query(container, 'bar-tabs:modifiers')!.click(); });
+      expect(drawer('key-Tab').start).toBe(main('keyboard'));
+      // ⇧ stands exactly over the ⌘ that opened its drawer, and ⌘ over the last column.
+      expect(drawer('modifier-shift').start).toBe(main('tabs:modifiers'));
+      expect(drawer('modifier-meta').start).toBe(main('tabs:touch'));
+
+      await act(async () => { query(container, 'bar-tabs:arrows')!.click(); });
+      expect(drawer('key-ArrowUp').columns).toBe(8);
+      expect(drawer('key-PageDown').start).toBe(7 / 8);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('keeps Hand back inside the last two columns, its trailing inset the leading key\'s', async () => {
+    const mounted = mountThroughReactNativeWeb(
+      <Bar gestures={[]} handBack={{ title: 'You have control', label: 'Hand back', onPress: () => {} }} />,
+    );
+    try {
+      const { container } = mounted;
+      await act(async () => { query(container, 'bar-tabs:touch')!.click(); });
+      const slot = columnOf(container, 'bar-drawer', 'bar-surface-hand-back');
+      expect([slot.start, slot.span]).toEqual([4 / 6, 2 / 6]);
+      // The rows are as wide as the widest drawer (8 keys); a key centred in column 1 starts half a column, less
+      // half a key, in. Hand back ends the same distance before the trailing edge.
+      const rowsWidth = 8 * KEY.width;
+      const column = rowsWidth / 6;
+      const leadingInset = column / 2 - KEY.width / 2;
+      const percent = Number.parseFloat(slot.cell.style.paddingRight) / 100;
+      expect(slot.cell.style.paddingRight.endsWith('%')).toBe(true);
+      const keyBox = slot.cell.firstElementChild as HTMLElement;
+      const trailingInset = rowsWidth * percent + Number.parseFloat(keyBox.style.marginRight || '0');
+      expect(trailingInset).toBeCloseTo(leadingInset, 5);
+      expect(keyBox.contains(query(container, 'bar-surface-hand-back'))).toBe(true);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('hands the closed drawer\'s room to the host surface, which places it; an open drawer fills it', async () => {
+    const mounted = mountThroughReactNativeWeb(<Bar gestures={[]} />);
+    try {
+      const { container } = mounted;
+      expect(query(container, 'bar-surface')!.getAttribute('data-reserve')).toBe(String(KEY.height + GAP));
+      await act(async () => { query(container, 'bar-tabs:arrows')!.click(); });
+      expect(query(container, 'bar-surface')!.getAttribute('data-reserve')).toBe('0');
     } finally {
       mounted.unmount();
     }

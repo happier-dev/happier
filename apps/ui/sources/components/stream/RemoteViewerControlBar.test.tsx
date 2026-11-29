@@ -3,7 +3,9 @@ import type { TextInput } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderScreen } from '@/dev/testkit';
 import { useBrowserSoftKeyboard } from '@/components/browser/streamed/useBrowserSoftKeyboard';
-import { RemoteViewerControlBar } from './RemoteViewerControlBar';
+import { RemoteViewerControlBar, RemoteViewerHandBackScope, useRemoteViewerHandBackOffer } from './RemoteViewerControlBar';
+import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
+import { Typography } from '@/constants/Typography';
 import { useRemoteViewerActions } from '@happier-dev/plugin-ui/presentation';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
@@ -160,8 +162,58 @@ describe('remote viewer control bar glass craft', () => {
             const dot = screen.findHostByTestId('controls-modifier-shift-lock') as unknown as HostNode;
             expect(dot).toBeTruthy();
             expect(key.findAll(node => node === dot)).toHaveLength(1);
-            expect(Number(flatStyle(dot.props.style).bottom)).toBeGreaterThanOrEqual(0);
             expect(screen.findHostByTestId('controls-modifier-shift-selection')).toBeTruthy();
+            // The glyph and its dot are one group centred in the key (the pill spans the key's height, so its rim is
+            // the key's foot): the dot stands clear of the rim, the glyph lifted over it.
+            const metrics = resolveTabBarMetrics('regular', false);
+            const dotStyle = flatStyle(dot.props.style);
+            const dotBottom = Number(dotStyle.bottom);
+            const glyph = screen.findHostByTestId('controls-modifier-shift-glyph') as unknown as HostNode;
+            const lift = -Number((flatStyle(glyph.props.style).transform as { translateY?: number }[] | undefined)?.[0]?.translateY ?? 0);
+            expect(dotBottom).toBeGreaterThanOrEqual(3);
+            expect(metrics.tabPaddingVertical - lift).toBe(dotBottom);
+            expect(metrics.tabPaddingVertical + lift - (dotBottom + Number(dotStyle.height))).toBeGreaterThanOrEqual(2);
+        } finally { await screen.unmount(); }
+    });
+
+    it('writes Hand back in the bar\'s quiet control label, not a title', async () => {
+        pointer.coarse = true;
+        const offer = { title: 'You have control', label: 'Hand back', onPress: () => {} };
+        function Offer() { useRemoteViewerHandBackOffer(offer); return null; }
+        const screen = await renderScreen(<RemoteViewerHandBackScope><Offer /><Bar /></RemoteViewerHandBackScope>);
+        try {
+            await screen.pressByTestIdAsync('controls-tabs:touch');
+            const key = screen.findHostByTestId('controls-surface-hand-back') as unknown as HostNode;
+            const [text] = key.findAll(node => typeof flatStyle(node.props.style).fontSize === 'number');
+            expect(flatStyle(text!.props.style).fontSize).toBe(Typography.variant('label').fontSize);
+        } finally { await screen.unmount(); }
+    });
+
+    it('stands the closed capsule centred in the bar\'s room; an open drawer fills the same room', async () => {
+        pointer.coarse = true;
+        const metrics = resolveTabBarMetrics('regular', false);
+        const gap = 8; // the bar's gap to the picture (controlBarSpacing)
+        const screen = await renderScreen(<Bar />);
+        // What stands between the capsule and the room's edges: the picture gap above, then every box's padding.
+        const bands = () => {
+            let node = (screen.findHostByTestId('controls-surface') as unknown as HostNode).parent;
+            let above = gap;
+            let below = 0;
+            while (node && node.props.testID !== 'controls') {
+                const style = flatStyle(node.props.style);
+                above += Number(style.paddingTop ?? 0);
+                below += Number(style.paddingBottom ?? 0);
+                node = node.parent;
+            }
+            return { above, below };
+        };
+        try {
+            const closed = bands();
+            expect(closed.above).toBe(closed.below);
+            await screen.pressByTestIdAsync('controls-tabs:arrows');
+            const open = bands();
+            // The drawer row and its gap take exactly the room the closed bar held, so the picture never moves.
+            expect(closed.above + closed.below - (open.above + open.below)).toBe(metrics.iconSize + metrics.tabPaddingVertical * 2 + gap);
         } finally { await screen.unmount(); }
     });
 

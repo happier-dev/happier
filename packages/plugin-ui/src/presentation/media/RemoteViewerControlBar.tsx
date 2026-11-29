@@ -11,8 +11,10 @@ export type RemoteViewerControlBarHost = Readonly<{
     /**
      * The floating capsule the rows stand in. A drawer row mounts above the icon row, so the capsule's height
      * changes: the host's surface travels to it from its foot (it grows upward) and keeps the one-row corners.
+     * `reserve` is the closed drawer's room, held so the bar's footprint never changes: the host places it around
+     * its capsule (the closed bar stands centred in the bar's room); an open drawer fills it, so it is then 0.
      */
-    Surface: React.ComponentType<Readonly<{ testID: string; children: React.ReactNode }>>;
+    Surface: React.ComponentType<Readonly<{ testID: string; reserve: number; children: React.ReactNode }>>;
     /** Every control of the bar is one of its keys: a glyph, or a few words (`keyLabel`), in one cell language. */
     IconButton: React.ComponentType<Readonly<{
         accessibilityLabel: string;
@@ -108,10 +110,18 @@ const NAVIGATION_KEYS = [
 ] as const satisfies readonly (readonly [ViewerKey, RemoteViewerControlIconName])[];
 
 const ROOT_STYLE = { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 3, pointerEvents: 'box-none' } as const;
-const RESERVE_STYLE = { pointerEvents: 'none' } as const;
 const ROW_STYLE = { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' } as const;
-const CELL_STYLE = { flexGrow: 1, flexShrink: 1, alignItems: 'center', justifyContent: 'center' } as const;
-const FILL_STYLE = { flexGrow: 1, flexShrink: 1 } as const;
+/** A row's cells share its width by weight from an equal basis, so a cell's column never depends on its content. */
+const CELL_STYLE = { flexGrow: 1, flexShrink: 1, flexBasis: 0, alignItems: 'center', justifyContent: 'center' } as const;
+/** The icon row's columns: keyboard, Escape and the four drawers. */
+const ROW_COLUMNS = 6;
+/**
+ * Hand back holds the touch drawer's last two columns and ends where a key centred in the last column ends: half a
+ * column (a share of the row's width) in from the trailing edge, less half a key, the leading key's inset mirrored.
+ */
+const HAND_BACK_CELL_STYLE = { flexGrow: 2, alignItems: 'flex-end', paddingRight: `${100 / (2 * ROW_COLUMNS)}%` } as const;
+
+type DrawerCell = Readonly<{ id: string; node: React.ReactNode; style?: typeof HAND_BACK_CELL_STYLE }>;
 
 /**
  * A drawer's row rises out of the icon row while the host's glass travels up to hold it (the same standard curve and
@@ -142,8 +152,8 @@ function DrawerRow(props: Readonly<{ style: React.ComponentProps<typeof View>['s
 
 /**
  * The viewer's existing action owner as a floating bar of icons: one row at rest (keyboard, Escape and the four
- * drawers), and the chosen drawer's keys in a second row above it, inside the same capsule. Every row lays out on
- * the widest drawer's grid, so the capsule never changes width and an icon never moves under the finger.
+ * drawers), and the chosen drawer's keys in a second row above it, inside the same capsule. Every row is as wide as
+ * the widest drawer, so the capsule never changes width and an icon never moves under the finger.
  */
 export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
     const [panel, setPanel] = React.useState<Panel | ''>('');
@@ -161,60 +171,54 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
         actions.tapModifier(modifier, doubleTap ? { clickCount: 2 } : undefined);
     };
     const keyButton = ([key, iconName]: readonly [ViewerKey, RemoteViewerControlIconName], accessibilityLabel: string = key) =>
-        <View key={key} style={CELL_STYLE}>
-            <IconButton iconName={iconName} accessibilityLabel={accessibilityLabel} disabled={!props.enabled}
-                onPress={() => { actions.sendKey(key); }} testID={`${testID}-key-${key}`} />
-        </View>;
+        <IconButton iconName={iconName} accessibilityLabel={accessibilityLabel} disabled={!props.enabled}
+            onPress={() => { actions.sendKey(key); }} testID={`${testID}-key-${key}`} />;
+    const keyCell = (entry: readonly [ViewerKey, RemoteViewerControlIconName]): DrawerCell => ({ id: entry[0], node: keyButton(entry) });
     const panelButton = (id: Panel, iconName: RemoteViewerControlIconName, label: string) =>
         <View key={id} style={CELL_STYLE}>
             <IconButton iconName={iconName} accessibilityLabel={label} selected={panel === id} expanded={panel === id}
                 localCommand onPress={() => selectPanel(id)} testID={`${testID}-tabs:${id}`} />
         </View>;
     // Every row is a strip of key cells as wide as the widest drawer: the capsule keeps one width.
-    const columns = Math.max(6, NAVIGATION_KEYS.length, EDIT_KEYS.length + 1 + modifiers.length);
+    const columns = Math.max(ROW_COLUMNS, NAVIGATION_KEYS.length, EDIT_KEYS.length + 1 + modifiers.length);
     const rowsStyle = { width: columns * spacing.key.width, maxWidth: '100%' as const, gap: spacing.gap };
     const rowStyle = [ROW_STYLE, { height: spacing.key.height }];
-    const drawer = panel === 'touch' ? <>
-        {(['direct', 'trackpad'] as const).map(mode => <View key={mode} style={CELL_STYLE}>
-            <IconButton iconName={mode === 'direct' ? 'hand' : 'cursor'}
-                accessibilityLabel={mode === 'direct' ? labels.directMode : labels.trackpadMode} selected={controls.mode === mode}
-                localCommand onPress={() => controls.setMode(mode)} testID={`${testID}-mode:${mode}`} />
-        </View>)}
-        <View style={CELL_STYLE}>
-            <IconButton iconName="arrows-in" accessibilityLabel={labels.resetZoom} localCommand
-                onPress={controls.resetZoom} testID={`${testID}-reset-zoom`} />
-        </View>
-        {props.handBack ? <View style={[FILL_STYLE, { alignItems: 'flex-end' }]}>
-            <IconButton keyLabel={props.handBack.label} accessibilityLabel={props.handBack.label} accessibilityHint={props.handBack.title}
-                accent onPress={props.handBack.onPress} testID={`${testID}-surface-hand-back`} />
-        </View> : <View style={FILL_STYLE} />}
-    </> : panel === 'modifiers' ? <>
-        {EDIT_KEYS.map(entry => keyButton(entry))}
-        <View style={FILL_STYLE} />
-        {modifiers.map(modifier => <View key={modifier} style={CELL_STYLE}>
-            <IconButton {...MODIFIER_GLYPHS[modifier]} accessibilityLabel={modifier} accessibilityRole="checkbox"
-                checked={actions.modifiers[modifier] === 'locked' ? 'mixed' : actions.modifiers[modifier] !== 'off'}
-                selected={actions.modifiers[modifier] !== 'off'} disabled={!props.enabled}
-                onPress={() => tapModifier(modifier)} testID={`${testID}-modifier-${modifier}`} />
-        </View>)}
-    </> : panel === 'arrows' ? NAVIGATION_KEYS.map(entry => keyButton(entry))
-        : panel === 'clipboard' ? <>
-            <View style={CELL_STYLE}>
-                <IconButton iconName="clipboard-arrow-out" accessibilityLabel={labels.sendClipboard}
-                    disabled={!props.enabled || !actions.clipboard.available} onPress={() => actions.sendClipboard()} testID={`${testID}-paste`} />
-            </View>
-            <View style={CELL_STYLE}>
-                <IconButton iconName="clipboard-arrow-in" accessibilityLabel={labels.receiveClipboard}
-                    disabled={!props.enabled || !actions.clipboard.available} onPress={() => actions.receiveClipboard()} testID={`${testID}-copy`} />
-            </View>
-            <View style={FILL_STYLE} />
-        </> : null;
-    // While no drawer stands, its row's room is held under the bar's own box, so the bar's footprint over the stage
-    // never changes and the picture fitted above it never moves when a drawer opens.
+    // A drawer of up to six columns stands on the icon row's own columns, from its leading edge, so each key sits
+    // over a key of the row; a wider one (Arrows) runs edge to edge on the widest drawer's grid. Free columns stand
+    // between a drawer's leading and trailing keys.
+    const onGrid = (leading: readonly DrawerCell[], trailing: readonly DrawerCell[] = []) => {
+        const used = [...leading, ...trailing].reduce((sum, cell) => sum + (cell.style?.flexGrow ?? 1), 0);
+        const free = Array.from({ length: Math.max(0, (used <= ROW_COLUMNS ? ROW_COLUMNS : columns) - used) },
+            (_, index): DrawerCell => ({ id: `free-${index}`, node: null }));
+        return [...leading, ...free, ...trailing].map(cell =>
+            <View key={cell.id} style={cell.style ? [CELL_STYLE, cell.style] : CELL_STYLE}>{cell.node}</View>);
+    };
+    const drawer = panel === 'touch' ? onGrid([
+        ...(['direct', 'trackpad'] as const).map((mode): DrawerCell => ({ id: mode, node: <IconButton iconName={mode === 'direct' ? 'hand' : 'cursor'}
+            accessibilityLabel={mode === 'direct' ? labels.directMode : labels.trackpadMode} selected={controls.mode === mode}
+            localCommand onPress={() => controls.setMode(mode)} testID={`${testID}-mode:${mode}`} /> })),
+        { id: 'reset-zoom', node: <IconButton iconName="arrows-in" accessibilityLabel={labels.resetZoom} localCommand
+            onPress={controls.resetZoom} testID={`${testID}-reset-zoom`} /> },
+    ], props.handBack ? [{ id: 'hand-back', style: HAND_BACK_CELL_STYLE, node: <View style={{ marginRight: -spacing.key.width / 2 }}>
+        <IconButton keyLabel={props.handBack.label} accessibilityLabel={props.handBack.label} accessibilityHint={props.handBack.title}
+            accent onPress={props.handBack.onPress} testID={`${testID}-surface-hand-back`} />
+    </View> }] : []) : panel === 'modifiers' ? onGrid(EDIT_KEYS.map(keyCell), modifiers.map((modifier): DrawerCell => ({ id: modifier, node:
+        <IconButton {...MODIFIER_GLYPHS[modifier]} accessibilityLabel={modifier} accessibilityRole="checkbox"
+            checked={actions.modifiers[modifier] === 'locked' ? 'mixed' : actions.modifiers[modifier] !== 'off'}
+            selected={actions.modifiers[modifier] !== 'off'} disabled={!props.enabled}
+            onPress={() => tapModifier(modifier)} testID={`${testID}-modifier-${modifier}`} /> })))
+        : panel === 'arrows' ? onGrid(NAVIGATION_KEYS.map(keyCell))
+        : panel === 'clipboard' ? onGrid([
+            { id: 'send', node: <IconButton iconName="clipboard-arrow-out" accessibilityLabel={labels.sendClipboard}
+                disabled={!props.enabled || !actions.clipboard.available} onPress={() => actions.sendClipboard()} testID={`${testID}-paste`} /> },
+            { id: 'receive', node: <IconButton iconName="clipboard-arrow-in" accessibilityLabel={labels.receiveClipboard}
+                disabled={!props.enabled || !actions.clipboard.available} onPress={() => actions.receiveClipboard()} testID={`${testID}-copy`} /> },
+        ]) : null;
+    // While no drawer stands, its row's room is held around the capsule by the host, so the bar's footprint over the
+    // stage never changes and the picture fitted above it never moves when a drawer opens.
     const reserved = drawer ? 0 : spacing.key.height + spacing.gap;
     return <View style={ROOT_STYLE} testID={testID} onLayout={props.onLayout}>
-        <View style={[RESERVE_STYLE, { height: reserved }]} />
-        <Surface testID={`${testID}-surface`}>
+        <Surface testID={`${testID}-surface`} reserve={reserved}>
             <View style={rowsStyle}>
                 {drawer ? <DrawerRow key={panel} style={rowStyle} rise={spacing.gap} testID={`${testID}-drawer`}>{drawer}</DrawerRow> : null}
                 <View style={rowStyle} testID={`${testID}-row`}>
@@ -225,7 +229,7 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
                             onPress={() => { if (actions.keyboard?.focused) actions.keyboard.hideKeyboard(); else actions.keyboard?.showKeyboard(); }}
                             testID={`${testID}-keyboard`} />
                     </View>
-                    {keyButton(['Escape', 'arrow-circle-up-left'])}
+                    <View style={CELL_STYLE}>{keyButton(['Escape', 'arrow-circle-up-left'])}</View>
                     {panelButton('modifiers', 'command', labels.modifiers)}
                     {panelButton('arrows', 'arrows-out-cardinal', labels.arrows)}
                     {panelButton('clipboard', 'scissors', labels.clipboard)}

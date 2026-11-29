@@ -18,7 +18,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
-import { FloatingTabBarSurface } from '@/components/ui/navigation/FloatingTabBarSurface';
+import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/floatingTabBarBottomInset';
+import { FLOATING_TOP_GAP, FloatingTabBarSurface } from '@/components/ui/navigation/FloatingTabBarSurface';
 import { TabBarSelectionPill } from '@/components/ui/navigation/TabBarSelectionPill';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { Text } from '@/components/ui/text/Text';
@@ -86,11 +87,16 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
+    // A key's words (fn, Hand back) in the bar's quiet control label: never louder than a glyph beside them.
     keyLabel: {
-        ...Typography.variant('title', 'regular'),
+        ...Typography.variant('label'),
     },
     // A held-down modifier (double tap) wears a dot under its glyph, inside its own key and selection; a one-shot one
-    // only its accent.
+    // only its accent. Glyph, gap and dot stand as one group centred in the key, so the dot keeps clear of the
+    // selection's rim (the pill spans the key's height).
+    lockedGlyph: {
+        transform: [{ translateY: -(theme.space.s2 + theme.space.s4) / 2 }],
+    },
     lockMark: {
         position: 'absolute',
         width: theme.space.s4,
@@ -121,6 +127,7 @@ function ViewerIconButton(props: HostIconButtonProps) {
         invoke: props.onPress,
     }] : [], { contextKey: props.testID });
     const accent = props.selected || props.accent ? theme.colors.text.link : null;
+    const locked = props.checked === 'mixed' && accent !== null;
     const frame = resolveHappierIconButtonChrome({
         size: key.height, variant: 'plain', selected: false, hovered: false, pressed: false, focused: false,
         disabled: props.disabled === true, colors: {
@@ -138,9 +145,11 @@ function ViewerIconButton(props: HostIconButtonProps) {
             borderRadius: key.pillRadius,
         }, HAPPIER_FOCUS_RING_DELEGATED_STYLE, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
         {props.selected ? <TabBarSelectionPill radius={key.pillRadius} testID={`${props.testID}-selection`} /> : null}
-        <ViewerGlyph glyph={props} size={key.iconSize} accent={accent} />
-        {props.checked === 'mixed' && accent ? <View testID={`${props.testID}-lock`} style={[styles.lockMark, {
-            bottom: Math.max(0, (key.paddingVertical - theme.space.s4) / 2), backgroundColor: accent,
+        <View testID={`${props.testID}-glyph`} style={locked ? styles.lockedGlyph : null}>
+            <ViewerGlyph glyph={props} size={key.iconSize} accent={accent} />
+        </View>
+        {locked ? <View testID={`${props.testID}-lock`} style={[styles.lockMark, {
+            bottom: Math.max(0, key.paddingVertical - (theme.space.s2 + theme.space.s4) / 2), backgroundColor: accent,
         }]} /> : null}
     </HappierPressable>;
 }
@@ -148,14 +157,23 @@ function ViewerIconButton(props: HostIconButtonProps) {
 /**
  * The bar's capsule is the floating tab bar's own glass, growing upward from its row when a drawer opens, with the
  * floating bars' clearance under it: the safe area when it stands at the screen's foot, nothing more where the phone's
- * floating chrome already holds that foot.
+ * floating chrome already holds that foot. The closed drawer's room is split around the capsule so it stands centred
+ * between the picture and the room's foot (the picture gap and the bar's top gap above it, its clearance below); an
+ * open drawer fills that room.
  */
 function ViewerSurface(props: React.ComponentProps<RemoteViewerControlBarHost['Surface']>) {
+    const { theme } = useUnistyles();
     const key = useViewerKeyMetrics();
     const insets = useChromeSafeAreaInsets();
     const chromeClearance = useFloatingChromeClearance();
-    return <FloatingTabBarSurface bottomInset={chromeClearance > 0 ? 0 : insets.bottom} reshape={{ rowHeight: key.height }}
-        testID={props.testID}>{props.children}</FloatingTabBarSurface>;
+    const bottomInset = chromeClearance > 0 ? 0 : insets.bottom;
+    const above = controlBarSpacing(theme).gap + FLOATING_TOP_GAP;
+    const below = resolveFloatingTabBarBottomPadding(bottomInset, Platform.OS === 'ios');
+    const under = Math.min(props.reserve, Math.max(0, (props.reserve + above - below) / 2));
+    return <View pointerEvents="box-none" style={{ paddingTop: props.reserve - under, paddingBottom: under }}>
+        <FloatingTabBarSurface bottomInset={bottomInset} reshape={{ rowHeight: key.height }}
+            testID={props.testID}>{props.children}</FloatingTabBarSurface>
+    </View>;
 }
 
 const HOST: RemoteViewerControlBarHost = {
