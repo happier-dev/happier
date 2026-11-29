@@ -30,7 +30,7 @@ export type WorkbenchConsoleHost = Readonly<{
     consoleState(targetKey: string): ReturnType<typeof createConsoleState>;
     target(targetKey: string): DatabaseDescriptorV1;
     statementRanges: WorkbenchOptions['statementRanges'];
-    client: Pick<WorkbenchClient, 'presentDeviceStorageError'>;
+    client: Pick<WorkbenchClient, 'presentDeviceStorageError' | 'readDemandSubscriptionId'>;
 }>;
 export function createConsole(instance: WorkbenchConsoleHost, targetKey: string) {
     const text = instance.consoleState(targetKey);
@@ -42,18 +42,17 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
     function binding(explainMode?: 'plan' | 'analyze'): WorkbenchControlBinding {
         let submitted: ReturnType<typeof selectConsoleStatements> = [];
         let submittedSql: string | undefined;
-        let submittedMode: ConsoleExecution['mode'] = 'read';
         const controller: PluginUiActionControlController = {
-            prepare({ signal }) {
+            async prepare({ signal }) {
                 if (closed || signal.aborted || execution.get('run').running) return null;
-                submittedMode = execution.get('run').mode;
+                const mode = execution.get('run').mode;
                 const sql = text.get().sql;
                 const { engine, target } = instance.target(targetKey);
-                submitted = selectConsoleStatements(sql, selection.get('selection'), explainMode ? 'read' : submittedMode,
+                const statements = selectConsoleStatements(sql, selection.get('selection'), explainMode ? 'read' : mode,
                     instance.statementRanges(sql, engine));
-                if (!submitted.length) return null;
+                if (!statements.length) return null;
                 const inputsByStatement = parameterInputs.get('parameters');
-                const values = submitted.map(({ sql: statement }, index) => {
+                const values = statements.map(({ sql: statement }, index) => {
                     const inputs = inputsByStatement[index];
                     if (!inputs?.length) return [];
                     const slots = readConsoleStatementLayout(statement, engine).flatMap(layout => layout.parameterSlots);
@@ -61,17 +60,23 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                     return inputs.slice(0, lastIndex).map(readConsoleParameter);
                 });
                 if (values.some(inputs => inputs.some(value => value === undefined))) {
-                    execution.set('run', { mode: submittedMode, running: false, error: { code: 'invalid_parameters', message: 'A parameter does not match its selected type.' } });
+                    execution.set('run', { mode, running: false, error: { code: 'invalid_parameters', message: 'A parameter does not match its selected type.' } });
                     return null;
                 }
-                const operands: DatabaseStatementV1[] = submitted.map((statement, index) => ({ sql: statement.sql,
+                const operands: DatabaseStatementV1[] = statements.map((statement, index) => ({ sql: statement.sql,
                     parameters: (values[index] ?? []).filter((value): value is DatabaseValueV1 => value !== undefined) }));
+                const subscriptionId = explainMode || mode === 'read'
+                    ? await instance.client.readDemandSubscriptionId?.(target, signal)
+                    : undefined;
+                if (closed || signal.aborted || execution.get('run').running) return null;
+                const demand = subscriptionId === undefined ? {} : { subscriptionId };
+                submitted = statements;
                 submittedSql = sql;
-                execution.set('run', { mode: submittedMode, running: true });
+                execution.set('run', { mode: execution.get('run').mode, running: true });
                 return { input: projectNativeJsonValueForTransport(explainMode
-                    ? { operation: 'statement.explain', target, statement: operands[0]!, mode: explainMode, accessMode: 'read' }
-                    : submittedMode === 'read' ? { operation: 'statement.run', target, mode: submittedMode, statement: operands[0]! }
-                        : { operation: 'statement.run', target, mode: submittedMode, executionMode: 'transaction', statements: operands }) };
+                    ? { operation: 'statement.explain', target, statement: operands[0]!, mode: explainMode, accessMode: 'read', ...demand }
+                    : mode === 'read' ? { operation: 'statement.run', target, mode, statement: operands[0]!, ...demand }
+                        : { operation: 'statement.run', target, mode, executionMode: 'transaction', statements: operands }) };
             },
             onSettled(value) {
                 if (closed) return;

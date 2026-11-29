@@ -6,6 +6,32 @@ import { createConsoleState } from './consoleState.js';
 
 const descriptor = createDatabaseDescriptorV1Fixture();
 
+it('uses the held read connection for Run and Explain without borrowing it for writes', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const reads: unknown[] = [];
+    const client = {
+        presentDeviceStorageError(error: unknown) { throw error; },
+        async readDemandSubscriptionId(target: typeof descriptor.target) {
+            reads.push(target);
+            return 'held-connection';
+        },
+    };
+    const console = createConsole({ consoleState: () => text, target: () => descriptor,
+        statementRanges: databaseStatementRangesV1, client }, 'target');
+    const gesture = { signal: new AbortController().signal };
+    await console.setText('select 1');
+    const run = console.run();
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: { subscriptionId: 'held-connection' } });
+    run.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [] } });
+    const explain = console.explain();
+    expect(await explain.controller.prepare(gesture)).toMatchObject({ input: { subscriptionId: 'held-connection' } });
+    explain.controller.onSettled({ ok: false, errorCode: 'aborted', error: 'Stopped' });
+    await console.setText('update selected set flag = 1');
+    console.setMode('write');
+    expect((await run.controller.prepare(gesture))?.input).not.toHaveProperty('subscriptionId');
+    expect(reads).toEqual([descriptor.target, descriptor.target]);
+});
+
 it('binds only the parameters used by the current Console statement', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const console = createConsole({ consoleState: () => text, target: () => descriptor,
