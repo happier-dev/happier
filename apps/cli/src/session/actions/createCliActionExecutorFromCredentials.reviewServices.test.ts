@@ -1,6 +1,6 @@
 import axios from 'axios';
-import { afterEach, expect, it, vi } from 'vitest';
-import { ActionsSettingsV1Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { AccountSettingsSchema, ActionsSettingsV1Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createCliActionExecutor } from './createCliActionExecutor';
@@ -18,30 +18,59 @@ import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
+import { createNativeRunHappierMcpBridge } from '@/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge';
+import { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+
+const socket = vi.hoisted(() => ({ io: vi.fn() }));
+vi.mock('socket.io-client', () => ({ io: socket.io }));
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it('lets an own-requester detached Workflow verifier read and dismiss a durable finding while refusing a guest', () =>
-  withConfiguredDaemonTestHome({ prefix: 'detached-verifier-custody-', machineId: 'machine' }, async () => {
-    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+it.each(['signed Action', 'claimed Workflow'] as const)(
+  'lets an own-requester detached Workflow verifier read and dismiss a durable finding through a %s while refusing a guest', (ingress) =>
+  withConfiguredDaemonTestHome({ prefix: 'detached-verifier-custody-', machineId: 'machine' }, async ({ homeDir }) => {
+    const issueToken = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const token = issueToken('owner');
     const executor = createCliActionExecutor({ token, credentials: { token, encryption: null },
         sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test',
         pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({
             v: 1, approvalWaivedSurfaces: { 'reviews.comments.transition': ['agent'] },
         }) } });
     const runId = '8efb5a70-5620-4ba4-982c-165e54f52dc1';
-    const requestId = `${runId}/b6ce47df-7e70-4d23-9b66-7c6af1c1e810/0`;
-    const verifier = (accountId: string) => {
+    const invocationId = 'b6ce47df-7e70-4d23-9b66-7c6af1c1e810';
+    const requestId = `${runId}/${invocationId}/0`;
+    const workflowScope = { actionRequestId: requestId, invocationId, sessions: [{ serverId: 'home', sessionId: 'review-source' }] };
+    const verifier = async (accountId: string) => {
+        const attribution = { accountId, serverId: 'home', machineId: 'machine', installationId: 'installation' };
+        const context = buildWorkflowActionContext({ runId, authorization: { principal: { kind: 'host' },
+            admittedPermissionCeiling: 'read-only' } }, attribution);
+        if (ingress === 'claimed Workflow') {
+            bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
+            const machineAdmission = { actorAccountId: accountId, custodianAccountId: 'owner', machineId: 'machine',
+                installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+            const verifyMachineAdmissionCurrent = async () => true;
+            const prepared = await prepareRequesterSessionBootstrap({ credentials: { token: issueToken(accountId), encryption: null },
+                attribution, machineAdmission, verifyMachineAdmissionCurrent,
+                boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', happyHomeDir: homeDir,
+                    getObservedServerIdentityId: () => 'srv_home' } });
+            if (!prepared) throw new Error('The claimed Workflow requester could not be prepared');
+            onTestFinished(prepared.cleanupOnFailure);
+            return { ...context, requesterSessionBootstrap: prepared.admitted, machineAdmission, verifyMachineAdmissionCurrent,
+                executionRunWorkflowScope: workflowScope };
+        }
         const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified-review', binding: {
             accountId, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
             serverIdentityId: 'srv_home', machineId: 'machine', installationId: 'installation', actionId: 'review.start',
             requestId, workflowActionOrigin: { runId, requestId }, target: { kind: 'machine', machineId: 'machine' },
             accountEncryptionMode: 'plain', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43),
         } });
-        return { ...buildWorkflowActionContext({ runId, authorization: { principal: { kind: 'host' },
-            admittedPermissionCeiling: 'read-only' } }, { accountId, serverId: 'home', machineId: 'machine', installationId: 'installation' }),
-            callerInputAuthorization };
+        return { ...context, callerInputAuthorization };
     };
     let finding = ReviewCommentV1Schema.parse({ v: 1, id: 'finding', accountId: 'owner', projectId: 'project',
         anchor: { kind: 'file', filePath: 'example.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Verify this finding.',
@@ -51,8 +80,17 @@ it('lets an own-requester detached Workflow verifier read and dismiss a durable 
         expect(typeof header).toBe('string');
         const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(header), 'base64url').toString()));
         expect(principal).toMatchObject({ actor: { kind: 'workflow', runId }, proof: { machineId: 'machine', method, path } });
+        if (ingress === 'claimed Workflow') expect(principal.workflowScope).toEqual(workflowScope);
     };
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id:
+            config?.headers?.Authorization === `Bearer ${token}` ? 'owner' : 'guest' } };
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+            mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: {
+            content: { t: 'plain', v: AccountSettingsSchema.parse({}) }, version: 1,
+        } };
         expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
         expect(url).toBe('https://home.example.test/v1/reviews/comments');
@@ -71,23 +109,54 @@ it('lets an own-requester detached Workflow verifier read and dismiss a durable 
         finding = { ...finding, state: 'dismissed', serverRevision: 2 };
         return { status: 200, data: { comment: finding } };
     });
+    const detachedVerifier = async (accountId: string) => {
+        const approvalContext = await verifier(accountId);
+        if (ingress === 'signed Action') return (actionId: ActionId, input: unknown) => executor.execute(actionId, input, approvalContext);
+        const controller = new AbortController();
+        const { signal } = controller;
+        const pluginId = 'acme.detached';
+        const isOccurrenceCurrent = () => !signal.aborted;
+        const exec = createStablePluginExecService({ signal, isOccurrenceCurrent,
+            agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true,
+                requester: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } },
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+            async resolveExecutable() { throw new Error('No native process is used by the MCP fixture'); },
+            async resolvePath() { throw new Error('No path lookup is used by the MCP fixture'); },
+        });
+        const placement = await admitAgentNativeMcpPlacementForHost(exec, signal);
+        if (!placement) throw new Error('Detached MCP placement was unavailable');
+        const witness = () => ({ turnId: 'turn', inputId: 'input', userMessageSeq: null, userMessageSeqs: [],
+            callerPermissionMode: 'default' as const,
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } });
+        const actions = createPluginInvocationActionsService({ seed: {
+            ...createPluginActionCallerMaterializationFixture(pluginId), plugin: { id: pluginId, version: '1.0.0' },
+            contribution: { id: 'default', qualifiedId: `${pluginId}/agents/default` }, occurrenceId: 'detached-review-verifier',
+            surface: 'agent', signal, processOwner: { kind: 'run', runId: `verifier-${accountId}` },
+            approvalContext: { ...approvalContext, workspaceWrites: 'deny' }, isOccurrenceCurrent, readActiveTurnAdmissionWitness: witness,
+        }, actionExecutor: executor, async invokeContributedAction() { throw new Error('No contributed Action is expected'); } });
+        const mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), actions, exec },
+            signal, placement, directory: homeDir, machineId: 'machine', readPermission: () => ({ mode: 'default', witness: witness() }) });
+        onTestFinished(async () => { controller.abort(); await mcp.dispose(); });
+        return (actionId: ActionId, input: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute',
+            args: { actionId, input }, sessionContext: mcp.readContext() });
+    };
     const scope = { projectId: 'project' };
     const installedControl = { surface: 'cli' as const, authority: 'present_user' as const };
     await expect(executor.execute('reviews.comments.list', scope, installedControl))
         .resolves.toMatchObject({ ok: true, result: { items: [{ id: 'finding', state: 'proposed' }] } });
-    const guest = verifier('guest');
+    const guest = await detachedVerifier('guest');
     get.mockClear();
     const verdict = { ...scope, commentId: 'finding', expectedState: 'proposed', expectedServerRevision: 1,
         toState: 'dismissed', reason: 'The finding does not apply to the captured change.', clientMutationId: 'verify-finding' };
     for (const [actionId, input] of [['reviews.comments.list', scope], ['reviews.comments.transition', verdict]] as const) {
-        await expect(executor.execute(actionId, input, guest)).resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+        await expect(guest(actionId, input)).resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
     }
     expect(get).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
-    const own = verifier('owner');
-    const before = await executor.execute('reviews.comments.list', scope, own);
+    const own = await detachedVerifier('owner');
+    const before = await own('reviews.comments.list', scope);
     expect(before, JSON.stringify(before)).toMatchObject({ ok: true, result: { items: [{ id: 'finding', state: 'proposed' }] } });
-    const after = await executor.execute('reviews.comments.transition', verdict, own);
+    const after = await own('reviews.comments.transition', verdict);
     expect(after, JSON.stringify(after)).toMatchObject({ ok: true, result: { comment: { id: 'finding', state: 'dismissed', serverRevision: 2 } } });
     await expect(executor.execute('reviews.comments.list', { ...scope, includeHistory: true }, installedControl))
         .resolves.toMatchObject({ ok: true, result: { items: [{ id: 'finding', state: 'dismissed', serverRevision: 2 }] } });

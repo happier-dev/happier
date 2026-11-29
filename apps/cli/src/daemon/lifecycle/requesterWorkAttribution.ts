@@ -112,10 +112,9 @@ function hasOriginalRuntimeAccountAuthorities(
   return true;
 }
 
-/** Review ports can consume the Session issuer's admitted own-Account custody.
- * Bare Session transport/origin and another Account never lend local credentials. */
+/** Review ports consume own-Account custody from the admitted Session or Workflow. */
 export async function canUseLocalRuntimeReviewAccount(
-  context: (ActionExecutorContext & Pick<RpcHandlerContext, 'callerInputAuthorization'>) | undefined,
+  context: (ActionExecutorContext & Pick<RpcHandlerContext, 'callerInputAuthorization' | 'requesterSessionBootstrap'>) | undefined,
   localAccountId: string | null,
   serverId?: string,
 ): Promise<boolean> {
@@ -129,7 +128,17 @@ export async function canUseLocalRuntimeReviewAccount(
     }
     return await canUseLocalRuntimeAccount(ownerContext, localAccountId, serverId);
   }
-  if (!context?.sessionActionOrigin) return await canUseLocalRuntimeAccount(context, localAccountId, serverId);
+  if (!context?.sessionActionOrigin) {
+    const bootstrap = context?.requesterSessionBootstrap;
+    if (context?.executionRunWorkflowRunId && context.machineAdmission && bootstrap?.allowNativeAccountCredentials
+      && bootstrap.attribution.accountId === localAccountId) {
+      // The claimed Workflow carries the receiver's own-Account custody in its
+      // bootstrap. Keep every independent scope and the Machine admission.
+      const { requesterSessionBootstrap: _admittedWorkflowRequester, ...workflowContext } = context;
+      return await canUseLocalRuntimeAccount(workflowContext, localAccountId, serverId);
+    }
+    return await canUseLocalRuntimeAccount(context, localAccountId, serverId);
+  }
   const { externalActionExecutionAuthorization, callerInputAuthorization, sessionActionOrigin, ...independentAuthority } = context;
   if (!localAccountId || carriesNonLocalRequesterAuthority(independentAuthority)) return false;
   // The reviewed child may attach an exact-purpose HTTP view of the same

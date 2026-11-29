@@ -855,6 +855,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.workspaceWrites !== undefined ? { workspaceWrites: source.workspaceWrites } : {}),
             ...(source?.sessionInputSource ? { sessionInputSource: source.sessionInputSource } : {}),
             ...(executionRunWorkflowRunId ? { executionRunWorkflowRunId } : {}),
+            ...(source?.executionRunWorkflowScope ? { executionRunWorkflowScope: source.executionRunWorkflowScope } : {}),
             ...(params.seed.externalActionContext ?? {}),
             ...(params.seed.sessionListAccess ? { sessionListAccess: params.seed.sessionListAccess } : {}),
             ...(params.seed.session ? { defaultSessionId: params.seed.session.id } : {}),

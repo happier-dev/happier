@@ -15295,6 +15295,11 @@ round settles it through the Review record port using the same requester and
 Home. A composed Review Workflow settles after collecting its reviewers'
 results.
 
+A detached Workflow verifier uses its admitted requester and the parent
+Workflow's Review scope for MCP comment Actions. Home checks the signed Workflow
+identity and applies its Review access. A verdict write requires an Action
+permission mode that permits writes. Workspace write policy applies separately.
+
 ### Review source transcript delivery (0.3 development)
 
 A reviewer receives a source Session transcript when its

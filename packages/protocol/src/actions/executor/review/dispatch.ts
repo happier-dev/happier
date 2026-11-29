@@ -88,18 +88,24 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         }
         let reviewCommentPrincipal = ctx.reviewCommentPrincipal ?? null;
         let reviewCommentInput = parsed.data;
-        if (ctx.actionCaller?.kind === 'workflowRun') {
+        const workflowCaller = ctx.actionCaller?.kind === 'workflowRun' ? ctx.actionCaller : null;
+        // A detached native Agent has a Run identity instead of a Session.
+        // Its host supplies the parent Workflow's admitted Review scope.
+        const detachedWorkflowRunId = reviewCommentActionId && ctx.surface === 'agent' && ctx.runtimeRunId && !ctx.defaultSessionId
+          ? ctx.executionRunWorkflowRunId : undefined;
+        const workflowRunId = workflowCaller?.runId ?? detachedWorkflowRunId;
+        if (workflowRunId) {
           if (reviewCommentPrincipal && (
             reviewCommentPrincipal.actor.kind !== 'workflow'
-            || reviewCommentPrincipal.actor.runId !== ctx.actionCaller.runId
+            || reviewCommentPrincipal.actor.runId !== workflowRunId
           )) {
             return { ok: false, errorCode: 'review_comment_permission_denied', error: 'Review Workflow principal must match the admitted Workflow Run' };
           }
           // Only the executor's admitted scope can replace a supplied principal projection.
-          const workflowScope = workflowSessionScope;
+          const workflowScope = workflowCaller ? workflowSessionScope : ctx.executionRunWorkflowScope;
           ctx.signal?.throwIfAborted();
           const { workflowScope: _suppliedScope, ...principal } = reviewCommentPrincipal ?? {};
-          reviewCommentPrincipal = { ...principal, actor: { kind: 'workflow', runId: ctx.actionCaller.runId },
+          reviewCommentPrincipal = { ...principal, actor: { kind: 'workflow', runId: workflowRunId },
             ...(workflowScope ? { workflowScope } : {}) };
         } else if (ctx.surface === 'agent' || ctx.surface === 'mcp') {
           const actor = reviewCommentPrincipal?.actor;
