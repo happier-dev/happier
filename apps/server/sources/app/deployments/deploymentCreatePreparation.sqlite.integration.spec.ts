@@ -1933,4 +1933,50 @@ describe('reviewed create preparation authority', () => {
             expect(permissionReads, 'signed admitted work must not re-evaluate Source/Team permission per call').toBe(0);
         } finally { stop(); }
     });
+    it('accepts reviewed deploy children when storage admission attaches an available approvalProfileId', async () => {
+        const f = await fixture();
+        const { copyFrom: _copy, ...base } = f.input;
+        const rootInput = { ...base, definition: { from: 'catalogApp' as const,
+            templateRef: { sourceId: 'apps', itemId: 'web', version: '1',
+                ref: { kind: 'content' as const, digest: `sha256:${'c'.repeat(64)}` } } } };
+        const admission = projectDeploymentPreparationAdmissionV1('deployments.environments.create', rootInput);
+        if (!admission || admission.operation !== 'create') throw new Error('Expected catalog admission');
+        const envelope = { v: 1 as const, requestId: f.binding.requestId, target: f.binding.target, input: rootInput };
+        const authorization = await auth.mintExternalActionExecutionAuthorization({ ...f.binding,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            deploymentPreparationAdmission: admission }, { input: rootInput });
+        const binding = authorization.binding;
+        const envArtifact = await f.artifact(f.actor.id);
+        const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, f.actor.id, {
+            serverId, projectSourceId: f.destination.source.id, requestKey: f.input.requestKey,
+            controllerMachineId: f.machine.id, protection: f.input.protection, purpose: f.input.purpose,
+            deployerMode: f.input.deployerMode, ...envArtifact }));
+        if (!created.ok) throw new Error(created.error);
+        const receiptArtifact = await f.artifact(f.actor.id, 'deployment-receipt.v1');
+        const publicDeployInput = { serverId, environmentId: created.environmentId, expectedRevision: created.revision,
+            targetLinkId: 'runtime', expectedTargetLinkRevision: 1, requestKey: binding.requestId,
+            ...receiptArtifact };
+        const reviewedChild = { actionId: 'deployments.deploy' as const, role: 'template.deploy',
+            inputDigest: computeActionInputApprovalDigestV1('deployments.deploy', publicDeployInput) };
+        const proof = {
+            method: 'POST',
+            path: `/v1/deployments/environments/${created.environmentId}/deploy`,
+            body: { ...publicDeployInput, actionOperationId: crypto.randomUUID(), approvalProfileId: 'profile-a' },
+            reviewedChild,
+        };
+        const readPurpose = (candidate = proof) => inTx(tx => readDeploymentCreateHttpPurposeInTx(tx, binding, 'deployments.deploy',
+            candidate, undefined, request => isDeploymentNativeHttpPurpose({ binding, effectActionId: 'deployments.deploy' }, {
+                ...request, body: request.body, authorizationToken: authorization.token, effectActionId: reviewedChild.actionId,
+                encodedTarget: encodeExternalActionResolvedTargetV1(binding.target),
+                machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                    effectActionId: reviewedChild.actionId, target: binding.target, installationId: binding.installationId,
+                    requestId: binding.requestId, ...request, privateKey: f.key.secretKey }),
+            })));
+        expect(await readPurpose()).toEqual({
+            rootActionId: f.binding.actionId,
+            effectActionId: 'deployments.deploy',
+            child: { environmentId: created.environmentId },
+        });
+        expect(await readPurpose({ ...proof, body: { ...proof.body, expectedTargetLinkRevision: 2 } })).toBeNull();
+    });
 });

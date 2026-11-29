@@ -19,6 +19,7 @@ import { createAutomation } from '@/app/automations/automationCrudService';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -229,6 +230,232 @@ describe('After Deploy Receipt recovery (real database)', () => {
             expect(await db.automationRun.count({ where: { automationId: workflow.id } })).toBe(runsBeforeDirectFailure + 1);
         } finally {
             subscription?.dispose();
+            wake.mockRestore();
+        }
+    });
+    it('carries approvalProfileId through deploy storage to profile-scoped After Deploy runs and withholds completion wakes from other Team audience accounts', async () => {
+        const serverId = await getOrCreateServerIdentityId();
+        const deployer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const teammate = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const deployerId = deployer.id;
+        const teammateId = teammate.id;
+        await makeShareEligibleForTest(deployerId, teammateId);
+        const keys = nacl.sign.keyPair();
+        const controller = { machineId: randomUUID(), installationId: randomUUID() };
+        await db.machine.create({ data: { id: controller.machineId, accountId: deployerId, installationId: controller.installationId,
+            installationPublicKey: new Uint8Array(keys.publicKey), metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, deployerId, {
+            serverId, requestKey: randomUUID(), name: 'Shared deploy source',
+            audience: [{ principal: { kind: 'account', accountId: teammateId }, level: 'view' }],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const content = DeploymentContentV1Schema.parse({ sourceIntent: { kind: 'stored', contentRevision: 1,
+            composeDigest: `sha256:${'b'.repeat(64)}`, document: 'services: {}', profiles: [], services: [] },
+            machines: [controller.machineId], buildMachineId: controller.machineId, onFailure: 'keepPartial',
+            images: [], machineResults: [], steps: [] });
+        const artifact = async (kind: string) => {
+            const result = await createArtifact({ actorUserId: deployerId, artifactId: randomUUID(), kind: `v1:other:${kind}`,
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Profile after deploy' })),
+                body: decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) })),
+                dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!result.ok) throw new Error(result.error);
+            return { contentArtifactId: result.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
+            createdByAccountId: deployerId, controllerMachineId: controller.machineId, buildMachineId: controller.machineId,
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            ...await artifact('deployment-environment.v1') } });
+        const environmentId = environment.id;
+        const link = await db.deploymentTargetLink.create({ data: { environmentId, createdByAccountId: deployerId,
+            role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+            machines: { create: [{ ...controller, position: 0, state: 'active' }] },
+            ...await artifact('deployment-target-link.v1') } });
+        await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { runtimeTargetLinkId: link.id } });
+
+        const profileA = randomUUID();
+        const profileB = randomUUID();
+        const subjectA = { kind: 'approvalProfile' as const, serverId, profileId: profileA };
+        const subjectB = { kind: 'approvalProfile' as const, serverId, profileId: profileB };
+        const createProfileWorkflow = async (accountId: string, name: string, subject: typeof subjectA) => {
+            const created = await createAutomation({ accountId, input: AutomationDefinitionCreateRequestSchema.parse({
+                automationId: randomUUID(), name, enabled: true, workflowDefinitionId: 'builtin:review-and-converge',
+                executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, placement: 'action_invocation',
+                    workflow: { t: 'plain', v: { executionTarget: { kind: 'session' } } } },
+                assignments: [], triggers: [{ triggerId: randomUUID(), trigger: { kind: 'action', phase: 'after', enabled: true,
+                    actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], subject } }],
+            }) });
+            return { workflow: created, trigger: created.triggers[0]!, subject };
+        };
+        const matching = await createProfileWorkflow(deployerId, 'After deploy profile A', subjectA);
+        const other = await createProfileWorkflow(deployerId, 'After deploy profile B', subjectB);
+        const teammateWorkflow = await createProfileWorkflow(teammateId, 'Teammate profile A', subjectA);
+
+        const admitCalls: string[] = [];
+        const createConsumer = (ownerId: string, entries: Array<{ workflowId: string; triggerId: string; triggerRevision: number; subject: typeof subjectA }>) => {
+            let receive: ((event: unknown) => Promise<void>) | undefined;
+            const execute = async (actionId: string, input: unknown) => {
+                if (actionId === 'deployments.receipts.get') {
+                    return inTx(tx => readDeploymentReceiptInTx(tx, ownerId, input as Parameters<typeof readDeploymentReceiptInTx>[2]));
+                }
+                if (actionId === 'deployments.environments.get') {
+                    return inTx(tx => readDeploymentEnvironmentInTx(tx, ownerId, input as Parameters<typeof readDeploymentEnvironmentInTx>[2]));
+                }
+                expect(actionId).toBe('automation.event.admit');
+                admitCalls.push(ownerId);
+                const observation = AutomationEventAdmitInputV1Schema.parse(input);
+                const declaration = deploymentEvents[observation.eventRef.localId]?.declaration.automation;
+                if (!declaration || !observation.sourceInstanceId) throw new Error('Expected canonical Deploy Event');
+                for (const entry of entries) {
+                    const [evidence] = matchActionAutomationCompletionV1({
+                        observation: { ...observation, sourceInstanceId: observation.sourceInstanceId, machineId: controller.machineId },
+                        declaration,
+                        trigger: { kind: 'action', phase: 'after', actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], subject: entry.subject },
+                    });
+                    if (!evidence) continue;
+                    await admitAutomationActionOccurrencesV1({
+                        accountId: ownerId,
+                        input: { evidence, triggers: [{ automationId: entry.workflowId, triggerId: entry.triggerId, triggerRevision: entry.triggerRevision }] },
+                    });
+                }
+                return { results: [] };
+            };
+            const context = { signal: new AbortController().signal, services: { actions: { execute }, events: { host: {
+                subscribe(target: { eventId: string }, listener: (event: unknown) => Promise<void>) {
+                    if (target.eventId === '@happier/deployment/receipt-invalidated') receive = listener;
+                    return { dispose() {} };
+                },
+            } } } } as unknown as BackgroundServiceContext;
+            const adapter = createDeploymentReceiptEventSourceAdapter(context.services.events.host, Date.now, context);
+            const subscription = adapter.subscribeWake?.(async () => {});
+            const receivedEvents: unknown[] = [];
+            return {
+                subscription,
+                receivedEvents,
+                async deliver(body: Extract<Parameters<typeof projectDeploymentReceiptInvalidationsForHost>[0], { t: 'account-change' }>) {
+                    if (!receive) throw new Error('Receipt listener missing');
+                    for (const event of await projectDeploymentReceiptInvalidationsForHost(body, async () => serverId)) {
+                        receivedEvents.push(event);
+                        await receive(event);
+                    }
+                },
+            };
+        };
+
+        const deployerConsumer = createConsumer(deployerId, [
+            { workflowId: matching.workflow.id, triggerId: matching.trigger.id, triggerRevision: matching.trigger.revision, subject: subjectA },
+            { workflowId: other.workflow.id, triggerId: other.trigger.id, triggerRevision: other.trigger.revision, subject: subjectB },
+        ]);
+        const teammateConsumer = createConsumer(teammateId, [
+            { workflowId: teammateWorkflow.workflow.id, triggerId: teammateWorkflow.trigger.id, triggerRevision: teammateWorkflow.trigger.revision, subject: subjectA },
+        ]);
+        const wake = vi.spyOn(eventRouter, 'emitUpdate');
+        type AccountWake = Extract<Parameters<typeof projectDeploymentReceiptInvalidationsForHost>[0], { t: 'account-change' }>;
+        const takeReceiptWakesFor = (targetAccountId: string): AccountWake[] => {
+            const bodies: AccountWake[] = [];
+            const remaining: typeof wake.mock.calls = [];
+            for (const call of wake.mock.calls.splice(0)) {
+                const [update] = call;
+                if (update.userId === targetAccountId && update.payload.body.t === 'account-change'
+                    && update.payload.body.entityIds?.some(id => id.startsWith('deployment-receipt:'))) {
+                    bodies.push(update.payload.body);
+                } else {
+                    remaining.push(call);
+                }
+            }
+            wake.mock.calls.push(...remaining);
+            return bodies;
+        };
+
+        try {
+            const deployArtifact = await artifact('deployment-receipt.v1');
+            const deployInput = {
+                serverId, environmentId, targetLinkId: link.id,
+                expectedRevision: environment.revision, expectedTargetLinkRevision: link.revision,
+                requestKey: randomUUID(), actionOperationId: randomUUID(), approvalProfileId: profileA,
+                ...deployArtifact,
+            };
+            const executionBinding = {
+                serverIdentityId: serverId,
+                accountId: deployerId,
+                authentication: { kind: 'account' as const, tokenEpoch: 0 },
+                actionId: 'deployments.deploy' as const,
+                requestId: randomUUID(),
+                target: { kind: 'machine' as const, machineId: controller.machineId },
+                machineId: controller.machineId,
+                installationId: controller.installationId,
+                requestEnvelopeDigest: 'a'.repeat(43),
+            };
+            const accepted = await inTx(tx => createDeploymentInTx(tx, deployerId, deployInput as never, 'deploy', {}, executionBinding as never));
+            expect(accepted).toMatchObject({ ok: true, state: 'queued', deploymentRevision: 1 });
+            if (!accepted.ok || !('deploymentId' in accepted)) throw new Error(JSON.stringify(accepted));
+            const deploymentId = accepted.deploymentId;
+
+            expect(await inTx(tx => createDeploymentInTx(tx, deployerId, deployInput as never, 'deploy', {}, executionBinding as never)))
+                .toMatchObject({ ok: true, deploymentId, deploymentRevision: 1 });
+            expect(await inTx(tx => createDeploymentInTx(tx, deployerId, { ...deployInput, approvalProfileId: profileB } as never, 'deploy', {}, executionBinding as never)))
+                .toMatchObject({ ok: false, error: 'deployment_conflict' });
+            expect(await inTx(tx => createDeploymentInTx(tx, deployerId, { ...deployInput, approvalProfileId: undefined } as never, 'deploy', {}, executionBinding as never)))
+                .toMatchObject({ ok: false, error: 'deployment_conflict' });
+
+            const persisted = await inTx(tx => readDeploymentReceiptInTx(tx, deployerId, { serverId, environmentId, deploymentId }));
+            expect(persisted).toMatchObject({ ok: true, deployment: { id: deploymentId, approvalProfileId: profileA } });
+
+            const transition = (expectedRevision: number, state: 'running' | 'succeeded') => {
+                const body = { serverId, environmentId, deploymentId, actionOperationId: deployInput.actionOperationId,
+                    ...controller, expectedRevision, kind: 'settle', state,
+                    ...(state === 'succeeded' ? { expectedTargetLinkRevision: link.revision } : {}) } satisfies Omit<DeploymentTransitionInputV1, 'proof'>;
+                return inTx(tx => transitionDeploymentInTx(tx, deployerId, {
+                    ...body,
+                    proof: signMachineInstallationProof({ payload: { version: 1, ...controller, accountId: deployerId,
+                        deploymentTransition: { serverId, environmentId, deploymentId, actionOperationId: deployInput.actionOperationId,
+                            expectedRevision, requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) } }, privateKey: keys.secretKey }),
+                }));
+            };
+
+            wake.mockClear();
+            expect(await transition(1, 'running')).toMatchObject({ ok: true, state: 'running', deploymentRevision: 2 });
+            for (const body of takeReceiptWakesFor(deployerId)) await deployerConsumer.deliver(body);
+            for (const body of takeReceiptWakesFor(teammateId)) await teammateConsumer.deliver(body);
+            expect(admitCalls).toEqual([]);
+            expect(await db.automationRun.count({ where: { automationId: matching.workflow.id } })).toBe(0);
+
+            expect(await transition(2, 'succeeded')).toMatchObject({ ok: true, state: 'succeeded', deploymentRevision: 3 });
+            const deployerWakes = takeReceiptWakesFor(deployerId);
+            const teammateWakes = takeReceiptWakesFor(teammateId);
+            expect(deployerWakes.length).toBeGreaterThan(0);
+            expect(teammateWakes.length).toBeGreaterThan(0);
+
+            for (const body of teammateWakes) await teammateConsumer.deliver(body);
+            expect(teammateConsumer.receivedEvents).toEqual(expect.arrayContaining([
+                expect.objectContaining({
+                    eventId: '@happier/deployment/receipt-invalidated',
+                    payload: expect.objectContaining({ environmentId, deploymentId, completion: null }),
+                }),
+            ]));
+            expect(admitCalls).toEqual([]);
+            expect(await db.automationRun.count({ where: { automationId: teammateWorkflow.workflow.id } })).toBe(0);
+
+            for (const body of deployerWakes) await deployerConsumer.deliver(body);
+            expect(admitCalls).toEqual([deployerId]);
+            expect(await db.automationRun.count({ where: { automationId: matching.workflow.id } })).toBe(1);
+            expect(await db.automationRun.count({ where: { automationId: other.workflow.id } })).toBe(0);
+            expect(await db.automationRun.count({ where: { automationId: teammateWorkflow.workflow.id } })).toBe(0);
+
+            const rollbackArtifact = await artifact('deployment-receipt.v1');
+            const rollback = await inTx(tx => createDeploymentInTx(tx, deployerId, {
+                serverId, environmentId, targetLinkId: link.id, expectedRevision: environment.revision + 1,
+                expectedTargetLinkRevision: link.revision + 1, deploymentId, requestKey: randomUUID(),
+                actionOperationId: randomUUID(), approvalProfileId: profileA, ...rollbackArtifact,
+            } as never, 'rollback'));
+            expect(rollback).toMatchObject({ ok: true, state: 'queued' });
+            if (rollback.ok && 'deploymentId' in rollback) {
+                const rollbackRow = await db.deployment.findUniqueOrThrow({ where: { id: rollback.deploymentId } });
+                expect(projectDeploymentReceiptHeader(rollbackRow)).not.toHaveProperty('approvalProfileId');
+            }
+        } finally {
+            deployerConsumer.subscription?.dispose();
+            teammateConsumer.subscription?.dispose();
             wake.mockRestore();
         }
     });

@@ -451,6 +451,7 @@ export async function markAccountsChanged(
         hint?: unknown;
         hintForAccount?: (accountId: string) => unknown;
         wakeEntityId?: string;
+        wakeEntityIdForAccount?: (accountId: string) => string | undefined;
         /** This recipient's current-view publication replaces its duplicate viewer wake. */
         currentViewForAccount?: (accountId: string) => boolean;
         /** The writer updated this Session row in this transaction: its change rows link it without an existence read. */
@@ -465,17 +466,20 @@ export async function markAccountsChanged(
     if (!entityId) throw new Error("markAccountsChanged: entityId is required");
     if (accountIds.length === 0) return [];
 
-    if (params.hint !== undefined || params.hintForAccount || params.wakeEntityId || params.currentViewForAccount
+    if (params.hint !== undefined || params.hintForAccount || params.wakeEntityId || params.wakeEntityIdForAccount || params.currentViewForAccount
         || (kind !== "account" && kind !== "savedSecretResource" && kind !== "session" && kind !== "machine")) {
         // Project all caller-owned hints before locking any Account. Cursor
         // allocation and merge-sensitive hints remain solely point-writer-owned.
         const hints = new Map(accountIds.map(accountId => [accountId,
             params.hintForAccount ? params.hintForAccount(accountId) : params.hint]));
+        const wakeEntityIds = new Map(accountIds.map(accountId => [accountId,
+            params.wakeEntityIdForAccount ? params.wakeEntityIdForAccount(accountId) : params.wakeEntityId]));
         const cursors: AccountChangePublication[] = [];
         for (const accountId of accountIds) {
+            const wakeEntityId = wakeEntityIds.get(accountId);
             cursors.push(await markAccountChanged(tx, { accountId, kind, entityId, hint: hints.get(accountId),
-                ...(params.wakeEntityId ? { wakeEntityId: params.wakeEntityId } : {}),
                 ...(params.sessionRowWrittenInTx && kind === "session" ? { sessionRowWrittenInTx: true as const } : {}),
+                ...(wakeEntityId ? { wakeEntityId } : {}),
                 ...(params.currentViewForAccount?.(accountId) ? { currentViewSessionId: entityId } : {}) }));
         }
         return cursors;

@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentAcceptedExecutionV1Schema } from './deploymentAcceptedExecutionV1.js';
@@ -65,6 +66,8 @@ export const DeploymentReceiptMetadataV1Schema = lazyZodSchema(() => z.strictObj
   actionOperationId: DeploymentIdentifierV1Schema,
   /** Immutable admitted Workflow cause; never supplied by the receipt request body. */
   originRunId: z.optional(DeploymentIdentifierV1Schema),
+  /** Approval Profile bound to the Session that admitted this deploy attempt. */
+  approvalProfileId: z.optional(ApprovalProfileIdV1Schema),
   acceptedExecution: z.optional(DeploymentAcceptedExecutionV1Schema),
   predecessorDeploymentId: z.optional(DeploymentIdentifierV1Schema), rollbackOfDeploymentId: z.optional(DeploymentIdentifierV1Schema),
   restoreBackupId: z.optional(DeploymentIdentifierV1Schema),

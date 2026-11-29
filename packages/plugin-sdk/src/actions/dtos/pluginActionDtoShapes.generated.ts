@@ -3218,6 +3218,9 @@ export type ActionDtoShape_0ef47dfb9916de89 = [
         consumedInputs: readonly ActionDtoShape_aa8e5fa20c5e02b3[];
     }
 ][0];
+export type ActionDtoShape_0f03cfd1d82ed71c = [
+    undefined | ActionDtoShape_c1503a5897a99e11[]
+][0];
 export type ActionDtoShape_0f0a9c7f8aafc439 = [
     {
         style?: 'breakdowns' | 'crew' | undefined;
@@ -13960,9 +13963,6 @@ export type ActionDtoShape_47cc9272e607fa61 = [
 ][0];
 export type ActionDtoShape_47cfdf7f5c258b25 = [
     ActionDtoShape_0ecbd65f81dcadf1 | ActionDtoShape_e3bf3533ba8505f0 | ActionDtoShape_19a89c3007f88575
-][0];
-export type ActionDtoShape_47d627e249a455d0 = [
-    undefined | ActionDtoShape_b3ae853563dd01cd[]
 ][0];
 export type ActionDtoShape_47e699a0da8ed4b3 = [
     {
@@ -33900,33 +33900,6 @@ export type ActionDtoShape_b3adbd02c6456a72 = [
         source: string;
     }
 ][0];
-export type ActionDtoShape_b3ae853563dd01cd = [
-    {
-        v: 1;
-        id: string;
-        environmentId: string;
-        targetLinkId: string;
-        revision: number;
-        operation: 'deploy' | 'promote' | 'rollback' | 'teardown';
-        state: 'cancelled' | 'failed' | 'outcome_unknown' | 'queued' | 'running' | 'running_unverified' | 'skipped' | 'succeeded';
-        requestKey: string;
-        requestedByAccountId: null | string;
-        actionOperationId: string;
-        requestedAtMs: number;
-        contentArtifactId: null | string;
-        contentHeaderVersion: number;
-        contentBodyVersion: number;
-        originRunId?: string | undefined;
-        acceptedExecution?: ActionDtoShape_1e00cda677c8e326;
-        predecessorDeploymentId?: string | undefined;
-        rollbackOfDeploymentId?: string | undefined;
-        restoreBackupId?: string | undefined;
-        promotedFromDeploymentId?: string | undefined;
-        cancelRequestedAtMs?: number | undefined;
-        startedAtMs?: number | undefined;
-        settledAtMs?: number | undefined;
-    }
-][0];
 export type ActionDtoShape_b3b247d8a6e39b17 = [
     null | ActionDtoShape_fbb569a6bbf58a7f
 ][0];
@@ -36690,6 +36663,34 @@ export type ActionDtoShape_c14c2ddaf9cafbee = [
         preparation?: undefined | {
             status: 'pending';
         };
+    }
+][0];
+export type ActionDtoShape_c1503a5897a99e11 = [
+    {
+        v: 1;
+        id: string;
+        environmentId: string;
+        targetLinkId: string;
+        revision: number;
+        operation: 'deploy' | 'promote' | 'rollback' | 'teardown';
+        state: 'cancelled' | 'failed' | 'outcome_unknown' | 'queued' | 'running' | 'running_unverified' | 'skipped' | 'succeeded';
+        requestKey: string;
+        requestedByAccountId: null | string;
+        actionOperationId: string;
+        requestedAtMs: number;
+        contentArtifactId: null | string;
+        contentHeaderVersion: number;
+        contentBodyVersion: number;
+        originRunId?: string | undefined;
+        approvalProfileId?: string | undefined;
+        acceptedExecution?: ActionDtoShape_1e00cda677c8e326;
+        predecessorDeploymentId?: string | undefined;
+        rollbackOfDeploymentId?: string | undefined;
+        restoreBackupId?: string | undefined;
+        promotedFromDeploymentId?: string | undefined;
+        cancelRequestedAtMs?: number | undefined;
+        startedAtMs?: number | undefined;
+        settledAtMs?: number | undefined;
     }
 ][0];
 export type ActionDtoShape_c162d09165ce75da = [

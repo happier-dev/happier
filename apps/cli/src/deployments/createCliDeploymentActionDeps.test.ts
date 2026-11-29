@@ -784,3 +784,39 @@ it('gives a refused provider dispatch the recovery a person or agent can act on'
         errorCode: 'needsGitAccess', details: { requiredFact: 'deploymentActionResult',
             remedy: expect.stringContaining('access to the repository') } });
 });
+
+it('attaches bound available approvalProfileId only on deployments.deploy storage admission', async () => {
+    const receipt = { ok: true as const, environmentId: 'environment', revision: 2,
+        deploymentId: 'receipt', deploymentRevision: 1, state: 'queued' as const };
+    const bodies: unknown[] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+        bodies.push(readHomeRequestBody(request.data));
+        return { status: 200, data: receipt };
+    });
+    const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
+        resolveRequestHeaders: () => ({}), dispatchReceipt: async request => ({ ...request.receipt,
+            revision: 2, deploymentRevision: 2, state: 'succeeded' }) });
+    const deployInput = { serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime',
+        expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'deploy-with-profile',
+        contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const available = { profile: { id: 'profile-a', name: 'Profile A', actions: {} },
+        resolution: { status: 'available' as const, requestedId: 'profile-a' } };
+    const missing = { profile: null, resolution: { status: 'missing' as const, requestedId: 'profile-missing' } };
+    await expect(deps.deploymentAction!('deployments.deploy', deployInput, {
+        operationAcceptance: { operationId: 'op-1', accept() {} }, approvalProfile: available,
+    })).resolves.toMatchObject({ ok: true, state: 'succeeded' });
+    await expect(deps.deploymentAction!('deployments.deploy', { ...deployInput, requestKey: 'deploy-missing' }, {
+        operationAcceptance: { operationId: 'op-2', accept() {} }, approvalProfile: missing,
+    })).resolves.toMatchObject({ ok: true, state: 'succeeded' });
+    await expect(deps.deploymentAction!('deployments.rollback', {
+        serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime',
+        deploymentId: 'prev-receipt', expectedRevision: 2, expectedTargetLinkRevision: 1,
+        requestKey: 'rollback-with-profile', contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1,
+    }, { operationAcceptance: { operationId: 'op-3', accept() {} }, approvalProfile: available }))
+        .resolves.toMatchObject({ ok: true, state: 'succeeded' });
+    expect(bodies[0]).toMatchObject({ actionOperationId: 'op-1', approvalProfileId: 'profile-a' });
+    expect(bodies[1]).toMatchObject({ actionOperationId: 'op-2' });
+    expect(bodies[1]).not.toHaveProperty('approvalProfileId');
+    expect(bodies[2]).toMatchObject({ actionOperationId: 'op-3' });
+    expect(bodies[2]).not.toHaveProperty('approvalProfileId');
+});

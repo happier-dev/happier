@@ -390,6 +390,7 @@ export type MachineConnectionActionResultById = {
                 contentHeaderVersion: number;
                 contentBodyVersion: number;
                 originRunId?: string | undefined;
+                approvalProfileId?: string | undefined;
                 acceptedExecution?: ActionDtoShape_1e00cda677c8e326;
                 predecessorDeploymentId?: string | undefined;
                 rollbackOfDeploymentId?: string | undefined;

@@ -17,7 +17,8 @@ import { getActionSpec, listActionSpecsForSurface, resolveActionPermissionChangi
   resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { resolveActionApprovalRouting } from '../actions/actionApprovalPolicy.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
-import { DeploymentDeployAdmissionInputV1Schema } from './deploymentActionsV1.js';
+import { DeploymentDeployAdmissionInputV1Schema, DeploymentReceiptMetadataV1Schema,
+  DeploymentReceiptHeaderV1Schema } from './deploymentActionsV1.js';
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
   DeploymentEnvironmentHeaderV1Schema } from './deploymentActionsV1.js';
 import { DeploymentChildRpcV1Schema, doesDeploymentChildInputMatchRootV1, readDeploymentChildRpcV1 } from './deploymentChildRpcV1.js';
@@ -1430,5 +1431,35 @@ describe('restore integrity availability', () => {
     expect(DeploymentBackupRestoreResultV1Schema.parse(result)).toEqual(result);
     expect(DeploymentBackupRestoreResultV1Schema.safeParse({ ...result, integrity: undefined }).success).toBe(false);
     expect(DeploymentBackupRestoreResultV1Schema.safeParse({ ...result, verified: true }).success).toBe(false);
+  });
+});
+
+describe('deployment admission approval profile carrier', () => {
+  it('accepts optional approvalProfileId on deploy admission and receipt headers while keeping public deploy input closed', () => {
+    const publicDeploy = {
+      serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime',
+      expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'request',
+      contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1,
+    };
+    const publicSchema = getActionSpec('deployments.deploy').inputSchema;
+    expect(publicSchema.safeParse({ ...publicDeploy, approvalProfileId: 'profile-a' }).success).toBe(false);
+    expect(DeploymentDeployAdmissionInputV1Schema.parse({
+      ...publicDeploy, actionOperationId: 'operation', approvalProfileId: 'profile-a',
+    })).toMatchObject({ approvalProfileId: 'profile-a' });
+    const metadata = {
+      v: 1, id: 'receipt', environmentId: 'environment', targetLinkId: 'runtime', revision: 1,
+      operation: 'deploy', state: 'queued', requestKey: 'request', requestedByAccountId: 'owner',
+      actionOperationId: 'operation', approvalProfileId: 'profile-a', requestedAtMs: 1,
+    };
+    const receipt = {
+      ...metadata,
+      contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1,
+    };
+    expect(DeploymentReceiptMetadataV1Schema.parse(metadata)).toMatchObject({
+      approvalProfileId: 'profile-a',
+    });
+    expect(DeploymentReceiptHeaderV1Schema.parse(receipt)).toMatchObject({ approvalProfileId: 'profile-a' });
+    const { approvalProfileId: _profile, ...receiptWithoutProfile } = receipt;
+    expect(DeploymentReceiptHeaderV1Schema.parse(receiptWithoutProfile)).not.toHaveProperty('approvalProfileId');
   });
 });

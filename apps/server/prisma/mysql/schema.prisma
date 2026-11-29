@@ -4089,6 +4089,8 @@ model Deployment {
     actionOperationId String
     /// Admitted Workflow cause, independent of requester and eventual approver.
     originRunId String?
+    /// Approval Profile bound to the Session that admitted this deploy attempt.
+    approvalProfileId String?
     acceptedRequestEnvelopeDigest String?
     acceptedControllerMachineId String?
     acceptedControllerInstallationId String?

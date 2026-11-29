@@ -191,6 +191,7 @@ function projectReceiptObservation(input: Readonly<{
             { role: 'operand', subject: { kind: 'environment', serverId: input.serverId, environmentId: receipt.environmentId } },
             { role: 'context', subject: { kind: 'app', serverId: input.serverId, projectSourceId } },
             ...(receipt.acceptedExecution ? [{ role: 'context' as const, subject: { kind: 'machine' as const, serverId: input.serverId, machineId: receipt.acceptedExecution.controller.machineId } }] : []),
+            ...(receipt.approvalProfileId ? [{ role: 'context' as const, subject: { kind: 'approvalProfile' as const, serverId: input.serverId, profileId: receipt.approvalProfileId } }] : []),
         ], payload };
 }
 function nextObservationAt(observedAt: number, periodMs: number): number {

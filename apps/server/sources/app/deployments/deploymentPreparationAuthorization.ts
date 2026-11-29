@@ -1537,7 +1537,7 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
         }
         const parsed = DeploymentDeployAdmissionInputV1Schema.safeParse(proof.body);
         if (parsed.success) {
-            const { actionOperationId: _operation, ...reviewedInput } = parsed.data;
+            const { actionOperationId: _operation, approvalProfileId: _approvalProfileId, ...reviewedInput } = parsed.data;
             return admit(isNativeHttpPurpose?.(proof) === true
                 && parsed.data.serverId === binding.serverIdentityId
                 && parsed.data.environmentId === environmentId
@@ -2151,7 +2151,7 @@ export async function isDeploymentPreparationHttpPurposeInTx(tx: Tx,
         if (!isNativeHttpPurpose?.(proof)) return false;
         const native = DeploymentDeployAdmissionInputV1Schema.safeParse(proof.body);
         if (!native.success) return isNativeDeploymentPreparationRead(method, proof.path);
-        const { actionOperationId: _operation, ...reviewedInput } = native.data;
+        const { actionOperationId: _operation, approvalProfileId: _approvalProfileId, ...reviewedInput } = native.data;
         // The declared effect list is untyped strings; the digest owner takes a catalog ActionId.
         const effect = ActionIdSchema.safeParse(effectActionId);
         return native.data.environmentId === environmentId

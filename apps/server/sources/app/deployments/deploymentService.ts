@@ -59,6 +59,7 @@ export function projectDeploymentReceiptHeader(row: Receipt) {
         actionOperationId: row.actionOperationId, contentArtifactId: row.contentArtifactId,
         contentHeaderVersion: row.contentHeaderVersion, contentBodyVersion: row.contentBodyVersion,
         ...(row.originRunId ? { originRunId: row.originRunId } : {}),
+        ...(row.approvalProfileId ? { approvalProfileId: row.approvalProfileId } : {}),
         ...(acceptedExecution ? { acceptedExecution } : {}),
         ...(row.predecessorDeploymentId ? { predecessorDeploymentId: row.predecessorDeploymentId } : {}),
         ...(row.restoreBackupId ? { restoreBackupId: row.restoreBackupId } : {}),
@@ -120,7 +121,8 @@ export async function requestCancelDeploymentInTx(tx: Tx, actorAccountId: string
             projectDeploymentReceiptActivityV1('outcome_unknown')), accountIds,
         projectDeploymentReceiptCompletionV1(previousState,
             { state: 'outcome_unknown', settledAt: current.settledAt, cancelRequestedAt: current.cancelRequestedAt },
-            current.revision, now.getTime()));
+            current.revision, now.getTime()),
+        current.requestedByAccountId);
     onAccepted?.();
     return receiptResult(current, loaded.row.revision);
 }
@@ -135,7 +137,7 @@ export async function settleDeploymentsOnControllerOffline(machineId: string, we
             // Use normal Receipt lock order, after the presence transaction has released the Machine.
             await lockDeploymentEnvironmentInTx(tx, receipt.environmentId);
             const current = await tx.deployment.findFirst({ where: { ...where, id: receipt.id },
-                select: { state: true, revision: true, environment: {
+                select: { state: true, revision: true, requestedByAccountId: true, environment: {
                     select: { projectSourceId: true, revision: true, pendingDeployContent: true },
                 } } });
             if (!current) return;
@@ -153,7 +155,8 @@ export async function settleDeploymentsOnControllerOffline(machineId: string, we
             const completion = projectDeploymentReceiptCompletionV1(previous, {
                 state: 'outcome_unknown', settledAt: wentOfflineAt, cancelRequestedAt: null,
             }, revision, wentOfflineAt.getTime());
-            await publishDeploymentChangesInTx(tx, custody, receipt.environmentId, revision, receipt.id, true, accountIds, completion);
+            await publishDeploymentChangesInTx(tx, custody, receipt.environmentId, revision, receipt.id, true, accountIds, completion,
+                current.requestedByAccountId);
         });
     }
 }
@@ -179,6 +182,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const rollbackOfDeploymentId = 'deploymentId' in input ? input.deploymentId : null;
     const restoreBackupId = 'restoreBackupId' in input ? input.restoreBackupId ?? null : null;
     const promotedFromDeploymentId = 'sourceDeploymentId' in input ? input.sourceDeploymentId : null;
+    const approvalProfileId = operation === 'deploy' && 'approvalProfileId' in input ? input.approvalProfileId ?? null : null;
     const reviewed = executionBinding?.deploymentCandidatePublication?.reviewed;
     if (reviewed && !isDeepStrictEqual(projectDeploymentReviewedCandidateV1(input), reviewed)) return deploymentFailure('deployment_conflict');
     const repeated = await readDeploymentReceiptByRequestKeyInTx(tx, input.environmentId, input.requestKey);
@@ -188,6 +192,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         if (repeated.operation !== operation || repeated.targetLinkId !== input.targetLinkId
             || removeEnvironment !== DeploymentTeardownDispositionV1Schema.safeParse(repeated.teardownProof).success
             || (operation !== 'teardown' && (repeated.actionOperationId !== input.actionOperationId || repeated.requestedByAccountId !== actorAccountId))
+            || (operation === 'deploy' && repeated.approvalProfileId !== approvalProfileId)
             || repeated.contentArtifactId !== input.contentArtifactId || repeated.rollbackOfDeploymentId !== rollbackOfDeploymentId
             || repeated.restoreBackupId !== restoreBackupId
             || repeated.promotedFromDeploymentId !== promotedFromDeploymentId) {
@@ -307,6 +312,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         ...(acceptedExecution ? deploymentAcceptedExecutionColumns(acceptedExecution) : {}),
         acceptedRequestEnvelopeDigest: acceptedExecution ? executionBinding?.requestEnvelopeDigest ?? null : null,
         originRunId: acceptedExecution ? executionBinding?.workflowActionOrigin?.runId ?? null : null,
+        approvalProfileId,
         ...(selectiveTeardown || removeEnvironment ? { teardownProof: {
             ...(selectiveTeardown ? { admittedMachines: link.machines.filter(member => teardownMachines.includes(member.machineId))
                 .map(member => ({ machineId: member.machineId, installationId: member.installationId })) } : {}),
@@ -574,7 +580,8 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
             projectDeploymentReceiptActivityV1(input.state)), accountIds,
         projectDeploymentReceiptCompletionV1(previousState,
             { state: input.state, settledAt, cancelRequestedAt: row.cancelRequestedAt },
-            deploymentRevision, now.getTime()));
+            deploymentRevision, now.getTime()),
+        row.requestedByAccountId);
     return receiptResult({ id: row.id, environmentId: row.environmentId, revision: deploymentRevision, state: input.state },
         environmentRevision, removeEnvironment && completeTeardown);
 }

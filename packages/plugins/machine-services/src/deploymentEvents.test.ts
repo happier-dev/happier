@@ -542,3 +542,37 @@ it('admits one distinct preview occurrence per publication milestone across depl
         expect(distinctOccurrences()).toBe(4);
     } finally { h.controller.abort(); await running; }
 });
+
+it.each(['failed', 'succeeded', 'cancelled', 'outcome_unknown'] as const)(
+    'carries receipt approvalProfileId into native %s completion subjectContexts and omits when absent', async state => {
+        const withProfile = fixture();
+        const adapterWith = createDeploymentReceiptEventSourceAdapter(withProfile.context.services.events.host, () => 1200, withProfile.context);
+        const subWith = adapterWith.subscribeWake!(async () => {});
+        try {
+            withProfile.setReceipt({ approvalProfileId: 'profile-a' } as Partial<typeof receipt>);
+            withProfile.settle(state);
+            await withProfile.receiptChanged();
+            expect(withProfile.admissions).toHaveLength(1);
+            expect(withProfile.admissions[0]).toMatchObject({
+                definitions: [],
+                subjectContexts: expect.arrayContaining([
+                    { role: 'operand', subject: { kind: 'environment', serverId: config.serverId, environmentId: config.environmentId } },
+                    { role: 'context', subject: { kind: 'app', serverId: config.serverId, projectSourceId: 'source-a' } },
+                    { role: 'context', subject: { kind: 'machine', serverId: config.serverId, machineId: 'machine-a' } },
+                    { role: 'context', subject: { kind: 'approvalProfile', serverId: config.serverId, profileId: 'profile-a' } },
+                ]),
+            });
+        } finally { subWith.dispose(); }
+
+        const withoutProfile = fixture();
+        const adapterWithout = createDeploymentReceiptEventSourceAdapter(withoutProfile.context.services.events.host, () => 1200, withoutProfile.context);
+        const subWithout = adapterWithout.subscribeWake!(async () => {});
+        try {
+            withoutProfile.settle(state);
+            await withoutProfile.receiptChanged();
+            expect(withoutProfile.admissions).toHaveLength(1);
+            const contexts = (withoutProfile.admissions[0] as { subjectContexts?: Array<{ subject: { kind: string } }> }).subjectContexts ?? [];
+            expect(contexts.some(entry => entry.subject.kind === 'approvalProfile')).toBe(false);
+        } finally { subWithout.dispose(); }
+    },
+);

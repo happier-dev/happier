@@ -384,7 +384,9 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && !('detachKeepRunning' in transportInput) && !('nothingDeployed' in transportInput)) {
         const actionOperationId = context.operationAcceptance?.operationId;
         if (!actionOperationId) return failure('operation_unavailable');
-        body = { ...transportInput, actionOperationId };
+        const approvalProfileId = actionId === 'deployments.deploy' && context.approvalProfile?.resolution.status === 'available'
+          ? context.approvalProfile.resolution.requestedId : undefined;
+        body = { ...transportInput, actionOperationId, ...(approvalProfileId ? { approvalProfileId } : {}) };
       }
       if (actionId === 'deployments.domains.add' || actionId === 'deployments.domains.remove') {
         const actionOperationId = context.operationAcceptance?.operationId;
