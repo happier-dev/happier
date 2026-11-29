@@ -238,8 +238,11 @@ and provenance. Collection gives `byline` and `bylineLead` the displayed
 keys to omit duplicates on the wide byline. The folded Services row keeps its
 shipped facts and appends up to two declared facts in declaration order,
 independent of wide column choices. Each added fact supplies its full scalar
-for the accessible label. The host sends `includeTrend: false` when only
-byline consumers are mounted. Telemetry publishes p95 and error rate with
+for the accessible label. A list anatomy with focusable facts sets
+`bylineHasControls` so Collection places those controls beside the row’s
+primary press target. The custom byline passes pointer events to the row
+except over the controls themselves. The host sends `includeTrend: false`
+when only byline consumers are mounted. Telemetry publishes p95 and error rate with
 their coverage in the same read as Requests.
 Open issues come from one Account-scoped batch across the mounted Environments.
 The Telemetry Resource reads the existing own and admitted Team-shared Collection
