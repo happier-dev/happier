@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { PluginError, type DeploymentTargetDatabaseRuntimeV1 } from '@happier-dev/plugin-sdk';
 import type { DatabaseDescriptorV1, DatabaseFailureV1 } from '@happier-dev/plugin-sdk/database';
 import {
@@ -73,29 +74,42 @@ export const neonDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
     }
     // Capture the admitted read login while OPEN owns credential custody.
     const selected = await openNeonReadOnlyTransport({ ...preparation, database: target.database }, context);
-    let setup: PostgresqlSetupFactsV1 | undefined;
+    const query = async (statement: Parameters<PostgresqlQuery>[0], signal: AbortSignal) => {
+      if (!selected.ok) throw new PostgresqlOperationError(selected);
+      const response = await selected.execute({ sql: statement.text,
+        parameters: statement.values.map(value => value instanceof Uint8Array
+          ? `\\x${Array.from(value, byte => byte.toString(16).padStart(2, '0')).join('')}` : value) }, signal);
+      if (!response.ok) throw new PostgresqlOperationError(response);
+      return nativeResult(response.native);
+    };
+    let setup: Promise<PostgresqlSetupFactsV1> | undefined;
+    const loadSetup = async (signal: AbortSignal) => {
+      // Overlapping stats reads share the setup owned by this held transport.
+      const facts = setup ??= query(compilePostgresqlSetupV1(), context.signal).then(decodePostgresqlSetupV1).catch(error => {
+        setup = undefined;
+        throw error;
+      });
+      if (signal === context.signal) return facts;
+      const cancelled = Promise.withResolvers<never>();
+      const subscription = addAbortListener(signal, () => cancelled.reject(signal.reason));
+      try { return await Promise.race([facts, cancelled.promise]); }
+      finally { subscription[Symbol.dispose](); }
+    };
     return { descriptor: description, connection: {
       engine: 'postgresql',
       async execute(input, signal) {
-        const operationSignal = signal ? AbortSignal.any([context.signal, signal]) : context.signal;
+        const operationSignal = signal && signal !== context.signal ? AbortSignal.any([context.signal, signal]) : context.signal;
         if (operationSignal.aborted) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
         if (input.operation === 'describe') return { ok: true, operation: 'describe', descriptor: description };
         if (input.operation === 'edits.apply' || input.operation === 'stats.enable'
           || input.operation === 'statement.run' && input.mode === 'write'
           || input.operation === 'statement.explain' && input.accessMode === 'write') return unsupported();
         try {
-          const query: PostgresqlQuery = async statement => {
-            if (!selected.ok) throw new PostgresqlOperationError(selected);
-            const response = await selected.execute({ sql: statement.text,
-              parameters: statement.values.map(value => value instanceof Uint8Array
-                ? `\\x${Array.from(value, byte => byte.toString(16).padStart(2, '0')).join('')}` : value) }, operationSignal);
-            if (!response.ok) throw new PostgresqlOperationError(response);
-            return nativeResult(response.native);
-          };
           const options = input.operation === 'stats.read'
-            ? postgresqlStatsExecutionOptions(setup ??= decodePostgresqlSetupV1(await query(compilePostgresqlSetupV1())), input)
+            ? postgresqlStatsExecutionOptions(await loadSetup(operationSignal), input)
             : undefined;
-          return await executePostgresqlOperation(input, query, options);
+          operationSignal.throwIfAborted();
+          return await executePostgresqlOperation(input, statement => query(statement, operationSignal), options);
         } catch (error) {
           if (operationSignal.aborted) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
           if (error instanceof PostgresqlOperationError) return error.failure;

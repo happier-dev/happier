@@ -71,11 +71,18 @@ async function invokeManaged(h: Awaited<ReturnType<typeof host>>, operand: Datab
             placement: { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' } }, context);
           options.afterOpen?.();
           try {
-            const result = await resolved.connection.execute(operand, context.signal);
-            if (!options.repeat) return result;
-            const repeated = await resolved.connection.execute(operand, context.signal);
-            expect(repeated).toMatchObject(result.ok ? { ok: true, operation: result.operation } : { ok: false, code: result.code });
-            return repeated;
+            const run = () => resolved.connection.execute(operand, context.signal);
+            if (!options.repeat) return await run();
+            const cancellation = new AbortController();
+            const interrupted = resolved.connection.execute(operand, cancellation.signal);
+            const pending = Promise.all([run(), run(), run()]);
+            cancellation.abort();
+            expect(await interrupted).toMatchObject({ ok: false, status: 'cancelled', code: 'database_cancelled' });
+            const [result, ...concurrent] = await pending;
+            for (const repeated of [...concurrent, await run()]) {
+              expect(repeated).toMatchObject(result.ok ? { ok: true, operation: result.operation } : { ok: false, code: result.code });
+            }
+            return result;
           }
           finally { await resolved.connection.close(); }
         },
