@@ -61,7 +61,8 @@ describe('Pending reset start readiness', () => {
       .toEqual({ status: 'waiting', reason: 'authority_unavailable' });
     expect(evaluatePendingResetStartReadinessV1({ ...input, current: { ...current, staleAfterMs: 100 }, nowMs: 2_200 }))
       .toEqual({ status: 'waiting', reason: 'quota_stale' });
-    expect(evaluatePendingResetStartReadinessV1({ ...input, current: { ...current, planLabel: 'changed' }, nowMs: 2_000 }))
+    expect(evaluatePendingResetStartReadinessV1({ ...input, witness: { ...input.witness, planLabel: 'Basic' },
+      current: { ...current, planLabel: 'Pro' }, nowMs: 2_000 }))
       .toEqual({ status: 'waiting', reason: 'entitlement_changed' });
     expect(evaluatePendingResetStartReadinessV1({ ...input, current: { ...current,
       meters: current.meters.map(meter => ({ ...meter, limit: 200 })) }, nowMs: 2_000 }))
@@ -80,7 +81,8 @@ describe('Pending reset start readiness', () => {
   });
   it('projects changed entitlement before reset while retaining the actual future reset wake', () => {
     const input = readinessInput();
-    expect(evaluatePendingResetStartReadinessV1({ ...input, current: { ...input.witness, planLabel: 'changed' }, nowMs: 750 })).toEqual({ status: 'waiting', reason: 'entitlement_changed', nextCheckAtMs: 1_000 });
+    expect(evaluatePendingResetStartReadinessV1({ ...input, witness: { ...input.witness, planLabel: 'Basic' },
+      current: { ...input.witness, planLabel: 'Pro' }, nowMs: 750 })).toEqual({ status: 'waiting', reason: 'entitlement_changed', nextCheckAtMs: 1_000 });
   });
   it('withholds a geometric rollover extending beyond a witnessed non-renewing entitlement end', () => {
     const input = readinessInput();
