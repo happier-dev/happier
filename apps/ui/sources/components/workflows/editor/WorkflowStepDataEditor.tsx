@@ -92,13 +92,14 @@ export function WorkflowResultFieldPathInput(props: Readonly<{
  * itself, so it reads as words in the sentence ("Repeat 2 times"), never as a binding token.
  */
 export function WorkflowValueReferenceToken(props: Readonly<{
-    draft: WorkflowEditorDraft; reference: WorkflowValueReference; label?: string; testID?: string;
+    draft?: WorkflowEditorDraft | null; reference: WorkflowValueReference; label?: string; testID?: string;
     /** `1`: one line ending in an ellipsis, where the token stands in a control (the Result field select). */
     numberOfLines?: 1;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
+    const resolvedLabel = props.label ?? (props.draft ? formatWorkflowValueReference(props.draft, props.reference) : '');
     if (props.reference.kind === 'literal') {
-        return <Text testID={props.testID} selectable>{formatWorkflowValueReference(props.draft, props.reference)}</Text>;
+        return <Text testID={props.testID} selectable>{resolvedLabel}</Text>;
     }
     // A reference reads as the lab's tinted chip (`.uwe-ref`): the accent's own tint behind accent words,
     // inline in a sentence or on a step's footer line, never a bare link-coloured run of text.
@@ -108,12 +109,20 @@ export function WorkflowValueReferenceToken(props: Readonly<{
         ...(props.numberOfLines === undefined ? {} : { maxWidth: '100%' as const }) }} selectable
         {...(props.numberOfLines === undefined ? {} : { numberOfLines: props.numberOfLines })}>
         {/* A chip wraps whole, never inside its words (owner 2026-11-06): its spaces do not break. */}
-        {`↵ ${props.label ?? formatWorkflowValueReference(props.draft, props.reference)}`.replace(/ /g, '\u00A0')}</Text>;
+        {`↵ ${resolvedLabel}`.replace(/ /g, '\u00A0')}</Text>;
 }
 
 /** Keeps the localized sentence intact while its references use the same token owner. */
-export function WorkflowReferenceSentence(props: Readonly<{ draft: WorkflowEditorDraft; sentence: string; references: readonly WorkflowValueReference[] }>): React.ReactElement {
-    const labels = props.references.map(reference => ({ reference, label: formatWorkflowValueReference(props.draft, reference) }))
+export function WorkflowReferenceSentence(props: Readonly<{
+    draft?: WorkflowEditorDraft | null;
+    sentence: string;
+    references: readonly WorkflowValueReference[];
+    referenceLabels?: readonly string[];
+}>): React.ReactElement {
+    const labels = props.references.map((reference, index) => ({
+        reference,
+        label: props.referenceLabels?.[index] ?? (props.draft ? formatWorkflowValueReference(props.draft, reference) : ''),
+    }))
         .filter(item => item.label.length > 0).sort((a, b) => b.label.length - a.label.length);
     const parts: React.ReactNode[] = [];
     let offset = 0;
@@ -122,7 +131,7 @@ export function WorkflowReferenceSentence(props: Readonly<{ draft: WorkflowEdito
             .filter(item => item.at >= 0).sort((a, b) => a.at - b.at)[0];
         if (!next) { parts.push(props.sentence.slice(offset)); break; }
         parts.push(props.sentence.slice(offset, next.at));
-        parts.push(<WorkflowValueReferenceToken key={next.at} draft={props.draft} reference={next.reference} />);
+        parts.push(<WorkflowValueReferenceToken key={next.at} draft={props.draft} reference={next.reference} label={next.label} />);
         offset = next.at + next.label.length;
     }
     return <>{parts}</>;
@@ -562,7 +571,9 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
  * the step. What a step returns is Step options' Result row.
  */
 export function WorkflowStepDataEditor(props: Readonly<{
-    draft: WorkflowEditorDraft;
+    draft?: WorkflowEditorDraft | null;
+    readDraft?: () => WorkflowEditorDraft;
+    trailingReferenceLabels?: readonly Readonly<{ index: number; label: string }>[];
     step: WorkflowStep;
     editable?: boolean;
     /** Whether the trailing values' binding editors show: while the step is selected. */
@@ -580,18 +591,24 @@ export function WorkflowStepDataEditor(props: Readonly<{
     const editable = props.editable !== false;
     const editing = editable && props.editing !== false;
     const trailing = listWorkflowStepTrailingInputIndexes(props.step);
+    const labelByIndex = React.useMemo(
+        () => props.trailingReferenceLabels ? new Map(props.trailingReferenceLabels.map(entry => [entry.index, entry.label])) : null,
+        [props.trailingReferenceLabels],
+    );
     if (trailing.length === 0 && props.footerAccessory == null) return null;
+    const activeDraft = editing ? (props.draft ?? props.readDraft?.() ?? null) : null;
     const tokens = editing ? [] : trailing.map((index) => (
-        <WorkflowValueReferenceToken key={index} draft={props.draft} reference={props.step.input[index]!} testID={`${id}-input-${index}`} />
+        <WorkflowValueReferenceToken key={index} draft={props.draft} label={labelByIndex?.get(index)}
+            reference={props.step.input[index]!} testID={`${id}-input-${index}`} />
     ));
     return (
         <View>
-            {!editing ? null : trailing.map((index) => (
+            {!editing || activeDraft === null ? null : trailing.map((index) => (
                 <View key={index} testID={`${id}-input-${index}-row`} style={workflowEditorStyles.actionFieldRow}>
                     <WorkflowValueReferenceEditor
                         reference={props.step.input[index]!}
                         index={index}
-                        draft={props.draft}
+                        draft={activeDraft}
                         stepId={props.step.id}
                         onChange={(value) => props.onChangeInput(props.step.input.map((current, candidate) => (
                             candidate === index ? value : current

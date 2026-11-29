@@ -24,7 +24,7 @@ const { RunWorkNotifications, RunWorkNotifyOperation } = await import('./RunWork
 const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } = await import('@happier-dev/protocol/sessions/follow/changes');
-const { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunSource } = await import('@/hooks/inbox/useInboxExecutionRunSource');
+const { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount, useInboxExecutionRunSource } = await import('@/hooks/inbox/useInboxExecutionRunSource');
 const { notifyExecutionRunActivityFromUpdate } = await import('@/sync/runtime/executionRuns/executionRunActivityBus');
 const original = storage.getState();
 const executionRunCapabilities = { protocolVersion: 1, capabilities: [{ id: 'tool.executionRuns', kind: 'tool',
@@ -477,5 +477,115 @@ describe('Run Notify me through personal Follow', () => {
         owner.setOnce([]);
         await act(async () => publishHomeAccountChange(owner.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
         await vi.waitFor(() => expect(screen.findByTestId('notify-run-terminal-switch:read-demand')?.props.value).toBe(false));
+    });
+
+    it('projects closed-Inbox badges and live updates without JSON.stringify serialization on follows, addresses, deliveries, or entries', async () => {
+        const sessionSource = { kind: 'execution_run', sessionId: 'session-cost', runId: 'cost-run' } as const;
+        const machineSource = { kind: 'execution_run', machineId: 'machine-cost', runId: 'machine-cost-run' } as const;
+        const owner = await setup(sessionSource);
+        const delivery = RunFollowOccurrenceV1Schema.parse({
+            original: { source: machineSource, permissionRequests: [{ requestId: 'req-1', createdAt: 10 }] },
+            event: { kind: 'needs_you', type: 'approval' },
+        });
+        const machineFollow = () => OtherAccountFollowV1Schema.parse({
+            source: machineSource,
+            following: false,
+            persistent: false,
+            policy: { preset: 'quiet' },
+            once: [],
+            onceDeliveries: [delivery],
+        });
+        owner.setAdditionalFollows([machineFollow()]);
+        const machineRunRunning = ExecutionRunGetResponseSchema.parse({
+            run: {
+                runId: machineSource.runId, callId: 'call', sidechainId: 'sidechain',
+                intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+                retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+                status: 'running', startedAtMs: 1,
+                attention: { kind: 'permission_required', requestIds: ['req-1'], requests: [{ requestId: 'req-1', createdAt: 10 }] },
+            },
+        });
+        network.respond(SESSION_RPC_METHODS.EXECUTION_RUN_GET, machineRunRunning);
+
+        let count = -1;
+        let needsYouCount = -1;
+        let detail: ReturnType<typeof useInboxExecutionRunSource> | null = null;
+        function ClosedBadge() {
+            count = useInboxExecutionRunCount();
+            needsYouCount = useInboxExecutionRunNeedsYouCount();
+            return null;
+        }
+        function Detail() { detail = useInboxExecutionRunSource(); return null; }
+
+        const stringifyCalls: string[] = [];
+        const originalStringify = JSON.stringify;
+        const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation(((value: unknown, replacer?: unknown, space?: unknown) => {
+            if (Array.isArray(value) && value.length > 0) {
+                const first = value[0];
+                if (value.every(item => typeof item === 'string' && item.includes('"session-cost"'))) {
+                    stringifyCalls.push('sessionAddressKeys');
+                } else if (typeof first === 'object' && first !== null && 'source' in first && 'following' in first) {
+                    stringifyCalls.push('follows');
+                } else if (typeof first === 'object' && first !== null && 'original' in first && 'event' in first) {
+                    stringifyCalls.push('onceDeliveries');
+                } else if (typeof first === 'object' && first !== null && 'address' in first && 'run' in first) {
+                    stringifyCalls.push('entries');
+                }
+            }
+            return originalStringify(value, replacer as never, space as never);
+        }) as typeof JSON.stringify);
+
+        try {
+            const tree = (opened: boolean) => (
+                <InboxExecutionRunSourceBoundary>
+                    <ClosedBadge />
+                    {opened ? <Detail /> : null}
+                </InboxExecutionRunSourceBoundary>
+            );
+            const screen = await renderScreen(tree(false));
+            await vi.waitFor(() => expect(count).toBe(1));
+            await vi.waitFor(() => expect(needsYouCount).toBe(1));
+
+            // Re-read unchanged census and verify `follows` & `entries` avoid JSON.stringify.
+            await act(async () => publishHomeAccountChange(owner.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+            await flushHookEffects();
+            expect(count).toBe(1);
+            expect(needsYouCount).toBe(1);
+
+            // Open detail and trigger an unchanged header activity update.
+            await screen.update(tree(true));
+            await vi.waitFor(() => expect(detail?.entries).toHaveLength(1));
+            const firstEntriesRef = detail?.entries;
+            await act(async () => notifyExecutionRunActivityFromUpdate(owner.home.id,
+                { type: 'execution-run-updated', machineId: machineSource.machineId, runId: machineSource.runId }));
+            await flushHookEffects();
+            expect(detail?.entries).toBe(firstEntriesRef);
+
+            // Closed-Inbox badge reflects new onceDeliveries receipt and drives header refresh.
+            const secondDelivery = RunFollowOccurrenceV1Schema.parse({
+                original: { source: machineSource, terminalEventId: 'terminal-cost-2' },
+                event: { kind: 'finished' },
+            });
+            owner.setAdditionalFollows([OtherAccountFollowV1Schema.parse({
+                source: machineSource,
+                following: false,
+                persistent: false,
+                policy: { preset: 'quiet' },
+                once: [],
+                onceDeliveries: [secondDelivery],
+            })]);
+            network.respond(SESSION_RPC_METHODS.EXECUTION_RUN_GET, ExecutionRunGetResponseSchema.parse({
+                run: { ...machineRunRunning.run, status: 'succeeded', finishedAtMs: 20, attention: undefined },
+            }));
+            await screen.update(tree(false));
+            await act(async () => publishHomeAccountChange(owner.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+            await vi.waitFor(() => expect(needsYouCount).toBe(0));
+            expect(count).toBe(1);
+
+            expect(stringifyCalls).toEqual([]);
+            await screen.unmount();
+        } finally {
+            stringifySpy.mockRestore();
+        }
     });
 });

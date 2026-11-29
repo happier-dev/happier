@@ -2325,23 +2325,39 @@ describe('WorkflowRunScreen', () => {
         const failed = createWorkflowInvocationIndexFixture({
             id: '99999999-9999-4999-8999-999999999999', sequence: '90', lifecycle: 'failed',
         });
+        // W3U-02: succeeded Runs query off-page lifecycles:['failed'] only when the frozen graph collects outcomes.
         const definition = createWorkflowDefinitionFixture({
-            blocks: [{
-                kind: 'step', id: 'publish',
-                document: { text: 'Publish', references: [], attachments: [] },
-                input: [], result: { kind: 'text' },
-            }],
+            blocks: [
+                {
+                    kind: 'parallel', id: 'fanout', failurePolicy: 'collect_outcomes',
+                    branches: [{
+                        id: 'fanout-lane',
+                        blocks: [{
+                            kind: 'step', id: 'fanout-step',
+                            document: { text: 'Inspect', references: [], attachments: [] },
+                            input: [], result: { kind: 'text' },
+                        }],
+                    }],
+                },
+                {
+                    kind: 'step', id: 'publish',
+                    document: { text: 'Publish', references: [], attachments: [] },
+                    input: [], result: { kind: 'text' },
+                },
+            ],
             finalOutput: {
                 kind: 'result', producer: { blockId: 'publish', scope: { kind: 'current' } }, path: [],
             },
         });
         const longResult = 'x'.repeat(2_100);
+        const usageContinuation = createDeferred<ReturnType<typeof invocationPage> & Readonly<{ invocationDetails: readonly WorkflowInvocationGetResultV1['invocation'][] }>>();
         await renderRunScreen({
             run: createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'succeeded' }),
             definition,
             invocations: [createWorkflowInvocationIndexFixture({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sequence: '1' })],
             failedInvocation: failed,
             historyNextCursor: 'more-history',
+            historyContinuation: () => usageContinuation.promise,
             result: longResult,
             finalOutputInvocationId: 'final-off-page',
         });
@@ -2354,16 +2370,26 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.finalOutputInvocationId).toBe('final-off-page');
         expect(readContentProps()?.firstFailedInvocationId).toBe('99999999-9999-4999-8999-999999999999');
         expect(readContentProps()?.resultLabel).toBe('x'.repeat(2_100));
+        const loadingMore = act(async () => { await readContentProps()?.onLoadMoreInvocations?.(); });
+        await act(async () => usageContinuation.resolve({ ...invocationPage([]), invocationDetails: [] }));
+        await loadingMore;
+        await vi.waitFor(() => expect(readContentProps()?.invocationHistoryComplete).toBe(true));
     });
 
     it('keeps failure discovery unresolved through loading and error without discarding the result preview', async () => {
         const failedPage = createDeferred<ReturnType<typeof invocationPage>>();
         const run = createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'succeeded' });
+        const collectDefinition = createWorkflowDefinitionFixture({
+            blocks: [{
+                kind: 'parallel', id: 'fanout', failurePolicy: 'collect_outcomes',
+                branches: [{ id: 'lane', blocks: DEFINITION.blocks }],
+            }],
+        });
         detailActions.getRun.mockResolvedValue({
             run,
             callerAccess: { canEdit: true },
-            definition: DEFINITION,
-            authoredDefinition: DEFINITION,
+            definition: collectDefinition,
+            authoredDefinition: collectDefinition,
             acceptedContext: ACCEPTED_CONTEXT,
             checkpoint: null,
             result: 'Authoritative result preview',
@@ -2372,7 +2398,7 @@ describe('WorkflowRunScreen', () => {
         detailActions.listInvocations.mockImplementation(async (input: Readonly<{ lifecycles?: readonly string[] }>) => (
             input.lifecycles?.length === 1 && input.lifecycles[0] === 'failed'
                 ? failedPage.promise
-                : invocationPage([])
+                : { ...invocationPage([]), nextCursor: 'more-history' }
         ));
 
         const { WorkflowRunScreen } = await import('./WorkflowRunScreen');
@@ -5104,5 +5130,112 @@ describe('WorkflowRunScreen', () => {
         await act(async () => {});
         expect(detailActions.getInvocation).toHaveBeenCalledTimes(0);
         await terminalScreen.unmount();
+    });
+
+    it('keeps W3U-02 Run query counts bounded, commits usage continuation pages, and forwards externalActionTarget on interrupted related reads', async () => {
+        // 1) Plain succeeded Run skips lifecycles:['failed'] and /v1/reviews/list when neither collect_outcomes nor review actions exist.
+        homeRequestPaths.length = 0;
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333' });
+        const execution = (id: string, sequence: string, tokens: number) => {
+            const index = createWorkflowInvocationIndexFixture({ id, runId: '11111111-1111-4111-8111-111111111111', parentRecordId: root.id, sequence, lifecycle: 'completed' });
+            return { index, parentRevision: 1, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: index.attempt,
+                logicalInvocationRecordId: id, invocationPath: { blockId: 'analyze', scope: [] },
+                execution: { kind: 'detached_run', runId: 'usage-execution', localInputId: id, runtimeSelection: {} },
+                usage: { inputTokens: tokens, outputTokens: 0 },
+            }) };
+        };
+        const first = execution('88888888-8888-4888-8888-888888888888', '1', 100);
+        const second = execution('99999999-9999-4999-8999-999999999999', '2', 50);
+        const pagedScreen = await renderRunScreen({
+            invocations: [root, first.index],
+            invocationDetails: [first],
+            attentionInvocations: [],
+            historyNextCursor: 'usage-page-2',
+            historyContinuation: async () => ({ ...invocationPage([second.index]), invocationDetails: [second] }),
+        });
+        // Multi-page terminal Runs do not eagerly drain off-screen pages; loading the remaining page totals usage.
+        await act(async () => { await readContentProps()?.onLoadMoreInvocations?.(); });
+        await vi.waitFor(() => expect(readContentProps()?.usageLabel).toContain('150'));
+        await act(async () => {});
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.lifecycles?.includes('failed'))).toHaveLength(0);
+        expect(homeRequestPaths.filter(pathname => pathname === '/v1/reviews/list')).toHaveLength(0);
+        const storedAfterUsage = storeState.state.workflowRunInvocationsByRunId[workflowRunStoreKey('11111111-1111-4111-8111-111111111111')];
+        expect(storedAfterUsage?.history.invocationIds).toContain(second.index.id);
+        expect(storedAfterUsage?.history.nextCursor).toBeNull();
+        expect(storedAfterUsage?.factsById[second.index.id]?.opened?.progress.usage).toEqual({ inputTokens: 50, outputTokens: 0 });
+        await pagedScreen.unmount();
+
+        // 2) Interrupted Open PR Run forwards externalActionTarget on related condition read.
+        for (const action of Object.values(detailActions)) action.mockReset();
+        homeRequestPaths.length = 0;
+        machineRpcSpy.mockClear();
+        nativeRecoveryReads.splice(0);
+        const { definition: openPrDef } = requireDefined(resolveBuiltinWorkflowDefinitionV1('open-a-pull-request') ?? undefined, 'Expected Open PR builtin');
+        const source = { kind: 'catalog' as const, ref: 'builtin:open-a-pull-request', version: 1 };
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: openPrDef,
+            admission: { kind: 'user' },
+            ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.test/test' }, availableAgentTargetKeys: ['agent:happier.agent.test/test'] },
+            effects: {
+                resolveTargetAvailability: async () => true,
+                readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+                readWorkflowDefinition: async () => ({ definition: openPrDef, sourceKey: 'builtin:open-a-pull-request', version: 1 }),
+            },
+            context: { ...ACCEPTED_CONTEXT, source, inputs: { base: 'main', title: 'Ship the change' }, authorization: { principal: { kind: 'host' } } },
+        });
+        if (!admitted.ok) throw new Error(`Open PR fixture admission failed: ${JSON.stringify(admitted.error)}`);
+        const interruptedRun = createWorkflowRunSummaryFixture({ state: 'interrupted', machineId: 'machine-1', origin: { kind: 'direct' } });
+        const condition = createWorkflowInvocationIndexFixture({ id: '66666666-6666-4666-8666-666666666666', parentRecordId: root.id, memberOrdinal: '1', sequence: '3', lifecycle: 'running' });
+        const held = createWorkflowInvocationIndexFixture({ id: '55555555-5555-4555-8555-555555555555', parentRecordId: condition.id, sequence: '4', lifecycle: 'waiting_for_review' });
+        const heldDetail = {
+            index: held, parentRevision: interruptedRun.revision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                logicalInvocationRecordId: held.id, invocationPath: { blockId: 'confirm-open-pr', scope: [] },
+            }),
+            recoveryAvailability: {
+                reattach: { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const },
+                retry: { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const },
+                continueSameConversation: { kind: 'unavailable' as const, reason: 'recovery_not_prepared' as const },
+                continueFreshAgent: { kind: 'unavailable' as const, reason: 'recovery_not_prepared' as const },
+                restoreWorkspace: { kind: 'unavailable' as const, reason: 'workspace_unavailable' as const },
+            },
+        };
+        routeState.invocationId = held.id;
+        detailActions.getInvocation.mockResolvedValue({ invocation: heldDetail });
+        keyInvocationReads([root, condition, held], new Map([[condition.id, WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'if', attempt: condition.attempt,
+            logicalInvocationRecordId: condition.id, invocationPath: { blockId: 'second-opinion-disagreed', scope: [] },
+        })]]));
+        const interruptedScreen = await renderRunScreen({
+            run: interruptedRun,
+            definition: admitted.snapshot.definition,
+            authoredDefinition: openPrDef,
+            invocations: [root, held],
+            invocationDetails: [heldDetail],
+            acceptedContext: {
+                ...ACCEPTED_CONTEXT, source, inputs: admitted.snapshot.inputs,
+                materializedLeaves: admitted.snapshot.materializedLeaves, frozenChildren: admitted.snapshot.frozenChildren,
+            },
+        });
+        await vi.waitFor(() => expect(detailActions.getInvocation.mock.calls.map(([input]) => input.invocationId)).toContain(condition.id));
+        expect(homeRequestPaths.filter(pathname => pathname === '/v1/actions/workflow.run.invocations.get')).toHaveLength(2);
+        await interruptedScreen.unmount();
+
+        // 3) Review-producing Run still queries /v1/reviews/list once.
+        homeRequestPaths.length = 0;
+        routeState.invocationId = undefined;
+        for (const action of Object.values(detailActions)) action.mockReset();
+        const heldReviewRoot = createWorkflowInvocationIndexFixture({
+            id: root.id, lifecycle: 'waiting_for_review',
+        });
+        const reviewScreen = await renderRunScreen({
+            definition: DEFINITION,
+            invocations: [heldReviewRoot],
+        });
+        await vi.waitFor(() => expect(homeRequestPaths.filter(pathname => pathname === '/v1/reviews/list')).toHaveLength(1));
+        await reviewScreen.unmount();
     });
 });

@@ -63,6 +63,18 @@ export type WorkflowEventPresentation = Readonly<{
 
 const NO_RUNS: readonly WorkflowRunSummaryV1[] = Object.freeze([]);
 const NO_EXECUTION_RUN_HEADERS: readonly ExecutionRunHeaderReference[] = Object.freeze([]);
+type SessionEventRowFacts = Readonly<{
+  sessionName: string | null;
+  sessionMachineId: string | null;
+  sessionPath: string | null;
+  sessionAgentId: string | null;
+}>;
+const EMPTY_SESSION_EVENT_FACTS: SessionEventRowFacts = Object.freeze({
+  sessionName: null,
+  sessionMachineId: null,
+  sessionPath: null,
+  sessionAgentId: null,
+});
 
 /** One row's fact, subscribed by its own key: a new event elsewhere re-renders only the key list. */
 export function useWorkflowEventFact(
@@ -101,30 +113,36 @@ export function useWorkflowEventPresentation(
     tag: 'workflow-event-details', hydrate: 'viewport', contentDemand: 'list-display',
     active: active && showDetails && areServerAccountScopesEqual(scope, lifetime?.scope),
   });
-  const selectName = React.useCallback(
-    (row: SessionListRenderableSession | null) =>
-      row === null ? null : getSessionName(row, serverId),
-    [serverId],
-  );
-  const sessionName = useSessionListRowSelector(
+  const sessionFactsRef = React.useRef<Readonly<{
+    row: SessionListRenderableSession | null;
+    serverId: string | null;
+    showDetails: boolean;
+    value: SessionEventRowFacts;
+  }> | null>(null);
+  const selectSessionFacts = React.useCallback((row: SessionListRenderableSession | null): SessionEventRowFacts => {
+    if (row === null || serverId === null || sessionId.length === 0) return EMPTY_SESSION_EVENT_FACTS;
+    const prev = sessionFactsRef.current;
+    if (prev !== null && prev.row === row && prev.serverId === serverId && prev.showDetails === showDetails) {
+      return prev.value;
+    }
+    const sessionName = getSessionName(row, serverId);
+    const sessionMachineId = readSessionMachineId(row);
+    const sessionPath = showDetails ? readSessionPath(row) : null;
+    const sessionAgentId = readSessionRowPresentationAgentId(row);
+    const prevValue = prev?.value;
+    const value = prevValue
+      && prevValue.sessionName === sessionName
+      && prevValue.sessionMachineId === sessionMachineId
+      && prevValue.sessionPath === sessionPath
+      && prevValue.sessionAgentId === sessionAgentId
+      ? prevValue : { sessionName, sessionMachineId, sessionPath, sessionAgentId };
+    sessionFactsRef.current = { row, serverId, showDetails, value };
+    return value;
+  }, [serverId, sessionId, showDetails]);
+  const { sessionName, sessionMachineId, sessionPath, sessionAgentId } = useSessionListRowSelector(
     serverId,
     sessionId,
-    selectName,
-  );
-  const sessionMachineId = useSessionListRowSelector(
-    serverId,
-    sessionId,
-    readSessionMachineId,
-  );
-  const sessionPath = useSessionListRowSelector(
-    serverId,
-    sessionId,
-    readSessionPath,
-  );
-  const sessionAgentId = useSessionListRowSelector(
-    serverId,
-    sessionId,
-    readSessionRowPresentationAgentId,
+    selectSessionFacts,
   );
   const machineLabel = useServerScopedMachineLabelState(
     serverId,
@@ -140,8 +158,10 @@ export function useWorkflowEventPresentation(
   );
   const executionTitle = executionSource === null ? null
     : resolveExecutionRunTitle(executionHeaders.owner?.read(executionSource).run ?? {});
-  const run = useWorkflowRun(fact?.kind === 'run' && executionSource === null ? fact.runId : null, {
+  const needsRun = fact?.kind === 'run' && executionSource === null;
+  const run = useWorkflowRun(needsRun ? fact.runId : null, {
     scope,
+    enabled: needsRun,
   });
   const workflowName =
     run === null

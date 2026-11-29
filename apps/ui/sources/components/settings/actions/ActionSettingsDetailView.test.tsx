@@ -263,7 +263,7 @@ describe('ActionSettingsDetailView', () => {
 
         const screen = await renderScreen(<ActionSettingsDetailContent actionId="review.start" />);
 
-        expect(administrationSelectionCalls).toContainEqual({
+        expect(administrationSelectionCalls).not.toContainEqual({
             selectionKey: 'actions.settings',
             options: undefined,
         });
@@ -707,5 +707,39 @@ describe('ActionSettingsDetailView', () => {
 
         expect(capture.stackOptions?.headerTitle).not.toBe(getActionSpec('devices.simulator.input.orientation').title);
         expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:devices.simulator.input.orientation:summary')).toBe(false);
+    });
+
+    it('resolves the single Action entry in O(1) without scanning all catalog entries and mounts Machine chip only when projection is needed', async () => {
+        const entriesMod = await import('./buildActionSettingsEntries');
+        const fullBuildSpy = vi.spyOn(entriesMod, 'buildActionSettingsEntries');
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        try {
+            fullBuildSpy.mockClear();
+            administrationSelectionCalls.length = 0;
+            const hostScreen = await renderScreen(<ActionSettingsDetailContent actionId="session.spawn_new" />);
+            try {
+                expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:session.spawn_new:target:cli')).toBe(true);
+                expect(fullBuildSpy).not.toHaveBeenCalled();
+                expect(administrationSelectionCalls).not.toContainEqual({
+                    selectionKey: 'actions.settings',
+                    options: undefined,
+                });
+            } finally {
+                await hostScreen.unmount();
+            }
+
+            administrationSelectionCalls.length = 0;
+            const captureScreen = await renderScreen(<ActionSettingsDetailContent actionId="capture.view" />);
+            try {
+                expect(administrationSelectionCalls).toContainEqual({
+                    selectionKey: 'actions.settings',
+                    options: undefined,
+                });
+            } finally {
+                await captureScreen.unmount();
+            }
+        } finally {
+            fullBuildSpy.mockRestore();
+        }
     });
 });

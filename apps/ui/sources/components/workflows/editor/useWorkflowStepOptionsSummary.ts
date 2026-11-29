@@ -15,7 +15,11 @@ export type WorkflowStepOptionChange = Readonly<{ id: string; title: string; val
  * card's foot; `label` is the same set in words, for the card at rest. An engine change is the engine
  * chip's to show, and a Session field's change is its own chip's.
  */
-export function useWorkflowStepOptionsSummary(draft: WorkflowEditorDraft, step: WorkflowStep): Readonly<{
+export function useWorkflowStepOptionsSummary(
+    draft: WorkflowEditorDraft | null | undefined,
+    step: WorkflowStep,
+    presentation?: Readonly<{ conversationProducerLabel?: string | null; workspaceProducerLabel?: string | null }>,
+): Readonly<{
     label: string;
     changed: boolean;
     changes: readonly WorkflowStepOptionChange[];
@@ -24,9 +28,10 @@ export function useWorkflowStepOptionsSummary(draft: WorkflowEditorDraft, step: 
     const execution = step.execution;
     const changes: WorkflowStepOptionChange[] = [
         ...(execution?.conversation === undefined ? [] : [{ id: 'conversation', title: t('workflows.conversation.title'),
-            value: formatWorkflowConversationLabel({ draft, conversation: execution.conversation, sessionLabel: continuedSessionLabel }) }]),
+            value: formatWorkflowConversationLabel({ draft, conversation: execution.conversation, sessionLabel: continuedSessionLabel,
+                producerLabel: presentation?.conversationProducerLabel }) }]),
         ...(execution?.workspace === undefined ? [] : [{ id: 'workspace', title: t('workflows.workspace.title'),
-            value: formatWorkflowWorkspaceLabel(draft, execution.workspace) }]),
+            value: formatWorkflowWorkspaceLabel(draft, execution.workspace, presentation?.workspaceProducerLabel) }]),
         ...(execution?.executionTarget?.kind === 'detached_run' ? [{ id: 'runs-in', title: t('workflows.page.inspector.runsIn'),
             value: t('workflows.page.sections.aBackgroundRun') }] : []),
         ...(step.pauseForReview === true ? [{ id: 'review', title: t('workflows.page.inspector.reviewTitle') }] : []),

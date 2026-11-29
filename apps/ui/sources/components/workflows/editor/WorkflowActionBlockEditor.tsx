@@ -133,7 +133,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const { block, testIDPrefix } = props;
     const { theme } = useUnistyles();
     const editable = props.editable !== false;
-    const catalog = useWorkflowActionCatalog(props.composerScope);
+    const needsCatalog = editable || parseQualifiedPluginActionId(block.actionId) !== null;
+    const catalog = useWorkflowActionCatalog(props.composerScope, 'workflowStep', { enabled: needsCatalog });
     const spec = React.useMemo(() => findWorkflowActionSpec(block.actionId, catalog.specs, { authored: true }), [block.actionId, catalog.specs]);
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
@@ -157,7 +158,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const actionGlyph = spec?.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : WORKFLOW_BLOCK_KIND_GLYPH.action;
     // Unnamed, the heading carries the card's identity and the card shows only its rows.
     const headingCarriesCard = resolveWorkflowUnnamedHeading(block) === 'card';
-    const catalogReadLabel = catalog.phase === 'ready' ? null : catalog.phase === 'error'
+    const catalogReadLabel = !needsCatalog || catalog.phase === 'ready' ? null : catalog.phase === 'error'
         ? t('common.requestFailed') : catalog.phase === 'loading' ? t('common.loading') : t('common.unavailable');
     // While the catalog cannot be read, the card's note says so once; the source line does not repeat it.
     const actionSource = spec?.plugin?.title ?? (spec === null

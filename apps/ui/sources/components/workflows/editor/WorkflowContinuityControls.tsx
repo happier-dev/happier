@@ -57,7 +57,9 @@ function scopeKey(scope: WorkflowReferenceScope): string {
     return JSON.stringify(scope);
 }
 
-function blockLabelOf(draft: WorkflowEditorDraft, blockId: string): string {
+function blockLabelOf(draft: WorkflowEditorDraft | null | undefined, blockId: string, producerLabel?: string | null): string {
+    if (producerLabel !== undefined && producerLabel !== null) return producerLabel;
+    if (draft == null) return blockId;
     const block = findWorkflowBlock(draft, blockId);
     return block === null ? blockId : workflowBlockReferenceLabel(block);
 }
@@ -80,11 +82,12 @@ export function useWorkflowContinuedSessionLabel(conversation: WorkflowConversat
 
 /** One conversation choice in words: the same label in the field, its summary and the settings group line. */
 export function formatWorkflowConversationLabel(params: Readonly<{
-    draft: WorkflowEditorDraft;
+    draft: WorkflowEditorDraft | null | undefined;
     conversation: WorkflowConversationSelection | undefined;
     existingSessions?: readonly WorkflowExistingSessionOption[];
     /** The continued Session's name (`useWorkflowContinuedSessionLabel`). */
     sessionLabel?: string | null;
+    producerLabel?: string | null;
 }>): string {
     const conversation = params.conversation ?? { kind: 'shared_run' as const };
     switch (conversation.kind) {
@@ -92,7 +95,7 @@ export function formatWorkflowConversationLabel(params: Readonly<{
         case 'fresh': return t('workflows.conversation.fresh');
         case 'origin_session': return t('workflows.page.inspector.originSession');
         case 'input': return t('workflows.input.workflowInput', { name: conversation.name });
-        case 'from_step': return t('workflows.conversation.fromStep', { block: blockLabelOf(params.draft, conversation.producer.blockId) });
+        case 'from_step': return t('workflows.conversation.fromStep', { block: blockLabelOf(params.draft, conversation.producer.blockId, params.producerLabel) });
         case 'existing_session':
             return t('workflows.page.inspector.continues', {
                 // A recorded Session this host cannot list (imported, or no longer
@@ -105,17 +108,21 @@ export function formatWorkflowConversationLabel(params: Readonly<{
 }
 
 /** One workspace choice in words. */
-export function formatWorkflowWorkspaceLabel(draft: WorkflowEditorDraft, workspace: WorkflowWorkspaceSelection | undefined): string {
+export function formatWorkflowWorkspaceLabel(
+    draft: WorkflowEditorDraft | null | undefined,
+    workspace: WorkflowWorkspaceSelection | undefined,
+    producerLabel?: string | null,
+): string {
     const value = workspace ?? { kind: 'inherit' as const };
     switch (value.kind) {
         // One name for the step's inherited Workspace, the checkout picker's own row (WF-REDESIGN-1116).
         case 'inherit': return t('workflows.workspace.sameAsWorkflow');
         case 'project_checkout': return t('workflows.workspace.projectCheckout');
-        case 'from_step': return t('workflows.workspace.fromStep', { block: blockLabelOf(draft, value.producer.blockId) });
+        case 'from_step': return t('workflows.workspace.fromStep', { block: blockLabelOf(draft, value.producer.blockId, producerLabel) });
         case 'new_worktree':
             if (value.source.kind === 'original') return t('workflows.workspace.newWorktreeOriginal');
             if (value.source.kind === 'workflow') return t('workflows.workspace.newWorktreeWorkflow');
-            return t('workflows.workspace.newWorktreeStep', { block: blockLabelOf(draft, value.source.producer.blockId) });
+            return t('workflows.workspace.newWorktreeStep', { block: blockLabelOf(draft, value.source.producer.blockId, producerLabel) });
     }
 }
 

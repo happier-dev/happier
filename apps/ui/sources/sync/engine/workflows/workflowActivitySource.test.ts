@@ -161,6 +161,65 @@ it.each([true, false])('opens names with the Event page and reads only a genuine
     expect(leanReads).toHaveLength(offPage ? 1 : 0);
 });
 
+it('paints the initial Events page immediately without blocking on off-page Run metadata refresh', async () => {
+    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    await upsertAndActivateServer({ serverUrl: 'https://workflow-activity-nonblocking.test' });
+    const sourceRun = createWorkflowRunSummaryFixture({ id: 'offpage-cause', ownerAccountId: 'event-paint-account' });
+    const cause = AutomationRunCauseSchema.parse({
+        kind: 'trigger', triggerKind: 'runLifecycle', triggerId: 't-cause', triggerRevision: 1, occurredAt: 1000,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({
+            triggerId: 't-cause',
+            evidence: { v: 1, kind: 'runLifecycle', occurredAt: 1000, source: { kind: 'workflow_run', runId: sourceRun.id }, condition: 'terminal', sourceRevision: 2 },
+        }),
+        evidence: { source: { kind: 'workflow_run', runId: sourceRun.id }, condition: 'terminal', sourceRevision: 2 },
+    });
+    const childRun = createWorkflowRunSummaryFixture({
+        id: 'child-onpage', ownerAccountId: 'event-paint-account',
+        origin: { kind: 'automation', automationId: 'auto-paint', cause },
+    });
+    let resolveDeferred!: () => void;
+    const deferredLeanRead = new Promise<void>(resolve => { resolveDeferred = resolve; });
+    let settledLeanRead = false;
+    boundary = await installWorkflowActionHttpBoundary({
+        accountId: () => 'event-paint-account',
+        fixtureResponse: async (actionId, input) => {
+            if (actionId !== 'workflow.run.list') throw new Error(`Unexpected action: ${actionId}`);
+            if (input.projection === 'activity') {
+                return { ok: true, result: { runs: [childRun], metadataByRunId: {}, projection: 'activity' } };
+            }
+            await deferredLeanRead;
+            settledLeanRead = true;
+            return { ok: true, result: { runs: [sourceRun], metadataByRunId: {
+                [sourceRun.id]: { kind: 'available', value: { title: 'Resolved cause title' } },
+            } } };
+        },
+    });
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    await restoreConnectionToActiveServer(boundary.credentials);
+    boundary.prime();
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
+    const scope = getActiveServerAccountScope()!;
+    const { getWorkflowActivitySource } = await import('./workflowActivitySource');
+    const source = getWorkflowActivitySource()!;
+    const pages: WorkflowRunListResultV1[] = [];
+    const release = source.acquire({ onLive() {}, onRetained: page => pages.push(page) });
+    releases.push(release);
+    try {
+        await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 2000 });
+        expect(settledLeanRead).toBe(false);
+        expect(pages[0]?.runs.map(run => run.id)).toEqual([childRun.id]);
+    } finally {
+        resolveDeferred();
+    }
+    await vi.waitFor(() => expect(
+        storage.getState().workflowRunsById[workflowRunStoreKey(sourceRun.id, scope)]?.metadata,
+    ).toEqual({ kind: 'available', value: { title: 'Resolved cause title' } }));
+});
+
 it('shares acquisition across hosts, publishes only changed facts and releases the final demand', async () => {
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     await upsertAndActivateServer({ serverUrl: 'https://workflow-activity-cost.test' });

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
@@ -170,9 +171,11 @@ export function ResourceLinkWorkflowSheet(
     [link.whenOptions],
   );
 
+  const artifactWorkflow = workflow !== null && parseWorkflowDefinitionRefV1(workflow)?.kind === 'artifact';
   const missing = link.missingAudience ?? [];
+  const nameTarget = missing.length > 0 ? missing : artifactWorkflow && link.audience && link.audience.length > 0 ? link.audience : null;
   const names = useSharePrincipalNames(
-    missing.length > 0 ? missing : null,
+    nameTarget,
     props.serverId,
     link.audienceNames,
   );

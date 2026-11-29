@@ -81,6 +81,7 @@ import {
     type WorkflowRunOperationKind,
 } from '../run/WorkflowRunContent';
 import { useWorkflowRunResultReview } from '../run/WorkflowRunReview';
+import { workflowHasCollectOutcomesPolicy, workflowRunMayProduceReview } from '../run/workflowRunReviewResult';
 import {
     isWorkflowWorkspaceUnavailableReason,
     projectWorkflowInvocationRecovery,
@@ -808,6 +809,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 };
                 const attentionFromHistory = async () => {
                     const history = await historyPromise;
+                    const resolvedRun = detail?.run ?? refreshedSummary;
+                    if (!observedState.terminal && !needsAttentionQuery(resolvedRun)) {
+                        return { invocations: [], parentRevision: observedState.revision,
+                            invocationDetails: [], nextCursor: undefined };
+                    }
                     if (!history.nextCursor && history.parentRevision === observedState.revision) {
                         const invocations = history.invocations.filter(row => WORKFLOW_ATTENTION_LIFECYCLES.includes(row.lifecycle));
                         // History already publishes the opened content to the shared fact map.
@@ -825,48 +831,70 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 // A parked interrupted Run is read the same way: its failed step is why it stopped.
                 const observedRunState = detail?.run.state ?? refreshedSummary?.state;
                 const observedMachineId = detail?.run.machineId ?? refreshedSummary?.machineId;
-                const failedPromise = observedState.terminal || observedRunState === 'interrupted'
-                    ? workflowRunDetailActions.listInvocations({ runId, lifecycles: ['failed'], limit: 1 }, controller.signal).then(async (page) => {
-                        const history = await historyPromise;
-                        const indices = [...new Map([...history.invocations, ...page.invocations].map(index => [index.id, index])).values()];
-                        const accepted = detail ?? getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.detail;
-                        const structure = projectWorkflowInvocationStructure({
-                            definition: accepted?.definition ?? null, frozenChildren: accepted?.acceptedContext?.frozenChildren,
-                            invocations: indices,
-                            progressByInvocationId: new Map([
-                                ...history.invocations.flatMap(index => {
-                                    const opened = retainedFacts?.[index.id]?.opened;
-                                    return opened?.index.contentRevision === index.contentRevision ? [[index.id, opened.progress] as const] : [];
-                                }),
-                                ...(history.invocationDetails ?? []).map(opened => [opened.index.id, opened.progress] as const),
-                            ]),
-                        });
-                        const first = selectWorkflowRunFailureInvocation({ invocations: indices, structure,
-                            firstFailedInvocationId: page.invocations[0]?.id ?? null });
-                        if (!first) return null;
-                        const fromHistory = history.invocationDetails?.find(opened => opened.index.id === first.id
-                            && opened.index.contentRevision === first.contentRevision);
-                        if (observedState.terminal && fromHistory && fromHistory.index.lifecycle === 'failed'
-                            && fromHistory.parentRevision === observedState.revision
-                            && page.parentRevision <= fromHistory.parentRevision) {
-                            return { ...fromHistory.index, opened: fromHistory };
-                        }
-                        // One demanded exact failure, including the same recovery availability the
-                        // inspector reads. Index-only discovery cannot explain an off-page failure.
-                        const { invocation: opened } = await workflowRunDetailActions.getInvocation(
-                            { runId, invocationId: first.id },
-                            controller.signal,
-                            observedRunState === 'interrupted' && observedMachineId
-                                ? { externalActionTarget: { kind: 'machine', machineId: observedMachineId } }
-                                : undefined,
+                const resolveFirstFailedInvocation = async (
+                    firstFailedInvocationId: string | null,
+                    pageParentRevision: number,
+                    extraIndices: readonly WorkflowRunInvocationIndexV1[] = [],
+                ) => {
+                    const history = await historyPromise;
+                    const indices = extraIndices.length === 0 ? history.invocations
+                        : [...new Map([...history.invocations, ...extraIndices].map(index => [index.id, index])).values()];
+                    const accepted = detail ?? getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.detail;
+                    const structure = projectWorkflowInvocationStructure({
+                        definition: accepted?.definition ?? null, frozenChildren: accepted?.acceptedContext?.frozenChildren,
+                        invocations: indices,
+                        progressByInvocationId: new Map([
+                            ...history.invocations.flatMap(index => {
+                                const opened = retainedFacts?.[index.id]?.opened;
+                                return opened?.index.contentRevision === index.contentRevision ? [[index.id, opened.progress] as const] : [];
+                            }),
+                            ...(history.invocationDetails ?? []).map(opened => [opened.index.id, opened.progress] as const),
+                        ]),
+                    });
+                    const first = selectWorkflowRunFailureInvocation({ invocations: indices, structure, firstFailedInvocationId });
+                    if (!first) return null;
+                    const fromHistory = history.invocationDetails?.find(opened => opened.index.id === first.id
+                        && opened.index.contentRevision === first.contentRevision);
+                    if (observedState.terminal && fromHistory && fromHistory.index.lifecycle === 'failed'
+                        && fromHistory.parentRevision === observedState.revision
+                        && pageParentRevision <= fromHistory.parentRevision) {
+                        return { ...fromHistory.index, opened: fromHistory };
+                    }
+                    // One demanded exact failure, including the same recovery availability the
+                    // inspector reads. Index-only discovery cannot explain an off-page failure.
+                    const { invocation: opened } = await workflowRunDetailActions.getInvocation(
+                        { runId, invocationId: first.id },
+                        controller.signal,
+                        observedRunState === 'interrupted' && observedMachineId
+                            ? { externalActionTarget: { kind: 'machine', machineId: observedMachineId } }
+                            : undefined,
+                    );
+                    if (opened.index.runId !== runId || opened.index.id !== first.id
+                        || opened.parentRevision < pageParentRevision || isWorkflowInvocationFactOlder(opened.index, first)) {
+                        throw new WorkflowActionError({ message: 'Failure detail does not match its invocation', rawCode: 'content_unavailable' });
+                    }
+                    return opened.index.lifecycle === 'failed' ? { ...opened.index, opened } : null;
+                };
+                const failedPromise = !observedState.terminal && observedRunState !== 'interrupted'
+                    ? Promise.resolve(null)
+                    : observedRunState === 'succeeded'
+                        ? (async () => {
+                            const history = await historyPromise;
+                            if (!history.nextCursor && history.parentRevision === observedState.revision) {
+                                const failedInHistory = history.invocations.find(row => row.lifecycle === 'failed');
+                                if (!failedInHistory) return null;
+                                return resolveFirstFailedInvocation(failedInHistory.id, history.parentRevision);
+                            }
+                            const accepted = detail ?? getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.detail;
+                            if (!workflowHasCollectOutcomesPolicy(accepted?.definition, accepted?.acceptedContext?.frozenChildren)) {
+                                return null;
+                            }
+                            const page = await workflowRunDetailActions.listInvocations({ runId, lifecycles: ['failed'], limit: 1 }, controller.signal);
+                            return resolveFirstFailedInvocation(page.invocations[0]?.id ?? null, page.parentRevision, page.invocations);
+                        })()
+                        : workflowRunDetailActions.listInvocations({ runId, lifecycles: ['failed'], limit: 1 }, controller.signal).then(
+                            (page) => resolveFirstFailedInvocation(page.invocations[0]?.id ?? null, page.parentRevision, page.invocations),
                         );
-                        if (opened.index.runId !== runId || opened.index.id !== first.id
-                            || opened.parentRevision < page.parentRevision || isWorkflowInvocationFactOlder(opened.index, first)) {
-                            throw new WorkflowActionError({ message: 'Failure detail does not match its invocation', rawCode: 'content_unavailable' });
-                        }
-                        return opened.index.lifecycle === 'failed' ? { ...opened.index, opened } : null;
-                    })
-                    : Promise.resolve(null);
                 // Awaited after the Run's pages land; a rejection before then is still handled there.
                 failedPromise.catch(() => undefined);
                 if (isBackgroundRefresh) {
@@ -924,11 +952,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 // R12) without also waiting on the separate first-failure lookup, which settles after.
                 const [page, attentionPage] = await Promise.all([
                     historyPromise,
-                    observedState.terminal
+                    observedState.terminal || !needsAttentionQuery(detail?.run ?? refreshedSummary)
                         ? attentionFromHistory()
-                        : !needsAttentionQuery(detail?.run ?? refreshedSummary)
-                            ? Promise.resolve({ invocations: [], parentRevision: observedState.revision, invocationDetails: [], nextCursor: undefined })
-                            : resolvePage(coldAttention, readAttention),
+                        : resolvePage(coldAttention, readAttention),
                 ]);
                 if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 const store = getStorage().getState();
@@ -1128,15 +1154,21 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     );
     const visibleResult = contentBelongsToActiveScope ? result : undefined;
     const visibleFinalOutputInvocationId = contentBelongsToActiveScope ? finalOutputInvocationId : null;
+    const allInvocations = resolveVisibleWorkflowInvocations(visibleInvocations);
+    const mayProduceReview = React.useMemo(() => workflowRunMayProduceReview({
+        definition: visibleDefinition,
+        frozenChildren: visibleAcceptedContext?.frozenChildren,
+        invocations: allInvocations,
+        result: visibleResult,
+    }), [allInvocations, visibleAcceptedContext?.frozenChildren, visibleDefinition, visibleResult]);
     // The Review this Run produced and whether it is the Run's result (a Hunt): the page shows that Review in place.
     const resultReview = useWorkflowRunResultReview({ runId, scope: activeAccountScope,
-        result: visibleResult, finalOutputInvocationId: visibleFinalOutputInvocationId, enabled: activelyViewed });
+        result: visibleResult, finalOutputInvocationId: visibleFinalOutputInvocationId, enabled: activelyViewed && mayProduceReview });
     const visibleFirstFailedInvocation = selectWorkflowRunFirstFailedInvocation(visibleInvocations);
     const visibleUsageLabel = contentBelongsToActiveScope ? usageLabel : null;
     const visibleProgressByInvocationId = contentBelongsToActiveScope
         ? progressByInvocationId
         : EMPTY_PROGRESS_BY_INVOCATION_ID;
-    const allInvocations = resolveVisibleWorkflowInvocations(visibleInvocations);
     const visibleResultLabel = React.useMemo(() => {
         // A null output is a settled result with nothing to read; it never prints as "null".
         if (visibleResult === undefined || visibleResult === null) return null;
@@ -1620,7 +1652,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         const retirement = lifetime.onRetire(() => controller.abort());
         void (async () => {
             if (selectedRelatedReadInvocationId !== null) {
-                const response = await workflowRunDetailActions.getInvocation({ runId, invocationId: selectedRelatedReadInvocationId }, controller.signal);
+                const machineContext = summary?.state === 'interrupted' && summary.machineId
+                    ? { externalActionTarget: { kind: 'machine' as const, machineId: summary.machineId } }
+                    : undefined;
+                const response = await workflowRunDetailActions.getInvocation(
+                    { runId, invocationId: selectedRelatedReadInvocationId },
+                    controller.signal,
+                    machineContext,
+                );
                 if (!cancelled && lifetime.isCurrent()) settleExactInvocation(token, response, selectedRelatedReadInvocationId);
             } else if (selectedOpinionParentId !== null && selectedOpinionMemberOrdinal !== null) {
                 // The server owns the newest attempt of this exact sibling slot,
@@ -1642,7 +1681,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     }, [accountLifetime, activelyViewed, contentIdentity, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt,
         runId, selectedInvocationId, selectedInvocationContentRevision, selectedOpinionParentId, selectedOpinionMemberOrdinal,
         selectedRelatedReadInvocationId, settleExactInvocation,
-        summary?.revision, workflowRunDetailActions]);
+        summary?.machineId, summary?.revision, summary?.state, workflowRunDetailActions]);
 
     const selectedReviewProgress = React.useMemo(() => activeGeneration && selectedProgress && selectedRelatedProgress
         ? { ...selectedProgress, result: selectedRelatedProgress.result, resultContract: selectedRelatedProgress.resultContract }

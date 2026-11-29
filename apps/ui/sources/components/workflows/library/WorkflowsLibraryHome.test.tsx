@@ -2011,4 +2011,86 @@ describe('workflow library summaries and filter', () => {
         expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true, result: { offeredViews: ['all', 'hunts'] } });
         expect(screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000003')).toBeNull();
     });
+
+    it('memoizes useWorkflowLibraryView controller, skips projectsByWorkflow when groupBy is source, and avoids duplicate ownLibraryView on phone', async () => {
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId: '10000000-0000-4000-8000-000000000091',
+                revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Sample' }, ownerAccountId: 'account-a',
+                access: 'owner', contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { remainingSourceArtifactIds: [], summaries: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { useWorkflowLibraryView } = await import('./useWorkflowLibraryView');
+        const projectResolver = vi.fn(() => ({ kind: 'none' as const }));
+        const scope = storage.getState().profileScope!;
+        await act(async () => {
+            storage.getState().activateProjectAccountRowsScope(scope);
+            storage.getState().applyProjectAccountRowsForScope(scope, {
+                scope, status: 'ready', coverage: 'complete',
+                workspaceRefs: [{ id: 'w1', machineId: 'm1', serverId: scope.serverId, rootPath: '/repo', projectKey: 'p1', label: 'P1', createdAtMs: 1 }],
+                relationships: [], organizations: [], revisionsByPhysicalKey: {},
+            } as never);
+            storage.getState().applyAuthoringMemory({
+                workflowProjectTargetsByDefinitionId: {
+                    '10000000-0000-4000-8000-000000000091': { machineId: 'm1', directory: '/repo' },
+                },
+            });
+            storage.setState({
+                projectAccountRows: { ...storage.getState().projectAccountRows!, sessionProjectKeyResolver: projectResolver },
+                settings: { ...storage.getState().settings, authoringMemoryV1: {
+                    v: 1, workflowProjectTargetsByDefinitionId: {
+                        '10000000-0000-4000-8000-000000000091': { machineId: 'm1', directory: '/repo' },
+                    },
+                } },
+            });
+        });
+        const controllers: unknown[] = [];
+        function HookHarness({ tick, groupBy }: { tick: number; groupBy: 'source' | 'project' }) {
+            void tick;
+            const ctrl = useWorkflowLibraryView(true, true, { projectGrouping: groupBy === 'project' });
+            controllers.push(ctrl);
+            return null;
+        }
+        const hookScreen = await renderScreen(<HookHarness tick={1} groupBy="source" />, { wrapper: Wrapper });
+        await vi.waitFor(() => expect((controllers.at(-1) as { libraryCount: number; libraryCoverage: string }).libraryCount).toBeGreaterThan(0));
+        await vi.waitFor(() => expect((controllers.at(-1) as { libraryCoverage: string }).libraryCoverage).toBe('complete'));
+        await act(async () => {});
+        expect(projectResolver).not.toHaveBeenCalled();
+        const beforeTick = controllers.at(-1);
+        await hookScreen.update(<HookHarness tick={2} groupBy="source" />);
+        expect(controllers.at(-1)).toBe(beforeTick);
+        await hookScreen.update(<HookHarness tick={3} groupBy="project" />);
+        expect(projectResolver).toHaveBeenCalled();
+        await hookScreen.unmount();
+
+        // Phone surface borrows lent libraryView without computing a duplicate ownLibraryView.
+        const columnModelMod = await import('../column/workflowsColumnModel');
+        const splitSpy = vi.spyOn(columnModelMod, 'splitLibraryDefinitions');
+        const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
+        const previousWidth = windowSize.width;
+        windowSize.width = 390;
+        try {
+            splitSpy.mockClear();
+            const phoneScreen = await renderScreen(<WorkflowsColumn surface="page" definitionsContent={<WorkflowsLibraryHome />} />, { wrapper: Wrapper });
+            await vi.waitFor(() => expect(phoneScreen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000091')).not.toBeNull());
+            const callsOnMount = splitSpy.mock.calls.length;
+            expect(callsOnMount).toBeLessThanOrEqual(2);
+            // Verify enabled=false skips splitLibraryDefinitions completely for lent slot.
+            function DisabledHarness() {
+                useWorkflowLibraryView(false, false, { enabled: false });
+                return null;
+            }
+            splitSpy.mockClear();
+            const disabledScreen = await renderScreen(<DisabledHarness />, { wrapper: Wrapper });
+            expect(splitSpy).not.toHaveBeenCalled();
+            await disabledScreen.unmount();
+            await phoneScreen.unmount();
+        } finally {
+            splitSpy.mockRestore();
+            windowSize.width = previousWidth;
+        }
+    });
 });

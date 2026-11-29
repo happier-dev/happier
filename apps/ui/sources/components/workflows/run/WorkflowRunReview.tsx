@@ -45,6 +45,7 @@ export function useWorkflowRunProducedReview(runId: string, scope: ServerAccount
 /** The Review a Run produced, and whether its final output is that Review. */
 export type WorkflowRunResultReview = Readonly<{
     reviewId: string;
+    workflowId?: string | null;
     isResult: boolean;
     /** Settled outcomes for this Run's own round, even after another Run retries the Review. */
     reviewers?: readonly ReviewRoundReviewer[];
@@ -65,17 +66,18 @@ export function useWorkflowRunResultReview(params: Readonly<{
     const review = useWorkflowRunProducedReview(params.runId ?? '', params.scope,
         params.enabled && params.runId !== null);
     const reviewId = params.runId !== null ? review?.reviewId ?? null : null;
+    const workflowId = review?.workflowId ?? null;
     const detail = useReviewDetail(reviewId ?? '', { scope: params.scope,
         enabled: params.enabled && reviewId !== null, includeRecord: true });
     const record = detail.data?.record;
     return React.useMemo(() => {
         if (reviewId === null) return null;
         const round = record?.rounds.filter(round => round.runs.some(run => run.kind === 'workflow' && run.runId === params.runId)).at(-1);
-        return { reviewId,
+        return { reviewId, workflowId,
             reviewers: round && round.state !== 'running' ? projectReviewRoundReviewers(round, undefined) : undefined,
             isResult: workflowRunReviewIsResult({ reviewId, finalOutputInvocationId: params.finalOutputInvocationId,
                 result: params.result }) };
-    }, [reviewId, record, params.runId, params.finalOutputInvocationId, params.result]);
+    }, [reviewId, workflowId, record, params.runId, params.finalOutputInvocationId, params.result]);
 }
 
 /**
@@ -88,6 +90,9 @@ export function WorkflowRunReview(
     runId: string;
     scope: ServerAccountScope | null;
     enabled: boolean;
+    /** Resolved Review identity from the parent Run reader so the embedded summary skips a second list query. */
+    reviewId?: string | null;
+    workflowId?: string | null;
     /** The run page's own header opens this Review (its result), so the summary offers no second way in. */
     openedFromHeader?: boolean;
     style?: StyleProp<ViewStyle>;
@@ -103,20 +108,26 @@ export function WorkflowRunReview(
   }>,
 ): React.ReactElement | null {
   const router = useRouter();
-  const list = useReviewList({ workflowRunId: props.runId, limit: 1 }, { scope: props.scope, enabled: props.enabled });
-  const review = readProducedReview(list, props.workflowTranscript === true);
-  const reviewId = review?.reviewId ?? null;
+  const hasProvidedReviewId = props.reviewId !== undefined;
+  const list = useReviewList(
+    { workflowRunId: props.runId, limit: 1 },
+    { scope: props.scope, enabled: props.enabled && !hasProvidedReviewId },
+  );
+  const review = hasProvidedReviewId
+    ? null
+    : readProducedReview(list, props.workflowTranscript === true);
+  const reviewId = hasProvidedReviewId ? props.reviewId : review?.reviewId ?? null;
+  const workflowId = props.workflowId !== undefined ? props.workflowId : review?.workflowId ?? null;
   const comments = useReviewComments({
     scope: props.scope,
     reviewId,
     enabled: props.enabled && reviewId !== null,
   });
   const history = useReviewHistory(
-    { reviewId: reviewId ?? '', workflowId: review?.workflowId ?? undefined },
+    { reviewId: reviewId ?? '', workflowId: workflowId ?? undefined },
     {
       scope: props.scope,
-      enabled:
-        props.enabled && reviewId !== null && Boolean(review?.workflowId),
+      enabled: props.enabled && reviewId !== null && Boolean(workflowId),
     },
   );
   const roots = React.useMemo(
@@ -173,7 +184,7 @@ export function WorkflowRunReview(
     [roots],
   );
   if (!reviewId) {
-    if (props.enabled && list.items === null && list.error === null && props.transcriptPlaceholder) {
+    if (!hasProvidedReviewId && props.enabled && list.items === null && list.error === null && props.transcriptPlaceholder) {
       return props.transcriptPlaceholder;
     }
     return <>{props.fallback}</>;

@@ -10,8 +10,9 @@ export function workflowEditorSnapshotsEqual(
     left: WorkflowEditorHistorySnapshot | null,
     right: WorkflowEditorHistorySnapshot | null,
 ): boolean {
+    if (Object.is(left, right)) return true;
+    if (left === null || right === null) return false;
     if (!pluginJsonValuesEqual(left, right)) return false;
-    if (left === null || right === null) return true;
     return sameWorkflowResultFieldOrderV1(
         ('draft' in left ? left.draft : left).blocks,
         ('draft' in right ? right.draft : right).blocks,
@@ -42,13 +43,14 @@ export function useWorkflowEditorHistoryLabels(controls: WorkflowEditorHistoryCo
 }
 
 type Change<T> = Readonly<{ before: T; after: T; label: string }>;
+type PendingChange<T> = Change<T> & Readonly<{ hasChanges: boolean }>;
 
 /**
  * One source-local history. Native inputs stage a transaction until their commit boundary.
  * It holds no React state: an edit notifies the controls that show it, not the editor that owns it.
  */
 export function useWorkflowEditorHistory<T extends WorkflowEditorHistorySnapshot>(scope: string, restore: (snapshot: T) => void) {
-    const state = React.useRef({ scope, revision: 0, past: [] as Change<T>[], future: [] as Change<T>[], pending: null as Change<T> | null });
+    const state = React.useRef({ scope, revision: 0, past: [] as Change<T>[], future: [] as Change<T>[], pending: null as PendingChange<T> | null });
     if (state.current.scope !== scope) state.current = { scope, revision: 0, past: [], future: [], pending: null };
     const restoreRef = React.useRef(restore);
     restoreRef.current = restore;
@@ -57,8 +59,8 @@ export function useWorkflowEditorHistory<T extends WorkflowEditorHistorySnapshot
     const commit = React.useCallback(() => {
         const current = state.current;
         if (current.pending === null) return;
-        if (!workflowEditorSnapshotsEqual(current.pending.before, current.pending.after)) {
-            current.past.push(current.pending);
+        if (current.pending.hasChanges) {
+            current.past.push({ before: current.pending.before, after: current.pending.after, label: current.pending.label });
             current.future = [];
         }
         current.pending = null;
@@ -71,7 +73,12 @@ export function useWorkflowEditorHistory<T extends WorkflowEditorHistorySnapshot
             state.current.past.push({ before, after, label });
             state.current.future = [];
         } else {
-            state.current.pending = { before: state.current.pending?.before ?? before, after, label: state.current.pending?.label ?? label };
+            const existing = state.current.pending;
+            const pendingBefore = existing?.before ?? before;
+            const hasChanges = existing === null
+                || (!existing.hasChanges && Object.is(before, existing.after))
+                || !workflowEditorSnapshotsEqual(pendingBefore, after);
+            state.current.pending = { before: pendingBefore, after, label: existing?.label ?? label, hasChanges };
             state.current.future = [];
         }
         state.current.revision += 1;
@@ -104,7 +111,10 @@ export function useWorkflowEditorHistory<T extends WorkflowEditorHistorySnapshot
         const map = (change: Change<T>) => ({ ...change, before: project(change.before), after: project(change.after) });
         current.past = current.past.map(map);
         current.future = current.future.map(map);
-        if (current.pending) current.pending = map(current.pending);
+        if (current.pending) {
+            const mapped = map(current.pending);
+            current.pending = { ...mapped, hasChanges: !workflowEditorSnapshotsEqual(mapped.before, mapped.after) };
+        }
     }, []);
     const reset = React.useCallback(() => {
         const current = state.current;
@@ -123,7 +133,7 @@ export function useWorkflowEditorHistory<T extends WorkflowEditorHistorySnapshot
         // A staged edit (a prompt still being typed) is the latest change: Undo commits it first, so it is offered now.
         get undoLabel() {
             const { pending, past } = state.current;
-            if (pending !== null && !workflowEditorSnapshotsEqual(pending.before, pending.after)) return pending.label;
+            if (pending !== null && pending.hasChanges) return pending.label;
             return past.at(-1)?.label ?? null;
         },
         get redoLabel() { return state.current.future.at(-1)?.label ?? null; },

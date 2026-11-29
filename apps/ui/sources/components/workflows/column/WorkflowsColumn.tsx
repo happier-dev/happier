@@ -232,9 +232,11 @@ const WorkflowsColumnDefinitionsPanel = React.memo(function WorkflowsColumnDefin
     onChrome: (view: WorkflowsColumnView, chrome: WorkflowsColumnTabChrome) => void;
 }>) {
     const presented = useLayoutPresentationActive();
-    const libraryView = useWorkflowLibraryView(presented && props.active);
-    const header = useWorkflowLibrarySpaceHeader(libraryView, 'workflows-column-space');
     const display = useCollectionDisplayOptions('workflow', false);
+    const libraryView = useWorkflowLibraryView(presented && props.active, true, {
+        projectGrouping: display.groupBy === 'project',
+    });
+    const header = useWorkflowLibrarySpaceHeader(libraryView, 'workflows-column-space');
     const extensions = useWorkflowLibraryRowExtensions();
     const rowDisplay = React.useMemo(() => ({ lines: display.lines, details: resolveWorkflowRowDetails(display.details),
         stored: display.details, pluginDetails: extensions.details }), [display.details, display.lines, extensions.details]);

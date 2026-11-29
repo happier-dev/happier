@@ -20,6 +20,7 @@ import {
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockHeading } from './WorkflowBlockHeading';
 import { useWorkflowStepOptionsSummary } from './useWorkflowStepOptionsSummary';
+import type { WorkflowStepRowPresentation } from './workflowActionRowPresentation';
 import {
   WorkflowStepSessionDropZone,
   type WorkflowSessionDrop,
@@ -47,13 +48,14 @@ const SUMMARY_PROMPT_LINES = 3;
  * keyboard, or the page's "focus the first issue") selects the block, which then opens its editor
  * in place and puts the caret in its prompt.
  */
-export function WorkflowBlockSummary(
+export const WorkflowBlockSummary = React.memo(function WorkflowBlockSummary(
   props: Readonly<{
     block: WorkflowStep | WorkflowWaitLeafV1;
     /** The block's written prompt. */
     summary: string;
     /** A step's workflow, for the engine and options it inherits; the line is left out without it. */
-    draft?: WorkflowEditorDraft;
+    draft?: WorkflowEditorDraft | null;
+    stepPresentation?: WorkflowStepRowPresentation;
     authoringFacts?: SessionAuthoringControlFacts;
     ordinal: number;
     visibleOrdinal: string | null;
@@ -125,10 +127,10 @@ export function WorkflowBlockSummary(
         onPress={activate}
         style={workflowEditorStyles.summaryPress}
       >
-        {block.kind === 'step' && props.draft !== undefined ? (
+        {block.kind === 'step' && (props.draft != null || props.stepPresentation !== undefined) ? (
           // An Agent step at rest is the editor's one card (owner 2026-11-15): what runs it, its prompt,
           // and its kind with its options, as an Action's card reads.
-          <WorkflowStepSummaryCard step={block} draft={props.draft} summary={props.summary}
+          <WorkflowStepSummaryCard step={block} draft={props.draft} stepPresentation={props.stepPresentation} summary={props.summary}
             {...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts })}
             resting={props.resting === true}
             onActivate={activate}
@@ -176,7 +178,7 @@ export function WorkflowBlockSummary(
   ) : (
     row
   );
-}
+});
 
 /** A step card's prompt at rest: two lines, the rest one press away (lab round 1115 r16 "collapsed"). */
 const STEP_CARD_PROMPT_LINES = 2;
@@ -188,7 +190,8 @@ const STEP_CARD_PROMPT_LINES = 2;
  */
 function WorkflowStepSummaryCard(props: Readonly<{
   step: WorkflowStep;
-  draft: WorkflowEditorDraft;
+  draft?: WorkflowEditorDraft | null;
+  stepPresentation?: WorkflowStepRowPresentation;
   summary: string;
   authoringFacts?: SessionAuthoringControlFacts;
   /** Not reached yet (PERF-WF3B): its "…" rests until a pointer or the keyboard reaches the row. */
@@ -196,15 +199,17 @@ function WorkflowStepSummaryCard(props: Readonly<{
   onActivate: () => void;
   testID: string;
 }>): React.ReactElement {
-  const { step, draft } = props;
-  const effective = resolveEffectiveWorkflowStepExecution(draft, step);
+  const { step, draft, stepPresentation } = props;
+  const defaults = draft?.defaults ?? stepPresentation?.defaults ?? {};
+  const workflowRoles = draft?.roles ?? stepPresentation?.roles;
+  const effective = resolveEffectiveWorkflowStepExecution({ defaults }, step);
   const engine = useSessionAuthoringEngineSummary({
     values: effective,
-    engine: step.execution?.participant ?? readWorkflowEngineChoiceV1(draft.defaults, step.execution),
-    workflowRoles: draft.roles,
+    engine: step.execution?.participant ?? readWorkflowEngineChoiceV1(defaults, step.execution),
+    workflowRoles,
     ...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts }),
   });
-  const options = useWorkflowStepOptionsSummary(draft, step);
+  const options = useWorkflowStepOptionsSummary(draft, step, stepPresentation);
   const latestActivate = React.useRef(props.onActivate);
   latestActivate.current = props.onActivate;
   const openStep = React.useCallback(() => latestActivate.current(), []);
@@ -216,8 +221,8 @@ function WorkflowStepSummaryCard(props: Readonly<{
       testID={`${props.testID}-card`}
       title={engine}
       titleControl={(
-        <WorkflowStepEngineChip draft={draft} step={step} effective={effective}
-          engine={readWorkflowEngineChoiceV1(draft.defaults, step.execution)} editable={false}
+        <WorkflowStepEngineChip draft={draft} workflowRoles={workflowRoles} step={step} effective={effective}
+          engine={readWorkflowEngineChoiceV1(defaults, step.execution)} editable={false}
           {...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts })}
           testIDPrefix={`${props.testID}-engine`} />
       )}

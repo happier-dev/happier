@@ -20,6 +20,7 @@ import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { PluginPresentedExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { PluginEventAutomationComposerContent } from './PluginEventAutomationComposerContent';
 import { buildPluginEventAutomationTriggerInput } from './pluginEventAutomationDraft';
+import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import type { PluginEventAutomationSetupFailure } from './pluginEventAutomationSetup';
 import {
     pluginEventAutomationEditSeedFromCurrentInput,
@@ -144,9 +145,10 @@ export function InlinePluginEventEditor(props: Readonly<{
     presentation?: PluginEventEditorPresentation;
 }>) {
     const insideSheet = React.useContext(FloatingOverlaySheetContext);
+    const { model, onComplete } = props;
     const complete = React.useCallback(async () => {
-        await completePluginEventAutomationEditor(props.model, props.onComplete);
-    }, [props]);
+        await completePluginEventAutomationEditor(model, onComplete);
+    }, [model, onComplete]);
     const inFlow = props.presentation === 'inFlow';
     const footer = <View style={[styles.overlayFooter, inFlow ? styles.inFlowFooter : null]}>
         <RoundButton testID="automation-plugin-event-cancel" size="small" display="inverted"
@@ -222,7 +224,13 @@ export function PluginEventAutomationEditor(props: Readonly<{
     const setup = props.savedSourceSetup ?? props.newSourceSetup;
     const chooseWatcher = props.savedSourceSetup?.chooseWatcher === true;
     const newSetup = props.newSourceSetup !== undefined && props.savedSourceSetup === undefined;
-    const authoringMachineId = props.newSourceSetup?.seed.monitoringMachineId ?? props.authoringMachineId;
+    const seededSetupMonitoringMachineId = props.initialSetupSeed?.monitoringMachineId
+        && (!props.initialEventRef || arePluginContributionIdentitiesEqual(props.initialSetupSeed.eventRef, props.initialEventRef))
+        ? props.initialSetupSeed.monitoringMachineId
+        : null;
+    const authoringMachineId = props.newSourceSetup?.seed.monitoringMachineId
+        ?? seededSetupMonitoringMachineId
+        ?? props.authoringMachineId;
     const placement = endpointPlacement !== null && endpointPlacement.seed === currentSeed && endpointPlacement.lifetime === accountLifetime
         && accountLifetime?.isCurrent() ? endpointPlacement.machineId : null;
     const machineId = chooseWatcher && !placement ? null : resolvePluginEventEditorProjectionMachineId({
@@ -259,8 +267,13 @@ export function PluginEventAutomationEditor(props: Readonly<{
         const selectedMachineId = currentObservation === null || (chooseWatcher && currentObservation.kind !== 'durablePush')
             ? model.selectedWatcherOrigin ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null
             : model.seededObservationMachineId;
-        setEndpointPlacement(selectedMachineId && accountLifetime?.isCurrent()
-            ? { seed: currentSeed, lifetime: accountLifetime, machineId: selectedMachineId } : null);
+        setEndpointPlacement((current) => {
+            if (!selectedMachineId || !accountLifetime?.isCurrent()) return current === null ? current : null;
+            if (current && current.seed === currentSeed && current.lifetime === accountLifetime && current.machineId === selectedMachineId) {
+                return current;
+            }
+            return { seed: currentSeed, lifetime: accountLifetime, machineId: selectedMachineId };
+        });
     }, [accountLifetime, currentSeed, currentObservation, model.seededObservationMachineId, model.selectedWatcherOrigin, chooseWatcher]);
     const nativeSetupStarted = React.useRef<string | null>(null);
     const nativeWatcherId = model.selectedWatcherOrigin

@@ -1,7 +1,7 @@
 import { ActionSurfaceSchema, type ActionSurfaces } from '@happier-dev/protocol/actions/metadata';
 import { ActionUiPlacementSchema, type ActionUiPlacement } from '@happier-dev/protocol/actions/actionUiPlacements';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { findActionSpec, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginResourcePolicyId, parseQualifiedPluginResourcePolicyId,
     type QualifiedPluginResourcePolicyId, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -78,8 +78,8 @@ export type ActionSettingsEntry =
     | ActionSettingsEntryBase<'host', ActionId>
     | ActionSettingsEntryBase<'contributed' | 'retained', QualifiedPluginActionId | QualifiedPluginResourcePolicyId>;
 
-type BuildActionSettingsEntriesParams = Readonly<{
-    query: string;
+type BuildActionSettingsEntryParams = Readonly<{
+    actionId: ActionSettingsActionId;
     settings: ActionsSettingsV1;
     availability: ActionSettingsAvailability;
     /** Present only for the explicitly selected machine's daemon projection. */
@@ -272,8 +272,12 @@ export function buildActionSettingsContributedActions(
     }))]);
 }
 
-function buildHostDescriptors(): readonly ActionSettingsDescriptor[] {
-    return listActionSpecs().map((spec) => ({
+type BuildActionSettingsEntriesParams = Omit<BuildActionSettingsEntryParams, 'actionId'> & Readonly<{
+    query: string;
+}>;
+
+function hostDescriptorFromSpec(spec: ActionSpec): ActionSettingsDescriptor {
+    return {
         kind: 'host' as const,
         actionId: spec.id,
         title: spec.title,
@@ -281,7 +285,44 @@ function buildHostDescriptors(): readonly ActionSettingsDescriptor[] {
         // person reads (`ActionInputFormModal` shows the same text), so it leads here too.
         description: spec.inputHints?.description ?? spec.description ?? null,
         source: spec,
-    }));
+    };
+}
+
+function contributedDescriptorFromAction(
+    action: ActionSettingsContributedAction,
+    actionId?: QualifiedPluginActionId | QualifiedPluginResourcePolicyId,
+): ActionSettingsDescriptor {
+    const resolvedId = actionId ?? (action.resource
+        ? formatQualifiedPluginResourcePolicyId({ pluginId: action.pluginId, localId: action.localId })
+        : formatQualifiedPluginActionId({ pluginId: action.pluginId, localId: action.localId }));
+    return {
+        kind: 'contributed',
+        actionId: resolvedId,
+        title: action.title,
+        description: action.description,
+        source: contributionTargetSource(action),
+    };
+}
+
+function isQualifiedRetainedActionId(actionId: string): actionId is QualifiedPluginActionId | QualifiedPluginResourcePolicyId {
+    return parseQualifiedPluginActionId(actionId) !== null || parseQualifiedPluginResourcePolicyId(actionId) !== null;
+}
+
+function retainedDescriptorFromId(
+    actionId: QualifiedPluginActionId | QualifiedPluginResourcePolicyId,
+    translate?: ((key: TranslationKey) => string) | undefined,
+): ActionSettingsDescriptor {
+    return {
+        kind: 'retained' as const,
+        actionId,
+        title: actionId,
+        description: (translate ?? ((key: TranslationKey) => key))('settingsActions.contributed.removedDescription'),
+        source: null,
+    };
+}
+
+function buildHostDescriptors(): readonly ActionSettingsDescriptor[] {
+    return listActionSpecs().map(hostDescriptorFromSpec);
 }
 
 function buildContributedDescriptors(
@@ -289,15 +330,8 @@ function buildContributedDescriptors(
 ): readonly ActionSettingsDescriptor[] {
     const descriptors = new Map<ActionSettingsActionId, ActionSettingsDescriptor>();
     for (const action of contributedActions) {
-        const identity = { pluginId: action.pluginId, localId: action.localId };
-        const actionId = action.resource ? formatQualifiedPluginResourcePolicyId(identity) : formatQualifiedPluginActionId(identity);
-        descriptors.set(actionId, {
-            kind: 'contributed',
-            actionId,
-            title: action.title,
-            description: action.description,
-            source: contributionTargetSource(action),
-        });
+        const descriptor = contributedDescriptorFromAction(action);
+        descriptors.set(descriptor.actionId, descriptor);
     }
     return [...descriptors.values()];
 }
@@ -308,19 +342,82 @@ function buildRetainedDescriptors(params: Readonly<{
     translate?: ((key: TranslationKey) => string) | undefined;
 }>): readonly ActionSettingsDescriptor[] {
     const currentActionIds = new Set(params.currentDescriptors.map((descriptor) => descriptor.actionId));
-    const description = (params.translate ?? ((key: TranslationKey) => key))('settingsActions.contributed.removedDescription');
     return [...new Set([...Object.keys(params.settings.actions),
         ...Object.keys(params.settings.callerSurfacePolicies?.foreign_session_html ?? {})])]
-        .filter((actionId): actionId is QualifiedPluginActionId | QualifiedPluginResourcePolicyId =>
-            parseQualifiedPluginActionId(actionId) !== null || parseQualifiedPluginResourcePolicyId(actionId) !== null)
+        .filter(isQualifiedRetainedActionId)
         .filter((actionId) => !currentActionIds.has(actionId))
-        .map((actionId) => ({
-            kind: 'retained' as const,
-            actionId,
-            title: actionId,
-            description,
-            source: null,
-        }));
+        .map((actionId) => retainedDescriptorFromId(actionId, params.translate));
+}
+
+function buildActionSettingsEntryFromDescriptor(params: Readonly<{
+    descriptor: ActionSettingsDescriptor;
+    settings: ActionsSettingsV1;
+    availability: ActionSettingsAvailability;
+    normalizedQuery?: string;
+    translate?: ((key: TranslationKey) => string) | undefined;
+}>): ActionSettingsEntry | null {
+    const { descriptor, settings } = params;
+    const targetDefinitions = descriptor.source
+        ? listActionSettingsTargetDefinitions(descriptor.source)
+        : settings.callerSurfacePolicies?.foreign_session_html?.[descriptor.actionId] !== undefined
+            ? [resolveActionSettingsTargetDefinition({ actionId: descriptor.actionId, targetId: 'foreign_session_html' })] : [];
+    if (descriptor.kind !== 'retained' && targetDefinitions.length === 0) return null;
+
+    if (params.normalizedQuery) {
+        const searchText = buildSearchText({
+            actionId: descriptor.actionId,
+            title: descriptor.title,
+            description: descriptor.description,
+            targetDefinitions,
+            translate: params.translate,
+        });
+        if (!matchesSearchText(searchText, params.normalizedQuery)) return null;
+    }
+
+    return {
+        kind: descriptor.kind,
+        actionId: descriptor.actionId,
+        title: descriptor.title,
+        description: descriptor.description,
+        enabled: settings.actions[descriptor.actionId]?.enabled !== false,
+        targets: buildTargetEntries({
+            descriptor,
+            settings,
+            availability: params.availability,
+            targetDefinitions,
+        }),
+    } as ActionSettingsEntry;
+}
+
+/** Resolve a single Action's settings entry without scanning or sorting the full catalog. */
+export function buildActionSettingsEntry(params: BuildActionSettingsEntryParams): ActionSettingsEntry | null {
+    let descriptor: ActionSettingsDescriptor | null = null;
+    const hostSpec = findActionSpec(params.actionId);
+    if (hostSpec) {
+        descriptor = hostDescriptorFromSpec(hostSpec);
+    } else if (isQualifiedRetainedActionId(params.actionId)) {
+        const contributed = params.contributedActions ?? [];
+        for (let index = contributed.length - 1; index >= 0; index -= 1) {
+            const candidate = contributed[index]!;
+            const candidateId = candidate.resource
+                ? formatQualifiedPluginResourcePolicyId({ pluginId: candidate.pluginId, localId: candidate.localId })
+                : formatQualifiedPluginActionId({ pluginId: candidate.pluginId, localId: candidate.localId });
+            if (candidateId === params.actionId) {
+                descriptor = contributedDescriptorFromAction(candidate, candidateId);
+                break;
+            }
+        }
+        if (descriptor === null && (Object.hasOwn(params.settings.actions, params.actionId)
+            || params.settings.callerSurfacePolicies?.foreign_session_html?.[params.actionId] !== undefined)) {
+            descriptor = retainedDescriptorFromId(params.actionId, params.translate);
+        }
+    }
+    return descriptor === null ? null : buildActionSettingsEntryFromDescriptor({
+        descriptor,
+        settings: params.settings,
+        availability: params.availability,
+        translate: params.translate,
+    });
 }
 
 export function buildActionSettingsEntries(params: BuildActionSettingsEntriesParams): readonly ActionSettingsEntry[] {
@@ -339,34 +436,14 @@ export function buildActionSettingsEntries(params: BuildActionSettingsEntriesPar
     ];
 
     return descriptors.flatMap((descriptor) => {
-        const targetDefinitions = descriptor.source
-            ? listActionSettingsTargetDefinitions(descriptor.source)
-            : params.settings.callerSurfacePolicies?.foreign_session_html?.[descriptor.actionId] !== undefined
-                ? [resolveActionSettingsTargetDefinition({ actionId: descriptor.actionId, targetId: 'foreign_session_html' })] : [];
-        if (descriptor.kind !== 'retained' && targetDefinitions.length === 0) return [];
-
-        const searchText = buildSearchText({
-            actionId: descriptor.actionId,
-            title: descriptor.title,
-            description: descriptor.description,
-            targetDefinitions,
+        const entry = buildActionSettingsEntryFromDescriptor({
+            descriptor,
+            settings: params.settings,
+            availability: params.availability,
+            normalizedQuery,
             translate: params.translate,
         });
-        if (!matchesSearchText(searchText, normalizedQuery)) return [];
-
-        return [{
-            kind: descriptor.kind,
-            actionId: descriptor.actionId,
-            title: descriptor.title,
-            description: descriptor.description,
-            enabled: params.settings.actions[descriptor.actionId]?.enabled !== false,
-            targets: buildTargetEntries({
-                descriptor,
-                settings: params.settings,
-                availability: params.availability,
-                targetDefinitions,
-            }),
-        } as ActionSettingsEntry];
+        return entry === null ? [] : [entry];
     }).sort((left, right) => left.title.localeCompare(right.title));
 }
 

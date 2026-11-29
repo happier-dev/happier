@@ -25,7 +25,7 @@ import {
 import { isTerminalWorkflowInvocationLifecycle } from '@/components/work/status/resolveWorkStatusTone';
 import { Text } from '@/components/ui/text/Text';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -109,6 +109,13 @@ function describeWorkflowOpenWorkLabel(input: Readonly<{
     return t('workflows.run.openStepDetails');
 }
 
+const EMPTY_WORKFLOW_VALIDATION: WorkflowDraftValidation = Object.freeze({
+    valid: true,
+    normalizedDefinition: undefined,
+    issues: Object.freeze([]),
+    targetValidation: 'not_requested',
+});
+
 /** Frozen Run document, presented by the same recursive owner as authoring. */
 export function WorkflowRunSteps(props: Readonly<{
     reviewerStatuses?: ReadonlyMap<string, WorkflowReviewerStatus>;
@@ -153,7 +160,7 @@ export function WorkflowRunSteps(props: Readonly<{
     const blocksById = React.useMemo(() => new Map(walkWorkflowBlocks(draft.blocks).map((block) => [block.id, block])), [draft.blocks]);
     const blockIds = React.useMemo(() => [...blocksById.keys()], [blocksById]);
     const custody = useWorkflowAuthoringComposerCustody({ draftId: draft.draftId, blockIds });
-    const validation = React.useMemo(() => validateWorkflowEditorDraft(draft), [draft]);
+    const validation = EMPTY_WORKFLOW_VALIDATION;
     const preferredLanguage = usePreferredLanguage();
     const selectInvocation = useEventCallback(props.onSelectInvocation);
     // A container consumes its descendants' live slots; a sibling does not.

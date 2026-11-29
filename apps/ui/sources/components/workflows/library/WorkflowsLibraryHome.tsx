@@ -154,13 +154,16 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     // The one Workflow library controller (R8-7): the column beside this page narrows through the same draft. A phone's
     // main-screen head lends its own instance, and then owns the scope line and search (owner 11-11).
     const lent = useWorkflowsColumnLentLibrary();
+    const display = useCollectionDisplayOptions('workflow', phone);
     // The page's toolbar owns the one scope, filter and search, also beside the column (owner 2026-11-12: the column
     // is navigation and carries no second copy); only a phone's main-screen head lends its own.
-    const ownLibraryView = useWorkflowLibraryView(focused && lent === null, lent === null);
+    const ownLibraryView = useWorkflowLibraryView(focused && lent === null, lent === null, {
+        enabled: lent === null,
+        projectGrouping: display.groupBy === 'project',
+    });
     const libraryView = lent?.libraryView ?? ownLibraryView;
     const { library, filter, needle, searchQuery: query } = libraryView;
     const columnListsBuiltins = useAppShellColumn().columnVisible;
-    const spaceHeader = useWorkflowLibrarySpaceHeader(ownLibraryView, 'workflows-home-space', 'section');
     React.useEffect(() => {
         const definitionId = library.deletedDefinitionId;
         if (!focused || definitionId === null) return;
@@ -198,7 +201,6 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         if (openAccount) { openAccount(); return; }
         router.push(`/workflows/${encodeURIComponent(key)}` as never);
     }, [router]);
-    const display = useCollectionDisplayOptions('workflow', phone);
     // The saved library has not answered yet: not failed, no search answered empty, not loaded.
     const libraryFailed = library.status === 'failed' && library.definitions.length === 0;
     const libraryLoading = !libraryFailed
@@ -262,6 +264,16 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     }, [library.deletedDefinitionId, library.status]);
     React.useEffect(() => { previousVisibleKeys.current = visibleKeys; }, [visibleKeys]);
     const focusRequest = commands.focusRequest ?? deletionFocusRequest;
+    const ownedDefinitions = React.useMemo(() => library.definitions.filter(definition => definition.access === 'owner'), [library.definitions]);
+    const ownedDefinitionIds = React.useMemo(() => ownedDefinitions.map(definition => definition.definitionId), [ownedDefinitions]);
+    const selectionProp = React.useMemo(() => ({
+        ...(focusRequest === undefined ? {} : { focusRequest }),
+        multiple: {
+            store: model.selectionStore!,
+            isItemSelectable: isOwnedSavedWorkflow,
+            retainedSelectionKeys: ownedDefinitionIds,
+        },
+    }), [focusRequest, model.selectionStore, ownedDefinitionIds]);
     const localCreationRef = React.useRef<import('@/keyboard/focusReturn').FocusReturnTarget>(null);
     const creationRef = React.useContext(WorkflowsColumnCreationRefContext) ?? localCreationRef;
     const setCreationRef = React.useCallback<NonNullable<React.ComponentProps<typeof RoundButton>['controlRef']>>(
@@ -317,39 +329,22 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         </View> : null}
         {/* The space header (R9, R8-7): the same title chevron, filter, strip and condition tokens as the column, over one draft. */}
         {/* A phone keeps the strip on the line of the title it belongs to; the search takes its own line below. */}
-        {lent ? null : <>
-        <View testID="workflows-home:scope-line" style={[styles.controlLine, phone ? styles.controlLinePhone : null]}>
-            {spaceHeader.titleControl}
-            {/* Scene 8's one toolbar: the space and its search lead; filters, view and the one primary action end the line. */}
-            {phone ? null : search}
-            {phone ? <View style={styles.spaceStripInline}>{spaceHeader.strip}</View> : <View style={styles.controlLineGrow} />}
-            {spaceHeader.filterButton}
-            {/* Scene 8's one View menu: Group by, then "Columns" in the table or "Row details" for cards (Lines are for lists: the phone's sheet;
-                owner 2026-11-19), then New section. */}
-            {display.presentation === 'table' ? <CollectionColumnsMenuButton
-                testID="workflows-home:view"
-                trigger="labelled"
-                collectionId={WORKFLOWS_COLLECTION_ID}
-                columns={menuColumns}
-                fittedIds={fittedColumns}
-                label={t('workflows.destination.columns.view')}
-                beforeColumns={groupOptions}
-                afterColumns={newSectionOption}
-            /> : <CollectionColumnsMenuTrigger testID="workflows-home:view" trigger="labelled" label={t('workflows.destination.columns.view')}>
-                {groupOptions}
-                <WorkflowsViewRowDetails choices={workflowRowDetailChoices(display.details, pluginDetails)} onChange={display.setDetail}
-                    testIDPrefix="workflows-home:view:detail" />
-                {newSectionOption}
-            </CollectionColumnsMenuTrigger>}
-            {phone ? null : <CollectionViewSwitch presentation={display.preferredPresentation}
-                onChange={display.setPresentation} testIDPrefix="workflows-home:presentation" />}
-            {/* Beside the Workflows column its "+" carries Import and Create with an agent; the page keeps the one primary. */}
-            {phone || columnHeadsPage ? null : <WorkflowsLibraryHeaderActions secondary={!columnListsBuiltins} controlRef={setCreationRef} />}
-        </View>
-        {phone ? <View style={styles.controlLine}>{search}</View> : <View style={styles.spaceStrip}>{spaceHeader.strip}</View>}
-        {spaceHeader.conditionRow ? <View style={styles.spaceStrip}>{spaceHeader.conditionRow}</View> : null}
-        {spaceHeader.overlays}
-        </>}
+        {lent ? null : (
+            <WorkflowsHomeSpaceHeaderBand
+                libraryView={ownLibraryView}
+                phone={phone}
+                search={search}
+                display={display}
+                menuColumns={menuColumns}
+                fittedColumns={fittedColumns}
+                groupOptions={groupOptions}
+                newSectionOption={newSectionOption}
+                pluginDetails={pluginDetails}
+                columnHeadsPage={columnHeadsPage}
+                columnListsBuiltins={columnListsBuiltins}
+                setCreationRef={setCreationRef}
+            />
+        )}
     </>);
 
     const empty = libraryFailed ? (
@@ -411,18 +406,14 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 minDetailWidth={LIBRARY_MIN_WIDTH_PX}
                                 preferredListRatio={1}
                                 useRowActions={useLibraryRowActions}
-                                selection={{ ...(focusRequest === undefined ? {} : { focusRequest }), multiple: {
-                                    store: model.selectionStore!,
-                                    isItemSelectable: isOwnedSavedWorkflow,
-                                    retainedSelectionKeys: library.definitions.filter(definition => definition.access === 'owner').map(definition => definition.definitionId),
-                                } }}
+                                selection={selectionProp}
                                 {...(retainedRowKeys === undefined ? {} : { retainedRowKeys })}
                                 loading={libraryLoading}
                                 empty={empty}
                             />
                         <WorkflowCollectionSelection kind="workflowDefinition" store={model.selectionStore!}
                             spaceId={libraryView.selectedSpaceId}
-                            rows={library.definitions.filter(definition => definition.access === 'owner')} lifetime={libraryView.lifetime} />
+                            rows={ownedDefinitions} lifetime={libraryView.lifetime} />
                         <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
                         <AddressedAccountTriggersSlot />
                         <WorkflowBuiltinsSection isVisible={libraryView.isVisible} />
@@ -438,6 +429,60 @@ export function WorkflowsLibraryHome(): React.ReactElement {
 }
 
 const passThroughPageScroller = (children: React.ReactNode) => children;
+
+/** Space filter bar, search and view controls mounted only when not lent by a mobile column header. */
+function WorkflowsHomeSpaceHeaderBand(props: Readonly<{
+    libraryView: ReturnType<typeof useWorkflowLibraryView>;
+    phone: boolean;
+    search: React.ReactNode;
+    display: ReturnType<typeof useCollectionDisplayOptions>;
+    menuColumns: ReturnType<typeof collectionColumnsMenuColumns>;
+    fittedColumns: readonly string[] | null;
+    groupOptions: React.ReactNode;
+    newSectionOption: React.ReactNode;
+    pluginDetails: ReturnType<typeof useLibraryAnatomy>['pluginDetails'];
+    columnHeadsPage: boolean;
+    columnListsBuiltins: boolean;
+    setCreationRef: NonNullable<React.ComponentProps<typeof RoundButton>['controlRef']>;
+}>) {
+    const spaceHeader = useWorkflowLibrarySpaceHeader(props.libraryView, 'workflows-home-space', 'section');
+    const { display, phone } = props;
+    return (
+        <>
+            <View testID="workflows-home:scope-line" style={[styles.controlLine, phone ? styles.controlLinePhone : null]}>
+                {spaceHeader.titleControl}
+                {/* Scene 8's one toolbar: the space and its search lead; filters, view and the one primary action end the line. */}
+                {phone ? null : props.search}
+                {phone ? <View style={styles.spaceStripInline}>{spaceHeader.strip}</View> : <View style={styles.controlLineGrow} />}
+                {spaceHeader.filterButton}
+                {/* Scene 8's one View menu: Group by, then "Columns" in the table or "Row details" for cards (Lines are for lists: the phone's sheet;
+                    owner 2026-11-19), then New section. */}
+                {display.presentation === 'table' ? <CollectionColumnsMenuButton
+                    testID="workflows-home:view"
+                    trigger="labelled"
+                    collectionId={WORKFLOWS_COLLECTION_ID}
+                    columns={props.menuColumns}
+                    fittedIds={props.fittedColumns}
+                    label={t('workflows.destination.columns.view')}
+                    beforeColumns={props.groupOptions}
+                    afterColumns={props.newSectionOption}
+                /> : <CollectionColumnsMenuTrigger testID="workflows-home:view" trigger="labelled" label={t('workflows.destination.columns.view')}>
+                    {props.groupOptions}
+                    <WorkflowsViewRowDetails choices={workflowRowDetailChoices(display.details, props.pluginDetails)} onChange={display.setDetail}
+                        testIDPrefix="workflows-home:view:detail" />
+                    {props.newSectionOption}
+                </CollectionColumnsMenuTrigger>}
+                {phone ? null : <CollectionViewSwitch presentation={display.preferredPresentation}
+                    onChange={display.setPresentation} testIDPrefix="workflows-home:presentation" />}
+                {/* Beside the Workflows column its "+" carries Import and Create with an agent; the page keeps the one primary. */}
+                {phone || props.columnHeadsPage ? null : <WorkflowsLibraryHeaderActions secondary={!props.columnListsBuiltins} controlRef={props.setCreationRef} />}
+            </View>
+            {phone ? <View style={styles.controlLine}>{props.search}</View> : <View style={styles.spaceStrip}>{spaceHeader.strip}</View>}
+            {spaceHeader.conditionRow ? <View style={styles.spaceStrip}>{spaceHeader.conditionRow}</View> : null}
+            {spaceHeader.overlays}
+        </>
+    );
+}
 
 /** A retained link to another Home's trigger keeps that Home's own list and editor. */
 function AddressedAccountTriggersSlot() {

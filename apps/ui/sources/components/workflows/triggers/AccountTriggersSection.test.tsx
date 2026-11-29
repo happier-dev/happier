@@ -2296,4 +2296,138 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()[0]).toMatchObject({ expectedTemplateVersion: 1,
             workflowDefinitionId: '11111111-1111-4111-8111-111111111111', triggers: [], removedTriggers: [] });
     });
+
+    it('warms database audience on Link open without commit-cycle delay and keeps unaffected trigger rows memoized', async () => {
+        const { SubjectTriggersSection, SubjectTriggersSectionContent } = await import('./SubjectTriggersSection');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const { ResourceLinkWorkflowSheet } = await import('./ResourceLinkWorkflowSheet');
+        const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+        const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const detail = createDeploymentEnvironmentDetailV1();
+        const { id: environmentId, projectSourceId, contentArtifactId } = detail.environment;
+        const account = await captureLazyActionAccountContext(serverId);
+        await account.createArtifactDocument({ artifactId: contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }, body: JSON.stringify(detail.content) });
+        const environmentPath = `/v1/deployments/environments/${environmentId}`;
+        const sourcePath = `/v1/projects/sources/${projectSourceId}`;
+        home.answer(serverId, `GET ${environmentPath}`, { body: { ok: true, environment: { ...detail.environment, serverId },
+            targetLinks: detail.targetLinks.map(row => row.targetLink) } });
+        home.answer(serverId, `GET ${sourcePath}`, { body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: {
+            id: projectSourceId, name: 'Workbench Source', revision: 1, createdByAccountId: 'account-a',
+            owner: { kind: 'account', accountId: 'account-a' },
+            audience: [{ principal: { kind: 'team', teamId: 'db-audience' }, level: 'view' }],
+        } }) });
+        home.answer(serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        }) });
+        const requestsTo = (path: string) => home.requests.filter(request => request.path.split('?')[0] === path);
+        const screen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active><ListPresentationProvider value="page">
+            <SubjectTriggersSection
+                subject={{ kind: 'database', serverId, target: { kind: 'environment', environmentId, service: 'postgres' } }}
+                machineId={project.machineId} accountLifetime={account.accountLifetime} subjectName="Main DB" />
+        </ListPresentationProvider></PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('subject-triggers-link')).not.toBeNull());
+            expect(requestsTo(environmentPath)).toEqual([]);
+            // Opening Link warms database environment + project source immediately while the user is still picking a workflow.
+            await screen.pressByTestIdAsync('subject-triggers-link');
+            expect(screen.findAllByType(SelectionList).some(list => list.props.testID === 'resource-link-pick')).toBe(true);
+            await waitForHomeGovernance(() => expect(requestsTo(sourcePath)).toHaveLength(1));
+            expect(requestsTo(environmentPath)).toHaveLength(1);
+            // Also assert SubjectTriggersSectionContent calls setLinkOpen(true) synchronously before post-commit effects.
+            const contentSetOpen = vi.fn();
+            const sampleRows = Array.from({ length: 4 }, (_, index) => ({
+                automationId: `auto-${index}`, triggerId: `t-${index}`, title: `Schedule ${index}`, subtitle: `Workflow ${index}`,
+                glyph: 'clock' as const, off: false, yours: true, readOnly: false,
+            }));
+            const workflowEditedByMod = await import('../run/workflowEditedBy');
+            const editedSpy = vi.spyOn(workflowEditedByMod, 'resolveEditedByLabel');
+            const stableEditorCallbacks = {
+                open: vi.fn(), add: vi.fn(), remove: vi.fn(), toggle: vi.fn(), popover: null,
+                resolveWorkflowTitle: () => 'Workflow', isWorkflowTitlePending: () => false,
+            };
+            try {
+                const buildAutomations = (pendingSet: ReadonlySet<string>) => ({
+                    accountLifetime: account.accountLifetime,
+                    read: { sets: [], healthSources: [], attachedPage: undefined, loadMore: () => {}, status: 'ready' as const, retry: () => {}, acknowledge: () => {} },
+                    editor: { ...stableEditorCallbacks, pending: pendingSet },
+                    selectedRows: sampleRows, rows: sampleRows, also: [], skippedNotSharedCount: 0,
+                    setLinkOpen: contentSetOpen,
+                    deferredLink: {
+                        subject: { kind: 'environment', serverId, environmentId }, serverId, binding: account.accountLifetime,
+                        accountLifetime: account.accountLifetime, demanded: true, catalogDemanded: false,
+                        actionCatalog: { specs: [], phase: 'idle', machineId: null, sessionId: null, serverId, retry: () => {} } as never,
+                        eventCatalog: { events: [], status: 'idle', retry: () => {} } as never,
+                        editor: { pending: pendingSet, open: vi.fn(), add: vi.fn(), remove: vi.fn(), toggle: vi.fn(), popover: null, resolveWorkflowTitle: () => 'Workflow', isWorkflowTitlePending: () => false },
+                        setOpen: contentSetOpen,
+                    },
+                });
+                const initialPending = new Set<string>();
+                const contentScreen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active>
+                    <SubjectTriggersSectionContent subject={{ kind: 'environment', serverId, environmentId }} subjectName="Production"
+                        automations={buildAutomations(initialPending)} />
+                </PluginSurfaceFocusEligibilityProvider>);
+                try {
+                    const sheet = contentScreen.findAllByType(ResourceLinkWorkflowSheet);
+                    expect(sheet).toHaveLength(0);
+                    editedSpy.mockClear();
+                    const nextPending = new Set<string>(['auto-0']);
+                    await contentScreen.update(<PluginSurfaceFocusEligibilityProvider active>
+                        <SubjectTriggersSectionContent subject={{ kind: 'environment', serverId, environmentId }} subjectName="Production"
+                            automations={buildAutomations(nextPending)} />
+                    </PluginSurfaceFocusEligibilityProvider>);
+                    expect(editedSpy).toHaveBeenCalledTimes(1);
+                    // Opening Link updates catalogDemanded synchronously on commit 1 without a post-commit effect delay.
+                    const firstDeferredCatalogStates: boolean[] = [];
+                    function DeferredHarness() {
+                        const [linkOpen, setLinkOpen] = React.useState(false);
+                        const automations = buildAutomations(initialPending);
+                        return <SubjectTriggersSectionContent subject={{ kind: 'environment', serverId, environmentId }} subjectName="Production"
+                            automations={{
+                                ...automations,
+                                setLinkOpen,
+                                deferredLink: {
+                                    ...automations.deferredLink,
+                                    catalogDemanded: linkOpen,
+                                    setOpen: setLinkOpen,
+                                    get actionCatalog() {
+                                        firstDeferredCatalogStates.push(linkOpen);
+                                        return automations.deferredLink.actionCatalog;
+                                    },
+                                },
+                            }} />;
+                    }
+                    const syncScreen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active><DeferredHarness /></PluginSurfaceFocusEligibilityProvider>);
+                    try {
+                        firstDeferredCatalogStates.length = 0;
+                        await act(async () => { syncScreen.findByTestId('subject-triggers-link')!.props.onPress(); });
+                        expect(firstDeferredCatalogStates[0]).toBe(true);
+                    } finally { await syncScreen.unmount(); }
+                } finally { await contentScreen.unmount(); }
+                // AccountTriggersReadContent also preserves React.memo on unaffected rows when pending changes for 1 row.
+                const { AccountTriggersReadContent } = await import('./AccountTriggersSection');
+                const sets = sampleRows.map((row) => ({ ...fixture(false, [trigger(row.triggerId)]), automationId: row.automationId }));
+                home.answer(serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
+                    automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+                }) });
+                const readContent = await renderAccountScreen(<AccountTriggersReadContent first accountLifetime={account.accountLifetime}
+                    read={{ sets, healthSources: [], attachedPage: undefined, loadMore: () => {}, status: 'ready', retry: () => {}, acknowledge: () => {} }} />);
+                try {
+                    editedSpy.mockClear();
+                    const switchNode = readContent.findByTestId('workflows-column:trigger:auto-0-switch')!;
+                    const toggleDeferred = createDeferred<void>();
+                    home.answer(serverId, 'GET /v3/automations/auto-0', { select: async () => { await toggleDeferred.promise; return { status: 404, body: { error: 'not_found' } }; } });
+                    await act(async () => { switchNode.props.onValueChange(false); });
+                    expect(editedSpy).toHaveBeenCalledTimes(1);
+                    toggleDeferred.resolve();
+                } finally { await readContent.unmount(); }
+            } finally {
+                editedSpy.mockRestore();
+            }
+        } finally { await screen.unmount(); account.dispose(); }
+    });
 });

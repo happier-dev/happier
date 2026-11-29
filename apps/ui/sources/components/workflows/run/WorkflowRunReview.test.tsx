@@ -500,3 +500,31 @@ it.each(['interrupted', 'failed'] as const)('waits for the %s Run facts before s
     exactRead.resolve();
   }
 });
+
+it('reuses a resolved reviewId and workflowId without querying /v1/reviews/list a second time', async () => {
+  const screen = await renderScreen(
+    <WorkflowRunReview
+      runId="hunt-run"
+      scope={{ serverId, accountId: 'alice' }}
+      enabled
+      reviewId={reviewId}
+      workflowId={workflowId}
+      testID="run-review"
+    />,
+  );
+  try {
+    await waitForHomeGovernance(() =>
+      expect(screen.getTextContent()).toContain(
+        'Session token written to the daemon log',
+      ),
+    );
+    await waitForHomeGovernance(() =>
+      expect(screen.getTextContent()).toContain(
+        t('reviewWalkthrough.detail.historyEarlierRuns', { count: 2 }),
+      ),
+    );
+    expect(listRequests).toHaveLength(0);
+  } finally {
+    await screen.unmount();
+  }
+});

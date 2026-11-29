@@ -103,7 +103,12 @@ import {
 import type { WorkflowDocumentPresentation } from './workflowDocumentPresentation';
 import { WorkflowAgentChangeTint } from './WorkflowAgentChangeTint';
 import { WorkflowRunWhenCaption } from './WorkflowRunWhenConnector';
-import { projectWorkflowActionRowPresentation, type WorkflowActionRowPresentation } from './workflowActionRowPresentation';
+import {
+  projectWorkflowActionRowPresentation,
+  projectWorkflowStepRowPresentation,
+  type WorkflowActionRowPresentation,
+  type WorkflowStepRowPresentation,
+} from './workflowActionRowPresentation';
 
 export type {
   WorkflowDocumentPresentation,
@@ -306,12 +311,21 @@ export function WorkflowBlockListEditor(
   );
   const actionPresentations = React.useRef(new Map<string, WorkflowActionRowPresentation>());
   const nextActionPresentations = new Map<string, WorkflowActionRowPresentation>();
+  const stepPresentations = React.useRef(new Map<string, WorkflowStepRowPresentation>());
+  const nextStepPresentations = new Map<string, WorkflowStepRowPresentation>();
   for (const block of blocks) {
-    if (block.kind !== 'action') continue;
-    nextActionPresentations.set(block.id, projectWorkflowActionRowPresentation(draft, block, validation,
-      editable && props.revealIssues !== false, actionPresentations.current.get(block.id)));
+    if (block.kind === 'action') {
+      nextActionPresentations.set(block.id, projectWorkflowActionRowPresentation(draft, block, validation,
+        editable && props.revealIssues !== false, actionPresentations.current.get(block.id)));
+      continue;
+    }
+    if (block.kind === 'step' && slotsFor === undefined && selectedBlockId !== block.id) {
+      nextStepPresentations.set(block.id, projectWorkflowStepRowPresentation(draft, block, validation,
+        stepPresentations.current.get(block.id)));
+    }
   }
   actionPresentations.current = nextActionPresentations;
+  stepPresentations.current = nextStepPresentations;
 
   const addBlock = React.useCallback(
     (request: WorkflowAddBlockRequest, afterBlockId?: string) => {
@@ -449,13 +463,11 @@ export function WorkflowBlockListEditor(
           props.revealIssues !== false
             ? workflowIssuesForBlock(validation, block.id, draft)[0]
             : undefined;
-        // Wait cards and summaries read their own block. Only conditions require the
-        // definition's reference labels; other block editors also consume
-        // defaults and cross-step data, so retain that dependency.
+        // Wait cards, summaries, and unselected steps consume narrow per-row projections
+        // so unrelated keystrokes skip sibling row renders.
         const definition =
-          (block.kind === 'action' && selectedBlockId !== block.id) ||
-          ((block.kind === 'wait' || (block.kind === 'step' && summary !== null)) &&
-          block.onlyWhen === undefined)
+          ((block.kind === 'action' || (block.kind === 'step' && slotsFor === undefined)) && selectedBlockId !== block.id) ||
+          (block.kind === 'wait' && block.onlyWhen === undefined)
             ? null
             : draft;
         const container =
@@ -479,6 +491,7 @@ export function WorkflowBlockListEditor(
               : {})}
             definition={definition}
             actionPresentation={block.kind === 'action' ? nextActionPresentations.get(block.id) : undefined}
+            stepPresentation={block.kind === 'step' ? nextStepPresentations.get(block.id) : undefined}
             validation={definition === null ? null : validation}
             block={block}
             leadingGap={leadingGap}
@@ -613,6 +626,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
     definition: WorkflowEditorDraft | null;
     validation: WorkflowDraftValidation | null;
     actionPresentation?: WorkflowActionRowPresentation;
+    stepPresentation?: WorkflowStepRowPresentation;
     block: WorkflowBlock;
     leadingGap: boolean;
     previousId: string | undefined;
@@ -685,7 +699,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
         onFocus: () => engagement.engage(block.id),
       }
     : undefined;
-  const readDraft = () => row.owner.current.readDraft?.() ?? row.owner.current.draft;
+  const readDraft = React.useCallback(() => row.owner.current.readDraft?.() ?? row.owner.current.draft, [row.owner]);
   const onChange: WorkflowBlockListEditorProps['onChange'] = (...args) =>
     row.owner.current.onChange(...args);
   const onSelect: WorkflowBlockListEditorProps['onSelect'] = (...args) =>
@@ -885,7 +899,8 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
   // heading where an If states its condition at its branch's start (FIN-DESIGN-ACCEPT-9 X1), never under the card.
   const conditionLine = block.kind === 'if' || block.onlyWhen === undefined ? null : (() => {
     const prose = onlyWhenHeadline?.unconditional === true ? null
-      : row.actionPresentation?.condition ?? resolveWorkflowConditionProse(draft, block.onlyWhen);
+      : row.actionPresentation?.condition ?? row.stepPresentation?.condition ?? resolveWorkflowConditionProse(draft, block.onlyWhen);
+    const referenceLabels = row.actionPresentation?.conditionReferenceLabels ?? row.stepPresentation?.conditionReferenceLabels;
     const spoken = prose === null ? onlyWhenHeadline!.sentence
       : t('workflows.page.inspector.onlyWhenSentence', { condition: prose.sentence });
     return (
@@ -894,7 +909,8 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
         style={workflowEditorStyles.laneLabel}
         accessibilityLabel={spoken}
       >
-        {prose === null ? spoken : <WorkflowReferenceSentence draft={draft} sentence={spoken} references={prose.references} />}
+        {prose === null ? spoken : <WorkflowReferenceSentence draft={row.definition ?? draft} sentence={spoken} references={prose.references}
+          {...(referenceLabels ? { referenceLabels } : {})} />}
       </Text>
     );
   })();
@@ -969,7 +985,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
               <WorkflowBlockSummary
               block={block}
               summary={row.summary}
-              {...(block.kind === 'step' ? { draft } : {})}
+              {...(block.kind === 'step' ? { draft: row.definition, ...(row.stepPresentation ? { stepPresentation: row.stepPresentation } : {}) } : {})}
               {...(row.authoringFacts === undefined ? {} : { authoringFacts: row.authoringFacts })}
               ordinal={ordinal}
               visibleOrdinal={row.visibleOrdinal}
@@ -994,7 +1010,9 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
           {block.kind === 'step' && row.summary === null ? (
             <WorkflowStepEditor
               nameEditor={nameEditorFor(block)}
-              draft={draft}
+              draft={row.definition}
+              readDraft={readDraft}
+              {...(row.stepPresentation ? { stepPresentation: row.stepPresentation } : {})}
               step={block}
               ordinal={ordinal}
               visibleOrdinal={row.visibleOrdinal}
@@ -1002,7 +1020,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
               total={blocks.length}
               composerScope={composerScope}
               composerCustody={props.composerCustody}
-              validation={validation}
+              validation={row.validation}
               actions={actions}
               onSelect={() => onSelect(block.id)}
               onChangeDocument={(document) =>

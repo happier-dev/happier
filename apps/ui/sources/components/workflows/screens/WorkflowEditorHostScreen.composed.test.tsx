@@ -5937,6 +5937,51 @@ describe('WorkflowEditorHostScreen composition', () => {
         await act(async () => {});
         expect(readBodyProps()?.draftStore.get()).toMatchObject({ name: 'Account B private prompt' });
     });
+
+    it('keeps W3U-03 per-keystroke deep equality bounded and memoizes trigger elements across selection changes', async () => {
+        const historyMod = await import('../editor/useWorkflowEditorHistory');
+        const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
+        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+        await act(async () => {});
+
+        const initialBody = readBodyProps()!;
+        const initialDraft = initialBody.draftStore.get();
+        const snapSpy = vi.spyOn(historyMod, 'workflowEditorSnapshotsEqual');
+        try {
+            const typeChar = async (text: string) => {
+                const current = readBodyProps()!.draftStore.get();
+                const first = current.blocks[0]!;
+                if (first.kind !== 'step') throw new Error('Expected first block to be step');
+                const next: WorkflowEditorDraft = {
+                    ...current,
+                    blocks: [{ ...first, document: { ...first.document, text } }, ...current.blocks.slice(1)],
+                };
+                await act(async () => { readBodyProps()!.onChange(next, 'Edit prompt', false); });
+            };
+
+            snapSpy.mockClear();
+            await typeChar('h');
+            expect(snapSpy.mock.calls.length).toBeLessThanOrEqual(1);
+
+            snapSpy.mockClear();
+            await typeChar('he');
+            expect(snapSpy.mock.calls.length).toBeLessThanOrEqual(1);
+
+            snapSpy.mockClear();
+            await typeChar('hel');
+            expect(snapSpy.mock.calls.length).toBeLessThanOrEqual(1);
+            expect(readBodyProps()!.draftStore.get().blocks[0]).toMatchObject({ document: { text: 'hel' } });
+            expect(initialDraft.blocks[0]).toMatchObject({ document: { text: '' } });
+
+            const beforeSelect = readBodyProps()!;
+            await act(async () => { beforeSelect.onSelectBlock(initialDraft.blocks[0]!.id); });
+            const afterSelect = readBodyProps()!;
+            expect(afterSelect.triggersSection).toBe(beforeSelect.triggersSection);
+            expect(afterSelect.triggersSentence).toBe(beforeSelect.triggersSentence);
+        } finally {
+            snapSpy.mockRestore();
+        }
+    });
 });
 
 /** Dismisses the Run now composer the way a person does: through its presenter (outside press, Escape). */

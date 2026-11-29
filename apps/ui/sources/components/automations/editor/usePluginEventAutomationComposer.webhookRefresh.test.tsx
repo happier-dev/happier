@@ -974,4 +974,34 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(hook.getCurrent().webhookEndpointRefreshing).toBe(false);
         expect(hook.getCurrent().webhookEndpoint?.readiness).toBe('ready');
     });
+
+    it('resolves the monitoring Machine synchronously on open without bouncing from authoringMachineId', async () => {
+        const { PluginEventAutomationEditor } = await import('./PluginEventAutomationEditor');
+        const event = eligibleEvent();
+        editorProjectionReads.length = 0;
+        const screen = await renderScreen(
+            <PluginEventAutomationEditor
+                automationId="new"
+                clientId="event-row"
+                value={null}
+                seed={null}
+                initialEventRef={event.event.identity}
+                initialSetupSeed={{
+                    eventRef: event.event.identity,
+                    monitoringMachineId: WATCHER_MACHINE_ID,
+                    setupInput: { repository: 'acme/widgets' },
+                }}
+                authoringMachineId="authoring-fallback-machine"
+                serverId={serverId}
+                onComplete={() => {}}
+                onCancel={() => {}}
+            />,
+        );
+        try {
+            await waitForHomeGovernance(() => expect(editorProjectionReads).toContain(WATCHER_MACHINE_ID));
+            expect(editorProjectionReads).toEqual([WATCHER_MACHINE_ID]);
+        } finally {
+            await screen.unmount();
+        }
+    });
 });

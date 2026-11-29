@@ -43,6 +43,7 @@ import { formatWorkflowIssueText } from './workflowIssueText';
 import { WorkflowStepEngineChip, WorkflowStepOptionChips } from './WorkflowStepCardChips';
 import { formatWorkflowWorkspaceLabel } from './WorkflowContinuityControls';
 import { useWorkflowStepOptionsSummary } from './useWorkflowStepOptionsSummary';
+import type { WorkflowStepRowPresentation } from './workflowActionRowPresentation';
 import { WorkflowStepSessionDropZone, type WorkflowSessionDrop } from './WorkflowStepSessionDropZone';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 import { createWorkflowPromptSuggestions, resolveWorkflowPromptReferenceStates } from './workflowPromptSuggestions';
@@ -142,9 +143,11 @@ const WorkflowStepPromptField = React.memo(React.forwardRef<
     );
 }));
 
-export function WorkflowStepEditor(props: Readonly<{
+export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: Readonly<{
     step: WorkflowStep;
-    draft: WorkflowEditorDraft;
+    draft?: WorkflowEditorDraft | null;
+    readDraft?: () => WorkflowEditorDraft;
+    stepPresentation?: WorkflowStepRowPresentation;
     ordinal: number;
     /** The block's visible number (`workflowBlockOrdinalV1`); `null` for a container. */
     visibleOrdinal?: string | null;
@@ -163,7 +166,7 @@ export function WorkflowStepEditor(props: Readonly<{
      * mount-lifetime identity minted here.
      */
     composerCustody: WorkflowAuthoringComposerCustody;
-    validation: WorkflowDraftValidation;
+    validation?: WorkflowDraftValidation | null;
     actions: readonly WorkflowBlockAction[];
     onSelect: () => void;
     onChangeDocument: (document: WorkflowStep['document']) => void;
@@ -214,16 +217,19 @@ export function WorkflowStepEditor(props: Readonly<{
     const custody = props.composerCustody.entryFor(step.id);
     // The prompt's handlers close over the current document through a ref, so
     // they stay referentially stable while the whole draft changes underneath.
-    const latestRef = React.useRef({ step, draft: props.draft, onChangeInput: props.onChangeInput, onChangeDocument, onSelect, onRequestEdit: props.onRequestEdit });
-    latestRef.current = { step, draft: props.draft, onChangeInput: props.onChangeInput, onChangeDocument, onSelect, onRequestEdit: props.onRequestEdit };
+    const latestRef = React.useRef({ step, draft: props.draft, readDraft: props.readDraft, onChangeInput: props.onChangeInput, onChangeDocument, onSelect, onRequestEdit: props.onRequestEdit });
+    latestRef.current = { step, draft: props.draft, readDraft: props.readDraft, onChangeInput: props.onChangeInput, onChangeDocument, onSelect, onRequestEdit: props.onRequestEdit };
     const valueContext = React.useContext(WorkflowEventValueContext);
-    const additionalSuggestions = React.useCallback((query: string) => createWorkflowPromptSuggestions({
-        draft: latestRef.current.draft,
-        step: latestRef.current.step,
-        query,
-        onChangeInput: latestRef.current.onChangeInput,
-        valueContext,
-    }), [valueContext]);
+    const additionalSuggestions = React.useCallback((query: string) => {
+        const draft = latestRef.current.readDraft?.() ?? latestRef.current.draft;
+        return draft == null ? [] : createWorkflowPromptSuggestions({
+            draft,
+            step: latestRef.current.step,
+            query,
+            onChangeInput: latestRef.current.onChangeInput,
+            valueContext,
+        });
+    }, [valueContext]);
     // The composer publishes its portable document through the protocol's
     // read-only projection of the same values the saved definition owns, so the
     // authored document is rebuilt here through the canonical value schema.
@@ -250,15 +256,17 @@ export function WorkflowStepEditor(props: Readonly<{
     const latestCustomizeRef = React.useRef(onCustomize);
     latestCustomizeRef.current = onCustomize;
     const openOptions = React.useCallback((anchorRef: React.RefObject<View | null>) => latestCustomizeRef.current(anchorRef), []);
-    const optionsSummary = useWorkflowStepOptionsSummary(props.draft, step);
-    const effective = resolveEffectiveWorkflowStepExecution(props.draft, step);
+    const defaults = props.draft?.defaults ?? props.stepPresentation?.defaults ?? {};
+    const roles = props.draft?.roles ?? props.stepPresentation?.roles;
+    const optionsSummary = useWorkflowStepOptionsSummary(props.draft, step, props.stepPresentation);
+    const effective = resolveEffectiveWorkflowStepExecution({ defaults }, step);
     const agentId = resolveSessionAuthoringAgentId({ agentTarget: effective.agentTarget, facts: props.authoringFacts });
     // A participant a Run supplies for this step owns its Session and launch: the header names it and offers no Agent choice.
     const participant = step.execution?.participant;
-    const engineChoice = React.useMemo(() => readWorkflowEngineChoiceV1(props.draft.defaults, step.execution),
-        [props.draft.defaults, step.execution]);
+    const engineChoice = React.useMemo(() => readWorkflowEngineChoiceV1(defaults, step.execution),
+        [defaults, step.execution]);
     const engineSummary = useSessionAuthoringEngineSummary({ values: effective, engine: participant ?? engineChoice,
-        workflowRoles: props.draft.roles, facts: props.authoringFacts });
+        workflowRoles: roles, facts: props.authoringFacts });
     const permissionMode = isPermissionMode(effective.permissionMode) ? effective.permissionMode : undefined;
     const modelMode = readAuthoredSessionModelRef(effective)?.modelId;
     // The composer is the prompt alone: who runs the step is the card header's engine chip (round 1116b).
@@ -272,8 +280,18 @@ export function WorkflowStepEditor(props: Readonly<{
     }), [agentId, modelMode, permissionMode, editable, props.slots?.enginePresentation]);
     const readerEngine = !editable ? props.slots?.enginePresentation?.engineLabel : undefined;
     const promptFrameRef = React.useRef<View>(null);
-    const issues = workflowIssuesForBlock(validation, step.id, props.draft);
-    const referenceStates = resolveWorkflowPromptReferenceStates(step, issues);
+    const rawIssues = props.draft != null && validation != null ? workflowIssuesForBlock(validation, step.id, props.draft) : null;
+    const renderedIssues = React.useMemo(
+        () => rawIssues !== null && props.draft != null
+            ? rawIssues.map((issue) => ({ key: `${issue.code}:${issue.path}`, text: formatWorkflowIssueText(issue, props.draft!) }))
+            : (props.stepPresentation?.issues ?? []),
+        [props.draft, props.stepPresentation?.issues, rawIssues],
+    );
+    const referenceStates = React.useMemo(() => {
+        if (rawIssues !== null) return resolveWorkflowPromptReferenceStates(step, rawIssues);
+        const entries = props.stepPresentation?.referenceStates;
+        return entries !== undefined && entries.length > 0 ? new Map(entries) : undefined;
+    }, [props.stepPresentation?.referenceStates, rawIssues, step]);
     const displayName = workflowBlockReferenceLabel(step);
     const accessibilityLabel = t('workflows.a11y.stepContext', {
         block: displayName,
@@ -295,7 +313,7 @@ export function WorkflowStepEditor(props: Readonly<{
                 visibleOrdinal={props.visibleOrdinal ?? null}
                 displayName={displayName}
                 accessibilityLabel={accessibilityLabel}
-                issue={issues[0] === undefined ? null : formatWorkflowIssueText(issues[0], props.draft)}
+                issue={renderedIssues[0]?.text ?? null}
                 actions={editable ? actions : []}
                 accessory={props.slots?.state}
                 onSelect={onSelect}
@@ -323,6 +341,7 @@ export function WorkflowStepEditor(props: Readonly<{
                         titleControl: (
                             <WorkflowStepEngineChip
                                 draft={props.draft}
+                                workflowRoles={roles}
                                 step={step}
                                 effective={effective}
                                 engine={engineChoice}
@@ -355,6 +374,7 @@ export function WorkflowStepEditor(props: Readonly<{
                                 authoringFacts={props.authoringFacts}
                                 inheritedWorkspaceLabel={formatWorkflowWorkspaceLabel(props.draft, undefined)}
                                 draft={props.draft}
+                                readDraft={props.readDraft}
                                 blockLabel={displayName}
                                 testIDPrefix={`${testIDPrefix}-step-${step.id}`}
                             />
@@ -396,6 +416,8 @@ export function WorkflowStepEditor(props: Readonly<{
                 editable document's Test Run output, duration and Open details. */}
             <WorkflowStepDataEditor
                 draft={props.draft}
+                readDraft={props.readDraft}
+                trailingReferenceLabels={props.stepPresentation?.trailingReferenceLabels}
                 step={step}
                 editable={editable}
                 editing={props.selected === true}
@@ -406,19 +428,19 @@ export function WorkflowStepEditor(props: Readonly<{
                 testIDPrefix={testIDPrefix}
             />
 
-            {!editable || props.revealIssues === false || issues.length === 0 ? null : (
+            {!editable || props.revealIssues === false || renderedIssues.length === 0 ? null : (
                 <View style={workflowEditorStyles.stepIssues}>
-                    {issues.map((issue) => (
+                    {renderedIssues.map((issue) => (
                         <Text
-                            key={`${issue.code}:${issue.path}`}
+                            key={issue.key}
                             testID={`${testIDPrefix}-step-${step.id}-issue`}
                             style={workflowEditorStyles.issueText}
                         >
-                            {formatWorkflowIssueText(issue, props.draft)}
+                            {issue.text}
                         </Text>
                     ))}
                 </View>
             )}
         </View>
     );
-}
+});

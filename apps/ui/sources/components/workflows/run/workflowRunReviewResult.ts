@@ -1,4 +1,8 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { reviewRoundReviewerStateLabel, type ReviewRoundReviewer } from '@/components/reviews/reviewRoundReviewers';
 import { describeWorkflowInvocationLifecycle, type WorkflowLifecyclePresentation } from '../presentation/workflowLifecyclePresentation';
 
@@ -76,4 +80,62 @@ export function workflowRunReviewIsResult(params: Readonly<{
   result: JsonValue | undefined;
 }>): boolean {
   return params.finalOutputInvocationId == null || workflowResultNamesReview(params.result, params.reviewId);
+}
+
+function jsonContainsReviewIdKey(value: JsonValue | undefined): boolean {
+  if (value === undefined || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(jsonContainsReviewIdKey);
+  if (typeof (value as Readonly<{ reviewId?: unknown }>).reviewId === 'string') return true;
+  return Object.values(value).some(jsonContainsReviewIdKey);
+}
+
+function workflowGraphMayProduceReview(
+  definition: WorkflowDefinitionV1,
+  frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>> | undefined,
+): boolean {
+  const definitions = [definition, ...Object.values(frozenChildren ?? {})];
+  for (const current of definitions) {
+    for (const block of walkWorkflowBlocks(current.blocks)) {
+      if (block.kind === 'action' && (block.actionId.startsWith('review.') || parseQualifiedPluginActionId(block.actionId) !== null)) {
+        return true;
+      }
+      if (block.kind === 'workflow' && frozenChildren?.[block.workflowRef] === undefined) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Only Runs whose frozen graph invokes a Review/plugin Action, holds for human review,
+ * or returns a `reviewId` can link a Review via `workflowRunId`. Waiting for definition
+ * hydration avoids a speculative `/v1/reviews/list` query on ordinary Runs.
+ */
+export function workflowRunMayProduceReview(params: Readonly<{
+  definition: WorkflowDefinitionV1 | null;
+  frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>> | undefined;
+  invocations: readonly Pick<WorkflowRunInvocationIndexV1, 'lifecycle'>[];
+  result: JsonValue | undefined;
+}>): boolean {
+  if (jsonContainsReviewIdKey(params.result)) return true;
+  if (params.invocations.some((invocation) => invocation.lifecycle === 'waiting_for_review')) return true;
+  if (params.definition === null) return false;
+  return workflowGraphMayProduceReview(params.definition, params.frozenChildren);
+}
+
+export function workflowHasCollectOutcomesPolicy(
+  definition: WorkflowDefinitionV1 | null | undefined,
+  frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>> | undefined,
+): boolean {
+  if (!definition) return true;
+  const definitions = [definition, ...Object.values(frozenChildren ?? {})];
+  for (const current of definitions) {
+    for (const block of walkWorkflowBlocks(current.blocks)) {
+      if (block.kind === 'parallel' && block.failurePolicy === 'collect_outcomes') return true;
+      if (block.kind === 'loop' && block.repetition.failurePolicy === 'collect_outcomes') return true;
+      if (block.kind === 'workflow' && frozenChildren?.[block.workflowRef] === undefined) return true;
+    }
+  }
+  return false;
 }

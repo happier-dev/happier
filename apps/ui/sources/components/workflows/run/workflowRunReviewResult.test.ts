@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  workflowHasCollectOutcomesPolicy,
   workflowResultNamesReview,
+  workflowRunMayProduceReview,
   workflowRunReviewIsResult,
   workflowStepResultShownByRunReview,
 } from './workflowRunReviewResult';
+import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 describe('workflowResultNamesReview', () => {
   it('reads a final output that carries the produced Review as that Review', () => {
@@ -95,5 +98,39 @@ describe('workflowStepResultShownByRunReview for the producing step (U8 R6 R4b)'
     expect(workflowStepResultShownByRunReview({ producedReviewId: 'review-1', finalOutputIsReview: true,
       finalOutputInvocationId: null, selectedInvocationId: 'step-2', selectedStartsReview: false,
       selectedResult: { workspace: '/tmp/pr' } })).toBe(false);
+  });
+});
+
+describe('workflowRunMayProduceReview and workflowHasCollectOutcomesPolicy (W3U-02)', () => {
+  it('identifies only Runs capable of producing a Review', () => {
+    const plain = createWorkflowDefinitionFixture({
+      blocks: [{ kind: 'step', id: 's1', document: { text: 'Plain', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+    });
+    expect(workflowRunMayProduceReview({ definition: null, frozenChildren: undefined, invocations: [], result: undefined })).toBe(false);
+    expect(workflowRunMayProduceReview({ definition: plain, frozenChildren: {}, invocations: [], result: undefined })).toBe(false);
+    expect(workflowRunMayProduceReview({ definition: plain, frozenChildren: {}, invocations: [], result: { reviewId: 'r-1' } })).toBe(true);
+    expect(workflowRunMayProduceReview({
+      definition: plain, frozenChildren: {},
+      invocations: [createWorkflowInvocationIndexFixture({ lifecycle: 'waiting_for_review' })], result: undefined,
+    })).toBe(true);
+    expect(workflowRunMayProduceReview({
+      definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'action', id: 'a1', actionId: 'review.start', input: {} }] }),
+      frozenChildren: {}, invocations: [], result: undefined,
+    })).toBe(true);
+  });
+
+  it('detects collect_outcomes failure policy only where the frozen graph contains it', () => {
+    const step = {
+      kind: 'step' as const, id: 's1',
+      document: { text: 'Check', references: [], attachments: [] }, input: [], result: { kind: 'text' as const },
+    };
+    const failStop = createWorkflowDefinitionFixture({
+      blocks: [{ kind: 'parallel', id: 'p1', failurePolicy: 'fail_stop', branches: [{ id: 'b1', blocks: [step] }] }],
+    });
+    const collect = createWorkflowDefinitionFixture({
+      blocks: [{ kind: 'parallel', id: 'p1', failurePolicy: 'collect_outcomes', branches: [{ id: 'b1', blocks: [step] }] }],
+    });
+    expect(workflowHasCollectOutcomesPolicy(failStop, {})).toBe(false);
+    expect(workflowHasCollectOutcomesPolicy(collect, {})).toBe(true);
   });
 });

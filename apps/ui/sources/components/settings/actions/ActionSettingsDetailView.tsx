@@ -47,7 +47,7 @@ import {
     type ActionSettingsTargetCategory,
 } from './actionSettingsTargets';
 import {
-    buildActionSettingsEntries,
+    buildActionSettingsEntry,
     ACTION_SETTINGS_PROJECTION_SECTIONS,
     buildActionSettingsContributedActions,
     type ActionSettingsEntry,
@@ -262,16 +262,13 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
         voiceEnabled,
         voiceShareDeviceInventory,
     ]);
-    const entry = React.useMemo<ActionSettingsEntry | null>(() => {
-        const entries = buildActionSettingsEntries({
-            query: '',
-            settings,
-            availability,
-            contributedActions,
-            translate: t,
-        });
-        return entries.find((candidate) => candidate.actionId === props.actionId) ?? null;
-    }, [availability, contributedActions, props.actionId, settings]);
+    const entry = React.useMemo<ActionSettingsEntry | null>(() => buildActionSettingsEntry({
+        actionId: props.actionId,
+        settings,
+        availability,
+        contributedActions,
+        translate: t,
+    }), [availability, contributedActions, props.actionId, settings]);
     const filteredTargets = React.useMemo(() => (
         entry?.targets.filter((row) => targetMatchesSearch(row, searchQuery) && (!inProfile || isProfileTargetRow(row))) ?? []
     ), [entry?.targets, inProfile, searchQuery]);
@@ -339,9 +336,8 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
         void writePolicy({ actionId: entry.actionId, change: { kind: 'tool_exposure', surface, mode: value } });
     }, [writePolicy, entry]);
 
-    // The machine chip stays live in the header, while ordinary built-in action content does not
-    // subscribe to the high-frequency inventory projection it does not consume.
-    const machineChip = <ActionSettingsMachineChip />;
+    // The machine chip stays live only for actions backed by a machine daemon projection.
+    const machineChip = needsMachineProjection ? <ActionSettingsMachineChip /> : null;
 
     if (!entry) {
         return (

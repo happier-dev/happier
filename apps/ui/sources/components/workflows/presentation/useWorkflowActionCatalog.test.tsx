@@ -710,4 +710,47 @@ describe('useWorkflowActionCatalog', () => {
             gate.resolve();
         }
     });
+
+    it('skips validateWorkflowEditorDraft and daemon Action catalog discovery for read-only built-in Action steps in WorkflowRunSteps', async () => {
+        const authoringMod = await import('@/sync/domains/workflows/workflowAuthoring');
+        const validateSpy = vi.spyOn(authoringMod, 'validateWorkflowEditorDraft');
+        const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const definition = createWorkflowDefinitionFixture({
+            blocks: [{
+                kind: 'action',
+                id: 'list-machines',
+                actionId: 'machines.list',
+                input: {},
+            }],
+        });
+        validateSpy.mockClear();
+        manifestReads = 0;
+        try {
+            const screen = await renderScreen(
+                <WorkflowRunSteps
+                    runId="readonly-builtin-action-run"
+                    machineId="picker-machine"
+                    serverId={serverId}
+                    definition={definition}
+                    invocations={[]}
+                    structure={new Map()}
+                    selectedInvocationId={null}
+                    onSelectInvocation={() => {}}
+                    occurrenceLabel={() => null}
+                    testIDPrefix="readonly-steps"
+                />,
+            );
+            try {
+                expect(screen.getTextContent()).toContain('Happier');
+                expect(validateSpy).not.toHaveBeenCalled();
+                expect(manifestReads).toBe(0);
+                expect(sectionsRead.size).toBe(0);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            validateSpy.mockRestore();
+        }
+    });
 });

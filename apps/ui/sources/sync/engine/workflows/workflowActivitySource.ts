@@ -88,10 +88,12 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
                 return [workflowRunRowFromSummary(projectWorkflowRunMembershipV1(run), metadata ?? null, undefined, callerAccess)];
             });
             if (display.length > 0) storage.getState().upsertWorkflowRuns(display, lifetime.scope);
-            // The page cannot supply the title of a cause outside its membership.
-            if (missingDisplay.size > 0) await refreshWorkflowRunsByIds([...missingDisplay], {
-                accountLifetime: lifetime, signal, fence: { isCurrent: current },
-            });
+            // The page cannot supply the title of a cause outside its membership; hydrate it after initial paint.
+            if (missingDisplay.size > 0) {
+                void refreshWorkflowRunsByIds([...missingDisplay], {
+                    accountLifetime: lifetime, signal, fence: { isCurrent: current },
+                }).catch(() => {});
+            }
         }
         return { runs: retained.runs.map(projectWorkflowRunMembershipV1), projection: 'membership',
             metadataByRunId: {}, ...(retained.nextCursor ? { nextCursor: retained.nextCursor } : {}) };

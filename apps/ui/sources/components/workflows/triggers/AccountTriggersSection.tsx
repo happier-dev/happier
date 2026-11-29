@@ -195,6 +195,14 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
     const rows = React.useMemo(() => projectAccountTriggerRows({ sets, resolveWorkflowTitle,
         resolveMachineTitle: (id) => machineNamesById[id] ?? getMachineDisplayName({ id, absence: 'unlisted' }) }),
         [sets, resolveWorkflowTitle, machineNamesById]);
+    const setsById = React.useMemo(() => new Map(sets.map((set) => [set.automationId, set])), [sets]);
+    const firstRowByAutomationId = React.useMemo(() => {
+        const first = new Map<string, AccountTriggerRow>();
+        for (const row of rows) {
+            if (!first.has(row.automationId)) first.set(row.automationId, row);
+        }
+        return first;
+    }, [rows]);
     const params = useGlobalSearchParams<{ trigger?: string }>();
     if (rows.length === 0 && status === 'ready') return null;
     // Between other sections, a section whose existence is not yet known draws nothing: a "Triggers ·
@@ -216,18 +224,21 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
                     title={status === 'failed' ? t('workflows.triggers.section.accountLoadFailed') : t('common.loading')}
                     {...(status === 'failed' ? { action: { testID: 'account-triggers-read-retry', label: t('workflows.triggers.popover.tryAgain'), onPress: refresh } } : {})} />
             ) : null}
-            {rows.map((row) => (
-                <AccountTriggerRowView
-                    key={`${row.automationId}:${row.triggerId ?? 'manual'}`}
-                    row={row}
-                    multiple={sets.find((set) => set.automationId === row.automationId)!.triggers.length > 1}
-                    pending={pending.has(row.automationId)}
-                    reviewRequired={sets.find((set) => set.automationId === row.automationId)?.legacy?.lockedReason === 'review_required'}
-                    deepLink={props.answersLink !== false && params.trigger === row.automationId && rows.find((candidate) => candidate.automationId === row.automationId) === row}
-                    onOpen={(anchor) => { void openRow(row, anchor); }}
-                    onToggle={(next) => { void toggle(row, next); }}
-                />
-            ))}
+            {rows.map((row) => {
+                const set = setsById.get(row.automationId);
+                return (
+                    <AccountTriggerRowView
+                        key={`${row.automationId}:${row.triggerId ?? 'manual'}`}
+                        row={row}
+                        multiple={(set?.triggers.length ?? 0) > 1}
+                        pending={pending.has(row.automationId)}
+                        reviewRequired={set?.legacy?.lockedReason === 'review_required'}
+                        deepLink={props.answersLink !== false && params.trigger === row.automationId && firstRowByAutomationId.get(row.automationId) === row}
+                        onOpen={openRow}
+                        onToggle={toggle}
+                    />
+                );
+            })}
             {/* A failed refresh is stale content: said once, under the rows it concerns, so the rows
                 themselves never move when it arrives. */}
             {rows.length > 0 && status === 'failed' ? (
@@ -248,14 +259,18 @@ const AccountTriggerRowView = React.memo(function AccountTriggerRowView(props: R
     pending: boolean;
     reviewRequired: boolean;
     deepLink: boolean;
-    onOpen: (anchor: React.RefObject<View | null>) => void;
-    onToggle: (next: boolean) => void;
+    onOpen: (row: AccountTriggerRow, anchor: React.RefObject<View | null>) => unknown;
+    onToggle: (row: AccountTriggerRow, next: boolean) => unknown;
 }>) {
     const anchorRef = React.useRef<View>(null);
-    const { row } = props;
-    const openRef = React.useRef(props.onOpen);
-    openRef.current = props.onOpen;
-    React.useEffect(() => { if (props.deepLink) openRef.current(anchorRef); }, [props.deepLink]);
+    const { onOpen, onToggle, row } = props;
+    const openRef = React.useRef(onOpen);
+    openRef.current = onOpen;
+    const rowRef = React.useRef(row);
+    rowRef.current = row;
+    React.useEffect(() => { if (props.deepLink) void openRef.current(rowRef.current, anchorRef); }, [props.deepLink]);
+    const handleToggle = React.useCallback((next: boolean) => { void onToggle(row, next); }, [onToggle, row]);
+    const handlePress = React.useCallback(() => { void openRef.current(row, anchorRef); }, [row]);
     return (
         <View ref={anchorRef} collapsable={false}>
             <TriggerRow
@@ -270,8 +285,8 @@ const AccountTriggerRowView = React.memo(function AccountTriggerRowView(props: R
                 multiline={!!row.legacy}
                 attention={props.reviewRequired ? t('workflows.triggers.legacy.reviewRequired') : undefined}
                 toggleDisabled={props.pending || props.reviewRequired || props.row.sourceGone === true}
-                onToggle={props.onToggle}
-                onPress={() => props.onOpen(anchorRef)}
+                onToggle={handleToggle}
+                onPress={handlePress}
             />
         </View>
     );

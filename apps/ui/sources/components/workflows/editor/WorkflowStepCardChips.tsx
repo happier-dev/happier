@@ -61,7 +61,8 @@ export function listWorkflowStepSessionChanges(
  */
 export function WorkflowStepEngineChip(
   props: Readonly<{
-    draft: WorkflowEditorDraft;
+    draft?: WorkflowEditorDraft | null;
+    workflowRoles?: WorkflowEditorDraft['roles'];
     step: WorkflowStep;
     effective: WorkflowStepExecutionSelection;
     engine: WorkflowEngineChoiceV1 | undefined;
@@ -97,7 +98,7 @@ export function WorkflowStepEngineChip(
       fields={ENGINE_FIELDS}
       values={props.effective}
       {...(props.engine === undefined ? {} : { engine: props.engine })}
-      workflowRoles={props.draft.roles}
+      workflowRoles={props.workflowRoles ?? props.draft?.roles}
       onChangeFields={onChangeFields}
       onChangeEngine={onChangeEngine}
       onChangeField={NO_FIELD_CHANGE}
@@ -139,7 +140,8 @@ export function WorkflowStepOptionChips(
     /** The workflow's Workspace as the step inherits it; the Workspace chip opens the checkout picker at step scope. */
     inheritedWorkspaceLabel?: string;
     /** The step's workflow, for the picker's "Same as the workflow" and "Where a step left it" rows. */
-    draft?: WorkflowEditorDraft;
+    draft?: WorkflowEditorDraft | null;
+    readDraft?: () => WorkflowEditorDraft;
     /** A row nobody has reached yet (PERF-WF3B): "…" is not mounted until then. */
     optionsResting?: boolean;
     blockLabel: string;
@@ -192,7 +194,9 @@ export function WorkflowStepOptionChips(
             change={workspaceChange ?? { id: 'workspace', title: t('workflows.workspace.title'), value: props.inheritedWorkspaceLabel }}
             inherited={workspaceChange === undefined}
             step={props.step}
-            {...(props.editable && props.draft !== undefined ? { draft: props.draft } : {})}
+            editable={props.editable}
+            {...(props.draft ? { draft: props.draft } : {})}
+            {...(props.readDraft ? { readDraft: props.readDraft } : {})}
             onChangeWorkspace={(next) => latest.current?.('workspace', next)}
             onOpenOptions={props.onOpenOptions}
             testID={workspaceChange === undefined ? `${props.testIDPrefix}-workspace` : `${props.testIDPrefix}-changed-workspace`}
@@ -226,9 +230,11 @@ function WorkflowStepWorkspaceChip(
   props: Readonly<{
     change: WorkflowStepOptionChange;
     inherited: boolean;
+    editable: boolean;
     step: WorkflowStep;
     /** Absent for a reader: the chip opens the step's options. */
     draft?: WorkflowEditorDraft;
+    readDraft?: () => WorkflowEditorDraft;
     onChangeWorkspace: (next: WorkflowStepExecutionSelection['workspace']) => void;
     onOpenOptions: (anchorRef: React.RefObject<View | null>) => void;
     testID: string;
@@ -238,12 +244,15 @@ function WorkflowStepWorkspaceChip(
   const place = React.useContext(WorkflowStepPlaceContext);
   const [open, setOpen] = React.useState(false);
   const close = React.useCallback(() => setOpen(false), []);
-  const { draft, step, onChangeWorkspace } = props;
+  const { draft, readDraft, step, onChangeWorkspace } = props;
   const latestChange = React.useRef(onChangeWorkspace);
   latestChange.current = onChangeWorkspace;
-  const workspace = React.useMemo(() => !open || draft === undefined ? null
-    : buildWorkflowStepWorkspace({ draft, step, write: (next) => latestChange.current(next) }), [draft, open, step]);
-  const picks = draft !== undefined && place?.target != null && isWorkflowProjectTarget(place.target);
+  const workspace = React.useMemo(() => {
+    if (!open || !props.editable) return null;
+    const currentDraft = draft ?? readDraft?.();
+    return currentDraft === undefined ? null : buildWorkflowStepWorkspace({ draft: currentDraft, step, write: (next) => latestChange.current(next) });
+  }, [draft, open, props.editable, readDraft, step]);
+  const picks = props.editable && (draft !== undefined || readDraft !== undefined) && place?.target != null && isWorkflowProjectTarget(place.target);
   return (
     <View ref={anchorRef} collapsable={false} style={workflowEditorStyles.stepChipAnchor}>
       <SelectionListFilterChip

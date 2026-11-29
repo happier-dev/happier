@@ -22,10 +22,12 @@ import {
 const capture = vi.hoisted(() => ({
   virtualizedListProps: null as Record<string, unknown> | null,
   windowWidth: 800,
+  windowDimensionReads: 0,
   routerPush: vi.fn(),
   reset() {
     this.virtualizedListProps = null;
     this.windowWidth = 800;
+    this.windowDimensionReads = 0;
     this.routerPush.mockReset();
   },
 }));
@@ -123,12 +125,15 @@ installSettingsViewCommonModuleMocks({
         capture.virtualizedListProps = props;
         return flatList.module.FlatList(props);
       },
-      useWindowDimensions: () => ({
-        width: capture.windowWidth,
-        height: 844,
-        scale: 2,
-        fontScale: 1,
-      }),
+      useWindowDimensions: () => {
+        capture.windowDimensionReads += 1;
+        return {
+          width: capture.windowWidth,
+          height: 844,
+          scale: 2,
+          fontScale: 1,
+        };
+      },
     });
   },
   router: async () => {
@@ -564,6 +569,33 @@ describe('ActionsSettingsView', () => {
       ).toBe(reviewRow?.title);
     } finally {
       seededActionsSettings.value = null;
+    }
+  });
+
+  it('reads useActionSettingsNarrowLayout once at list root and keeps renderItem stable across settings changes', async () => {
+    capture.reset();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const beforeSettings = storage.getState().settings;
+    try {
+      const { ActionsSettingsView } = await import('./ActionsSettingsView');
+      const screen = await renderScreen(<ActionsSettingsView />);
+      await screen.findByTestId('settings-actions:action:review.start:enabled');
+      // One narrow-layout measurement at list root instead of repeating per rendered row.
+      expect(capture.windowDimensionReads).toBeLessThanOrEqual(2);
+      const initialRenderItem = capture.virtualizedListProps?.renderItem;
+      expect(initialRenderItem).toBeTypeOf('function');
+      await act(async () => {
+        storage.setState({
+          settings: {
+            ...beforeSettings,
+            actionsSettingsV1: { v: 1, actions: { 'review.start': { enabled: false } } },
+          },
+        });
+      });
+      await screen.update(<ActionsSettingsView />);
+      expect(capture.virtualizedListProps?.renderItem).toBe(initialRenderItem);
+    } finally {
+      storage.setState({ settings: beforeSettings });
     }
   });
 });

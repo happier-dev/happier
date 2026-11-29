@@ -1926,6 +1926,27 @@ describe('WorkflowsColumn', () => {
         expect(executeMock.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list')).toHaveLength(1);
     });
 
+    it('does not re-render hidden Runs panel on route pathname changes while Definitions tab is active', async () => {
+        answerLists();
+        const runCollectionMod = await import('../library/useWorkflowRunCollection');
+        const runsHookSpy = vi.spyOn(runCollectionMod, 'useWorkflowRunCollection');
+        try {
+            const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
+            await vi.waitFor(() => expect(screen.findHostByTestId('workflows-column:group:library')).not.toBeNull());
+            // Visit Runs so RetainedPanelSurface keeps RunsPanel mounted, then switch back to Definitions.
+            await pressView(screen, 'runs');
+            await pressView(screen, 'definitions');
+            runsHookSpy.mockClear();
+            for (const nextPath of ['/workflows/10000000-0000-4000-8000-000000000071', '/workflows/10000000-0000-4000-8000-000000000072', '/settings']) {
+                routeState.pathname = nextPath;
+                await screen.update(<WorkflowsColumn />, { wrapper: TestAuth });
+            }
+            expect(runsHookSpy).not.toHaveBeenCalled();
+            await screen.unmount();
+        } finally {
+            runsHookSpy.mockRestore();
+        }
+    });
 
 });
 // Third-party rendering boundary; the collection does not render Markdown.

@@ -22,6 +22,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { VirtualizedList, type VirtualizedListRef } from '@/components/ui/lists/virtualized';
 
 import { WORKFLOW_ORDINAL_GAP_PX } from '@/components/workflows/editor/workflowEditorStyles';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import {
     describeWorkflowInvocationAttempt,
@@ -222,24 +223,75 @@ export function WorkflowInvocationLoading({ testID, rowInsetStyle }: Readonly<{
     return <Text testID={testID} style={[styles.empty, rowInsetStyle]}>{t('common.loading')}</Text>;
 }
 
-export function WorkflowInvocationList(props: WorkflowInvocationListProps): React.ReactElement {
-    const { theme } = useUnistyles();
-    const testIDPrefix = props.testIDPrefix ?? 'workflow-invocations';
-    const keyExtractor = React.useCallback((invocation: WorkflowRunInvocationIndexV1) => invocation.id, []);
-    const extraData = React.useMemo(() => ({ selectedInvocationId: props.selectedInvocationId,
-        onSelectInvocation: props.onSelectInvocation,
-        invocationStatusContext: props.invocationStatusContext,
-        presentation: props.presentation,
-        itemCount: props.invocations.length,
-        rowInsetStyle: props.rowInsetStyle,
-        compact: props.compact,
-        theme,
-    }), [props.selectedInvocationId, props.onSelectInvocation, props.invocationStatusContext, props.presentation, props.invocations.length,
-        props.rowInsetStyle, props.compact, theme]);
-    const renderInvocation = React.useCallback(({ item: invocation, index }: { item: WorkflowRunInvocationIndexV1; index: number }) => {
-        return <WorkflowActivityInvocation invocation={invocation} presentation={props.presentation}>{row => {
+type InvocationRowEntry = Readonly<{
+    invocation: WorkflowRunInvocationIndexV1;
+    day: string | null;
+    nextSameDay: boolean;
+}>;
+
+type InvocationSelectionStore = Readonly<{
+    isSelected: (id: string) => boolean;
+    subscribe: (id: string, listener: () => void) => () => void;
+    setSelected: (nextId: string | null) => void;
+}>;
+
+function createInvocationSelectionStore(initialId: string | null): InvocationSelectionStore {
+    let selectedId = initialId;
+    const listenersById = new Map<string, Set<() => void>>();
+    const notifyId = (id: string | null) => {
+        if (id === null) return;
+        const listeners = listenersById.get(id);
+        if (!listeners) return;
+        for (const listener of [...listeners]) listener();
+    };
+    return {
+        isSelected: (id) => selectedId === id,
+        subscribe: (id, listener) => {
+            let listeners = listenersById.get(id);
+            if (!listeners) {
+                listeners = new Set();
+                listenersById.set(id, listeners);
+            }
+            listeners.add(listener);
+            return () => {
+                const active = listenersById.get(id);
+                if (!active) return;
+                active.delete(listener);
+                if (active.size === 0) listenersById.delete(id);
+            };
+        },
+        setSelected: (nextId) => {
+            if (selectedId === nextId) return;
+            const previousId = selectedId;
+            selectedId = nextId;
+            notifyId(previousId);
+            notifyId(nextId);
+        },
+    };
+}
+
+function useIsInvocationSelected(store: InvocationSelectionStore, id: string): boolean {
+    const subscribe = React.useCallback((listener: () => void) => store.subscribe(id, listener), [store, id]);
+    const getSnapshot = React.useCallback(() => store.isSelected(id), [store, id]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+const WorkflowInvocationRow = React.memo(function WorkflowInvocationRow(props: Readonly<{
+    entry: InvocationRowEntry;
+    selectedStore: InvocationSelectionStore;
+    presentation: WorkflowActivityPresentation;
+    invocationStatusContext?: WorkflowInvocationLifecycleContext;
+    onSelectInvocation: (invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void;
+    rowInsetStyle?: InvocationRowInset;
+    compact?: boolean;
+    testIDPrefix: string;
+    theme: ReturnType<typeof useUnistyles>['theme'];
+}>) {
+    const { entry, testIDPrefix, theme } = props;
+    const selected = useIsInvocationSelected(props.selectedStore, entry.invocation.id);
+    const { day, nextSameDay } = entry;
+    return <WorkflowActivityInvocation invocation={entry.invocation} presentation={props.presentation}>{row => {
         const invocation = row.invocation;
-        const selected = props.selectedInvocationId === invocation.id;
         const blockKind = row.blockKind;
         const presentation = { ...describeWorkflowInvocationLifecycle(invocation.lifecycle, { ...props.invocationStatusContext, blockKind }), ...row.statusPresentation };
         const stateLabel = presentation.label;
@@ -252,9 +304,6 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
         const recordedAt = Date.parse(invocation.createdAt);
         const recordedTime = formatAsOfTime(recordedAt);
         const elapsed = row.elapsed;
-        const previous = index > 0 ? props.invocations[index - 1] : undefined;
-        const next = props.invocations[index + 1];
-        const day = previous !== undefined && sameDay(Date.parse(previous.createdAt), recordedAt) ? null : formatDayLabel(recordedAt);
         // A failed step is said by its rose glyph too: the Run's outcome already says "Failed", once per surface.
         const word = row.statusPresentation?.variant === 'neutral'
             || row.statusPresentation === undefined && (finished || invocation.lifecycle === 'failed' || workflowLifecycleAwaitsDecision(invocation.lifecycle)) ? null : (
@@ -289,7 +338,7 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
                         context={props.invocationStatusContext}
                         markerOnly
                     />
-                    <View style={next !== undefined && sameDay(Date.parse(next.createdAt), recordedAt) ? styles.markerSpine : styles.markerSpineGap} />
+                    <View style={nextSameDay ? styles.markerSpine : styles.markerSpineGap} />
                 </View>
                 <View style={styles.identity}>
                     <Text style={[styles.label, finished ? styles.labelFinished : null, selected ? styles.labelSelected : null]} numberOfLines={1}>
@@ -319,9 +368,66 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
             </HappierPressable>
             </>
         );
-        }}</WorkflowActivityInvocation>;
-    }, [props.invocationStatusContext, props.invocations, props.onSelectInvocation, props.presentation,
-        props.compact, props.rowInsetStyle, props.selectedInvocationId, testIDPrefix, theme]);
+    }}</WorkflowActivityInvocation>;
+});
+
+export function WorkflowInvocationList(props: WorkflowInvocationListProps): React.ReactElement {
+    const { theme } = useUnistyles();
+    const testIDPrefix = props.testIDPrefix ?? 'workflow-invocations';
+    const onSelectInvocation = useEventCallback(props.onSelectInvocation);
+    const [selectedStore] = React.useState(() => createInvocationSelectionStore(props.selectedInvocationId));
+    React.useLayoutEffect(() => {
+        selectedStore.setSelected(props.selectedInvocationId);
+    }, [props.selectedInvocationId, selectedStore]);
+    const previousEntriesRef = React.useRef<readonly InvocationRowEntry[]>([]);
+    const previousEntriesByIdRef = React.useRef<ReadonlyMap<string, InvocationRowEntry>>(new Map());
+    const rowEntries = React.useMemo(() => {
+        const prevArray = previousEntriesRef.current;
+        const prevById = previousEntriesByIdRef.current;
+        let sameArray = prevArray.length === props.invocations.length;
+        const nextById = new Map<string, InvocationRowEntry>();
+        const nextEntries = props.invocations.map((invocation, index) => {
+            const recordedAt = Date.parse(invocation.createdAt);
+            const previous = index > 0 ? props.invocations[index - 1] : undefined;
+            const next = props.invocations[index + 1];
+            const day = previous !== undefined && sameDay(Date.parse(previous.createdAt), recordedAt) ? null : formatDayLabel(recordedAt);
+            const nextSameDay = next !== undefined && sameDay(Date.parse(next.createdAt), recordedAt);
+            const existing = prevById.get(invocation.id);
+            const entry = existing !== undefined
+                && existing.invocation === invocation
+                && existing.day === day
+                && existing.nextSameDay === nextSameDay
+                ? existing : { invocation, day, nextSameDay };
+            if (entry !== prevArray[index]) sameArray = false;
+            nextById.set(invocation.id, entry);
+            return entry;
+        });
+        const published = sameArray ? prevArray : nextEntries;
+        previousEntriesRef.current = published;
+        previousEntriesByIdRef.current = nextById;
+        return published;
+    }, [props.invocations]);
+    const keyExtractor = React.useCallback((entry: InvocationRowEntry) => entry.invocation.id, []);
+    const extraData = React.useMemo(() => ({
+        invocationStatusContext: props.invocationStatusContext,
+        presentation: props.presentation,
+        rowInsetStyle: props.rowInsetStyle,
+        compact: props.compact,
+        theme,
+    }), [props.invocationStatusContext, props.presentation, props.rowInsetStyle, props.compact, theme]);
+    const renderInvocation = React.useCallback(({ item: entry }: { item: InvocationRowEntry }) => (
+        <WorkflowInvocationRow
+            entry={entry}
+            selectedStore={selectedStore}
+            presentation={props.presentation}
+            invocationStatusContext={props.invocationStatusContext}
+            onSelectInvocation={onSelectInvocation}
+            rowInsetStyle={props.rowInsetStyle}
+            compact={props.compact}
+            testIDPrefix={testIDPrefix}
+            theme={theme}
+        />
+    ), [onSelectInvocation, props.compact, props.invocationStatusContext, props.presentation, props.rowInsetStyle, selectedStore, testIDPrefix, theme]);
 
     const pagingFooter = props.onLoadMore === undefined ? null : (
         <View style={styles.footer}>
@@ -364,7 +470,7 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
                 ref={props.listRef}
                 testID={testIDPrefix}
                 style={styles.scroll}
-                data={props.invocations}
+                data={rowEntries}
                 keyExtractor={keyExtractor}
                 renderItem={renderInvocation}
                 extraData={extraData}

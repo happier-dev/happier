@@ -244,4 +244,47 @@ describe('Activity arrival cost', () => {
         expect(current).toHaveBeenCalledWith(invocation.id, undefined);
         expect(previous).not.toHaveBeenCalled();
     });
+
+    it('keeps renderInvocation stable and skips re-rendering unselected rows when selectedInvocationId changes', async () => {
+        const wait = (id: string) => ({ kind: 'wait' as const, id, name: id,
+            document: { text: 'Review step', references: [], attachments: [] } });
+        const definition = createWorkflowDefinitionFixture({
+            blocks: Array.from({ length: 12 }, (_, index) => wait(`sel-${index}`)),
+        });
+        const root = createWorkflowInvocationIndexFixture({ id: 'sel-root' });
+        const invocations = Array.from({ length: 12 }, (_, index) => createWorkflowInvocationIndexFixture({
+            id: `sel-${index}`, parentRecordId: 'sel-root', memberOrdinal: String(index), sequence: String(index + 1), lifecycle: 'waiting_for_review',
+        }));
+        getStorage().getState().applyWorkflowRunInvocationPage({
+            runId: 'run-sel', scope: null, invocations: [root, ...invocations], mode: 'replace', nextCursor: null, parentRevision: 1,
+        });
+        const presentation = {
+            scope: null, definition, projection: projectWorkflowFlow(definition),
+            project: createWorkflowInvocationStructureProjector({ definition }),
+        };
+        const screen = await renderScreen(
+            <WorkflowInvocationList invocations={invocations} selectedInvocationId={null} onSelectInvocation={() => {}} loaded presentation={presentation} />,
+        );
+        const { LegendList } = await import('@legendapp/list/react-native');
+        const initialRenderItem = screen.findByType(LegendList).props.renderItem;
+        costs.rows = 0;
+        costs.statuses = 0;
+        await screen.update(
+            <WorkflowInvocationList invocations={invocations} selectedInvocationId="sel-1" onSelectInvocation={() => {}} loaded presentation={presentation} />,
+        );
+        expect(screen.findByType(LegendList).props.renderItem).toBe(initialRenderItem);
+        expect(costs.rows).toBe(0);
+        expect(costs.statuses).toBeLessThanOrEqual(2);
+        expect(screen.findByTestId('workflow-invocations-row-sel-1')?.props['aria-current']).toBe('page');
+        costs.rows = 0;
+        costs.statuses = 0;
+        await screen.update(
+            <WorkflowInvocationList invocations={invocations} selectedInvocationId="sel-2" onSelectInvocation={() => {}} loaded presentation={presentation} />,
+        );
+        expect(screen.findByType(LegendList).props.renderItem).toBe(initialRenderItem);
+        expect(costs.rows).toBe(0);
+        expect(costs.statuses).toBeLessThanOrEqual(2);
+        expect(screen.findByTestId('workflow-invocations-row-sel-1')?.props['aria-current']).toBeUndefined();
+        expect(screen.findByTestId('workflow-invocations-row-sel-2')?.props['aria-current']).toBe('page');
+    });
 });

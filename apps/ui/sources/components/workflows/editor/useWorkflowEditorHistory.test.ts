@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import * as jsonSchemaValues from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
@@ -70,5 +71,31 @@ describe('workflow editor history while a prompt is still being typed (WF-ACCEPT
         await act(async () => { history.record(promptDraft('a'), promptDraft('ab'), 'Edit prompt', false); });
         await act(async () => { history.record(promptDraft('ab'), promptDraft('a'), 'Edit prompt', false); });
         expect(history.controls.undoLabel).toBeNull();
+    });
+
+    it('avoids re-running deep snapshot equality when reading undoLabel or committing an already-diverged pending edit', async () => {
+        const hook = await renderHook(() => useWorkflowEditorHistory<ReturnType<typeof promptDraft>>('scope', () => {}));
+        const history = hook.getCurrent();
+        const d0 = promptDraft('a');
+        const d1 = promptDraft('ab');
+        const d2 = promptDraft('abc');
+        const equalSpy = vi.spyOn(jsonSchemaValues, 'pluginJsonValuesEqual');
+        try {
+            await act(async () => { history.record(d0, d1, 'Edit prompt', false); });
+            const afterFirstKeystroke = equalSpy.mock.calls.length;
+            expect(afterFirstKeystroke).toBe(1);
+            expect(history.controls.undoLabel).toBe('Edit prompt');
+            expect(history.controls.undoLabel).toBe('Edit prompt');
+            expect(history.controls.undoLabel).toBe('Edit prompt');
+            expect(equalSpy).toHaveBeenCalledTimes(afterFirstKeystroke);
+
+            await act(async () => { history.record(d1, d2, 'Edit prompt', false); });
+            const beforeCommit = equalSpy.mock.calls.length;
+            await act(async () => { history.commit(); });
+            expect(equalSpy).toHaveBeenCalledTimes(beforeCommit);
+            expect(history.controls.undoLabel).toBe('Edit prompt');
+        } finally {
+            equalSpy.mockRestore();
+        }
     });
 });

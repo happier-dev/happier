@@ -144,4 +144,27 @@ describe('F11: useWorkflowRunCollection per-row identity cost contract', () => {
         expect(afterSingleRunChange[1]).not.toBe(initial[1]);
         expect(afterSingleRunChange[1]?.facts.results).toBe('succeeded');
     });
+
+    it('skips building rows and title projections when focused is false', async () => {
+        const refMod = await import('../presentation/workflowReferenceOptions');
+        const titleSpy = vi.spyOn(refMod, 'useWorkflowReferenceTitles');
+        try {
+            mockState.rows = [makeRun('run-unfocused-1', 'running'), makeRun('run-unfocused-2', 'succeeded')];
+            const snapshots: (readonly WorkflowRunCollectionRow[])[] = [];
+            function Harness({ focused }: { focused: boolean }) {
+                const collection = useWorkflowRunCollection(focused);
+                snapshots.push(collection.rows);
+                return null;
+            }
+            const screen = await renderScreen(<Harness focused={false} />);
+            expect(snapshots.at(-1)).toEqual([]);
+            const initialCalls = titleSpy.mock.calls.at(-1);
+            expect(initialCalls?.[0]).toEqual([]);
+            expect(initialCalls?.[1]).toBe(false);
+            await screen.update(<Harness focused={true} />);
+            expect(snapshots.at(-1)).toHaveLength(2);
+        } finally {
+            titleSpy.mockRestore();
+        }
+    });
 });

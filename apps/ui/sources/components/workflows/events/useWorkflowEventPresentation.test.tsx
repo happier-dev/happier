@@ -425,3 +425,76 @@ it('waits for the selected event read despite a connected socket, then distingui
     page.resolve();
   }
 });
+
+it('skips formatSessionPath and session selectors when collapsed and avoids rebuilding unselected NearViewportWindows on selectedKey change', async () => {
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const serverId = lifetime.scope.serverId;
+  const sessionUtilsMod = await import('@/utils/sessions/sessionUtils');
+  const formatPathMod = await import('@/utils/sessions/formatPathRelativeToHome');
+  const row = createSessionFixture({
+    id: 'collapsed-event-session',
+    metadata: { ...createSessionFixture().metadata!, path: '/repo/project', homeDir: '/repo', flavor: 'claude' },
+  });
+  getStorage().setState((state) => ({
+    sessionListRowsByServerId: {
+      ...state.sessionListRowsByServerId,
+      [serverId]: { ...state.sessionListRowsByServerId[serverId], [row.id]: row as unknown as SessionListRenderableSession },
+    },
+  }));
+  const sessionFact = {
+    key: 'collapsed-session-fact', kind: 'session', sessionId: row.id, event: 'parentTurnCompleted', turnId: 't-1',
+    sourceRevision: 1, occurredAt: 500, coverage: 'live',
+  } as const satisfies WorkflowActivityFact;
+  const formatSpy = vi.spyOn(formatPathMod, 'formatSessionPath');
+  const sessionNameSpy = vi.spyOn(sessionUtilsMod, 'getSessionName');
+  try {
+    const hook = await renderHook(() => useWorkflowEventPresentation(sessionFact, lifetime.scope, undefined, false, false));
+    expect(formatSpy).toHaveBeenCalledTimes(0);
+    sessionNameSpy.mockClear();
+    formatSpy.mockClear();
+    const unrelated = createSessionFixture({ id: 'unrelated-session', createdAt: 2 });
+    await act(async () => {
+      getStorage().getState().applySessions([unrelated]);
+    });
+    expect(formatSpy).toHaveBeenCalledTimes(0);
+    expect(sessionNameSpy).toHaveBeenCalledTimes(0);
+    expect(hook.getCurrent()?.lines.some(line => line.key === 'folder')).toBe(false);
+    await hook.unmount();
+
+    // Selecting one row in WorkflowEventsRows does not invalidate unaffected windows/rows.
+    const { WorkflowEventsRows } = await import('./WorkflowEventsList');
+    const { createWorkflowActivityProjection } = await import('@/sync/engine/workflows/workflowActivityProjection');
+    const projection = createWorkflowActivityProjection();
+    const keys = Array.from({ length: 6 }, (_, index) => `sel-event-${index}`);
+    projection.apply(keys.map((key, index): WorkflowActivityFact => ({
+      key, kind: 'session', sessionId: row.id, event: 'parentTurnCompleted', turnId: `turn-${index}`,
+      coverage: 'live', occurredAt: 1000 - index, sourceRevision: index + 1,
+    })));
+    await vi.waitFor(() => expect(projection.getKeys()).toHaveLength(6));
+    const feed = {
+      projection, keys, getKeys: projection.getKeys, getRow: projection.getRow, subscribeRow: projection.subscribeRow,
+      error: null, loadingMore: false, loadMoreError: null, async loadMore() {}, async readPage() { return null; }, async retry() {},
+      status: 'live' as const, listeningSince: 1000, retained: null, historyError: null,
+    };
+    const presentationSpy = vi.spyOn(await import('./useWorkflowEventPresentation'), 'useWorkflowEventPresentation');
+    try {
+      const renderRows = (selectedKey: string | null) => (
+        <WorkflowEventsRows feed={feed} scope={lifetime.scope} filter="all" selectedKey={selectedKey}
+          onSelect={() => {}} surface="plane" active testID="sel-events" />
+      );
+      const screen = await renderScreen(renderRows('sel-event-0'));
+      try {
+        // Spy calls during initial mount vs switching selection to sel-event-1:
+        const deadlineMod = await import('@/hooks/session/sessionListRuntimeClock');
+        const clockSpy = vi.spyOn(deadlineMod, 'useSessionListRuntimeDeadlineNowMs');
+        clockSpy.mockClear();
+        await screen.update(renderRows('sel-event-1'));
+        expect(clockSpy).toHaveBeenCalledTimes(2);
+        clockSpy.mockRestore();
+      } finally { await screen.unmount(); }
+    } finally { presentationSpy.mockRestore(); }
+  } finally {
+    formatSpy.mockRestore();
+    sessionNameSpy.mockRestore();
+  }
+});

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import type { OtherAccountFollowV1, PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowResponseV1Schema } from '@happier-dev/protocol/sessions/follow/api';
 import { followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { readAccountSessionFollowRelations } from '@/sync/api/session/sessionFollowApi';
@@ -36,6 +37,7 @@ type Source = Readonly<{
 }>;
 const EMPTY_ENTRIES: readonly InboxExecutionRun[] = Object.freeze([]);
 const EMPTY_FOLLOWS: readonly RunFollow[] = Object.freeze([]);
+const EMPTY_DELIVERIES: readonly PersonalRunFollowOnceOccurrenceV1[] = Object.freeze([]);
 const EMPTY_SOURCE: Source = Object.freeze({ entries: EMPTY_ENTRIES, workflowFollows: EMPTY_FOLLOWS,
     loading: false, failed: false, count: 0, needsYouCount: 0, markOpened: async () => {}, retry: () => {} });
 const SourceContext = React.createContext<(Source & Readonly<{ acquireDetails: () => () => void }>) | null>(null);
@@ -44,6 +46,59 @@ const NeedsYouCountContext = React.createContext(0);
 const sourceKey = (source: RunWorkNotificationSource) => followDeliveryMuteScopeKeyV1({ kind: 'source', source });
 const hasRunInterest = (follow: OtherAccountFollowV1) => follow.following && follow.persistent
     || Boolean(follow.once?.length || follow.onceDeliveries?.length);
+
+function areRunFollowsEqual(previous: readonly RunFollow[], next: readonly RunFollow[]): boolean {
+    if (previous === next) return true;
+    if (previous.length !== next.length) return false;
+    for (let index = 0; index < previous.length; index += 1) {
+        if (!sameStrictJsonValue(previous[index], next[index], { omitUndefinedObjectMembers: true })) return false;
+    }
+    return true;
+}
+
+function onceDeliveryRefreshKey(delivery: PersonalRunFollowOnceOccurrenceV1): string {
+    const { original, event } = delivery;
+    const eventKey = event.kind === 'needs_you' ? `${event.kind}:${event.type}` : event.kind;
+    if ('terminalEventId' in original) {
+        return `t:${eventKey}:${original.terminalEventId.length}:${original.terminalEventId}`;
+    }
+    if ('permissionRequests' in original) {
+        return `p:${eventKey}:${original.permissionRequests.map(req => `${req.requestId.length}:${req.requestId}@${req.createdAt}`).join(',')}`;
+    }
+    if ('output' in original) {
+        const { outputRef, revision, state } = original.output;
+        const outputKind = outputRef.kind === 'scm_diff_summary' ? outputRef.output : '';
+        return `o:${eventKey}:${outputRef.kind}:${outputKind}:${outputRef.comparisonId.length}:${outputRef.comparisonId}:${outputRef.resultId.length}:${outputRef.resultId}:${revision}:${state}`;
+    }
+    return `w:${eventKey}:${original.revision}`;
+}
+
+function buildOnceDeliveriesRefreshKey(deliveries: readonly PersonalRunFollowOnceOccurrenceV1[] | undefined): string {
+    if (!deliveries?.length) return '';
+    if (deliveries.length === 1) return onceDeliveryRefreshKey(deliveries[0]!);
+    return deliveries.map(onceDeliveryRefreshKey).join('\n');
+}
+
+function areInboxExecutionRunEntriesEqual(previous: readonly InboxExecutionRun[], next: readonly InboxExecutionRun[]): boolean {
+    if (previous === next) return true;
+    if (previous.length !== next.length) return false;
+    for (let index = 0; index < previous.length; index += 1) {
+        const left = previous[index]!;
+        const right = next[index]!;
+        if (left === right) continue;
+        if (left.persistent !== right.persistent
+            || left.unavailable !== right.unavailable
+            || left.address.serverId !== right.address.serverId
+            || left.address.sessionId !== right.address.sessionId
+            || left.address.machineId !== right.address.machineId
+            || (left.run !== right.run && !sameStrictJsonValue(left.run, right.run, { omitUndefinedObjectMembers: true }))
+            || ((left.onceDeliveries ?? EMPTY_DELIVERIES) !== (right.onceDeliveries ?? EMPTY_DELIVERIES)
+                && !sameStrictJsonValue(left.onceDeliveries ?? EMPTY_DELIVERIES, right.onceDeliveries ?? EMPTY_DELIVERIES, { omitUndefinedObjectMembers: true }))) {
+            return false;
+        }
+    }
+    return true;
+}
 
 /** Follow supplies interest/receipts; demanded source headers and existing rosters supply live facts. */
 function useCreateSource(detailsDemanded: boolean): Source {
@@ -89,7 +144,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
                         cursor = result.value.continuation;
                     } while (cursor);
                     setCensus(previous => ({ lifetime,
-                        follows: previous?.lifetime === lifetime && JSON.stringify(previous.follows) === JSON.stringify(follows) ? previous.follows : follows,
+                        follows: previous?.lifetime === lifetime && areRunFollowsEqual(previous.follows, follows) ? previous.follows : follows,
                         loading: false, failed: false }));
                 } while (dirty && !controller.signal.aborted && lifetime.isCurrent());
             } catch {
@@ -123,7 +178,10 @@ function useCreateSource(detailsDemanded: boolean): Source {
         }
         return addresses;
     }, [follows, lifetime]);
-    const sessionAddressKeys = JSON.stringify([...sessionAddresses.keys()].sort());
+    const sessionAddressKeys = React.useMemo(
+        () => sessionAddresses.size === 0 ? '' : [...sessionAddresses.keys()].sort().join('\n'),
+        [sessionAddresses],
+    );
     React.useEffect(() => {
         if (!lifetime?.isCurrent()) return;
         const disposables = [...sessionAddresses.values()].map(address => subscribeSessionRunningExecutionRunRoster(address,
@@ -134,7 +192,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
     }, [lifetime, sessionAddressKeys]);
     const executionFollows = React.useMemo(() => follows?.filter(follow => follow.source.kind === 'execution_run') ?? EMPTY_FOLLOWS, [follows]);
     const headerReferences = React.useMemo(() => executionFollows.flatMap(follow => follow.source.kind !== 'execution_run' ? [] : [{
-        source: follow.source, refreshKey: JSON.stringify(follow.onceDeliveries ?? []),
+        source: follow.source, refreshKey: buildOnceDeliveriesRefreshKey(follow.onceDeliveries),
         demanded: Boolean('machineId' in follow.source && follow.following && follow.persistent
             || follow.onceDeliveries?.some(delivery => delivery.event.kind === 'needs_you')
             || detailsDemanded && follow.onceDeliveries?.length),
@@ -167,7 +225,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
                     ? rosters.get(sessionAddressKey({ serverId: address.serverId, sessionId: address.sessionId }))?.runs.find(run => run.runId === follow.source.runId) : undefined);
                 if (!run) continue;
                 const entry = { address, run, unavailable: header?.unavailable, persistent: follow.following && follow.persistent,
-                    onceDeliveries: follow.onceDeliveries ?? [] };
+                    onceDeliveries: follow.onceDeliveries ?? EMPTY_DELIVERIES };
                 const deliveries = readInboxExecutionRunOnceDeliveries(entry);
                 // A source outage cannot erase a delivered, already-readable terminal notice.
                 // Keep its Account-scoped header, not stale live activity or actionable requests.
@@ -182,7 +240,8 @@ function useCreateSource(detailsDemanded: boolean): Source {
                 || headerReferences.some(reference => headerReads.owner?.read(reference.source).failed)
                 || [...rosters.values()].some(roster => roster.failed);
             setProjection(previous => {
-                const unchangedEntries = previous?.follows === follows && JSON.stringify(entries) === JSON.stringify(previous.entries);
+                const unchangedEntries = previous !== null && previous.follows === follows
+                    && areInboxExecutionRunEntriesEqual(previous.entries, entries);
                 if (unchangedEntries && previous.loading === loading && previous.failed === failed) return previous;
                 return { follows, entries: unchangedEntries ? previous.entries : entries, loading, failed };
             });
