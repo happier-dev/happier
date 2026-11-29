@@ -9,7 +9,7 @@ import type { WorkbenchInstance } from './workbench.js';
 import type { WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation, WorkbenchStatus } from './models.js';
 import type { WorkbenchResource } from './resource.js';
 import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plugin-ui/presentation';
-import { useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
+import { useHostDatabaseWorkbench, usePluginHostReadiness, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
 import { selectRelationChanges } from './apply.js';
@@ -48,9 +48,13 @@ export function useWorkbenchInstance(): WorkbenchInstance {
     if (!instance) throw new Error('Database hooks require a WorkbenchProvider');
     return instance;
 }
-function useResource<T>(resource: WorkbenchResource<T>) {
+function useResource<T>(resource: WorkbenchResource<T>, canDemand = true, readmissionRevision = 0) {
     const snapshot = useSyncExternalStore(resource.subscribe, resource.get, resource.get);
-    useEffect(() => { void resource.demand(); }, [resource]);
+    useEffect(() => {
+        if (!canDemand) return;
+        if (readmissionRevision > 0 && resource.get().status === 'failed') resource.invalidate();
+        else void resource.demand();
+    }, [resource, canDemand, readmissionRevision]);
     return snapshot;
 }
 /** Page intent stays local; acquisition and revisits use the instance's existing resources. */
@@ -88,7 +92,11 @@ const emptyRows = Object.freeze([]);
 export function useDatabaseTargets(scope: DatabaseTargetsListInputV1['scope']) {
     const instance = useWorkbenchInstance();
     const resource = instance.targets(scope);
-    const snapshot = useResource(resource);
+    const { active } = usePluginSurfaceActivity();
+    const readiness = usePluginHostReadiness(scope.kind === 'worktree');
+    // A retained rail can render while the host has withdrawn its Machine.
+    // Wait for the presented mount and drop a cached refusal on readmission.
+    const snapshot = useResource(resource, active && !readiness.pending, readiness.revision);
     return useMemo(() => ({ targets: snapshot.data?.targets ?? emptyTargets, looked: snapshot.data?.looked ?? emptyTargets,
         completeness: snapshot.data?.completeness,
         status: projectWorkbenchStatus(snapshot, snapshot.data?.targets.length === 0), error: snapshot.error,

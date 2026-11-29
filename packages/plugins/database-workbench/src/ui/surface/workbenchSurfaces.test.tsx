@@ -2409,6 +2409,40 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('loads the Project rail catalogue when the remounted host admits its Machine', async () => {
+    const action = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+    const answer = daemonAnswers([descriptor]);
+    let ready = false;
+    const executeAction = vi.fn<NonNullable<PluginUiTestkitHostHandlers['executeAction']>>(async request => {
+      if (request.action === action && !ready) {
+        throw new PluginError({ code: 'plugin_surface_daemon_unavailable', message: 'Choose where this plugin runs.' });
+      }
+      return answer(request);
+    });
+    const surfaceContext = createSurfaceContextFixture({
+      mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-project-rail' }, container: 'rightSidebarTab' },
+      machineConnectionPending: true,
+      machineExecutionReady: false,
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'remounted-rail', mountNonce: 'remounted-rail' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext, adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await settle(20);
+      ready = true;
+      await fixture.updateSurface({ ...surfaceContext, machineConnectionPending: false, machineExecutionReady: true });
+      await settle(20);
+      expect(await fixture.queryByRole('button', { name: 'Choose a database' })).toBeDefined();
+      expect(executeAction.mock.calls.filter(([request]) => request.action === action)).toHaveLength(1);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('renders the details tab the rail opened, at its table', async () => {
     const executeAction = daemonAnswers([descriptor]);
     const fixture = await createPluginUiTestkit({
