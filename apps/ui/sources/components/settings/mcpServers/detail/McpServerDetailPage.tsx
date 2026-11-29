@@ -125,10 +125,13 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
   const toolCount =
     list?.snapshot?.tools.length ?? server.toolsSnapshot?.tools.length;
   // The registry by its name ("MCP Registry"), never its id; a built-in one is named before the list is read.
-  const { sources: registrySources } = useRegistrySources('mcpServer');
   const registrySourceId = server.origin?.kind === 'registry' ? server.origin.provenance.sourceId : null;
+  const builtInRegistrySource = registrySourceId === null
+    ? null
+    : (BUILT_IN_REGISTRY_SOURCES_V1.find((source) => source.id === registrySourceId) ?? null);
+  const { sources: registrySources } = useRegistrySources('mcpServer', registrySourceId !== null && builtInRegistrySource === null);
   const registryTitle = registrySourceId === null ? null
-    : ([...registrySources, ...BUILT_IN_REGISTRY_SOURCES_V1].find((source) => source.id === registrySourceId)?.title ?? registrySourceId);
+    : (builtInRegistrySource?.title ?? registrySources.find((source) => source.id === registrySourceId)?.title ?? registrySourceId);
   const facts = React.useMemo(
     () => ({
       source:
@@ -163,6 +166,22 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
     server.origin?.kind === 'registry'
       ? server.origin.provenance.itemId
       : undefined;
+  const signInSectionProps = React.useMemo(
+    () => (detail.signIn.view ? { ...detail.signIn, view: detail.signIn.view } : null),
+    [detail.signIn],
+  );
+  const leaveActions = React.useMemo(
+    () => [
+      {
+        testID: 'mcp.server.editor.remove',
+        display: 'bordered' as const,
+        icon: 'trash' as const,
+        label: t('capabilities.mcp.detail.removeServer'),
+        onPress: props.onRemove,
+      },
+    ],
+    [props.onRemove],
+  );
 
   return (
     <ItemList keyboardShouldPersistTaps="handled">
@@ -184,8 +203,8 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
         />
       ) : null}
       <McpServerBanner detail={detail} name={name} toolCount={toolCount} />
-      {detail.signIn.view ? (
-        <McpSignInSection key={JSON.stringify([props.scope?.serverId, props.scope?.accountId, server.id])} name={name} signIn={{ ...detail.signIn, view: detail.signIn.view }} onUseApiKey={recovery.useApiKey} />
+      {signInSectionProps ? (
+        <McpSignInSection key={JSON.stringify([props.scope?.serverId, props.scope?.accountId, server.id])} name={name} signIn={signInSectionProps} onUseApiKey={recovery.useApiKey} />
       ) : null}
       <McpServerWhereAndTools detail={detail} />
       <McpServerConfigurationSection
@@ -222,15 +241,7 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
       <PageLeaveActions
         testID="mcp.server.leave"
         footnote={t('capabilities.mcp.detail.removeFootnote')}
-        actions={[
-          {
-            testID: 'mcp.server.editor.remove',
-            display: 'bordered',
-            icon: 'trash',
-            label: t('capabilities.mcp.detail.removeServer'),
-            onPress: props.onRemove,
-          },
-        ]}
+        actions={leaveActions}
       />
     </ItemList>
   );

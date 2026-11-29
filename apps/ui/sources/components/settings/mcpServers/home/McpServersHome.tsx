@@ -214,7 +214,7 @@ const McpServersHomeBody = React.memo(function McpServersHomeBody(
  * Needs you with each fix, above the server list.
  */
 export const McpServersHomeSummary = React.memo(function McpServersHomeSummary() {
-  const home = useMcpHome();
+  const home = useMcpHome({ includeSuggestions: false });
   const go = useGo();
   if (home.unavailable) return null;
   return (

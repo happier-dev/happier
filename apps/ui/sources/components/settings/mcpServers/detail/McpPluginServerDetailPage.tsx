@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpPluginItemMetadataV1, McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -8,7 +8,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { t } from '@/text';
 
 import { McpSignInSection } from '../signIn/McpSignInSection';
-import { usePluginMcpServerItems } from '../collection/usePluginMcpServerItems';
+import { PluginMcpServerItemsContext, usePluginMcpServerItems } from '../collection/usePluginMcpServerItems';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import type { McpSavedSecretAvailability } from '../status/mcpServerStatus';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
@@ -27,6 +27,20 @@ const NO_SECRETS: McpSavedSecretAvailability = { resolveReference: ref => resolv
  */
 export const McpPluginServerDetailPage = React.memo(
   function McpPluginServerDetailPage(props: Readonly<{ itemId: string }>) {
+    const contextItems = React.useContext(PluginMcpServerItemsContext);
+    const contextItem = React.useMemo(
+      () => contextItems.find((candidate) => candidate.id === props.itemId) ?? null,
+      [contextItems, props.itemId],
+    );
+    if (contextItem) {
+      return <McpPluginServerDetailResolved item={contextItem} />;
+    }
+    return <McpPluginServerDetailFromRead itemId={props.itemId} />;
+  },
+);
+
+const McpPluginServerDetailFromRead = React.memo(
+  function McpPluginServerDetailFromRead(props: Readonly<{ itemId: string }>) {
     const [item] = usePluginMcpServerItems(props.itemId);
     if (!item) {
       return (
@@ -39,8 +53,15 @@ export const McpPluginServerDetailPage = React.memo(
         </ItemList>
       );
     }
+    return <McpPluginServerDetailResolved item={item} />;
+  },
+);
+
+const McpPluginServerDetailResolved = React.memo(
+  function McpPluginServerDetailResolved(props: Readonly<{ item: McpPluginItemMetadataV1 }>) {
+    const { item } = props;
     // The item as the shared detail owners read a server: declaration facts only, nothing to configure.
-    const server: McpServerCatalogEntryV1 = {
+    const server = React.useMemo<McpServerCatalogEntryV1>(() => ({
       id: item.id,
       name: item.name,
       ...(item.title ? { title: item.title } : {}),
@@ -50,7 +71,7 @@ export const McpPluginServerDetailPage = React.memo(
       env: {},
       createdAt: 0,
       updatedAt: 0,
-    };
+    }), [item]);
     return (
       <McpPluginServerDetail
         server={server}

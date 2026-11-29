@@ -15,7 +15,8 @@ import { buildMcpHome, type McpHome } from './mcpHomeModel';
  * The homepage's data: the Account's servers, their sign-in grants and saved keys, the registry's
  * suggestions (P4's one rule) and this device's first-visit dismissal, folded by `buildMcpHome`.
  */
-export function useMcpHome() {
+export function useMcpHome(options?: Readonly<{ includeSuggestions?: boolean }>) {
+  const includeSuggestions = options?.includeSuggestions !== false;
   const { settings, snapshot, scope, loading, unavailable, reload } = useMcpServersSettings();
   const previousRows = React.useRef<readonly McpServerCollectionRow[]>([]);
   const rows = React.useMemo(
@@ -29,7 +30,7 @@ export function useMcpHome() {
   const savedSecretCatalog = useSavedSecretCatalog({ scope });
   const { resolveReference } = savedSecretCatalog;
   const secretAvailability = React.useMemo(() => ({ resolveReference }), [resolveReference]);
-  const shelf = useRegistrySuggestions('mcpServer');
+  const shelf = useRegistrySuggestions('mcpServer', { enabled: includeSuggestions });
   const dismissedAt = usePersistentUiStateValue(capabilityDismissalState, 'mcpFirstVisitDismissedAt') ?? null;
   const suggestions = React.useMemo(
     () =>

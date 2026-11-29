@@ -307,6 +307,17 @@ export function McpServerWhereAndTools(
   props: Readonly<{ detail: McpServerDetail; readOnly?: boolean }>,
 ) {
   const { detail } = props;
+  const places = React.useMemo(
+    () => ({
+      agentIds: detail.agentIds,
+      machines: detail.placeMachines,
+      projects: detail.projects,
+    }),
+    [detail.agentIds, detail.placeMachines, detail.projects],
+  );
+  const onUndo = React.useCallback(async () => {
+    await detail.reach.undoLast();
+  }, [detail.reach.undoLast]);
   return (
     <>
       <WhereItsOnControl
@@ -317,16 +328,10 @@ export function McpServerWhereAndTools(
         status={detail.reach.status}
         valueAvailable={detail.reach.valueAvailable}
         projection={detail.reach.status === 'ready' ? detail.projection : null}
-        places={{
-          agentIds: detail.agentIds,
-          machines: detail.placeMachines,
-          projects: detail.projects,
-        }}
+        places={places}
         agentTakes={detail.agentTakes}
         onChange={detail.reach.change}
-        onUndo={async () => {
-          await detail.reach.undoLast();
-        }}
+        onUndo={onUndo}
       />
       <McpServerToolsSection
         testID="mcp.server.tools"

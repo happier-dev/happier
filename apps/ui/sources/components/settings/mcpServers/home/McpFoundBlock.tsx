@@ -28,6 +28,8 @@ import { MCP_FOUND_ROUTE } from '../collection/mcpServerCollectionModel';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { useMcpServersSettings } from '../useMcpServersSettings';
 
+const EMPTY_MACHINES: readonly [] = Object.freeze([]);
+
 type FoundOnMachine = Readonly<{
   machine: ReachMachine;
   server: DetectedMcpServerV1;
@@ -100,7 +102,7 @@ export const McpFoundBlock = React.memo(function McpFoundBlock(
   );
   const { names } = useWhereItsOnNames({
     agentIds,
-    machines: [],
+    machines: EMPTY_MACHINES,
   });
   const review = React.useCallback(() => {
     const result = runGuardedNavigation(() =>

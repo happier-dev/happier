@@ -365,6 +365,22 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
     });
 
 
+    const configurationConflictProp = React.useMemo(
+        () =>
+            configurationConflict
+                ? {
+                    ...configurationConflict,
+                    onReview: reviewConfigurationConflict,
+                    onKeepMine: keepMyConfiguration,
+                    onUseCurrent: useCurrentConfiguration,
+                }
+                : null,
+        [configurationConflict, keepMyConfiguration, reviewConfigurationConflict, useCurrentConfiguration],
+    );
+    const handleRemove = React.useCallback(() => {
+        void handleDeleteOrCancel();
+    }, [handleDeleteOrCancel]);
+
     // A deleted saved server loses authority, but its open unsaved editor remains available for review/copy.
     const displayedServer = existingServer ?? (isDirty ? draftBaseRef.current?.server ?? null : null);
     if (serverId && !displayedServer) {
@@ -394,13 +410,8 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                 scope={draftBaseRef.current?.scope ?? scope}
                 onCommitConfiguration={requestConfigurationCommit}
                 configurationSaveState={configurationSaveState}
-                configurationConflict={configurationConflict ? {
-                    ...configurationConflict,
-                    onReview: reviewConfigurationConflict,
-                    onKeepMine: keepMyConfiguration,
-                    onUseCurrent: useCurrentConfiguration,
-                } : null}
-                onRemove={() => { void handleDeleteOrCancel(); }}
+                configurationConflict={configurationConflictProp}
+                onRemove={handleRemove}
                 onDuplicate={handleDuplicate}
                 approvalNotice={approval.approvalId && approvalScope ? (
                     <ItemGroup>

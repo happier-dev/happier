@@ -37,7 +37,7 @@ import {
   type McpAddDraft,
   type McpAddState,
 } from './McpAddDetail';
-import { McpPasteInput, useMcpPasteDraft, useMcpPasteDirty } from './McpPasteInput';
+import { McpPasteInput, useMcpPasteDraft, useMcpPasteDirty, type McpPasteDraft } from './McpPasteInput';
 import {
   findAddedMcpServer,
   isMcpAddSuggestion,
@@ -48,7 +48,7 @@ import {
 } from './mcpAddModalConfig';
 import { useMcpAddPlaces, type McpAddPlaces } from './useMcpAddPlaces';
 import { McpCustomInput } from './McpCustomInput';
-import { useMcpAddBinding, useMcpDraftDirty, useMcpServerDraft, type McpAddBinding } from './useMcpServerDraft';
+import { useMcpAddBinding, useMcpDraftDirty, useMcpServerDraft, type McpAddBinding, type McpServerDraft } from './useMcpServerDraft';
 import { useMcpAddSuggestions } from './useMcpAddSuggestions';
 import { useMcpAddDraftState, useMcpAddDraftStore } from './mcpAddDraftState';
 
@@ -136,34 +136,115 @@ export function McpAddController(props: McpAddControllerProps): React.ReactNode 
     : <McpAddModalContent {...props} catalog={catalog} draftStore={draftStore} execution={execution} inputs={null} />;
 }
 
-/** The dialog's Paste and Custom drafts: only the dialog subscribes to them and asks before discarding them. */
+function McpPasteDraftController(props: Readonly<{
+  initialText?: string;
+  execution: ReturnType<typeof useMountedActionExecution>;
+  scope: ReturnType<typeof useMcpServersSettings>['scope'];
+  writable: boolean;
+  reloadCatalog: () => Promise<void>;
+  draftRef: React.MutableRefObject<McpPasteDraft | null>;
+  onDraft: (draft: McpPasteDraft | null) => void;
+  onDirtyChange: (dirty: boolean) => void;
+}>): null {
+  const pasteDraft = useMcpPasteDraft({
+    ...(props.initialText ? { initialText: props.initialText } : {}),
+    execution: props.execution,
+    scope: props.scope,
+    writable: props.writable,
+    reloadCatalog: props.reloadCatalog,
+  });
+  const dirty = useMcpPasteDirty(pasteDraft);
+  props.draftRef.current = pasteDraft;
+  const { draftRef, onDraft, onDirtyChange } = props;
+  React.useLayoutEffect(() => {
+    onDraft(pasteDraft);
+  }, [onDraft, pasteDraft]);
+  React.useLayoutEffect(() => {
+    onDirtyChange(dirty);
+  }, [dirty, onDirtyChange]);
+  React.useEffect(() => () => {
+    if (draftRef.current === pasteDraft) draftRef.current = null;
+    onDraft(null);
+    onDirtyChange(false);
+  }, [draftRef, onDirtyChange, onDraft, pasteDraft]);
+  return null;
+}
+
+function McpCustomDraftController(props: Readonly<{
+  catalog: ReturnType<typeof useMcpServersSettings>;
+  binding: McpAddBinding;
+  draftRef: React.MutableRefObject<McpServerDraft | null>;
+  onDraft: (draft: McpServerDraft | null) => void;
+  onDirtyChange: (dirty: boolean) => void;
+}>): null {
+  const customDraft = useMcpServerDraft(props.catalog, props.binding);
+  const dirty = useMcpDraftDirty(customDraft);
+  props.draftRef.current = customDraft;
+  const { draftRef, onDraft, onDirtyChange } = props;
+  React.useLayoutEffect(() => {
+    onDraft(customDraft);
+  }, [customDraft, onDraft]);
+  React.useLayoutEffect(() => {
+    onDirtyChange(dirty);
+  }, [dirty, onDirtyChange]);
+  React.useEffect(() => () => {
+    if (draftRef.current === customDraft) draftRef.current = null;
+    onDraft(null);
+    onDirtyChange(false);
+  }, [customDraft, draftRef, onDirtyChange, onDraft]);
+  return null;
+}
+
+function LazyMcpInputBody(props: Readonly<{
+  ready: boolean;
+  onVisit: () => void;
+  children: () => React.ReactElement;
+}>): React.ReactElement | null {
+  const { onVisit, ready } = props;
+  React.useLayoutEffect(() => {
+    if (!ready) onVisit();
+  }, [onVisit, ready]);
+  return ready ? props.children() : null;
+}
+
+/** The dialog's Paste and Custom drafts: only mounted lazily on first visit to each mode, and retained while open. */
 function McpAddInputsOwner(props: McpAddContentProps & Readonly<{ binding: McpAddBinding }>): React.ReactNode {
   const { params, catalog, execution } = props;
   const { scope, writable, reload, approval } = catalog;
-  const customDraft = useMcpServerDraft(catalog, props.binding);
-  const customDirty = useMcpDraftDirty(customDraft);
-  const pasteDraft = useMcpPasteDraft({
-    ...(params.installLink ? { initialText: params.installLink } : {}),
-    execution, scope, writable: writable !== null, reloadCatalog: reload,
-  });
-  const pasteDirty = useMcpPasteDirty(pasteDraft);
+  const initialMode: McpAddModeKey = params.modeKey ?? (params.installLink ? 'paste' : 'catalog');
+  const [pasteVisited, setPasteVisited] = React.useState(initialMode === 'paste' || Boolean(params.installLink));
+  const [customVisited, setCustomVisited] = React.useState(initialMode === 'custom');
+  const visitPaste = React.useCallback(() => setPasteVisited(true), []);
+  const visitCustom = React.useCallback(() => setCustomVisited(true), []);
+  const [pasteDirty, setPasteDirty] = React.useState(false);
+  const [customDirty, setCustomDirty] = React.useState(false);
+  const pasteDraftRef = React.useRef<McpPasteDraft | null>(null);
+  const customDraftRef = React.useRef<McpServerDraft | null>(null);
+  const [pasteDraft, setPasteDraft] = React.useState<McpPasteDraft | null>(null);
+  const [customDraft, setCustomDraft] = React.useState<McpServerDraft | null>(null);
   const isDirty = customDirty || pasteDirty;
   const dirtyRef = React.useRef(isDirty);
   dirtyRef.current = isDirty;
-  const discardDrafts = React.useCallback(() => { customDraft.reset(); pasteDraft.reset(); dirtyRef.current = false; }, [customDraft.reset, pasteDraft.reset]);
+  const discardDrafts = React.useCallback(() => {
+    customDraftRef.current?.reset();
+    pasteDraftRef.current?.reset();
+    dirtyRef.current = false;
+  }, []);
   const saveDrafts = React.useCallback(async () => {
-    if (customDraft.store.getState().dirty && (await customDraft.create()) === null) return false;
-    return !pasteDraft.isDirty() || (await pasteDraft.create()) !== null;
-  }, [customDraft.store, customDraft.create, pasteDraft.isDirty, pasteDraft.create]);
+    const custom = customDraftRef.current;
+    if (custom && custom.store.getState().dirty && (await custom.create()) === null) return false;
+    const paste = pasteDraftRef.current;
+    return !paste || !paste.isDirty() || (await paste.create()) !== null;
+  }, []);
   const continueNavigation = React.useCallback(() => props.onClose(), [props.onClose]);
   const exit = useAuthoringDraftExitGuard({ isDirty, isDirtyRef: dirtyRef,
     onDiscard: discardDrafts, onSave: saveDrafts, onContinue: continueNavigation });
   const requestDeparture = React.useCallback(async (leave: () => void) => {
     if (!execution.isCurrent()) return;
     // An acknowledged Action may settle before React publishes its dirty subscription.
-    dirtyRef.current = customDraft.store.getState().dirty || pasteDraft.isDirty();
+    dirtyRef.current = Boolean(customDraftRef.current?.store.getState().dirty || pasteDraftRef.current?.isDirty());
     if (await exit.requestExit() && execution.isCurrent()) leave();
-  }, [customDraft.store, pasteDraft.isDirty, execution.isCurrent, exit.requestExit]);
+  }, [execution.isCurrent, exit.requestExit]);
   React.useEffect(() => {
     props.registerDismissGuard?.(exit.requestExit);
     return () => props.registerDismissGuard?.(null);
@@ -178,20 +259,24 @@ function McpAddInputsOwner(props: McpAddContentProps & Readonly<{ binding: McpAd
         kind: 'input',
         ownsTools: true,
         renderBody: (ctx: CapabilityAddInputContext) => (
-          <McpPasteInput
-            testID={`${TEST_ID}.paste`}
-            ctx={ctx}
-            draft={pasteDraft}
-            execution={execution}
-            scope={scope}
-            places={places}
-            writable={writable !== null}
-            onAdded={serverIds => serverIds[0] ? openServer(serverIds[0]) : closeTask()}
-            onDone={async () => {
-              if (!pasteDraft.store.getSnapshot().added) pasteDraft.reset();
-              await closeTask();
-            }}
-          />
+          <LazyMcpInputBody ready={pasteDraft !== null} onVisit={visitPaste}>
+            {() => (
+              <McpPasteInput
+                testID={`${TEST_ID}.paste`}
+                ctx={ctx}
+                draft={pasteDraft!}
+                execution={execution}
+                scope={scope}
+                places={places}
+                writable={writable !== null}
+                onAdded={serverIds => serverIds[0] ? openServer(serverIds[0]) : closeTask()}
+                onDone={async () => {
+                  if (!pasteDraft!.store.getSnapshot().added) pasteDraft!.reset();
+                  await closeTask();
+                }}
+              />
+            )}
+          </LazyMcpInputBody>
         ),
       },
       {
@@ -201,12 +286,43 @@ function McpAddInputsOwner(props: McpAddContentProps & Readonly<{ binding: McpAd
         kind: 'input',
         ownsTools: true,
         // How Happier reaches it leads the list; the chosen way's form is the details (lab `n:custom`).
-        renderBody: (ctx: CapabilityAddInputContext) => <McpCustomInput ctx={ctx} draft={customDraft} approval={approval} places={places}
-          onOpen={openServer} onDone={closeTask} />,
+        renderBody: (ctx: CapabilityAddInputContext) => (
+          <LazyMcpInputBody ready={customDraft !== null} onVisit={visitCustom}>
+            {() => (
+              <McpCustomInput ctx={ctx} draft={customDraft!} approval={approval} places={places}
+                onOpen={openServer} onDone={closeTask} />
+            )}
+          </LazyMcpInputBody>
+        ),
       },
     ],
-  }), [approval, customDraft, execution, pasteDraft, requestDeparture, scope, writable]);
-  return <McpAddModalContent {...props} inputs={inputs} />;
+  }), [approval, customDraft, execution, pasteDraft, requestDeparture, scope, visitCustom, visitPaste, writable]);
+  return (
+    <>
+      {pasteVisited ? (
+        <McpPasteDraftController
+          initialText={params.installLink}
+          execution={execution}
+          scope={scope}
+          writable={writable !== null}
+          reloadCatalog={reload}
+          draftRef={pasteDraftRef}
+          onDraft={setPasteDraft}
+          onDirtyChange={setPasteDirty}
+        />
+      ) : null}
+      {customVisited ? (
+        <McpCustomDraftController
+          catalog={catalog}
+          binding={props.binding}
+          draftRef={customDraftRef}
+          onDraft={setCustomDraft}
+          onDirtyChange={setCustomDirty}
+        />
+      ) : null}
+      <McpAddModalContent {...props} inputs={inputs} />
+    </>
+  );
 }
 
 function McpAddModalContent(props: McpAddContentProps & Readonly<{ inputs: McpAddInputs | null }>): React.ReactNode {

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { McpServersSettingsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpServerCatalogEntryV1, McpServersSettingsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -22,13 +22,20 @@ export function useMcpSignInViewOf(
     grants,
     scope,
   );
+  const serversById = React.useMemo(() => {
+    const index = new Map<string, McpServerCatalogEntryV1>();
+    for (const server of settings.servers) {
+      index.set(server.id, server);
+    }
+    return index;
+  }, [settings.servers]);
   return React.useMemo(() => {
     const anyMachineOnline = aggregateMcpMachineOnline(machines);
     return (serverId) => {
-      const server = settings.servers.find((candidate) => candidate.id === serverId);
+      const server = serversById.get(serverId);
       return server
         ? mcpSignInGrantView(server, findMcpSignInGrant(grants, serverId), anyMachineOnline, diagnostics[serverId])
         : null;
     };
-  }, [diagnostics, grants, machines, settings.servers]);
+  }, [diagnostics, grants, machines, serversById]);
 }

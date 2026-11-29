@@ -77,14 +77,22 @@ export function useRegistrySuggestions(kind: RegistryKindV1, options?: Readonly<
     // Explain the acquisition supplying this shelf. A working direct fallback
     // replaces failed curation; absent web fallback must retain its failure.
     const acquisition = hasPicks || !fallbackSource ? curation : fallback;
-    return {
-        items: !enabled ? EMPTY_ITEMS : hasPicks ? picks : fallbackSource ? fallback.items : EMPTY_ITEMS,
-        loading: enabled && (curation.loading || !hasPicks && fallbackSource !== undefined && fallback.loading),
-        sourceId: hasPicks ? curation.pages.find(page => page.discovery?.items.some(item =>
-            item.reference.type === 'registryItem' && item.reference.kind === kind))?.sourceId ?? null : fallbackSource?.id ?? null,
-        error: enabled ? acquisition.error : null,
-        status: enabled ? acquisition.status : null,
-        sourceFailures: enabled ? acquisition.sourceFailures : EMPTY_FAILURES,
+    const items = !enabled ? EMPTY_ITEMS : hasPicks ? picks : fallbackSource ? fallback.items : EMPTY_ITEMS;
+    const loading = enabled && (curation.loading || !hasPicks && fallbackSource !== undefined && fallback.loading);
+    const sourceId = hasPicks ? curation.pages.find(page => page.discovery?.items.some(item =>
+        item.reference.type === 'registryItem' && item.reference.kind === kind))?.sourceId ?? null : fallbackSource?.id ?? null;
+    const error = enabled ? acquisition.error : null;
+    const status = enabled ? acquisition.status : null;
+    const sourceFailures = enabled ? acquisition.sourceFailures : EMPTY_FAILURES;
+    const sources = curation.sources;
+    return React.useMemo(() => ({
+        items,
+        loading,
+        sourceId,
+        error,
+        status,
+        sourceFailures,
+        sources,
         refresh,
-    };
+    }), [error, items, loading, refresh, sourceFailures, sourceId, sources, status]);
 }
