@@ -322,11 +322,13 @@ export function createPluginLocalizedTextResolver(params: TranslationBinding): P
 
 type TranslationHookBinding = Omit<TranslationBinding, 'projection'> & Readonly<{
     projection: PluginUiProjectionModel | null | undefined;
+    enabled?: boolean;
 }>;
 
 function useTranslationDemand(params: TranslationHookBinding) {
     const contextualRuntime = React.useContext(PluginUiTranslationRuntimeContext);
-    const runtime = params.runtime ?? contextualRuntime;
+    const enabled = params.enabled !== false;
+    const runtime = enabled ? params.runtime ?? contextualRuntime : null;
     const projectionRef = React.useRef(params.projection);
     projectionRef.current = params.projection;
     const hasProjection = Boolean(params.projection);
@@ -346,7 +348,7 @@ function useTranslationDemand(params: TranslationHookBinding) {
         if (runtime?.matchesSource(params.projection, pluginId)) return runtime;
         return scoped?.parent === runtime && scoped.runtime.matchesSource(params.projection, pluginId) ? scoped.runtime : null;
     }, [runtime, scoped, params.projection]);
-    const preferredLanguage = usePreferredLanguage();
+    const preferredLanguage = usePreferredLanguage(enabled);
     const locale = params.locale?.trim() || preferredLanguage;
     const demanded = React.useMemo(() => new Set<string>(), [runtime, locale, params.projection]);
     const subscribe = React.useCallback((notify: () => void) => {

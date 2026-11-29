@@ -60,8 +60,9 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     /** The project folder on that Machine; with the Machine it scopes the MCP preview. */
     directory?: string | null;
     requireWorkspaceWriteDenial?: boolean;
+    profilesDemanded?: boolean;
 }>): SessionAuthoringControlFacts {
-    const { machineId, requireWorkspaceWriteDenial } = params;
+    const { machineId, requireWorkspaceWriteDenial, profilesDemanded = true } = params;
     const serverId = params.serverId ?? null;
     const directory = params.directory?.trim() ?? '';
     const selectedMachine = useServerScopedMachine(serverId, machineId);
@@ -69,7 +70,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     const { snapshot: acpCatalog, refresh: refreshAcpCatalog } = useAcpCatalogForServer(params.serverId);
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
-    const useProfiles = useSetting('useProfiles') === true;
+    const useProfiles = useSetting('useProfiles') === true && profilesDemanded;
     // The same scoped feature decisions New Session consults for this spawn target.
     const spawnFeatureScope = React.useMemo(
         () => (serverId === null ? undefined : { scopeKind: 'spawn' as const, serverId }),
@@ -258,7 +259,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         projectionInputs,
     ]);
 
-    const { profiles: launchProfiles, loading: profilesLoading, unavailableReason: profilesUnavailableReason } = useAiLaunchProfilesWithReadState();
+    const { profiles: launchProfiles, loading: profilesLoading, unavailableReason: profilesUnavailableReason } = useAiLaunchProfilesWithReadState(useProfiles);
     const profiles = React.useMemo(() => {
         if (!useProfiles) return [];
         return launchProfiles.map((profile) => ({
@@ -271,9 +272,9 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     const targetIsWindows = selectedMachine?.metadata?.platform === 'win32';
     const machineName = selectedMachine === null ? null : getMachineDisplayName(selectedMachine);
     const { state: machineCapabilities } = useDaemonScopedMachineCapabilitiesCache({
-        machineId,
+        machineId: targetIsWindows ? machineId : null,
         serverId,
-        enabled: machineId !== null,
+        enabled: targetIsWindows && machineId !== null,
         request: CAPABILITIES_REQUEST_NEW_SESSION,
     });
     const machineCapabilitiesSnapshot = machineCapabilities.status === 'loaded'

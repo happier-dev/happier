@@ -21,10 +21,10 @@ export function useProfileCatalogSelection<T>(scope: ServerAccountScope | null |
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
     const captured = React.useMemo(() => serverId && accountId ? { serverId, accountId } : null, [serverId, accountId]);
-    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const enabled = captured !== null && demand?.enabled !== false;
+    const activeLifetime = useActiveServerAccountScopeLifetime(enabled);
     const lifetime = areAccountSettingsScopesEqual(activeLifetime?.scope, captured) ? activeLifetime : null;
     const observation = React.useRef<{ scope: ServerAccountScope; lifetime: typeof lifetime } | null>(null);
-    const enabled = demand?.enabled !== false;
     React.useEffect(() => {
         if (!captured || !enabled) {
             observation.current = null;

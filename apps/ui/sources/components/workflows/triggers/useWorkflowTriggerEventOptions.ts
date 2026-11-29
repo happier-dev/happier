@@ -76,6 +76,7 @@ export function useProjectedWorkflowTriggerEventOptions(
   const admitted = catalog?.target === target && catalog.refreshKey === refreshKey ? catalog : null;
   const localize = usePluginLocalizedTextResolver({
     projection: ready?.pluginUiProjection ?? null,
+    enabled: params.enabled && params.machineId !== null,
   });
   const events = React.useMemo(() => {
     const eligible = admitted?.events;

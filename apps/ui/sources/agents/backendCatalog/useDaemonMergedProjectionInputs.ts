@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { getPreferredLanguage } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -96,9 +96,6 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
      */
     observe?: boolean;
 }>): DaemonMergedProjectionInputsState {
-    // Settings updates also arrive remotely; subscribe only to the language field.
-    useSetting('preferredLanguage');
-    const locale = getPreferredLanguage();
     const sectionsKey = params.sections === 'complete' ? null : params.sections.join('\0');
     const sections = React.useMemo(() => sectionsKey === null ? undefined : sectionsKey === '' ? [] : sectionsKey.split('\0'), [sectionsKey]);
     const stateSectionsKeyRef = React.useRef(sectionsKey);
@@ -107,6 +104,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
     const serverId = normalizeKeyPart(params.serverId);
     const staleMs = params.staleMs;
     const hasProjectionScope = enabled && Boolean(machineId);
+    const locale = usePreferredLanguage(hasProjectionScope);
     const routedStates = useServerCredentialAccountScopeStates(
         params.accountLifetime === undefined && hasProjectionScope && serverId ? [serverId] : [],
     );
@@ -114,7 +112,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
     // while another Home is focused. The binding is itself the lifetime.
     const routedState = routedStates.values().next().value;
     const routedAccountLifetime: ActiveServerAccountScopeLifetime | null = routedState?.binding ?? null;
-    const activeAccountLifetime = useActiveServerAccountScopeLifetime();
+    const activeAccountLifetime = useActiveServerAccountScopeLifetime(hasProjectionScope && params.accountLifetime === undefined && !serverId);
     const accountLifetime = params.accountLifetime !== undefined ? params.accountLifetime : serverId
         ? routedAccountLifetime
         : activeAccountLifetime;

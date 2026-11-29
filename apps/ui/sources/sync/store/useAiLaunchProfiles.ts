@@ -32,8 +32,8 @@ export function useAiLaunchProfilesForLegacyUi(_retainedSource?: unknown) {
  * The legacy-shaped profiles with whether the Account's profile read has not answered yet. A reader
  * that offers "no profiles" must tell an empty answer from a read still on its way (a cold open).
  */
-export function useAiLaunchProfilesWithReadState() {
-    const scope = getStorage()(useShallow((state) => state.settingsScope));
+export function useAiLaunchProfilesWithReadState(enabled = true) {
+    const scope = getStorage()(useShallow((state) => enabled ? state.settingsScope : null));
     const catalog = useHomeAiLaunchProfileCatalog(scope);
     const profiles = React.useMemo(() => catalog.profiles.map(projectAiLaunchProfileForLegacyUi), [catalog.profiles]);
     return { profiles, loading: catalog.status === 'loading' && profiles.length === 0, unavailableReason: catalog.unavailableReason };

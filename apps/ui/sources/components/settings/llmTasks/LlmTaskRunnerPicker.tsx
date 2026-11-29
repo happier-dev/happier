@@ -60,7 +60,7 @@ export type LlmTaskRunnerPickerProps = Readonly<{
  * connected service) led by Auto, plus the task's permission level when it allows more than one.
  */
 export function LlmTaskRunnerPicker(props: LlmTaskRunnerPickerProps): React.ReactElement {
-    const facts = useSessionAuthoringControlFacts({ machineId: props.machineId, serverId: props.serverId });
+    const facts = useSessionAuthoringControlFacts({ machineId: props.machineId, serverId: props.serverId, profilesDemanded: false });
     return <LlmTaskRunnerControls {...props} facts={facts} />;
 }
 

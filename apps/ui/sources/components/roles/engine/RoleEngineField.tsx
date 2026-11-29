@@ -150,7 +150,7 @@ function RoleEnginePopover(props: Readonly<{
     // The same facts and the same engine picker the composer uses: Agents with
     // their readiness on this Machine, models, effort, connected services.
     const facts = useSessionAuthoringControlFacts({ machineId: selectedMachineId ?? null,
-        serverId: props.capabilityServerId || null, directory: cwd });
+        serverId: props.capabilityServerId || null, directory: cwd, profilesDemanded: false });
     const { onChange, value } = props;
     const onChangeFields = React.useCallback((fields: Partial<WorkflowSessionAuthoringSelection>) => {
         // The shared picker clears the Agent with `null`; a role selection has no Agent key then.

@@ -180,17 +180,28 @@ describe('useWorkflowActionCatalog', () => {
         deferred = releaseEventProjection();
         storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsParse({}), 2);
         const { buildResourceWorkflowTriggerStartOptions } = await import('../triggers/workflowTriggerStarts');
+        const { createPluginUiTranslationRuntime, PluginUiTranslationRuntimeProvider } = await import('@/sync/domains/plugins/ui/i18n');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const runtime = createPluginUiTranslationRuntime({ projection: EMPTY_PLUGIN_UI_PROJECTION, readResourceBytes: async () => null });
+        let subscriptions = 0;
+        const observedRuntime = { ...runtime, subscribe(listener: Parameters<typeof runtime.subscribe>[0]) {
+            subscriptions++;
+            const stop = runtime.subscribe(listener);
+            return () => { subscriptions--; stop(); };
+        } };
         const hook = await renderHook((enabled: boolean) => {
             const catalog = useWorkflowActionCatalog({ kind: 'machine', machineId: 'machine-1', serverId }, 'automation', { enabled });
             const events = useWorkflowTriggerEventOptions({ machineId: 'machine-1', serverId, enabled });
             return { catalog, events, choices: buildResourceWorkflowTriggerStartOptions({
                 subject: { kind: 'environment', serverId, environmentId: 'production' },
                 actions: catalog.specs, events: events.events, machineId: 'machine-1' }) };
-        }, { initialProps: false });
+        }, { initialProps: false, wrapper: ({ children }) =>
+            <PluginUiTranslationRuntimeProvider runtime={observedRuntime}>{children}</PluginUiTranslationRuntimeProvider> });
         try {
             expect(hook.getCurrent().catalog.phase).toBe('idle');
             expect(hook.getCurrent().choices).toEqual([]);
             expect(sectionsRead.size).toBe(0);
+            expect(subscriptions).toBe(0);
             await hook.rerender(true);
             const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
             await waitForHomeGovernance(() => {
@@ -202,12 +213,14 @@ describe('useWorkflowActionCatalog', () => {
                 expect.objectContaining({ id: 'action:after:deployments.deploy', setupRequired: false }),
                 expect.objectContaining({ id: 'event:acme.deploy/released', setupRequired: true }),
             ]));
+            expect(subscriptions).toBe(2);
             const { readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
             expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-1', serverId, sections: WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS })
                 ?.workflowActionCatalog.current?.readers).toBe(1);
             await hook.rerender(false);
             expect(hook.getCurrent().choices).toEqual([]);
-        } finally { await hook.unmount(); }
+            expect(subscriptions).toBe(0);
+        } finally { await hook.unmount(); runtime.dispose(); }
     });
 
     it('opens a cold offline Machine fact as native intent without demanding its catalog', async () => {

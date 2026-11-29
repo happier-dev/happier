@@ -176,7 +176,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
     );
 }
 
-/** The open menu: mounted only while open, so its catalog and library reads happen on demand. */
+/** The root consumes Action presets. Workflow choices are read when their step or root search needs them. */
 function WorkflowAddBlockMenuPopover(props: Readonly<{
     composerScope?: AuthoringComposerScope;
     anchorRef: React.RefObject<View | null>;
@@ -187,7 +187,15 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
     testID?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const library = useWorkflowReferenceLibrary();
+    const [activeStepId, setActiveStepId] = React.useState<string | null>(null);
+    const [searching, setSearching] = React.useState(false);
+    const onActiveStepChange = React.useCallback((step: SelectionListStep) => {
+        setActiveStepId(step.id);
+        setSearching(false);
+    }, []);
+    const onChangeInputValue = React.useCallback((input: string) => setSearching(input.trim().length > 0), []);
+    const searchingRoot = activeStepId === 'add-root' && searching;
+    const library = useWorkflowReferenceLibrary({ enabled: activeStepId === 'add-workflow' || searchingRoot });
     const libraryOptions = library.options;
     const catalog = useWorkflowActionCatalog(props.composerScope);
     const { onAdd, onClose } = props;
@@ -357,18 +365,15 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                         { id: optionId('if'), label: t('workflows.editor.addIf'), subtitle: t('workflows.page.blocks.ifSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.if} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'if' }) },
                     ],
                 },
-                {
+                ...(searchingRoot ? [{
                     // Typing a workflow's name finds it here too, not only behind "Run a workflow ›" (DESIGN-9 N45).
-                    kind: 'dynamic', id: 'workflow-search', title: t('workflows.page.blocks.menuRun'),
-                    resolverKey: JSON.stringify(libraryOptions),
-                    visibleWhen: (input) => input.trim().length > 0,
-                    debounceMs: 0, loadingSkeletonRows: 0,
-                    resolve: async () => ({ options: [...listBuiltinWorkflowReferenceOptions(), ...libraryOptions].map(workflowOption) }),
-                },
+                    kind: 'static' as const, id: 'workflow-search', title: t('workflows.page.blocks.menuRun'),
+                    options: [...listBuiltinWorkflowReferenceOptions(), ...libraryOptions].map(workflowOption),
+                }] : []),
                 actionSearch,
             ],
         };
-    }, [libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.retry, library.status,
+    }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.retry, library.status,
         catalog.specs, catalog.phase, catalog.retry, onAdd, onClose, props.currentWorkflowRef, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
 
     return (
@@ -376,6 +381,8 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             open
             anchorRef={props.anchorRef}
             rootStep={rootStep}
+            onActiveStepChange={onActiveStepChange}
+            onChangeInputValue={onChangeInputValue}
             optionPresentation="menu"
             // The editor's Add keeps one steady viewport across its submenus; the sentence's short verb list sizes
             // to its rows (lab builder:v:verbs) instead of hanging an empty box under four choices.

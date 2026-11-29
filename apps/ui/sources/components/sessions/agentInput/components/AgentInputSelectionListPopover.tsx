@@ -24,6 +24,8 @@ export type AgentInputSelectionListPopoverProps = Readonly<{
     anchorRef: React.RefObject<any>;
     boundaryRef?: React.RefObject<any> | null;
     rootStep: SelectionListStep;
+    onActiveStepChange?: (step: SelectionListStep) => void;
+    onChangeInputValue?: (next: string) => void;
     selectedOptionId?: string | null;
     /** Several choices at once (`kind: 'multiple'`): rows toggle and the popover stays open. */
     selection?: SelectionListSelection;
@@ -78,6 +80,8 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
                         currentUiContextCommandScope={props.currentUiContextCommandScope}
                         currentUiContextForegroundOverlay
                         rootStep={props.rootStep}
+                        onActiveStepChange={props.onActiveStepChange}
+                        onChangeInputValue={props.onChangeInputValue}
                         {...(props.selection ? { selection: props.selection } : { selectedOptionId: props.selectedOptionId })}
                         autoFocusInputOnWeb
                         onSelect={(id, _option, context, invocation) => {

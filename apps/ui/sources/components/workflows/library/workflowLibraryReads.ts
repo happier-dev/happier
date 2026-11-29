@@ -605,7 +605,7 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
 }>): WorkflowDefinitionLibrary {
     const addressedLifetime = useWorkflowAccountLifetime(options?.accountLifetime);
     const enabled = options?.enabled ?? true;
-    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime(enabled && addressedLifetime === undefined);
     const lifetime = addressedLifetime === undefined ? activeLifetime : addressedLifetime;
     const definitionIds = React.useMemo(() => options?.definitionIds === undefined ? undefined
         : [...new Set(options.definitionIds)].sort(), [options?.definitionIds]);

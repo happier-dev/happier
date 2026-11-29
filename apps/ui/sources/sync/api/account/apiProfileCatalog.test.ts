@@ -171,7 +171,7 @@ describe('Profile catalog captured Account transport', () => {
     });
     it('settles a Profile options read for a mismatched Account instead of leaving it loading', async () => {
         const unavailableScope = { ...scope, accountId: 'another-account' };
-        getStorage().setState({ settingsScope: unavailableScope });
+        getStorage().setState(state => ({ settingsScope: unavailableScope, settings: { ...state.settings, useProfiles: true } }));
         const hook = await renderHook(() => ({
             catalog: useAiLaunchProfilesWithReadState(),
             facts: useSessionAuthoringControlFacts({ machineId: null, serverId: unavailableScope.serverId }),

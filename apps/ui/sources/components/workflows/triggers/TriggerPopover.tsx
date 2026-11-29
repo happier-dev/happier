@@ -1063,7 +1063,7 @@ export function PromptAgentRows(props: Readonly<{
 }>) {
     const activeScope = useActiveServerAccountScope();
     const facts = useSessionAuthoringControlFacts({ machineId: props.machineId,
-        serverId: props.serverId ?? activeScope?.serverId ?? null, directory: props.directory });
+        serverId: props.serverId ?? activeScope?.serverId ?? null, directory: props.directory, profilesDemanded: false });
     const source = props.then.sourceDefinition;
     const only = source?.blocks.length === 1 ? source.blocks[0] : undefined;
     const retained = resolveWorkflowStepSelectionV1({ defaults: source?.defaults ?? {},

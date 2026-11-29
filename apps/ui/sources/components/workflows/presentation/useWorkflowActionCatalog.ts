@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
-import { listWorkflowStepActionSpecs, type WorkflowActionCatalogPurpose } from './workflowActionCatalog';
+import { listWorkflowStepActionSpecs, type WorkflowActionCatalogPurpose, type WorkflowActionSpec } from './workflowActionCatalog';
 import { getPreferredLanguage } from '@/text';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { WORKFLOW_STEP_ACTION_CATALOG_SECTIONS, WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
@@ -15,6 +15,7 @@ import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useWorkflowCatalogProjection } from './useWorkflowCatalogProjection';
 
+const EMPTY_SPECS: readonly WorkflowActionSpec[] = Object.freeze([]);
 const EMPTY_ACTIONS: readonly ActionDiscoveryDefinitionSummaryV1[] = Object.freeze([]);
 
 type WorkflowActionCatalogOptions = Readonly<{ enabled?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>;
@@ -23,8 +24,8 @@ export function useWorkflowActionCatalogScope(scope: AuthoringComposerScope | un
     const enabled = options.enabled !== false && options.accountLifetime !== null;
     const sessionId = scope?.kind === 'session' ? scope.sessionId : null;
     const serverId = scope?.serverId ?? options.accountLifetime?.scope.serverId;
-    const sessionMachineId = getStorage()(React.useCallback((state) => sessionId === null ? null
-        : resolveMachineControlTargetForSessionFromState(state, serverId ? { sessionId, serverId } : sessionId)?.machineId ?? null, [sessionId, serverId]));
+    const sessionMachineId = getStorage()(React.useCallback((state) => !enabled || sessionId === null ? null
+        : resolveMachineControlTargetForSessionFromState(state, serverId ? { sessionId, serverId } : sessionId)?.machineId ?? null, [enabled, sessionId, serverId]));
     const machineId = scope?.kind === 'machine' ? scope.machineId : sessionMachineId;
     return { machineId, sessionId, serverId, enabled, accountLifetime: options.accountLifetime };
 }
@@ -43,7 +44,7 @@ export function useProjectedWorkflowActionCatalog(
     purpose: WorkflowActionCatalogPurpose,
     { projection, entry, refreshKey, refresh }: ReturnType<typeof useWorkflowCatalogProjection>,
 ) {
-    const activeAccount = useActiveServerAccountScopeLifetime();
+    const activeAccount = useActiveServerAccountScopeLifetime(enabled && !serverId && !machineId);
     const accountServerId = serverId ?? activeAccount?.scope.serverId;
     const { binding: accountBinding, resolution: accountResolution } = useServerCredentialAccountScopeBinding(
         enabled && accountLifetime === undefined && !machineId ? accountServerId : null);
@@ -82,8 +83,10 @@ export function useProjectedWorkflowActionCatalog(
     const language = getPreferredLanguage();
     const current = projection.phase === 'ready' ? projection.inputs?.pluginProjectionV2 ?? null : null;
     const uiProjection = projection.phase === 'ready' ? projection.inputs?.pluginUiProjection ?? null : null;
-    const localize = usePluginLocalizedTextResolver({ projection: uiProjection, locale: language });
-    const specs = React.useMemo(() => listWorkflowStepActionSpecs(current, uiProjection, localize, offered, purpose), [current, uiProjection, language, localize, offered, purpose]);
+    const localize = usePluginLocalizedTextResolver({ projection: uiProjection, locale: language, enabled });
+    const specs = React.useMemo(() => enabled
+        ? listWorkflowStepActionSpecs(current, uiProjection, localize, offered, purpose) : EMPTY_SPECS,
+    [enabled, current, uiProjection, language, localize, offered, purpose]);
     const phase = !enabled ? 'idle' : !machineId && target === null
         ? accountResolution.kind === 'resolving' ? 'loading' : accountResolution.kind === 'unavailable' ? 'error' : 'unsupported'
         : !machineId || projection.phase === 'ready' ? currentDiscovery?.phase ?? 'loading' : projection.phase;
