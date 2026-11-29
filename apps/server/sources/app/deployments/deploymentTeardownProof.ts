@@ -1,21 +1,58 @@
 import { DeploymentTeardownProofV1Schema } from '@happier-dev/protocol';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
+import type { Deployment } from '@prisma/client';
+import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
+import { getActivePrismaRuntime } from '@/storage/prisma';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readDeploymentAcceptedExecution } from './deploymentAcceptedExecution';
 
-/** A newer attempt supersedes cleanup evidence even when it leaves U unchanged. */
-export async function readLatestDeploymentTeardownInTx(tx: Tx, link: Readonly<{ id: string; environmentId: string }>) {
-    const latest = await tx.deployment.findFirst({ where: { environmentId: link.environmentId, targetLinkId: link.id,
-        state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } },
-        orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }] });
+type TeardownAttempt = Pick<Deployment, 'id' | 'targetLinkId' | 'operation' | 'state' | 'startedAt' | 'settledAt'
+    | 'teardownProof' | 'acceptedControllerMachineId' | 'acceptedControllerInstallationId'
+    | 'acceptedBuildMachineId' | 'acceptedBuildInstallationId'>;
+
+function projectLatestTeardown(latest: TeardownAttempt | null) {
     const accepted = latest ? readDeploymentAcceptedExecution(latest) : null;
     const parsed = DeploymentTeardownProofV1Schema.safeParse(latest?.teardownProof);
     return { latest, accepted, proof: latest?.operation === 'teardown' && latest.state === 'succeeded'
         && latest.settledAt && accepted && parsed.success ? parsed.data : null };
 }
 
-type Teardown = Awaited<ReturnType<typeof readLatestDeploymentTeardownInTx>>;
+/** A newer attempt supersedes cleanup evidence even when it leaves U unchanged. */
+export async function readLatestDeploymentTeardownInTx(tx: Tx, link: Readonly<{ id: string; environmentId: string }>) {
+    return projectLatestTeardown(await tx.deployment.findFirst({ where: { environmentId: link.environmentId, targetLinkId: link.id,
+        state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } }, orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }] }));
+}
+
+export async function readLatestDeploymentTeardownsInTx(tx: Tx, environmentId: string, targetLinkIds: readonly string[]) {
+    const noAttempt = projectLatestTeardown(null);
+    const teardowns = new Map(targetLinkIds.map(id => [id, noAttempt]));
+    const { sql, raw, join } = getActivePrismaRuntime();
+    const quote = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'sqlite')) === 'mysql' ? '`' : '"';
+    const identifier = (name: string) => raw(`${quote}${name}${quote}`);
+    // Rank only the requested links and return one row per link, regardless of receipt history.
+    for (const ids of portableQueryChunks({ values: targetLinkIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.$queryRaw<TeardownAttempt[]>(sql`
+            SELECT d.id, d.${identifier('targetLinkId')}, d.operation, d.state, d.${identifier('startedAt')},
+                d.${identifier('settledAt')}, d.${identifier('teardownProof')}, d.${identifier('acceptedControllerMachineId')},
+                d.${identifier('acceptedControllerInstallationId')}, d.${identifier('acceptedBuildMachineId')},
+                d.${identifier('acceptedBuildInstallationId')}
+            FROM ${identifier('Deployment')} d
+            JOIN (
+                SELECT id, ROW_NUMBER() OVER (
+                    PARTITION BY ${identifier('targetLinkId')} ORDER BY ${identifier('requestedAt')} DESC, id DESC
+                ) AS attempt_rank
+                FROM ${identifier('Deployment')}
+                WHERE ${identifier('environmentId')} = ${environmentId} AND ${identifier('targetLinkId')} IN (${join([...ids])})
+                    AND state <> ${DEPLOYMENT_SKIPPED_STATE_V1}
+            ) latest ON latest.id = d.id AND latest.attempt_rank = 1
+        `);
+        for (const row of rows) teardowns.set(row.targetLinkId, projectLatestTeardown(row));
+    }
+    return teardowns;
+}
+
+type Teardown = ReturnType<typeof projectLatestTeardown>;
 type TeardownSubject = Readonly<{ targetLinkRevision: number; teardownDeploymentIds?: readonly string[];
     machines: readonly Readonly<{ machineId: string; installationId: string }>[] }>;
 
@@ -28,13 +65,19 @@ export function matchesDeploymentTeardownProof({ latest, proof }: Teardown, inpu
 }
 
 /** New disposition consumes cleanup proof for installations that are still current. */
-export async function hasCurrentDeploymentTeardownProofInTx(tx: Tx, teardown: Teardown, input: TeardownSubject) {
+export async function hasCurrentDeploymentTeardownProofInTx(tx: Tx, teardown: Teardown, input: TeardownSubject,
+    readInstallations = () => readDeploymentTeardownInstallationsInTx(tx, input.machines.map(member => member.machineId)),
+) {
     if (!matchesDeploymentTeardownProof(teardown, input)) return false;
-    // A replacement installation cannot inherit an earlier installation's cleanup fact.
+    const currentInstallations = await readInstallations();
+    return input.machines.every(member => currentInstallations.get(member.machineId) === member.installationId);
+}
+
+export async function readDeploymentTeardownInstallationsInTx(tx: Tx, machineIds: readonly string[]) {
     const currentInstallations = new Map<string, string | null>();
-    for (const ids of portableQueryChunks({ values: input.machines.map(member => member.machineId), bindingsPerValue: 1 })) {
+    for (const ids of portableQueryChunks({ values: [...new Set(machineIds)], bindingsPerValue: 1 })) {
         const machines = await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: { id: true, installationId: true } });
         for (const machine of machines) currentInstallations.set(machine.id, machine.installationId);
     }
-    return input.machines.every(member => currentInstallations.get(member.machineId) === member.installationId);
+    return currentInstallations;
 }

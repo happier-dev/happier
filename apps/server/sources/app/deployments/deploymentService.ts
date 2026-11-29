@@ -110,7 +110,7 @@ export async function requestCancelDeploymentInTx(tx: Tx, actorAccountId: string
     const changed = await tx.deployment.updateMany({ where: { id: row.id, revision: input.expectedReceiptRevision },
         data: { cancelRequestedAt: now, state: 'outcome_unknown', revision: { increment: 1 } } });
     if (changed.count !== 1) throw new Error('Locked deployment receipt changed during cancellation');
-    const current = await tx.deployment.findUniqueOrThrow({ where: { id: row.id } });
+    const current = { ...row, state: 'outcome_unknown', revision: row.revision + 1, cancelRequestedAt: now };
     // Wake the existing pending/controller readers. Protected member evidence,
     // membership and the last uniform receipt stay untouched.
     const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);

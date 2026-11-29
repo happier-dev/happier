@@ -26,16 +26,16 @@ export type DeploymentContentReference = Pick<DeploymentEnvironmentCreateInputV1
 type AdmittedArtifact = Extract<Awaited<ReturnType<typeof readArtifactForCallerInTx>>, { ok: true }>['artifact'];
 
 async function contentAuthorityFailure(tx: Tx, artifact: AdmittedArtifact, owner: ProjectSourceOwnerV1, expectedStoredKind: string,
-    access: 'read' | 'write', ownerControlsContent?: boolean,
+    access: 'read' | 'write',
 ): Promise<DeploymentFailure | null> {
     // A deployer may author a receipt for an Account-owned Environment. Its
     // owning Account retains admin, just as an owning Team does; definitions
     // still require the incumbent owning Account's Artifact.
     const ownsContent = owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
         || expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
-            && (ownerControlsContent ?? await tx.artifactGrant.findFirst({ where: { principalKind: 'account', artifactId: artifact.id,
+            && (await tx.artifactGrant.findFirst({ where: { principalKind: 'account', artifactId: artifact.id,
                 accountId: owner.accountId, accessLevel: 'admin' }, select: { artifactId: true } }) !== null)
-        : ownerControlsContent ?? await tx.artifactGrant.findFirst({ where: { principalKind: 'team', artifactId: artifact.id, teamId: owner.teamId,
+        : await tx.artifactGrant.findFirst({ where: { principalKind: 'team', artifactId: artifact.id, teamId: owner.teamId,
             accessLevel: 'admin', team: { archivedAt: null } }, select: { artifactId: true } }) !== null;
     return projectDeploymentStoredContentAuthority(artifact, owner, expectedStoredKind, access, ownsContent);
 }
@@ -71,46 +71,65 @@ export async function admitDeploymentStoredContentInTx(tx: Tx, actorAccountId: s
         [{ reference, expectedStoredKind, access, pendingDeploy }]))[0]!;
 }
 
+type DeploymentStoredContentInput = Readonly<{ reference: DeploymentContentReference; expectedStoredKind: string;
+    access?: 'read' | 'write'; pendingDeploy?: DeploymentPendingDeployV1 }>;
+
 /** One finite parent read admits its exact Artifact heads together, retaining each reference's failure. */
 export async function admitDeploymentStoredContentsInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
-    inputs: readonly Readonly<{ reference: DeploymentContentReference; expectedStoredKind: string;
-        access?: 'read' | 'write'; pendingDeploy?: DeploymentPendingDeployV1 }>[],
+    inputs: readonly DeploymentStoredContentInput[],
 ): Promise<(DeploymentFailure | null)[]> {
     const ids = [...new Set(inputs.map(input => input.reference.contentArtifactId))];
     const reads = new Map((await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: ids }))
         .map(item => [item.artifactId, item.read]));
+    return admitDeploymentStoredContentReadsInTx(tx, reads, inputs.map(input => ({ ...input, owner })));
+}
+
+/** Deployment custody and revision admission also consume already-opened Artifact page reads. */
+export async function admitDeploymentStoredContentReadsInTx(tx: Tx,
+    reads: ReadonlyMap<string, { ok: true; artifact: AdmittedArtifact } | { ok: false }>,
+    inputs: readonly (DeploymentStoredContentInput & { owner: ProjectSourceOwnerV1 })[],
+): Promise<(DeploymentFailure | null)[]> {
+    const ownershipKey = (artifactId: string, kind: 'team' | 'account', principalId: string) => JSON.stringify([artifactId, kind, principalId]);
+    const teamGrants = new Map<string, { artifactId: string; teamId: string }>();
+    const accountGrants = new Map<string, { artifactId: string; accountId: string }>();
+    for (const { reference, owner, expectedStoredKind } of inputs) {
+        const artifactId = reference.contentArtifactId;
+        const read = reads.get(artifactId);
+        if (!read?.ok) continue;
+        if (owner.kind === 'team') {
+            teamGrants.set(ownershipKey(artifactId, owner.kind, owner.teamId), { artifactId, teamId: owner.teamId });
+        } else if (expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && read.artifact.ownerAccountId !== owner.accountId) {
+            accountGrants.set(ownershipKey(artifactId, owner.kind, owner.accountId), { artifactId, accountId: owner.accountId });
+        }
+    }
     const ownerControlled = new Set<string>();
-    if (owner.kind === 'team') {
-        for (const artifactIds of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 4 })) {
-            const grants = await tx.artifactGrant.findMany({ where: { principalKind: 'team', artifactId: { in: [...artifactIds] },
-                teamId: owner.teamId, accessLevel: 'admin', team: { archivedAt: null } }, select: { artifactId: true } });
-            for (const grant of grants) ownerControlled.add(grant.artifactId);
-        }
-    } else {
-        const receiptIds = [...new Set(inputs.filter(input => {
-            const read = reads.get(input.reference.contentArtifactId);
-            return input.expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
-                && read?.ok && read.artifact.ownerAccountId !== owner.accountId;
-        }).map(input => input.reference.contentArtifactId))];
-        for (const artifactIds of portableQueryChunks({ values: receiptIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-            const grants = await tx.artifactGrant.findMany({ where: { principalKind: 'account', artifactId: { in: [...artifactIds] },
-                accountId: owner.accountId, accessLevel: 'admin' }, select: { artifactId: true } });
-            for (const grant of grants) ownerControlled.add(grant.artifactId);
+    for (const grants of portableQueryChunks({ values: [...teamGrants.values()], bindingsPerValue: 2, fixedBindings: 3 })) {
+        const found = await tx.artifactGrant.findMany({ where: { principalKind: 'team', accessLevel: 'admin',
+            team: { archivedAt: null }, artifactId: { in: [...new Set(grants.map(grant => grant.artifactId))] },
+            teamId: { in: [...new Set(grants.map(grant => grant.teamId))] } }, select: { artifactId: true, teamId: true } });
+        for (const grant of found) {
+            if (grant.teamId) ownerControlled.add(ownershipKey(grant.artifactId, 'team', grant.teamId));
         }
     }
-    const failures: (DeploymentFailure | null)[] = [];
-    for (const { reference, expectedStoredKind, access = 'write', pendingDeploy } of inputs) {
+    for (const grants of portableQueryChunks({ values: [...accountGrants.values()], bindingsPerValue: 2, fixedBindings: 3 })) {
+        const found = await tx.artifactGrant.findMany({ where: { principalKind: 'account', accessLevel: 'admin',
+            artifactId: { in: [...new Set(grants.map(grant => grant.artifactId))] },
+            accountId: { in: [...new Set(grants.map(grant => grant.accountId))] } }, select: { artifactId: true, accountId: true } });
+        for (const grant of found) {
+            if (grant.accountId) ownerControlled.add(ownershipKey(grant.artifactId, 'account', grant.accountId));
+        }
+    }
+    return inputs.map(({ reference, owner, expectedStoredKind, access = 'write', pendingDeploy }) => {
         const read = reads.get(reference.contentArtifactId);
-        if (!read?.ok) { failures.push(deploymentFailure('deployment_content_unavailable')); continue; }
-        const authorityFailure = await contentAuthorityFailure(tx, read.artifact, owner, expectedStoredKind, access,
-            ownerControlled.has(read.artifact.id));
-        if (authorityFailure) { failures.push(authorityFailure); continue; }
+        if (!read?.ok) return deploymentFailure('deployment_content_unavailable');
+        const authorityFailure = projectDeploymentStoredContentAuthority(read.artifact, owner, expectedStoredKind, access,
+            ownerControlled.has(ownershipKey(read.artifact.id, owner.kind, owner.kind === 'team' ? owner.teamId : owner.accountId)));
+        if (authorityFailure) return authorityFailure;
         if (pendingDeploy && (read.artifact.encryptionMode === 'plain') !== (pendingDeploy.t === 'plain')) {
-            failures.push(deploymentFailure('deployment_content_unavailable')); continue;
+            return deploymentFailure('deployment_content_unavailable');
         }
-        failures.push(projectDeploymentStoredContentRevision(read.artifact, reference));
-    }
-    return failures;
+        return projectDeploymentStoredContentRevision(read.artifact, reference);
+    });
 }
 
 export function deploymentContentReference(input: DeploymentContentReference): DeploymentContentReference {

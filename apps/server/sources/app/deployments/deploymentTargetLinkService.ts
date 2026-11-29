@@ -11,6 +11,7 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import { admitDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
+import type { DeploymentContentReference } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx } from './deploymentPublication';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readLatestDeploymentTeardownInTx, hasCurrentDeploymentTeardownProofInTx } from './deploymentTeardownProof';
@@ -86,16 +87,19 @@ function currentManagedDataTargetLinkWhere(environmentId: string) {
 export async function readCurrentManagedDataTargetLinksInTx(tx: Tx, input: Readonly<{
     environmentId: string;
     targetLinkIds: readonly string[];
-}>): Promise<readonly Readonly<{ id: string; revision: number; pluginId: string }>[] | null> {
+}>): Promise<readonly Readonly<{ id: string; revision: number; pluginId: string;
+    contributionLocalId: string | null } & DeploymentContentReference>[] | null> {
     const requested = [...input.targetLinkIds];
     if (new Set(requested).size !== requested.length) return null;
-    const links = new Map<string, Readonly<{ id: string; revision: number; pluginId: string }>>();
+    const links = new Map<string, Readonly<{ id: string; revision: number; pluginId: string;
+        contributionLocalId: string | null } & DeploymentContentReference>>();
     for (const ids of portableQueryChunks({ values: requested, bindingsPerValue: 1, fixedBindings: 5 })) {
         const rows = await tx.deploymentTargetLink.findMany({ where: { id: { in: [...ids] },
-            ...currentManagedDataTargetLinkWhere(input.environmentId) }, select: { id: true, revision: true, pluginId: true } });
+            ...currentManagedDataTargetLinkWhere(input.environmentId) }, select: { id: true, revision: true, pluginId: true, contributionLocalId: true,
+                contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
         for (const row of rows) {
             if (!row.pluginId) return null;
-            links.set(row.id, { id: row.id, revision: row.revision, pluginId: row.pluginId });
+            links.set(row.id, { ...row, pluginId: row.pluginId });
         }
     }
     return links.size === requested.length ? requested.map(id => links.get(id)!) : null;
@@ -168,10 +172,10 @@ export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, i
 /** Trusted write continuation: the public writer (or coupled create) already admitted Source and requester placement. */
 export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1,
     loaded: AdmittedDeploymentEnvironment,
-    preparation?: Readonly<{ contentAdmitted: true }>,
+    preparation?: Readonly<{ creatingEnvironment: true }>,
 ) {
     const plugin = input.source?.kind === 'plugin' ? input.source : null;
-    const contentFailure = preparation?.contentAdmitted ? null
+    const contentFailure = preparation?.creatingEnvironment ? null
         : await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
     if (contentFailure) return contentFailure;
     const now = await readTransactionDatabaseTime(tx);
@@ -248,13 +252,25 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         machines: { create: input.machines.map((machine, position) => ({ ...machine, position,
             state: previous?.machines.find(member => member.machineId === machine.machineId && member.installationId === machine.installationId)?.state ?? 'joining' })) },
     } });
-    const changed = await tx.deploymentEnvironment.updateMany({ where: { id: loaded.row.id, revision: input.expectedRevision },
-        data: { ...(input.role === 'runtime' ? { runtimeTargetLinkId: link.id, pendingDeployContent: getActivePrismaRuntime().DbNull,
-            ...clearedDeploymentTelemetryPendingAssignment } : {}),
-            revision: { increment: 1 } } });
-    if (changed.count !== 1) throw new Error('Locked deployment Environment changed during target association');
+    if (!preparation?.creatingEnvironment) {
+        await updateDeploymentEnvironmentForLinkedTargetsInTx(tx, loaded.row.id, input.expectedRevision, 1,
+            input.role === 'runtime' ? link.id : undefined);
+    }
     await saveRepeatKey(tx, repeatKey, `${digest}:${link.id}`, defaultRepeatKeyExpiresAt(now));
-    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1);
+    if (!preparation?.creatingEnvironment) {
+        await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1);
+    }
     return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1,
         targetLinkId: link.id, targetLinkRevision: link.revision };
+}
+
+/** The association owner commits the Environment head once for one or more admitted links. */
+export async function updateDeploymentEnvironmentForLinkedTargetsInTx(tx: Tx, environmentId: string,
+    expectedRevision: number, addedRevision: number, runtimeTargetLinkId?: string,
+): Promise<void> {
+    const changed = await tx.deploymentEnvironment.updateMany({ where: { id: environmentId, revision: expectedRevision },
+        data: { ...(runtimeTargetLinkId === undefined ? {} : { runtimeTargetLinkId, pendingDeployContent: getActivePrismaRuntime().DbNull,
+            ...clearedDeploymentTelemetryPendingAssignment }),
+            revision: { increment: addedRevision } } });
+    if (changed.count !== 1) throw new Error('Locked deployment Environment changed during target association');
 }

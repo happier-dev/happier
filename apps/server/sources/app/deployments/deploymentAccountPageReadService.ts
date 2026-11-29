@@ -10,13 +10,13 @@ import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, t
 import { resolveProjectSourcesAccessInTx, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { artifactPageReadCaptureSql, materializeArtifactPageRead, type ArtifactPageReadCapture } from '@/app/artifacts/artifactPageReadCapture';
 import { projectArtifactSourceReadersFromFacts } from '@/app/artifacts/artifactSourceReaders';
-import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { readArtifactsForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { deploymentFailure, projectDeploymentSourceAdmission, type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
 import { projectDeploymentEnvironmentHeader, type DeploymentEnvironmentRow } from './deploymentEnvironmentService';
 import { projectDeploymentDomainHeader } from './deploymentDomainService';
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
-import { admitDeploymentStoredContentsInTx, projectDeploymentStoredContentAuthority, projectDeploymentStoredContentRevision, type DeploymentContentReference } from './deploymentStoredContent';
+import { admitDeploymentStoredContentReadsInTx, projectDeploymentStoredContentAuthority, projectDeploymentStoredContentRevision, type DeploymentContentReference } from './deploymentStoredContent';
 import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentReadCursor } from './deploymentReadCursor';
 import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 
@@ -127,20 +127,30 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
     const projectSources = new Map<string, ReturnType<typeof projectDeploymentSourcePresentation>>();
     const data: { environment: ReturnType<typeof projectDeploymentEnvironmentHeader> }[] = [];
     let partial = false;
-    for (const row of candidates.slice(0, limit)) {
+    const pageRows = candidates.slice(0, limit).flatMap(row => {
         const source = sources.get(row.environment.projectSourceId);
         if (!source?.ok) {
             if (source?.failure.error === 'source_invalid') partial = true;
-            continue;
+            return [];
         }
         const admission = projectDeploymentSourceAdmission(source);
         const selected: { reference: DeploymentContentReference; kind: string; capture: ArtifactPageReadCapture | null }[] = [
             { reference: row.environment, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, capture: row.environmentArtifact },
             ...(row.domain ? [{ reference: row.domain, kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, capture: row.domainArtifact }] : []),
         ];
+        return [{ row, source, admission, selected }];
+    });
+    const portableReads = postgres ? null : await readArtifactsForCallerInTx(tx, actorAccountId,
+        pageRows.flatMap(({ selected }) => selected.map(item => item.reference.contentArtifactId)));
+    const portableFailures = portableReads ? await admitDeploymentStoredContentReadsInTx(tx, portableReads,
+        pageRows.flatMap(({ admission, selected }) => selected.map(item => ({
+            reference: item.reference, expectedStoredKind: item.kind, access: 'read', owner: admission.owner,
+        })))) : [];
+    let contentOffset = 0;
+    for (const { row, source, admission, selected } of pageRows) {
         const opened: ReturnType<typeof projectArtifactHttpRead>[] = [];
-        for (const item of selected) {
-            if (postgres) {
+        for (const [index, item] of selected.entries()) {
+            if (!portableReads) {
                 const readers = item.capture ? projectArtifactSourceReadersFromFacts({ artifact: item.capture,
                     reference: { projectSourceId: row.environment.projectSourceId, contentArtifactId: item.reference.contentArtifactId, expectedStoredKind: item.kind },
                     admittedSource: source, readers: [{ accountId: actorAccountId, account: { status: actorStatus } }] }) : [];
@@ -149,14 +159,13 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
                     || projectDeploymentStoredContentRevision(read.artifact, item.reference)) break;
                 opened.push(projectArtifactHttpRead(read.artifact));
             } else {
-                const [failure] = await admitDeploymentStoredContentsInTx(tx, actorAccountId, admission.owner,
-                    [{ reference: item.reference, expectedStoredKind: item.kind, access: 'read' }]);
-                if (failure) break;
-                const read = await readArtifactForCallerInTx(tx, { actorAccountId, artifactId: item.reference.contentArtifactId });
-                if (!read.ok) break;
+                if (portableFailures[contentOffset + index]) break;
+                const read = portableReads.get(item.reference.contentArtifactId);
+                if (!read?.ok) break;
                 opened.push(projectArtifactHttpRead(read.artifact));
             }
         }
+        contentOffset += selected.length;
         if (opened.length !== selected.length) { partial = true; continue; }
         const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row.environment, input.serverId, admission));
         const domain = row.domain ? projectDeploymentListRow(() => projectDeploymentDomainHeader(row.domain!)) : null;

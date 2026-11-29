@@ -68,35 +68,34 @@ export async function readAdmittedRegistryAppUpdateScopeInTx(tx: Tx,
 export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
     admission: Readonly<{ environmentId: string; deploymentId: string; targetLinkId?: string }>
         | Extract<DeploymentReadAdmissionV1, { databaseTarget: unknown }>,
-): Promise<Readonly<{ artifactContents: readonly DeploymentContentReference[]; managedControllerMachineId?: string }> | null> {
+): Promise<Readonly<{ artifactContents: readonly DeploymentContentReference[]; managedControllerMachineId?: string;
+    environment: Readonly<{ id: string; deletedAt: Date | null; projectSourceId: string }> }> | null> {
     const select = { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } as const;
+    const environmentSelect = { ...select, id: true, deletedAt: true, projectSourceId: true } as const;
     const databaseTarget = 'databaseTarget' in admission ? admission.databaseTarget : undefined;
     if ('action' in admission && databaseTarget?.kind === 'managed_deployment') {
         const environment = await tx.deploymentEnvironment.findFirst({ where: { id: admission.environmentId,
-            deletedAt: null },
-            select: { ...select, controllerMachineId: true } });
+            deletedAt: null }, select: { ...environmentSelect, controllerMachineId: true } });
         const links = environment ? await readCurrentManagedDataTargetLinksInTx(tx, { environmentId: admission.environmentId,
             targetLinkIds: [admission.targetLinkId] }) : null;
-        if (!environment || !links || !links[0]
-            || links[0].pluginId !== databaseTarget.contribution.pluginId) return null;
-        const link = await tx.deploymentTargetLink.findFirst({ where: { id: admission.targetLinkId,
-            environmentId: admission.environmentId }, select: { ...select, contributionLocalId: true } });
-        if (!link || link.contributionLocalId !== databaseTarget.contribution.contributionId) return null;
-        return { artifactContents: [environment, link], managedControllerMachineId: environment.controllerMachineId };
+        const link = links?.[0];
+        if (!environment || !link || link.pluginId !== databaseTarget.contribution.pluginId
+            || link.contributionLocalId !== databaseTarget.contribution.contributionId) return null;
+        return { environment, artifactContents: [environment, link], managedControllerMachineId: environment.controllerMachineId };
     }
     const deploymentId = databaseTarget?.kind === 'deployment_service' ? databaseTarget.deploymentId
         : 'deploymentId' in admission ? admission.deploymentId : undefined;
     if (!deploymentId) return null;
     // The exact receipt selects its own link; an omitted id never reaches a lookup (Prisma reads undefined as no filter).
     const [environment, receipt] = await Promise.all([
-        tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId }, select }),
+        tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId }, select: environmentSelect }),
         tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
             select: { ...select, targetLinkId: true } }),
     ]);
     if (!environment || !receipt || !hasDeploymentReceiptContentV1(receipt)
         || admission.targetLinkId !== undefined && receipt.targetLinkId !== admission.targetLinkId) return null;
     const link = await tx.deploymentTargetLink.findFirst({ where: { id: receipt.targetLinkId, environmentId: admission.environmentId }, select });
-    return link ? { artifactContents: [environment, link, receipt] } : null;
+    return link ? { environment, artifactContents: [environment, link, receipt] } : null;
 }
 
 /** Resource reads remain Source-authorized. Native occurrence and private builder custody stay with the installed owner. */

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import nacl from 'tweetnacl';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, signMachineInstallationProof } from '@happier-dev/protocol';
+import { computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -10,7 +12,13 @@ import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { recordDriverStatements } from '@/testkit/driverStatements';
 
-import { readDeploymentEnvironmentInTx } from './deploymentReadService';
+import { listDeploymentDataPageInTx } from './deploymentAccountPageReadService';
+import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readEnvironmentSecretLaunchAdmissionInTx } from './environmentSecretLaunchAdmission';
+import { listDeploymentEnvironmentsInTx, readDeploymentApprovalEnvironmentInTx,
+    readDeploymentEnvironmentInTx, readDeploymentMachineReferencesInTx } from './deploymentReadService';
 
 const serverId = `srv_${'c'.repeat(32)}`;
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -44,9 +52,10 @@ it('reads target placement once after admitting the Environment and checks curre
     const [environmentArtifact, linkArtifact] = await Promise.all([
         writeArtifact('deployment-environment.v1'), writeArtifact('deployment-target-link.v1'),
     ]);
+    const keys = nacl.sign.keyPair();
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: owner.id, metadata: '{}',
-        installationId: randomUUID(), installationPublicKey: new Uint8Array(32),
+        installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
     } });
     const environment = await db.deploymentEnvironment.create({ data: {
         projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
@@ -65,6 +74,45 @@ it('reads target placement once after admitting the Environment and checks curre
             requiredBindings: [{ purpose: 'registry', targetLinkId: link.id, access: 'pull' }] }],
     } });
 
+    const retained = await Promise.all(Array.from({ length: 4 }, () => db.deploymentTargetLink.create({ data: {
+        environmentId: environment.id, createdByAccountId: owner.id, role: 'data', sourceKind: 'plugin',
+        pluginId: 'happier.deploy.supabase', contributionLocalId: 'database', targetKind: 'postgres', state: 'configured',
+        revision: 3, deletedAt: new Date(), contentArtifactId: linkArtifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+    } })));
+    const settledAt = new Date();
+    const attempt = {
+        environmentId: environment.id, targetLinkId: retained[0]!.id, actionOperationId: randomUUID(),
+        contentHeaderVersion: 1, contentBodyVersion: 1, requestedAt: settledAt,
+    };
+    await db.deployment.createMany({ data: [{
+        ...attempt, requestKey: randomUUID(), operation: 'teardown', state: 'succeeded', settledAt,
+        acceptedControllerMachineId: machine.id, acceptedControllerInstallationId: machine.installationId,
+        teardownProof: { targetLinkRevision: 1, machines: [{ machineId: machine.id, installationId: machine.installationId! }],
+            workloadAbsent: true, retainedProviderResource: false,
+            steps: ['admit', 'settleDeploy', 'removeTarget', 'removeDomain', 'removeRelease', 'withdrawBindings', 'verify'] },
+    }, {
+        ...attempt, targetLinkId: retained[1]!.id, actionOperationId: randomUUID(), requestKey: randomUUID(),
+        operation: 'deploy', state: 'failed', requestedAt: new Date(settledAt.getTime() + 1),
+    }] });
+    const managed = await db.deploymentTargetLink.create({ data: {
+        environmentId: environment.id, createdByAccountId: owner.id, role: 'data', sourceKind: 'plugin',
+        pluginId: 'happier.deploy.supabase', contributionLocalId: 'database', targetKind: 'postgres', state: 'configured',
+        contentArtifactId: linkArtifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+    } });
+    const siblingIds: string[] = [];
+    for (let index = 0; index < 3; index++) {
+        const siblingSource = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+            { serverId, requestKey: randomUUID(), name: 'Another Source', audience: [] }));
+        if (!siblingSource.ok) throw new Error(siblingSource.error);
+        const artifact = await writeArtifact('deployment-environment.v1');
+        const sibling = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: siblingSource.source.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'members',
+            contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        siblingIds.push(sibling.id);
+    }
+
     const provider = getDbProviderFromEnv(process.env, 'sqlite');
     const selects: string[] = [];
     const record = ({ query }: { query: string }) => {
@@ -74,16 +122,17 @@ it('reads target placement once after admitting the Environment and checks curre
         ? { onDriverStatement: recordDriverStatements(record) }
         : { log: [{ emit: 'event', level: 'query' }] });
     if (provider !== 'postgres') onDbClientQuery(client, record);
-    const read = (accountId: string) => client.$transaction(
-        tx => readDeploymentEnvironmentInTx(tx, accountId, { serverId, environmentId: environment.id }),
-        provider === 'postgres' ? { isolationLevel: 'RepeatableRead' } : undefined,
-    );
+    const run = <T>(action: (tx: Parameters<Parameters<typeof inTx>[0]>[0]) => Promise<T>) =>
+        client.$transaction(action, provider === 'postgres' ? { isolationLevel: 'RepeatableRead' } : undefined);
+    const read = (accountId: string, includeRetainedTargetLinkCleanup = false) =>
+        run(tx => readDeploymentEnvironmentInTx(tx, accountId, { serverId, environmentId: environment.id,
+            ...(includeRetainedTargetLinkCleanup ? { includeRetainedTargetLinkCleanup: true } : {}) }));
     const targets = /\bFROM\s+(?:["\x60]\w+["\x60]\.)?["\x60]DeploymentTargetLink["\x60]/i;
     const members = /\bFROM\s+(?:["\x60]\w+["\x60]\.)?["\x60]DeploymentTargetLinkMachine["\x60]/i;
     const machines = /\bFROM\s+(?:["\x60]\w+["\x60]\.)?["\x60]Machine["\x60]/i;
     try {
         expect(await read(owner.id)).toMatchObject({
-            ok: true, targetLinks: [{ id: link.id, machines: [machine.id] }],
+            ok: true, targetLinks: expect.arrayContaining([expect.objectContaining({ id: link.id, machines: [machine.id] })]),
             secretScope: { reason: 'secret_scope_resource_unavailable', requiredGrantCount: 1 },
         });
         const counts = {
@@ -93,6 +142,71 @@ it('reads target placement once after admitting the Environment and checks curre
             currentMachines: selects.filter(sql => machines.test(sql) && sql.includes('replacedByMachineId')).length,
         };
         console.info('ENVIRONMENT_READ_SQL', provider, counts);
+
+        const statementsFrom = (table: string) => selects.filter(sql => new RegExp(
+            '\\bFROM\\s+(?:["\\x60]\\w+["\\x60]\\.)?["\\x60]' + table + '["\\x60]', 'i').test(sql)).length;
+        const costs: Record<string, [actual: number, max: number]> = {};
+
+        selects.length = 0;
+        const cleanup = await read(owner.id, true);
+        if (!cleanup.ok) throw new Error(cleanup.error);
+        expect([...cleanup.retainedTargetLinkCleanupCompleteIds!].sort()).toEqual(
+            retained.filter((_, index) => index !== 1).map(row => row.id).sort());
+        costs.cleanupReceipts = [statementsFrom('Deployment'), 1];
+
+        selects.length = 0;
+        expect(await run(tx => readDeploymentApprovalEnvironmentInTx(tx, owner.id,
+            { serverId, environmentId: environment.id }, {}))).toMatchObject({ ok: true, environment: { id: environment.id } });
+        costs.approvalEnvironment = [statementsFrom('DeploymentEnvironment'), 1];
+
+        selects.length = 0;
+        expect(await run(tx => readDeploymentMachineReferencesInTx(tx, owner.id, { homeId: serverId, machineId: machine.id })))
+            .toMatchObject({ coverage: 'complete', references: expect.arrayContaining([environment.id, ...siblingIds].map(id =>
+                expect.objectContaining({ id, deploymentRoles: expect.arrayContaining(['controller']) }))) });
+        costs.referenceSourceReads = [statementsFrom('ProjectSource'), 1];
+
+        selects.length = 0;
+        expect(await run(tx => listDeploymentEnvironmentsInTx(tx, owner.id, { serverId, includeTotal: true })))
+            .toMatchObject({ ok: true, totalCount: 4 });
+        costs.totalArtifactReads = [statementsFrom('Artifact'), 1];
+
+        if (provider === 'sqlite' || provider === 'mysql') {
+            selects.length = 0;
+            expect(await run(tx => listDeploymentDataPageInTx(tx, owner.id, { serverId })))
+                .toMatchObject({ ok: true, items: expect.arrayContaining(siblingIds.map(id =>
+                    expect.objectContaining({ environment: expect.objectContaining({ id }) }))) });
+            costs.portablePageArtifactReads = [statementsFrom('Artifact'), 1];
+        }
+
+        selects.length = 0;
+        expect(await run(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, owner.id, {
+            kind: 'clientBindings', serverId, environmentId: environment.id, expectedRevision: environment.revision,
+        }))).toMatchObject({ ok: true, bindingPreparation: { runtimeInstallations: [
+            { machineId: machine.id, installationId: machine.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url') },
+        ] } });
+        costs.bindingKeyReads = [statementsFrom('Machine'), 2];
+
+        const action = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+        if (!action) throw new Error('Expected a qualified database Action');
+        const admission = projectDeploymentReadAdmissionV1('action.invoke', { action, input: {
+            operation: 'statement.run', mode: 'read', statement: { sql: 'SELECT 1', parameters: [] },
+            target: { kind: 'managed_deployment', environment: { serverId, projectSourceId: source.source.id, environmentId: environment.id },
+                targetLinkId: managed.id, contribution: { pluginId: managed.pluginId!, contributionId: 'database' },
+                platformProjectId: 'project', branchId: 'branch', database: 'managed' },
+        } });
+        if (!admission || !('databaseTarget' in admission)) throw new Error('Expected an admitted managed database target');
+        const body = { serverId, environmentId: environment.id, targetLinkId: managed.id,
+            machineId: machine.id, installationId: machine.installationId!,
+            materialization: { kind: 'dataRole' as const, expectedRevision: environment.revision, targetLinkId: managed.id } };
+        const proof = signMachineInstallationProof({ payload: { version: 1, accountId: owner.id,
+            machineId: body.machineId, installationId: body.installationId,
+            deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) },
+        }, privateKey: keys.secretKey });
+        selects.length = 0;
+        expect(await run(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, owner.id, { ...body, proof }, {}, undefined, undefined, admission)))
+            .toEqual({ ok: true, grants: [] });
+        costs.dataRoleEnvironmentReads = [statementsFrom('DeploymentEnvironment'), 1];
+        costs.dataRoleLinkReads = [statementsFrom('DeploymentTargetLink'), 1];
 
         selects.length = 0;
         const denied = await read(member.id);
@@ -117,6 +231,10 @@ it('reads target placement once after admitting the Environment and checks curre
         });
         expect(revoked).not.toHaveProperty('runtimeReinstall');
         expect(counts).toMatchObject({ targetLinks: 1, targetMembers: 1, currentMachines: 1 });
+        console.info('DEPLOYMENT_B3_B4_SQL', provider, costs);
+        for (const [name, [actual, budget]] of Object.entries(costs)) {
+            expect.soft(actual, name).toBeLessThanOrEqual(budget);
+        }
     } finally {
         await client.$disconnect();
     }

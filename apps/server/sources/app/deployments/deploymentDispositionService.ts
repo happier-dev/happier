@@ -20,7 +20,8 @@ import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx } from './deploymentPublication';
 import { withdrawEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects';
-import { readLatestDeploymentTeardownInTx, hasCurrentDeploymentTeardownProofInTx, matchesDeploymentTeardownProof } from './deploymentTeardownProof';
+import { readLatestDeploymentTeardownInTx, readLatestDeploymentTeardownsInTx,
+    readDeploymentTeardownInstallationsInTx, hasCurrentDeploymentTeardownProofInTx, matchesDeploymentTeardownProof } from './deploymentTeardownProof';
 import { loadDeploymentTargetRowsInTx, projectDeploymentTargetHeader, readDeploymentTargetLinkState } from './deploymentTargetLinkService';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -65,6 +66,28 @@ export async function hasCompleteTeardownInTx(tx: Tx, link: Link, teardownDeploy
     return (await readDeploymentTargetRemovalInTx(tx, link, teardownDeploymentIds, runtimeTargetLinkId, knownLinks)) !== null;
 }
 
+/** Retained reads use the same disposition proof, with one capture for the whole Environment. */
+export async function readCompleteTeardownTargetLinkIdsInTx(tx: Tx, environmentId: string, links: readonly Link[],
+    runtimeTargetLinkId: string | null, knownLinks: readonly DeploymentTargetLinkHeaderV1[],
+): Promise<string[]> {
+    const awaitingProof: Link[] = [];
+    const complete = new Set<string>();
+    for (const link of links) {
+        if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId, knownLinks)) complete.add(link.id);
+        else awaitingProof.push(link);
+    }
+    const teardowns = await readLatestDeploymentTeardownsInTx(tx, environmentId, awaitingProof.map(link => link.id));
+    let installations: ReturnType<typeof readDeploymentTeardownInstallationsInTx> | undefined;
+    const readInstallations = () => installations ??= readDeploymentTeardownInstallationsInTx(tx,
+        [...teardowns.values()].flatMap(teardown => teardown.proof?.machines.map(member => member.machineId) ?? []));
+    for (const link of awaitingProof) {
+        const teardown = teardowns.get(link.id)!;
+        if (await hasCompleteTeardownProofInTx(tx, link, undefined, runtimeTargetLinkId,
+            teardown, knownLinks, undefined, readInstallations)) complete.add(link.id);
+    }
+    return links.filter(link => complete.has(link.id)).map(link => link.id);
+}
+
 async function readDeploymentTargetRemovalInTx(tx: Tx, link: Link, teardownDeploymentIds: readonly string[] | undefined,
     runtimeTargetLinkId: string | null, knownLinks?: readonly DeploymentTargetLinkHeaderV1[]) {
     if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId, knownLinks)) return 'transferred' as const;
@@ -87,7 +110,8 @@ export async function readDeploymentTargetCleanupBlockerInTx(tx: Tx, link: Link,
 
 async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeploymentIds: readonly string[] | undefined,
     runtimeTargetLinkId: string | null, teardown: Awaited<ReturnType<typeof readLatestDeploymentTeardownInTx>>,
-    knownLinks?: readonly DeploymentTargetLinkHeaderV1[], purpose?: 'accountCleanup') {
+    knownLinks?: readonly DeploymentTargetLinkHeaderV1[], purpose?: 'accountCleanup',
+    readInstallations?: () => ReturnType<typeof readDeploymentTeardownInstallationsInTx>) {
     const state = readDeploymentTargetLinkState(link);
     if (teardownDeploymentIds === undefined && state === 'none' && link.deletedAt && !link.activeDeploymentId
         && link.sourceKind === 'host' && link.targetKind === 'ownServer' && link.machines.length > 0) return true;
@@ -104,7 +128,7 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
     // the Machine installation cannot undo teardown of the recorded subjects.
     return purpose === 'accountCleanup' && dispositionRevision === 1 && !proof.retainedProviderResource
         ? matchesDeploymentTeardownProof(teardown, subject)
-        : hasCurrentDeploymentTeardownProofInTx(tx, teardown, subject);
+        : hasCurrentDeploymentTeardownProofInTx(tx, teardown, subject, readInstallations);
 }
 
 function installations(links: readonly Link[]) {
@@ -268,9 +292,10 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
     forwardManagedWebhook?: ForwardManagedPluginWebhookOperation;
 }>): Promise<number> {
     const { environment, now } = input;
+    const knownAccountIds = input.knownAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [input.source]);
     const revokeAppMachines = input.revokeAppMachines ?? await prepareDeploymentAppMachineRevocationInTx(tx, {
         environmentId: environment.id,
-        publicationAccountIds: input.knownAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [input.source]),
+        publicationAccountIds: knownAccountIds,
         disableEnvironmentAutomations: {}, environmentRemoval: { telemetryMachineId: environment.telemetryMachineId,
             savedSecretResourceIds: (readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions) ?? []).map(capture => capture.resourceId) },
     });
@@ -330,7 +355,7 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
         (readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions) ?? []).map(capture => capture.resourceId));
     const revision = environment.revision + 1;
     await publishDeploymentTelemetryMachinesInTx(tx, [environment.telemetryMachineId]);
-    await publishDeploymentChangesInTx(tx, input, environment.id, revision, undefined, true, input.knownAccountIds);
+    await publishDeploymentChangesInTx(tx, input, environment.id, revision, undefined, true, knownAccountIds);
     return revision;
 }
 

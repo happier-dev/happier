@@ -5,6 +5,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, Deplo
     MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -187,7 +188,17 @@ describe('preview Environment relation admission', () => {
                 expect(refused.statusCode, refused.body).toBe(409);
                 expect(await db.deploymentEnvironment.count({ where: { previewTemplateEnvironmentId: parent.environmentId } })).toBe(0);
             }
-            const response = await postCreate(input);
+            const accountBefore = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
+            let environmentUpdates = 0;
+            const stop = observeSqliteRequests({ before: ({ model, action }) => {
+                if (model === 'DeploymentEnvironment' && action === 'updateMany') environmentUpdates++;
+            } });
+            const response = await postCreate(input).finally(stop);
+            const after = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
+            const publications = Number(after.seq - accountBefore.seq);
+            console.info('PREVIEW_CREATE_COST', { environmentUpdates, publications });
+            expect.soft(environmentUpdates).toBe(1);
+            expect.soft(publications).toBe(1);
             expect(response.statusCode, response.body).toBe(200);
             const created = DeploymentEnvironmentCreateResultV1Schema.parse(response.json());
             if (!created.ok) throw new Error(created.error);

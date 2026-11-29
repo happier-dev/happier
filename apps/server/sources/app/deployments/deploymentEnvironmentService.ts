@@ -39,7 +39,7 @@ import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx
 import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, createProjectSourceInTx,
     resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { hasCurrentManagedDataTargetLinkInTx, linkDeploymentTargetForAdmittedEnvironmentInTx, readCurrentManagedDataTargetLinksInTx,
+import { hasCurrentManagedDataTargetLinkInTx, linkDeploymentTargetForAdmittedEnvironmentInTx, readCurrentManagedDataTargetLinksInTx, updateDeploymentEnvironmentForLinkedTargetsInTx,
     readDeploymentCurrentMachineInstallationsInTx, readDeploymentTargetRuntimeInstallations, type loadDeploymentTargetRowsInTx } from './deploymentTargetLinkService';
 import { admitDeploymentEnvironmentPrincipalsInTx, createDeploymentEnvironmentPrincipalRows, deploymentEnvironmentPrincipalSelect,
     readDeploymentEnvironmentPrincipals, replaceDeploymentEnvironmentPrincipalsInTx, sameDeploymentEnvironmentPrincipals,
@@ -95,6 +95,12 @@ export async function readDeploymentDatabasePolicyInTx(tx: Tx, row: AdmittedDepl
     });
 }
 
+export function canManageDeploymentEnvironmentBindings(admission: DeploymentSourceAdmission,
+    row: Pick<DeploymentEnvironmentRow, 'deletedAt'>, admittedBindingsManagement?: true,
+): boolean {
+    return (admission.canManage || admittedBindingsManagement === true) && !row.deletedAt;
+}
+
 export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow & Readonly<{
     principals?: readonly DeploymentEnvironmentPrincipalRow[];
     previewCompanionOfEnvironment?: Readonly<{ previewTemplateEnvironmentId: string | null }> | null;
@@ -123,7 +129,7 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow
         capabilities: { role: admission.canManage ? 'manager' : canDeploy ? 'deployer' : 'reader',
             read: true, deploy: canDeploy, editData: !row.deletedAt && databasePolicy !== null
                 && canEditDeploymentEnvironmentData(admission, databasePolicy), manage: admission.canManage && !row.deletedAt,
-            manageBindings: (admission.canManage || admittedBindingsManagement === true) && !row.deletedAt,
+            manageBindings: canManageDeploymentEnvironmentBindings(admission, row, admittedBindingsManagement),
             manageTargets: admission.canManage && !row.deletedAt,
             delete: admission.canManage && !row.deletedAt },
         createdByAccountId: row.createdByAccountId, createdAtMs: row.createdAt.getTime(), updatedAtMs: row.updatedAt.getTime(),
@@ -155,8 +161,16 @@ export async function loadDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
 export async function loadDeploymentEnvironmentCustodyInTx(tx: Tx, input: Readonly<{
     serverId: string; environmentId: string; includeRemoved?: boolean;
 }>) {
+    return admitDeploymentEnvironmentCustodyInTx(tx, input,
+        () => tx.deploymentEnvironment.findUnique({ where: { id: input.environmentId } }));
+}
+
+/** A signed scope can supply its already-selected Environment without reading it again. */
+export async function admitDeploymentEnvironmentCustodyInTx<T extends Pick<DeploymentEnvironmentRow, 'deletedAt' | 'projectSourceId'>>(tx: Tx,
+    input: Readonly<{ serverId: string; includeRemoved?: boolean }>, readEnvironment: () => Promise<T | null>,
+) {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.custody.server', causeKind: 'server_mismatch' });
-    const row = await tx.deploymentEnvironment.findUnique({ where: { id: input.environmentId } });
+    const row = await readEnvironment();
     if (!row || row.deletedAt && !input.includeRemoved) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.custody.load', causeKind: row?.deletedAt ? 'already_deleted' : 'not_found' });
     const custody = await readProjectSourceCustodyInTx(tx, row.projectSourceId);
     if (!custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.custody.source', causeKind: 'binding_missing' });
@@ -403,7 +417,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         const linked = await linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, {
             ...input.firstTargetLink, serverId: input.serverId, environmentId: row.id,
             expectedRevision: row.revision, requestKey: input.requestKey, targetId: 'own-server', role: 'runtime',
-        }, { ok: true, row, admission: source.admission }, { contentAdmitted: true });
+        }, { ok: true, row, admission: source.admission }, { creatingEnvironment: true });
         if (!linked.ok) throw new DeploymentEnvironmentCreationError(linked);
         revision = linked.revision;
         runtimeTargetLinkId = linked.targetLinkId;
@@ -417,16 +431,18 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
             source: { kind: 'plugin', contribution: { pluginId: sourceLink.pluginId!, localId: sourceLink.contributionLocalId! } },
             targetKind: sourceLink.targetKind, machines: [],
             ...(sourceLink.machineId ? { machineId: sourceLink.machineId, installationId: sourceLink.installationId! } : {}),
-        }, { ok: true, row: { ...row, revision }, admission: source.admission }, { contentAdmitted: true });
+        }, { ok: true, row: { ...row, revision }, admission: source.admission }, { creatingEnvironment: true });
         if (!linked.ok) throw new DeploymentEnvironmentCreationError(linked);
         revision = linked.revision;
         previewDataTargets.push({ templateDataTargetLinkId: sourceLink.id,
             targetLinkId: linked.targetLinkId, targetLinkRevision: linked.targetLinkRevision });
     }
+    if (revision !== row.revision) {
+        await updateDeploymentEnvironmentForLinkedTargetsInTx(tx, row.id, row.revision, revision - row.revision, runtimeTargetLinkId);
+    }
     if (pending) await publishSavedSecretUsageChangesInTx(tx, pending.captures.map(capture => capture.resourceId));
     await saveRepeatKey(tx, repeatKey, `${digest}:${row.id}${previewDataTargets.length ? `:${JSON.stringify(previewDataTargets)}` : ''}`, defaultRepeatKeyExpiresAt(now));
-    // The link owner has already published the final Environment revision.
-    if (!input.firstTargetLink && !dataRequests.length) await publishDeploymentChangesInTx(tx, source.admission, row.id, revision);
+    await publishDeploymentChangesInTx(tx, source.admission, row.id, revision);
     return { ok: true as const, environmentId: row.id, projectSourceId: row.projectSourceId, revision,
         ...(input.copyFrom ? { replayed: false as const } : {}),
         ...(runtimeTargetLinkId ? { runtimeTargetLinkId } : {}),

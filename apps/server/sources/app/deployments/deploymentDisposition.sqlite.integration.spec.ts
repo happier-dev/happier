@@ -214,8 +214,16 @@ it('publishes receipt cancellation availability from the admitted lifecycle owne
     expect(await read(f.reader.id)).toMatchObject({ ok: true, cancellable: false });
     expect(await read(f.foreign.id)).toMatchObject({ ok: false });
     const contentBefore = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
+    let receiptReads = 0;
+    const stop = observeSqliteRequests({ before: ({ model, action }) => {
+        if (model === 'Deployment' && action.startsWith('find')) receiptReads++;
+    } });
     expect(await inTx(tx => requestCancelDeploymentInTx(tx, f.owner.id,
-        { ...input, expectedReceiptRevision: receipt.revision }))).toMatchObject({ ok: true, state: 'outcome_unknown' });
+        { ...input, expectedReceiptRevision: receipt.revision })).finally(stop)).toMatchObject({
+        ok: true, state: 'outcome_unknown', deploymentRevision: receipt.revision + 1,
+    });
+    console.info('DEPLOYMENT_CANCEL_COST', { receiptReads });
+    expect.soft(receiptReads).toBe(1);
     expect(await read()).toMatchObject({ ok: true, cancellable: false,
         deployment: { cancelRequestedAtMs: expect.any(Number) } });
     expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).toEqual(contentBefore);
@@ -397,7 +405,14 @@ it('requires detach for live Domains and refuses tombstones while retaining reso
 
 it('deletes a resource-free Environment once and replays without writes or publication', async () => {
     const f = await fixture();
-    const result = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, f.base));
+    let audienceReads = 0;
+    const stopAudience = observeSqliteRequests({ before: request => {
+        const args = request.args as { where?: { status?: string } } | undefined;
+        if (request.model === 'Account' && request.action === 'findMany' && args?.where?.status === 'active') audienceReads++;
+    } });
+    const result = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, f.base)).finally(stopAudience);
+    console.info('DEPLOYMENT_DELETE_COST', { audienceReads });
+    expect.soft(audienceReads).toBe(1);
     expect(result).toMatchObject({ ok: true, revision: 2, detached: false });
     const seq = (await db.account.findUniqueOrThrow({ where: { id: f.owner.id } })).seq;
     let writes = 0;

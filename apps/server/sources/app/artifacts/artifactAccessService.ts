@@ -892,22 +892,50 @@ async function readArtifactCensusAccountsInTx(tx: Tx, accountIds: readonly strin
     return accounts;
 }
 
+async function readArtifactBatchRowsInTx(tx: Tx, actorAccountId: string, artifactIds: readonly string[],
+    includeBody: boolean, includeProvenance: boolean,
+) {
+    const readRows = (ids: readonly string[]) => tx.artifact.findMany({ where: { id: { in: [...ids] }, ...artifactVisibleWhere }, select: {
+        ...artifactReadAdmissionSelect(actorAccountId),
+        body: includeBody, bodyVersion: true, provenance: includeProvenance,
+    } });
+    const rows: Awaited<ReturnType<typeof readRows>> = [];
+    // Admission carries only the caller's grants, memberships and key envelope.
+    for (const ids of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        rows.push(...await readRows(ids));
+    }
+    return withArtifactSourceReadersInTx(tx, rows, actorAccountId);
+}
+
+async function readArtifactBatchPublicationsInTx(tx: Tx, artifactIds: readonly string[]) {
+    const publications = new Map<string, { expiresAt: Date | null }>();
+    for (const ids of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.publicSessionShare.findMany({ where: { artifactId: { in: [...ids] } },
+            select: { artifactId: true, expiresAt: true } });
+        for (const row of rows) {
+            if (row.artifactId !== null) publications.set(row.artifactId, row);
+        }
+    }
+    return publications;
+}
+
+/** A finite parent page opens its exact Artifact bodies without loading recipient censuses. */
+export async function readArtifactsForCallerInTx(tx: Tx, actorAccountId: string, artifactIds: readonly string[]) {
+    const rows = await readArtifactBatchRowsInTx(tx, actorAccountId, [...new Set(artifactIds)], true, true);
+    const publications = await readArtifactBatchPublicationsInTx(tx, rows.map(row => row.id));
+    const reads = new Map<string, ArtifactFullReadResult>();
+    for (const row of rows) {
+        reads.set(row.id, projectArtifactPageReadRow(row, actorAccountId, publications.get(row.id) ?? null));
+    }
+    return reads;
+}
+
 /** Capture the same admission and census facts for the whole request in one snapshot. */
 async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactIds: readonly string[]; projection?: 'headers';
 }>, includeContent: boolean) {
-    const readRows = (artifactIds: readonly string[]) => tx.artifact.findMany({ where: { id: { in: [...artifactIds] }, ...artifactVisibleWhere }, select: {
-        ...artifactReadAdmissionSelect(input.actorAccountId),
-        body: includeContent && input.projection !== 'headers', bodyVersion: true, provenance: includeContent,
-    } });
-    const rows: Awaited<ReturnType<typeof readRows>> = [];
-    // Admission carries only the caller's grants, memberships and key envelope.
-    // SQL chunks stay inside this request's single admitted capture.
-    for (const ids of portableQueryChunks({ values: input.artifactIds, bindingsPerValue: 1,
-        fixedBindings: 2 })) {
-        rows.push(...await readRows(ids));
-    }
-    const admittedRows = await withArtifactSourceReadersInTx(tx, rows, input.actorAccountId);
+    const admittedRows = await readArtifactBatchRowsInTx(tx, input.actorAccountId, input.artifactIds,
+        includeContent && input.projection !== 'headers', includeContent);
     const accessByArtifact = new Map<string, ArtifactAccess>();
     const audienceByArtifact = new Map<string, string[]>();
     const fullAudienceIds: string[] = [];
@@ -926,14 +954,7 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
         byId.get(row.id)!.keyEnvelopes = row.keyEnvelopes;
     }
     const accounts = await readArtifactCensusAccountsInTx(tx, [...audienceByArtifact.values()].flat());
-    const readPublications = (ids: readonly string[]) => tx.publicSessionShare.findMany({ where: { artifactId: { in: [...ids] } },
-        select: { artifactId: true, expiresAt: true } });
-    const publications: Awaited<ReturnType<typeof readPublications>> = [];
-    if (includeContent) {
-        for (const ids of portableQueryChunks({ values: rows.map(row => row.id), bindingsPerValue: 1, fixedBindings: 1 })) {
-            publications.push(...await readPublications(ids));
-        }
-    }
+    const publications = includeContent ? await readArtifactBatchPublicationsInTx(tx, admittedRows.map(row => row.id)) : new Map();
     return { rows: admittedRows, accessByArtifact, audienceByArtifact, accounts, publications };
 }
 
@@ -960,7 +981,6 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Readonl
 }>): ArtifactBatchReadItem[] {
     const byId = new Map(captured.rows.map(row => [row.id, row]));
     const accounts = projectArtifactBatchAccounts(captured);
-    const publications = new Map(captured.publications.map(row => [row.artifactId, row]));
     return input.artifactIds.map((artifactId): ArtifactBatchReadItem => {
         const row = byId.get(artifactId);
         if (!row) return { artifactId, read: { ok: false, error: 'artifact_not_found' }, census: null };
@@ -973,7 +993,7 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Readonl
             : projectArtifactBody(artifact, row);
         if (!content.ok) return { artifactId, read: content, census: null };
         return { artifactId, read: { ok: true, artifact: { ...content.artifact,
-            publicAudience: projectArtifactPublicAudience(publications.get(artifactId) ?? null, row.signedInLink !== null) } },
+            publicAudience: projectArtifactPublicAudience(captured.publications.get(artifactId) ?? null, row.signedInLink !== null) } },
             census: input.projection !== 'headers' && header.artifact.encryptionMode === 'e2ee'
                 ? projectArtifactBatchCensus(captured, row, accounts, header.artifact) : null };
     });

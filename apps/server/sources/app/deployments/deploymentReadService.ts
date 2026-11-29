@@ -19,7 +19,7 @@ import { loadDeploymentTargetRowsInTx, projectDeploymentRuntimeReinstallMembers,
     readDeploymentCurrentMachineInstallationsInTx } from './deploymentTargetLinkService';
 import { DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { hasCompleteTeardownInTx } from './deploymentDispositionService';
+import { readCompleteTeardownTargetLinkIdsInTx } from './deploymentDispositionService';
 import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentReadCursor } from './deploymentReadCursor';
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
 import { projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx } from './deploymentService';
@@ -53,11 +53,11 @@ export async function readDeploymentApprovalEnvironmentInTx(tx: Tx, actorAccount
     input: Readonly<{ serverId: string; environmentId: string }>, authentication: DeploymentAuthentication,
     admittedEnvironmentId?: string,
 ) {
-    if (admittedEnvironmentId === undefined) {
-        const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
-        if (!loaded.ok) return loaded;
-    }
-    const environment = await tx.deploymentEnvironment.findUnique({ where: { id: admittedEnvironmentId ?? input.environmentId },
+    const loaded = admittedEnvironmentId === undefined
+        ? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication)
+        : null;
+    if (loaded && !loaded.ok) return loaded;
+    const environment = loaded?.row ?? await tx.deploymentEnvironment.findUnique({ where: { id: admittedEnvironmentId ?? input.environmentId },
         select: { id: true, projectSourceId: true, purpose: true, previewTemplateEnvironmentId: true,
             previewCompanionOfEnvironmentId: true,
             previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } } } });
@@ -159,14 +159,13 @@ export async function readDeploymentMachineReferencesInTx(tx: Tx, actorAccountId
         domains: { where: { deletedAt: null }, select: { id: true, environmentId: true, capturedPlacements: true } } },
     orderBy: { id: 'asc' }, take: limit + 1 });
     const references: MachineReferenceV1[] = [];
-    const sources = new Map<string, Awaited<ReturnType<typeof resolveDeploymentEnvironmentAdmissionInTx>>>();
+    const selected = rows.slice(0, limit);
+    const sources = await resolveProjectSourcesAccessInTx(tx, actorAccountId,
+        [...new Set(selected.map(row => row.projectSourceId))], authentication, { includeDeleted: true });
     let coverage: MachineDeploymentReferencesPageV1['coverage'] = 'complete';
-    for (const row of rows.slice(0, limit)) {
-        const admitted = sources.get(row.projectSourceId) ?? await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId,
-            { serverId: input.homeId, projectSourceId: row.projectSourceId }, authentication);
-        sources.set(row.projectSourceId, admitted);
+    for (const row of selected) {
         // Hidden Source identities stay hidden, but cannot become a false "unused" fact.
-        if (!admitted.ok) { coverage = 'partial'; continue; }
+        if (!sources.get(row.projectSourceId)?.ok) { coverage = 'partial'; continue; }
         const roles = new Set<NonNullable<MachineReferenceV1['deploymentRoles']>[number]>();
         for (const link of row.targetLinks) roles.add(link.detachedAt ? 'detached'
             : link.deletedAt ? 'retiring' : link.role === 'data' ? 'data'
@@ -221,15 +220,10 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     const controller = projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
         ? { ...serializeMachinePresence(controllerMachine), revokedAt: controllerMachine.revokedAt?.getTime() ?? null }
         : null);
-    const retainedTargetLinkCleanupCompleteIds: string[] = [];
-    if (input.includeRetainedTargetLinkCleanup) {
-        for (const link of targetRows) {
-            if ((link.deletedAt !== null || link.detachedAt !== null || loaded.row.deletedAt !== null)
-                && await hasCompleteTeardownInTx(tx, link, undefined, loaded.row.runtimeTargetLinkId, targetLinks)) {
-                retainedTargetLinkCleanupCompleteIds.push(link.id);
-            }
-        }
-    }
+    const retainedTargetLinkCleanupCompleteIds = input.includeRetainedTargetLinkCleanup
+        ? await readCompleteTeardownTargetLinkIdsInTx(tx, loaded.row.id,
+            targetRows.filter(link => link.deletedAt || link.detachedAt || loaded.row.deletedAt), loaded.row.runtimeTargetLinkId, targetLinks)
+        : [];
     const captures = readDeploymentBindingSavedSecretRevisionsV1(loaded.row.referencedSavedSecretRevisions);
     const resourceIds = captures?.map(capture => capture.resourceId);
     const resources = resourceIds?.length ? await readSavedSecretResourcesForAccountInTx(tx, actorAccountId,
@@ -377,7 +371,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     // Admit headers in batches through the Artifact owner (including Source
     // custody and recipient envelopes), then fill the existing page window.
     const selectedRepository = input.previewRepository ? normalizeScmHostingRepositoryIdentity(input.previewRepository) : null;
-    const admitRows = async <T extends Readonly<{ projectSourceId: string; contentArtifactId: string }>>(candidates: readonly T[]) => {
+    const admitRows = async <T extends Readonly<{ projectSourceId: string; contentArtifactId: string }>>(candidates: readonly T[], admittedArtifactIds?: ReadonlySet<string>) => {
         const sourceIds = [...new Set(candidates.map(row => row.projectSourceId))].filter(id => !sources.has(id));
         if (sourceIds.length) {
             for (const [id, source] of await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, authentication, { includeDeleted: true })) {
@@ -386,10 +380,10 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         }
         const admitted = candidates.filter(row => sources.get(row.projectSourceId));
         const headers = new Map((await readArtifactHeadersForCallerInTx(tx, {
-            actorAccountId, artifactIds: [...new Set(admitted.map(row => row.contentArtifactId))],
+            actorAccountId, artifactIds: [...new Set(admitted.map(row => row.contentArtifactId))].filter(id => !admittedArtifactIds?.has(id)),
         })).map(item => [item.artifactId, item.read.ok]));
         return admitted.filter(row => {
-            if (!headers.get(row.contentArtifactId)) return false;
+            if (!admittedArtifactIds?.has(row.contentArtifactId) && !headers.get(row.contentArtifactId)) return false;
             if (!input.previewRepository) return true;
             const selector = sources.get(row.projectSourceId)!.source.repository;
             const repository = selector && normalizeScmHostingRepositoryIdentity({ kind: selector.provider.kind,
@@ -454,6 +448,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             if (input.includeTotal) {
                 // Full-selection metadata only: no receipts, Domains, runtime
                 // members or Artifact bodies are hydrated for the total.
+                const admittedPageArtifactIds = new Set(rows.map(row => row.contentArtifactId));
                 let after: string | undefined;
                 while (true) {
                     const candidates = await tx.deploymentEnvironment.findMany({ where: selectionWhere(after), orderBy: { id: 'desc' },
@@ -461,7 +456,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                             principals: deploymentEnvironmentPrincipalSelect,
                             previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
                         } });
-                    for (const row of await admitRows(candidates)) {
+                    for (const row of await admitRows(candidates, admittedPageArtifactIds)) {
                         const header = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row, input.serverId, sources.get(row.projectSourceId)!));
                         if (header) totalCount++;
                         else totalComplete = false;

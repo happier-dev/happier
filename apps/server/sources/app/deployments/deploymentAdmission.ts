@@ -238,13 +238,14 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
 ) {
     const machineIds = [...new Set(inputs.map(input => input.machineId))];
     const access = await resolveMachinePrincipalAccessForMachinesInTx(tx, { principal: owner, machineIds });
-    const machines = new Map<string, Readonly<{ installationId: string | null; revokedAt: Date | null; replacedByMachineId: string | null }>>();
+    const machines = new Map<string, Readonly<{ installationId: string | null; installationPublicKey: Uint8Array | null; revokedAt: Date | null; replacedByMachineId: string | null }>>();
     for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
         const rows = await tx.machine.findMany({ where: { id: { in: [...ids] } },
-            select: { id: true, installationId: true, revokedAt: true, replacedByMachineId: true } });
+            select: { id: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
         rows.forEach(row => machines.set(row.id, row));
     }
     const placements = new Map<string, Readonly<{ machineId: string; installationId: string }>>();
+    const installationPublicKeys = new Map<string, Uint8Array>();
     const failed: DeploymentMachineInput[] = [];
     for (const input of inputs) {
         const machine = machines.get(input.machineId);
@@ -254,10 +255,11 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
             failed.push(input);
         } else {
             placements.set(input.machineId, { machineId: input.machineId, installationId: machine.installationId });
+            if (machine.installationPublicKey) installationPublicKeys.set(input.machineId, machine.installationPublicKey);
         }
     }
     const first = failed[0];
     return unavailableDeploymentMachines(failed,
         first && !access.get(first.machineId) ? sourceMachineAccessMissing : undefined)
-        ?? { ok: true as const, placements };
+        ?? { ok: true as const, placements, installationPublicKeys };
 }

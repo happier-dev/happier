@@ -8,7 +8,7 @@ import type { DeploymentRestoreNativeAdmissionV1, DeploymentBackupNativeAdmissio
 import type { DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { admitDeploymentCopyRestoreRecipientInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, canDeployDeploymentEnvironment, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
-import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, loadDeploymentEnvironmentForInstalledMachineInTx, projectDeploymentEnvironmentHeader } from './deploymentEnvironmentService';
+import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, loadDeploymentEnvironmentForInstalledMachineInTx, admitDeploymentEnvironmentCustodyInTx, canManageDeploymentEnvironmentBindings } from './deploymentEnvironmentService';
 import { readEnvironmentCopySourceRequiredUses, readEnvironmentMachineSecretGrantsInTx, readMachineConnectorSecretGrantInTx,
     setMachineConnectorSecretGrantInTx } from './environmentSecretGrantRepository';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
@@ -116,7 +116,7 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
         return deploymentFailure('deployment_access_denied', dataRole
             ? { phase: 'deployment.secret_launch.data_role.installation_proof', causeKind: 'access_denied' } : undefined);
     }
-    if (dataRole) {
+    if (input.materialization.kind === 'dataRole') {
         // HTTP binds the signed query operands; this scope owner decides their
         // current Environment/link custody. Service and binding selection stay
         // private to the host; another seal never selects a role.
@@ -125,8 +125,8 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
                 phase: 'deployment.secret_launch.data_role.admission', causeKind: 'binding_missing',
             });
         }
+        const scope = admittedDataQuery ? await readAdmittedDeploymentReadScopeInTx(tx, admittedDataQuery) : null;
         if (admittedDataQuery) {
-            const scope = await readAdmittedDeploymentReadScopeInTx(tx, admittedDataQuery);
             if (!scope) return deploymentFailure('deployment_access_denied', {
                 phase: 'deployment.secret_launch.data_role.scope', causeKind: 'not_found',
             });
@@ -143,13 +143,15 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
                         || scope.managedControllerMachineId !== input.machineId) return deploymentFailure('deployment_access_denied', {
                     phase: 'deployment.secret_launch.data_role.operands', causeKind: 'access_denied',
                 });
-            } else if ('targetLinkId' in input.materialization) {
+            } else if (scope.environment.id !== input.environmentId || 'targetLinkId' in input.materialization) {
                 return deploymentFailure('deployment_access_denied', {
                     phase: 'deployment.secret_launch.data_role.operands', causeKind: 'access_denied',
                 });
             }
         }
-        const loaded = await loadDeploymentEnvironmentCustodyInTx(tx, input);
+        const loaded = scope
+            ? await admitDeploymentEnvironmentCustodyInTx(tx, input, async () => scope.environment)
+            : await loadDeploymentEnvironmentCustodyInTx(tx, input);
         if (!loaded.ok) return loaded;
         return { ok: true, grants: await readEnvironmentMachineSecretGrantsInTx(tx, {
             environmentId: loaded.row.id, machineId: input.machineId, installationId: input.installationId,
@@ -254,7 +256,7 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
 ): Promise<EnvironmentSecretLaunchAdmissionResultV1> {
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
-    if (!projectDeploymentEnvironmentHeader(loaded.row, input.serverId, loaded.admission).capabilities.manageBindings) {
+    if (!canManageDeploymentEnvironmentBindings(loaded.admission, loaded.row)) {
         return deploymentFailure('deployment_access_denied');
     }
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
@@ -281,16 +283,11 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
     const placements = await admitDeploymentMachinesInTx(tx, loaded.admission.owner, recipients);
     if (!placements.ok) return placements;
     const keys = new Map<string, { machineId: string; installationId: string; publicKey: string }>();
-    for (const ids of portableQueryChunks({ values: [...new Set(recipients.map(recipient => recipient.machineId))], bindingsPerValue: 1 })) {
-        const rows = await tx.machine.findMany({ where: { id: { in: [...ids] } },
-            select: { id: true, installationId: true, installationPublicKey: true } });
-        for (const row of rows) {
-            if (!row.installationId || !row.installationPublicKey) return deploymentFailure('deployment_access_denied');
-            keys.set(row.id, { machineId: row.id, installationId: row.installationId,
-                publicKey: Buffer.from(row.installationPublicKey).toString('base64url') });
-        }
+    for (const [machineId, placement] of placements.placements) {
+        const publicKey = placements.installationPublicKeys.get(machineId);
+        if (!publicKey) return deploymentFailure('deployment_access_denied');
+        keys.set(machineId, { ...placement, publicKey: Buffer.from(publicKey).toString('base64url') });
     }
-    if (keys.size !== new Set(recipients.map(recipient => recipient.machineId)).size) return deploymentFailure('deployment_access_denied');
     if (domainDestinations.domains.some(domain => domain.placements.some(placement =>
         keys.get(placement.machineId)?.publicKey !== placement.installationPublicKey))) return deploymentFailure('deployment_access_denied');
     const copyRestoreRecipient = input.copyRestoreRecipient
