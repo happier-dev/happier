@@ -474,6 +474,13 @@ async function seedColdInbox(approvalCount: number) {
     for (const row of [...approvals, notice]) boundary.replaceStoredRow(createPlainArtifactHttpFixture(row, scope.accountId));
     // Body bytes are the bytes of full (non-`headers` projection) reads.
     const reads = { approvalBodies: 0, noticeBodies: 0, bodyBytes: 0, headerReads: 0 };
+    // The cold census lists the same stored rows; an empty census would retire the seeded notice.
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
+        if (!response) throw new Error('Expected Artifact list boundary');
+        return { body: await response.json() };
+    } });
     account.home.answer(home.serverId, 'POST /v1/artifacts/read', { select: async input => {
         const request = input as { artifactIds: string[]; projection?: 'headers' };
         if (request.projection === 'headers') reads.headerReads += request.artifactIds.length;
@@ -565,4 +572,60 @@ it('opens a Discussion list with its waiting requests without reading any approv
     expect(listed?.[0]).toMatchObject({ attentionReason: 'draft_waiting', attentionType: 'approval', waitingSessionId: 'disc-session-0' });
     expect(reads.approvalBodies).toBe(0);
     await act(async () => { screen.unmount(); });
+});
+
+/** A cold shell with one open notice whose body is not read yet; idle work is held by the browser boundary. */
+async function prepareUnreadNoticeBody() {
+    const home = await account.restore({ machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const notice = createAccountNoticeArtifactFixture({ ownerAccountId: scope.accountId, header: { type: 'blocked' } });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
+    boundary.replaceStoredRow(createPlainArtifactHttpFixture(notice, scope.accountId));
+    const reads = { bodies: 0 };
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
+        if (!response) throw new Error('Expected Artifact list boundary');
+        return { body: await response.json() };
+    } });
+    account.home.answer(home.serverId, 'POST /v1/artifacts/read', { select: async input => {
+        reads.bodies++;
+        const response = await boundary.handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(input) });
+        if (!response) throw new Error('Expected Artifact read boundary');
+        return { body: await response.json() };
+    } });
+    const idle: Array<() => void> = [];
+    vi.stubGlobal('requestIdleCallback', (callback: () => void) => idle.push(callback));
+    vi.stubGlobal('cancelIdleCallback', (handle: number) => { idle[handle - 1] = () => {}; });
+    await act(async () => { storage.setState({ isDataReady: true });
+        storage.getState().applyArtifacts([{ ...notice, sourceServerId: scope.serverId, body: undefined }]); });
+    return { reads, runIdle: () => act(async () => { for (const callback of idle.splice(0)) callback(); }) };
+}
+
+it('keeps notice bodies off a cold count-only shell until the app is idle after its first paint, then settles the badge', async () => {
+    const fixture = await prepareUnreadNoticeBody();
+    let count = -1;
+    let source: ReturnType<typeof useInboxArtifactSource> | undefined;
+    function Badge() { count = useInboxArtifactOpenCount(); source = useInboxArtifactSource(); return null; }
+    const screen = await renderScreen(<InboxArtifactSourceBoundary><Badge /></InboxArtifactSourceBoundary>);
+    try {
+        await flushHookEffects();
+        expect(fixture.reads.bodies).toBe(0);
+        expect(source?.phase).toBe('loading');
+        await fixture.runIdle();
+        await vi.waitFor(() => expect(source?.phase).toBe('current'));
+        expect(fixture.reads.bodies).toBe(1);
+        expect(count).toBe(1);
+    } finally { await act(async () => { screen.unmount(); }); vi.unstubAllGlobals(); }
+});
+
+it('reads notice bodies at once for a mounted Inbox row consumer, without waiting for idle', async () => {
+    const fixture = await prepareUnreadNoticeBody();
+    let items: ReturnType<typeof useInboxArtifactItems> | undefined;
+    function Rows() { items = useInboxArtifactItems(); return null; }
+    const screen = await renderScreen(<InboxArtifactSourceBoundary><Rows /></InboxArtifactSourceBoundary>);
+    try {
+        await vi.waitFor(() => expect(items?.openAccountNotices).toHaveLength(1));
+        expect(fixture.reads.bodies).toBe(1);
+    } finally { await act(async () => { screen.unmount(); }); vi.unstubAllGlobals(); }
 });

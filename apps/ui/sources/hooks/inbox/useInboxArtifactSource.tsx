@@ -21,6 +21,22 @@ const BodyDemandContext = React.createContext<(() => () => void) | null>(null);
 const RowDemandContext = React.createContext<(() => () => void) | null>(null);
 const NO_ARTIFACTS: Readonly<Record<string, DecryptedArtifact>> = Object.freeze({});
 
+/** True from the first idle period after this boundary's first committed paint; it stays true. */
+function useIdleAfterFirstPaint(): boolean {
+    const [idle, setIdle] = React.useState(false);
+    React.useEffect(() => {
+        if (idle) return;
+        // Passive effects run after the commit paints. Hosts without idle callbacks yield one task.
+        if (typeof globalThis.requestIdleCallback === 'function' && typeof globalThis.cancelIdleCallback === 'function') {
+            const handle = globalThis.requestIdleCallback(() => setIdle(true));
+            return () => globalThis.cancelIdleCallback(handle);
+        }
+        const handle = setTimeout(() => setIdle(true), 0);
+        return () => clearTimeout(handle);
+    }, [idle]);
+    return idle;
+}
+
 function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const presented = useLayoutPresentationActive();
     const order = storage(state => state.artifactInboxOrder);
@@ -67,11 +83,17 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         return () => setBodyDemand(value => value - 1);
     }, []);
     const presenting = bodyDemand > 0;
-    const bodies = useInboxArtifactBodyHydration(presented ? incomplete : NO_ARTIFACTS, scope?.serverId, scope?.accountId, presenting);
+    // Notice bodies certify the badge's count, not the first screen: a count-only shell reads them
+    // once the app is idle after its first paint, so a cold open draws without them and the count
+    // settles a moment later. A mounted row or body consumer reads them at once.
+    const idleAfterFirstPaint = useIdleAfterFirstPaint();
+    const bodiesDue = presented && (idleAfterFirstPaint || rowDemand > 0 || presenting);
+    const bodiesDeferred = presented && !bodiesDue && Object.keys(incomplete).length > 0;
+    const bodies = useInboxArtifactBodyHydration(bodiesDue ? incomplete : NO_ARTIFACTS, scope?.serverId, scope?.accountId, presenting);
     const phase: InboxArtifactSource['phase'] = inventory.failed || bodies.failed ? 'failed'
         // The badge's count is certified past its 99+ limit by the leading census window.
-        : windowSatisfied && !bodies.pending ? 'current'
-        : !exhausted || bodies.pending ? 'loading'
+        : windowSatisfied && !bodies.pending && !bodiesDeferred ? 'current'
+        : !exhausted || bodies.pending || bodiesDeferred ? 'loading'
         : loaded && items.complete && (!presenting || items.unreadApprovalBodies === 0) ? 'current' : 'partial';
     const retry = React.useCallback(() => { inventory.retry(); bodies.retry(); }, [inventory.retry, bodies.retry]);
     const source = React.useMemo(() => ({ scope, phase, retry }), [scope, phase, retry]);
