@@ -1216,6 +1216,10 @@ export function useSessionListRowRenderablesForItems(
   }, [itemKeys]);
 
   const store = getStorage();
+  const subscribeRows = React.useCallback((listener: () => void) => store.subscribe(listener, {
+    sessionListRowsByServerId: true,
+    sessionArchiveOperations: true,
+  }), [store]);
   const select = useShallow((state: StorageState) => {
     if (itemKeys.length === 0) return emptySessionListRowRenderablesByKey;
     const next = new Map<string, SessionListRenderableSession>();
@@ -1234,7 +1238,7 @@ export function useSessionListRowRenderablesForItems(
 
     return next.size === 0 ? emptySessionListRowRenderablesByKey : next;
   });
-  return useActiveGatedExternalStore(gate, store.subscribe, () => select(store.getState()));
+  return useActiveGatedExternalStore(gate, subscribeRows, () => select(store.getState()));
 }
 
 const EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> = {};

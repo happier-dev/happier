@@ -217,7 +217,7 @@ describe('useSessionListRenderableWithServerScope row projection', () => {
         } finally { await hook.unmount(); storage.setState(previous); }
     });
 
-    it('does not reacquire the profile resolver per row on unchanged multi-Home store notifications', async () => {
+    it('does not read rows or reacquire profiles on unrelated multi-Home store notifications', async () => {
         const previous = storage.getState();
         const previousProfiles = serverProfiles.listServerProfiles();
         const previousActive = serverProfiles.getActiveServerSnapshot().serverId;
@@ -239,13 +239,15 @@ describe('useSessionListRenderableWithServerScope row projection', () => {
             expect(hook.getCurrent().mounted).toMatchObject({ id: 'same-0', archiving: true });
             const resolve = vi.spyOn(serverProfiles, 'resolveServerProfileScopeIdForIdentifier');
             const capture = vi.spyOn(serverProfiles, 'captureServerProfileScopeResolver');
+            const readRow = vi.spyOn(rowLookup, 'readSessionListRowForServerId');
             try {
                 for (let index = 0; index < 3; index++) await act(async () => {
                     storage.setState(state => ({ isDataReady: !state.isDataReady }));
                 });
                 expect(resolve).not.toHaveBeenCalled();
                 expect(capture).not.toHaveBeenCalled();
-            } finally { resolve.mockRestore(); capture.mockRestore(); }
+                expect(readRow.mock.calls.length).toBe(0);
+            } finally { resolve.mockRestore(); capture.mockRestore(); readRow.mockRestore(); }
             // A real profile publication is seen by the next operation, not
             // hidden behind a resolver retained by a mounted selector.
             await act(async () => { await serverProfiles.setServerProfileIdentityForUrl('https://home-a.example.test', 'srv_home_a'); });
