@@ -92,15 +92,18 @@ async function readAccessibleMachineProjectionsInTx(
         discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
         admission?: SocketRpcMachineAdmissionContextV1 }>,
 ) {
-    // Recipient-work facts only schedule the present user's UI key repair; automation, API-token
-    // and terminal reads never consume them, so they do not pay for the recipient query.
+    const { authAuthority, authTokenKind, externalActionExecutionAuthorized } = input.request;
+    // The UI repairs through present-user Manage access. Paired terminals use
+    // exact snapshots to schedule repair for their own Account's Machines.
+    const schedulesAccountRepair = authAuthority === 'present_user' && authTokenKind === 'account';
+    const schedulesTerminalRepair = authTokenKind === 'terminal' && input.discovery === undefined;
     const schedulesRecipientRepair = input.projection !== 'hostFacts'
-        && input.request.authAuthority === 'present_user' && input.request.authTokenKind === 'account';
+        && externalActionExecutionAuthorized !== true && (schedulesAccountRepair || schedulesTerminalRepair);
     const includePresenceHistory = input.request.headers.accept === MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
     const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: input.machineIds,
         discovery: input.discovery,
         ...(input.admission ? { admission: input.admission } : {}),
-        ...(schedulesRecipientRepair ? { includeRecipientWork: true as const } : {}) });
+        ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
     const openingRows = [...openings.values()].map(opening => opening.machine);
     const children = input.projection === 'hostFacts' ? null : await projectMachineDevcontainerChildrenInTx(tx, openingRows);
     const apps = input.projection === 'hostFacts' ? null : await readDeploymentAppEnrollmentsForMachinesInTx(tx, {

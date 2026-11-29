@@ -481,7 +481,7 @@ function callerDataEncryptionKeyFromFacts(row: Pick<MachineFacts, 'id' | 'dataEn
 }
 export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; machineIds: readonly string[];
-    includeRecipientWork?: true;
+    includeRecipientWork?: true | 'owned';
     discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
     /** Host-verified finite admission; does not waive mode or recipient-envelope readiness. */
     admission?: SocketRpcMachineAdmissionContextV1;
@@ -530,7 +530,8 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
         const opening = result.get(machine.id);
         if (opening) opening.machine = machine;
     }
-    const managed = input.includeRecipientWork ? [...result.values()].filter(opening => opening.access.role === 'manage'
+    const managed = input.includeRecipientWork ? [...result.values()].filter(opening => (input.includeRecipientWork !== 'owned' || opening.owned)
+        && opening.access.role === 'manage'
         && opening.access.resourceMode === 'e2ee' && opening.access.accessState === 'ready'
         && classifyMachineAvailabilityState(opening.machine) === 'available') : [];
     const recipientWork = await readMachineRecipientWorkInTx(tx, { actorAccountId: input.actorAccountId,

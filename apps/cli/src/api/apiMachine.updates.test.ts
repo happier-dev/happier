@@ -359,7 +359,6 @@ describe('ApiMachineClient updates', () => {
         }));
       runWithServerHttpBaseUrl(home, () => client.connect());
       await initialCommitted.promise;
-      const initialWorklistReads = worklistReads();
       expect(delivered).toBeNull();
       expect(axios.patch).not.toHaveBeenCalled();
 
@@ -373,12 +372,14 @@ describe('ApiMachineClient updates', () => {
       const snapshots = snapshotReads();
       const worklists = allWorklistReads();
       const initialBatchReads = batchReads();
+      expect(initialBatchReads).toBe(1);
+      expect(worklists).toBe(0);
       await policy.notifyChanged();
       const policyReads = () => post.mock.calls.filter(([url]) => url === policyPath).length;
       const initialPolicyReads = policyReads();
       expect(initialPolicyReads).toBeGreaterThan(0);
       await vi.advanceTimersByTimeAsync(600_000);
-      expect(worklistReads()).toBe(initialWorklistReads);
+      expect(allWorklistReads()).toBe(0);
       expect(snapshotReads()).toBe(snapshots);
       expect(socket.emit.mock.calls.filter(([event]) => event === 'machine-alive')).toHaveLength(10);
 
@@ -406,7 +407,7 @@ describe('ApiMachineClient updates', () => {
         snapshots: snapshotReads() - snapshots,
         batches: batchReads() - initialBatchReads,
         worklists: allWorklistReads() - worklists,
-        foreignWorklists: worklistReads() - initialWorklistReads,
+        foreignWorklists: worklistReads(),
         policies: policyReads() - initialPolicyReads,
         patches: vi.mocked(axios.patch).mock.calls.length,
       }).toEqual({ snapshots: 0, batches: 1, worklists: 2, foreignWorklists: 2, policies: 0, patches: 1 });

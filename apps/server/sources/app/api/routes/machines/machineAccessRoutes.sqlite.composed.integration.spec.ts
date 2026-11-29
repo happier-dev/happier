@@ -25,6 +25,8 @@ import { encryptWithDataKey, decryptWithDataKey } from '../../../../../../cli/sr
 import { prepareMachineAccessKeyEnvelopes } from '../../../../../../cli/src/api/machineAccessGrantEnvelopeHost';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
     computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
@@ -39,7 +41,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { machinesRoutes } from './machinesRoutes';
 import { invalidateManagedMachineInTx } from '@/app/machines/managed/managedRows';
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 vi.mock('axios', async importOriginal => {
     const actual = await importOriginal<typeof import('axios')>();
@@ -361,6 +363,70 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
                 expect(phases.filter(phase => phase === 'db.raw.$queryRawUnsafe')).toHaveLength(0);
             });
         } finally { diagnostic.mockRestore(); logger.level = previousLogLevel; }
+    });
+
+    it('projects recipient work to a paired terminal on owned Machine snapshots', async () => {
+        const keys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(keys.publicKey), encryptionMode: 'e2ee' } });
+        const recipientKeys = tweetnacl.box.keyPair();
+        const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(recipientKeys.publicKey), encryptionMode: 'e2ee' } });
+        const dataKey = tweetnacl.randomBytes(32);
+        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            dataKey, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes,
+        });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
+            installationId: randomUUID(),
+            metadata: privacyKit.encodeBase64(encryptWithDataKey({ host: 'workstation' }, dataKey)),
+            dataEncryptionKey: ownerEnvelope } });
+        const terminal = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: 'new', signInMethod: 'terminal_pairing', kind: 'terminal', authority: 'account_automation',
+        });
+        const ownerTerminal = await terminal(owner.id);
+        const otherTerminal = await terminal(recipient.id);
+        const apiTokenId = randomUUID();
+        const apiToken = await auth.createApiToken({ accountId: owner.id, tokenId: apiTokenId,
+            label: await prepareE2eeAccountApiTokenLabel(owner.id, apiTokenId, 'Machine snapshot exclusion') });
+        const bearer = (token: string) => ({ authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const snapshot = (token: string) => app.inject({ method: 'POST', url: '/v1/machines/read-batch',
+                headers: bearer(token), payload: { machineIds: [machine.id] } });
+            const foreign = await snapshot(otherTerminal);
+            expect(foreign.statusCode, foreign.body).toBe(200);
+            expect(MachineReadBatchResponseV1Schema.parse(foreign.json()).results).toEqual([{ machineId: machine.id, status: 'not_found' }]);
+            expect((await snapshot(apiToken.token)).statusCode).toBe(403);
+            const bootstrap = await app.inject({ method: 'GET', url: '/v1/machines', headers: bearer(apiToken.token) });
+            expect(bootstrap.statusCode, bootstrap.body).toBe(200);
+            expect(bootstrap.json()).toEqual([expect.objectContaining({ id: machine.id })]);
+            expect(bootstrap.json()[0]).not.toHaveProperty('recipientWorkPending');
+            const settled = await snapshot(ownerTerminal);
+            expect(settled.statusCode, settled.body).toBe(200);
+            expect(MachineReadBatchResponseV1Schema.parse(settled.json()).results).toMatchObject([
+                { machineId: machine.id, status: 'found', machine: { recipientWorkPending: false, recipientWorkCursor: 0 } },
+            ]);
+            await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+                principal: { kind: 'account', accountId: recipient.id }, level: 'admin' }));
+            const pending = await snapshot(ownerTerminal);
+            expect(pending.statusCode, pending.body).toBe(200);
+            expect(MachineReadBatchResponseV1Schema.parse(pending.json()).results).toMatchObject([
+                { machineId: machine.id, status: 'found', machine: { recipientWorkPending: true, recipientWorkCursor: expect.any(Number) } },
+            ]);
+            const hostFacts = await app.inject({ method: 'GET', url: `/v1/machines/${machine.id}`,
+                headers: { ...bearer(ownerTerminal), accept: 'application/json;happier-machine-projection=host-facts' } });
+            expect(hostFacts.statusCode, hostFacts.body).toBe(200);
+            expect(hostFacts.json().machine).not.toHaveProperty('recipientWorkPending');
+            await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: recipient.id,
+                machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey),
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({
+                    dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes,
+                }) } });
+            const shared = await snapshot(otherTerminal);
+            expect(shared.statusCode, shared.body).toBe(200);
+            const [opening] = MachineReadBatchResponseV1Schema.parse(shared.json()).results;
+            expect(opening).toMatchObject({ status: 'found', machine: { access: { role: 'manage', accessState: 'ready' } } });
+            expect(opening).not.toHaveProperty('machine.recipientWorkPending');
+            expect(opening).not.toHaveProperty('machine.recipientWorkCursor');
+        }, { authentication: 'real' });
     });
 
     it('reads an owned fleet without a database round trip for every Machine', async () => {
