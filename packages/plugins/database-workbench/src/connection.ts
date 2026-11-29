@@ -10,8 +10,6 @@ import { PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServi
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import { builtinDatabaseConnectionEngine, databaseConnectionScheme, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
 import { builtinDatabaseCapabilities } from './capabilities.js';
-import { openPostgresqlConnection } from './postgresql.js';
-import { openMysqlConnection } from './mysql.js';
 import { openSqliteConnection } from './sqlite.js';
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1;
@@ -68,8 +66,14 @@ export async function openDatabaseConnection(input: Readonly<{
     });
     const engine = DatabaseBuiltinEngineIdV1Schema.parse(descriptor.engine);
     switch (engine) {
-        case 'postgresql': return { engine, ...await openPostgresqlConnection(input.connectionString, input.signal, { access: input.access }) };
-        case 'mysql': return { engine, ...await openMysqlConnection(input.connectionString, input.signal) };
+        case 'postgresql': {
+            const { openPostgresqlConnection } = await import('./postgresql.js');
+            return { engine, ...await openPostgresqlConnection(input.connectionString, input.signal, { access: input.access }) };
+        }
+        case 'mysql': {
+            const { openMysqlConnection } = await import('./mysql.js');
+            return { engine, ...await openMysqlConnection(input.connectionString, input.signal) };
+        }
         case 'sqlite': return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(input.connectionString)), { readOnly: input.access === 'read' }) };
     }
 }

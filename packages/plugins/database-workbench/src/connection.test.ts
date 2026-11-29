@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,6 +20,18 @@ const connections: DatabaseWorkbenchConnection[] = [];
 afterEach(async () => {
     await Promise.all(connections.splice(0).map(connection => connection.close()));
     await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
+});
+
+it('describes database endpoints without loading any network driver modules', async () => {
+    const { describeDatabaseConnection } = await import('./connection.js');
+    expect(describeDatabaseConnection('postgresql://alice:private@[::1]:5432/billing?token=private'))
+        .toMatchObject({ engine: 'postgresql', endpointLabel: '[::1]:5432' });
+    expect(describeDatabaseConnection('mysql://alice:private@db/billing')).toMatchObject({ endpointLabel: 'db' });
+    expect(describeDatabaseConnection('file:///private/billing.sqlite')).not.toHaveProperty('endpointLabel');
+
+    const loadedNetworkDriverModules = Object.keys(createRequire(import.meta.url).cache)
+        .filter(path => /[\\/]node_modules[\\/](pg|mysql2)[\\/]/u.test(path));
+    expect(loadedNetworkDriverModules).toHaveLength(0);
 });
 
 describe('manual Saved Secret native connection selection', () => {
@@ -101,12 +114,4 @@ it.skipIf(!mysqlAddress)('selects the real MySQL adapter for an acquired manual 
     expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: "SELECT 'manual-mysql'", parameters: [] } }))
         .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'manual-mysql' }] }] }] });
     expect(JSON.stringify(connection)).not.toContain(mysqlAddress!);
-});
-
-it('publishes only the parsed network endpoint in cold connection descriptors', async () => {
-    const { describeDatabaseConnection } = await import('./connection.js');
-    expect(describeDatabaseConnection('postgresql://alice:private@[::1]:5432/billing?token=private'))
-        .toMatchObject({ engine: 'postgresql', endpointLabel: '[::1]:5432' });
-    expect(describeDatabaseConnection('mysql://alice:private@db/billing')).toMatchObject({ endpointLabel: 'db' });
-    expect(describeDatabaseConnection('file:///private/billing.sqlite')).not.toHaveProperty('endpointLabel');
 });
