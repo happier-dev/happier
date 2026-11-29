@@ -53,6 +53,15 @@ Each item's **…** menu offers **Open**, **Show old versions** and **Delete…*
 Delete asks for confirmation first and is offered only when you may delete that
 Artifact. After a delete, the totals update from the Home.
 
+In 0.3 development builds, select several items with **Select**, or use **X**
+or **Space** on a focused row. **Shift + Arrow** extends the selection,
+**Cmd/Ctrl + A** selects the loaded rows, and **Escape** clears it. The selection
+bar offers **Delete**, **Delete old versions**, and **Remove file** for the
+selected items those operations apply to. It confirms the affected count first,
+then keeps each item's existing confirmation. Successful items leave the
+selection; a failed item stays selected and its error identifies it. Other kinds
+of stored data still open the page that owns their cleanup.
+
 **Ask an agent** starts an ordinary Session with a prompt about your storage.
 The agent reads the same numbers and proposes what to clear. Nothing is deleted
 without your approval.

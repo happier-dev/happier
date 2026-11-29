@@ -16,6 +16,13 @@ import {
   type CompositionSegment,
   type HappierChartPart,
 } from '@happier-dev/plugin-ui/presentation';
+import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { executeCatalogActionTargets } from '@/components/sessions/actions/openCatalogAction';
+import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
+import { Modal } from '@/modal';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StorageInventoryKindV1Schema, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PET_PACKAGE_LIMITS_V1 } from '@happier-dev/protocol/pets/constants';
@@ -701,6 +708,7 @@ function AccountStorageItems(
   const model = useHappierCollection<AccountStorageItem>({
     items: page,
     keyOf: readItemKey,
+    selection: 'multiple',
     openKey: null,
     onOpenChange: React.useCallback(
       (key: string | null) => {
@@ -887,6 +895,7 @@ function AccountStorageItems(
             <Collection<AccountStorageItem>
               testID="storage:collection"
               model={model}
+              selection={{ multiple: { store: model.selectionStore! } }}
               anatomy={anatomy}
               useRowActions={useStorageItemRowActions}
               // The owner asked for delete from this view: each row's "…" shows at rest, at both widths.
@@ -910,6 +919,8 @@ function AccountStorageItems(
                 />
               }
             />
+            <StorageItemSelection store={model.selectionStore!} items={page} onChanged={props.onChanged} />
+            {model.selection?.count ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
           </CoreCollectionScope>
         </ItemCommandsContext.Provider>
         {props.onMore && props.moreFailure ? (
@@ -1101,26 +1112,89 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
   };
 }
 
+/** Selected cleanup delegates dispatch and per-row typed failures to the catalog's existing target path. */
+function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; items: readonly AccountStorageItem[]; onChanged?: () => void }>) {
+  const selected = useListMultiSelectionStoreSnapshot(props.store);
+  useListSelectionBarPresence(props.store);
+  const scope = useActiveServerAccountScope();
+  const scopeKey = JSON.stringify([scope?.serverId, scope?.accountId]);
+  React.useEffect(() => {
+    const current = props.store.getSnapshot();
+    props.store.updateScope({ scopeKey, visibleOrderedKeys: current.visibleOrderedKeys, eligibleKeys: current.eligibleKeys });
+  }, [props.store, scopeKey]);
+  const [running, setRunning] = React.useState(false);
+  const forget = (key: string) => props.store.setSelectedKeys([...props.store.getSnapshot().selectedKeys].filter(value => value !== key));
+  const operations = useArtifactOperations(null, id => { forget(id); props.onChanged?.(); });
+  const trim = useTrimOldVersions(null, props.onChanged);
+  const removeFile = useRemoveDiscussionFile(scope, props.onChanged);
+  const rows = props.items.filter(item => selected.selectedKeys.has(item.key));
+  const artifacts = rows.filter(item => item.kind === 'artifacts' && item.row?.artifact.isDecrypted !== false
+    && readArtifactAccessCapabilities(item.row?.artifact.access).canManage);
+  const versions = rows.filter(item => item.kind === 'artifactOldVersions' && item.viewerMayTrim);
+  const files = rows.filter(item => item.location.kind === 'discussion' && item.viewerMayRemove);
+  const run = async (verb: string) => {
+    const targets = verb === 'delete' ? artifacts : verb === 'trim' ? versions : files;
+    if (running || !targets.length) return;
+    setRunning(true);
+    try {
+      if (!await Modal.confirm(t('sessionsList.selectionSelectedCount', { count: targets.length }), t('approvals.irreversibleNote'), {
+        destructive: true, confirmText: verb === 'trim' ? t('artifacts.browser.storageView.items.deleteOldVersions')
+          : verb === 'remove' ? t('artifacts.browser.storageView.discussion.removeFile') : t('artifacts.delete'),
+      })) return;
+      await executeCatalogActionTargets(targets.map(item => ({
+        label: itemTitle(item),
+        execute: async () => {
+          const artifact = item.row?.artifact;
+          const location = item.location;
+          const result = verb === 'delete' && artifact ? await operations.removeArtifact(artifact, false)
+            : verb === 'trim' ? await trim.run(item, false)
+              : location.kind === 'discussion' ? await removeFile.run({ discussionId: location.discussionId, messageId: location.messageId,
+                blobId: location.attachmentId ?? item.id, name: itemTitle(item), bytes: item.bytes ?? 0,
+                discussionTitle: item.discussionFile?.discussionTitle ?? null, own: item.discussionFile?.own === true }, false) : null;
+          if (result?.ok) forget(item.key);
+          return result;
+        },
+      })));
+    } catch (error) {
+      alertActionFailure(presentArtifactActionFailure(readArtifactActionFailure(error), t('artifacts.deleteError')));
+    } finally { setRunning(false); }
+  };
+  return <SelectionActionBar testID="storage:selection" placement="pinned" visible={selected.count > 0}
+    label={t('sessionsList.selectionSelectedCount', { count: selected.count })}
+    actions={[
+      { id: 'delete', label: t('artifacts.delete'), testID: 'storage:selection:delete', emphasis: 'destructive', disabled: running || !artifacts.length,
+        busy: running, onPress: () => fireAndForget(run('delete'), { tag: 'StorageSelection.delete' }) },
+      { id: 'trim', label: t('artifacts.browser.storageView.items.deleteOldVersions'), testID: 'storage:selection:trim', emphasis: 'destructive', disabled: running || !versions.length,
+        onPress: () => fireAndForget(run('trim'), { tag: 'StorageSelection.trim' }) },
+      { id: 'remove', label: t('artifacts.browser.storageView.discussion.removeFile'), testID: 'storage:selection:remove', emphasis: 'destructive', disabled: running || !files.length,
+        onPress: () => fireAndForget(run('remove'), { tag: 'StorageSelection.remove' }) },
+    ]} dismiss={{ label: t('common.cancel'), testID: 'storage:selection:dismiss', disabled: running, onPress: () => props.store.exit() }} />;
+}
+
 /** Clear an Artifact's retained versions through the mounted `artifact.revisions.trim`, after its confirmation. */
-function useTrimOldVersions(item: AccountStorageItem, onChanged?: () => void) {
+function useTrimOldVersions(item: AccountStorageItem | null, onChanged?: () => void) {
   const scope = useActiveServerAccountScope();
   const mounted = useMountedActionExecution(scope, { retainInvocation: true });
   const client = React.useMemo(() => scope ? createArtifactActionsClient(scope, createMountedArtifactActionExecute(mounted.execute)) : null,
     [scope, mounted.execute]);
   const [busy, setBusy] = React.useState(false);
-  const location = item.location;
-  const run = React.useCallback(async () => {
-    if (!client || location.kind !== 'artifact' || item.kind !== 'artifactOldVersions' || busy) return;
-    const confirmed = await confirmTrimOldVersions({ title: itemTitle(item), freesBytes: item.bytes ?? 0, limitAfter: null });
-    if (!confirmed) return;
+  const run = React.useCallback(async (target = item, presentFailure = true): Promise<ActionExecuteResult | null> => {
+    const location = target?.location;
+    if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || busy) return null;
+    const confirmed = await confirmTrimOldVersions({ title: itemTitle(target), freesBytes: target.bytes ?? 0, limitAfter: null });
+    if (!confirmed) return null;
     setBusy(true);
     try {
       const outcome = await client.trimRevisions({ artifactId: location.artifactId }, { confirmed: true });
-      if ('approvalId' in outcome) return;
-      if (!outcome.ok) { alertActionFailure(presentArtifactActionFailure(outcome.failure, t('artifacts.deleteError'))); return; }
+      if ('approvalId' in outcome) return null;
+      if (!outcome.ok) {
+        if (presentFailure) alertActionFailure(presentArtifactActionFailure(outcome.failure, t('artifacts.deleteError')));
+        return { ...outcome.failure, ok: false, error: outcome.failure.error ?? outcome.failure.code, errorCode: outcome.failure.code };
+      }
       onChanged?.();
+      return { ok: true, result: outcome.value };
     } finally { setBusy(false); }
-  }, [busy, client, item, location, onChanged]);
+  }, [busy, client, item, onChanged]);
   return { busy, run };
 }
 

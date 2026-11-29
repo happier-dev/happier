@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DiscussionAttachmentRemovedV1Schema } from '@happier-dev/protocol/discussions/attachments';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -30,22 +31,23 @@ export type DiscussionFileRemoval = Readonly<{
 export function useRemoveDiscussionFile(scope: ServerAccountScope | null, onChanged?: () => void) {
     const mounted = useMountedActionExecution(scope, { retainInvocation: true });
     const [busy, setBusy] = React.useState(false);
-    const run = React.useCallback(async (file: DiscussionFileRemoval) => {
-        if (!scope || busy) return;
+    const run = React.useCallback(async (file: DiscussionFileRemoval, presentFailure = true): Promise<ActionExecuteResult | null> => {
+        if (!scope || busy) return null;
         const confirmed = await confirmRemoveDiscussionFile({ name: file.name, discussionTitle: file.discussionTitle, own: file.own,
             freesBytes: file.bytes });
-        if (!confirmed) return;
+        if (!confirmed) return null;
         setBusy(true);
         try {
             const result = await mounted.execute('discussion.attachment.remove',
                 { discussionId: file.discussionId, messageId: file.messageId, blobId: file.blobId }, { confirmed: true });
-            if (!result.ok) { alertActionFailure({ reason: t('artifacts.deleteError'), code: result.errorCode ?? null }); return; }
+            if (!result.ok) { if (presentFailure) alertActionFailure({ reason: t('artifacts.deleteError'), code: result.errorCode ?? null }); return result; }
             const removal = DiscussionAttachmentRemovedV1Schema.safeParse(result.result);
             if (removal.success) {
                 readRegisteredDiscussionRepository(scope, { serverId: scope.serverId })
                     ?.recordAttachmentRemoval(file.discussionId, file.messageId, removal.data);
             }
             onChanged?.();
+            return result;
         } finally { setBusy(false); }
     }, [busy, mounted, onChanged, scope]);
     return { busy, run };

@@ -6,6 +6,29 @@ import type { InputTypePickerHostContext } from './InputTypePickerHostProvider';
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
+/** Already-bound selected effects share one per-row outcome presenter, including preparation failures. */
+export async function executeCatalogActionTargets(targets: readonly Readonly<{
+    label: string;
+    execute: () => Promise<ActionExecuteResult | null>;
+}>[]): Promise<void> {
+    const [{ presentActionExecutionFailure, presentActionExecutionResult }, { alertActionFailure, readSafeFailureDetails }] = await Promise.all([
+        import('@/sync/ops/actions/resolveActionExecutionFailureMessage'), import('@/utils/errors/alertActionFailure'),
+    ]);
+    for (const target of targets) {
+        let result: ActionExecuteResult | null;
+        try { result = await target.execute(); }
+        catch (error) { result = { ok: false, ...normalizeActionExecutorThrownError(error, 'catalog.selectedSession') }; }
+        if (result === null) continue;
+        if (result.ok) presentActionExecutionResult(result);
+        else if (!isActionApprovalDeclinedErrorCode(result.errorCode)) alertActionFailure({
+            title: target.label, reason: presentActionExecutionFailure(result).reason,
+            code: result.errorCode, requestId: result.requestId, failureCause: result.failureCause,
+            context: { ...readSafeFailureDetails(result.details),
+                ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }) },
+        });
+    }
+}
+
 /** Catalog Actions share the ordinary draft, form and executor owners on every UI entry. */
 export async function openCatalogAction(params: Readonly<{
     spec: ActionSpec;
@@ -24,25 +47,11 @@ export async function openCatalogAction(params: Readonly<{
 }>): Promise<void> {
     const executeInput = async (candidate: Readonly<Record<string, unknown>>): Promise<ActionExecuteResult | null> => {
         if (!params.targets || params.targetMode === 'ask') return params.execute(candidate);
-        const [{ presentActionExecutionFailure, presentActionExecutionResult }, { alertActionFailure, readSafeFailureDetails }] = await Promise.all([
-            import('@/sync/ops/actions/resolveActionExecutionFailureMessage'), import('@/utils/errors/alertActionFailure'),
-        ]);
         const contextualFields = new Set(Object.keys(getActionContextualDefaults(params.spec.id, candidate) ?? {}));
         const commonInput = Object.fromEntries(Object.entries(candidate).filter(([field]) => !contextualFields.has(field)));
-        for (const target of params.targets) {
-            const input = bindContextualActionToolInput({ actionId: params.spec.id, input: commonInput, context: target.context });
-            let result: ActionExecuteResult | null;
-            try { result = await target.execute(input); }
-            catch (error) { result = { ok: false, ...normalizeActionExecutorThrownError(error, 'catalog.selectedSession') }; }
-            if (result === null) continue;
-            if (result.ok) presentActionExecutionResult(result);
-            else if (!isActionApprovalDeclinedErrorCode(result.errorCode)) alertActionFailure({
-                title: target.label, reason: presentActionExecutionFailure(result).reason,
-                code: result.errorCode, requestId: result.requestId, failureCause: result.failureCause,
-                context: { ...readSafeFailureDetails(result.details),
-                    ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }) },
-            });
-        }
+        await executeCatalogActionTargets(params.targets.map(target => ({ label: target.label, execute: () => target.execute(
+            bindContextualActionToolInput({ actionId: params.spec.id, input: commonInput, context: target.context }),
+        ) })));
         return null;
     };
     const input = { ...buildActionDraftInput({ actionId: params.spec.id, context: params.context }), ...params.initialInput };

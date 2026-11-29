@@ -258,9 +258,11 @@ const MIXED_IMAGES: StorageInventoryV1 = {
 async function serve(limit: number | null, options: Readonly<{
   counts?: boolean;
   artifactBilledBytes?: number;
+  refuseArtifactRead?: string;
   pages?: readonly [readonly unknown[], readonly unknown[]];
   /** The read's summary in place of the default Account's. */
   summary?: StorageInventoryV1;
+  refuseRemovalBlob?: string;
   refuseFirstOnce?: boolean;
   refuseNamesOnce?: boolean;
   /** The Home refuses the first ask for the next page with its typed cursor refusal. */
@@ -336,9 +338,17 @@ async function serve(limit: number | null, options: Readonly<{
           // The read batch carries the header row only; sizes come from the storage read.
           if (!row) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
           const { storedSizeBytes: _size, ...header } = row;
-          return row ? { artifactId, ok: true, artifact: header, recipientCensus: null }
+          return row ? { artifactId, ok: true, artifact: { ...header, ...((request.body as { projection?: string }).projection === 'headers' ? {} : { body: encodePlainArtifactStoredContent({ body: 'Plan' }) }) }, recipientCensus: null }
             : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
         });
+      if (request.method === 'GET' && [LARGE, UNKNOWN].some(id => request.path === `/v1/artifacts/${id}`)) {
+        if (request.path.endsWith(options.refuseArtifactRead ?? 'no-refusal')) return Response.json({ error: 'forbidden' }, { status: 403 });
+        return Response.json({ ...rows.find(row => request.path.endsWith(row.id)), body: encodePlainArtifactStoredContent({ body: 'Plan' }) });
+      }
+      if (request.method === 'DELETE' && [LARGE, UNKNOWN].some(id => request.path.startsWith(`/v1/artifacts/${id}/revision/`))) {
+        mutations.push({ method: request.method, path: request.path });
+        return Response.json({ success: true });
+      }
       if (request.method === 'GET' && request.path === `/v1/artifacts/${SMALL}/revisions`)
         return Response.json({ revisions: [1, 2, 3].map((bodyVersion) => ({ bodyVersion, createdAt: bodyVersion, sizeBytes: 4_000_000 })),
           retentionCount: 10 });
@@ -349,7 +359,8 @@ async function serve(limit: number | null, options: Readonly<{
       }
       if (request.method === 'DELETE' && request.path.includes('/attachments/')) {
         mutations.push({ method: request.method, path: request.path });
-        return Response.json({ blobId: BLOB, removedByAccountId: ACCOUNT, removedAt: 5 });
+        if (options.refuseRemovalBlob && request.path.includes(options.refuseRemovalBlob)) return Response.json({ error: 'discussion_manage_denied' }, { status: 403 });
+        return Response.json({ blobId: request.path.includes(BLOB3) ? BLOB3 : BLOB, removedByAccountId: ACCOUNT });
       }
       if (request.path === '/v1/artifacts' && request.method === 'GET') {
         // A read of the whole library; a read of exact ids (the page's names) is bounded by the page.
@@ -621,6 +632,73 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     }
   });
 
+  it.each([
+    ['trim', `artifactOldVersions-${SMALL}`, `/v1/artifacts/${SMALL}/revisions`],
+    ['remove', `discussionAttachments-${BLOB}`, '/attachments/'],
+    ['delete', LARGE, `/v1/artifacts/${LARGE}`],
+  ])('runs selected %s through the existing storage operation', async (verb, key, path) => {
+    const disconnect = await serve(null);
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(itemOrder(screen)).toContain(key));
+      const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
+      expect(collection.props.selection?.multiple).toBeDefined();
+      await act(async () => { collection.props.selection.multiple.store.setSelectedKeys([key]); });
+      const bar = () => screen.findAll(node => node.props.testID === 'storage:selection' && node.props.actions).at(0);
+      await vi.waitFor(() => expect(bar()?.props.actions.find((action: { id: string }) => action.id === verb)?.disabled).toBe(false));
+      expect(mutations).toEqual([]);
+      await act(async () => { await bar()!.props.actions.find((action: { id: string }) => action.id === verb).onPress(); });
+      await vi.waitFor(() => expect(mutations.some(request => request.method === 'DELETE' && request.path.includes(path))).toBe(true));
+    } finally { await screen.unmount(); await disconnect(); }
+  });
+
+  it('retains a refused selected file while removing its selected sibling, and dismissal clears the shared selection', async () => {
+    const disconnect = await serve(null, { pages: [[...PAGE_1, { ...file(BLOB3, 'discussion-2', 'message-3', 1_000), viewerMayRemove: true }], []],
+      refuseRemovalBlob: BLOB3 });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(itemOrder(screen)).toContain(`discussionAttachments-${BLOB3}`));
+      const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
+      const store = collection.props.selection.multiple.store;
+      await act(async () => { store.setSelectedKeys([`discussionAttachments-${BLOB}`, `discussionAttachments-${BLOB3}`]); });
+      const bar = screen.findAll(node => node.props.testID === 'storage:selection' && node.props.actions).at(0)!;
+      await act(async () => { bar.props.actions.find((action: { id: string }) => action.id === 'remove').onPress(); });
+      await vi.waitFor(() => expect(mutations.filter(request => request.path.includes('/attachments/'))).toHaveLength(2));
+      await vi.waitFor(() => expect([...store.getSnapshot().selectedKeys]).toEqual([`discussionAttachments-${BLOB3}`]));
+      const { Modal } = await import('@/modal');
+      await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.some(call => call[0] === 'api-trace-export.har')).toBe(true));
+      const failure = vi.mocked(Modal.alert).mock.calls.find(call => call[0] === 'api-trace-export.har')!;
+      const details = failure[2]?.find(button => button.text === 'approvals.technicalDetails');
+      expect(details).toBeDefined();
+      await act(async () => { details?.onPress?.(); });
+      expect(Modal.alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('discussion_manage_denied'));
+      await act(async () => { store.exit(); });
+      expect(store.getSnapshot().count).toBe(0);
+    } finally { await screen.unmount(); await disconnect(); }
+  });
+
+  it('continues selected artifact deletion when a sibling cannot be prepared', async () => {
+    const disconnect = await serve(null, { pages: [[PAGE_1[0], PAGE_2[0]], []], refuseArtifactRead: LARGE });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(itemOrder(screen)).toEqual(expect.arrayContaining([LARGE, UNKNOWN])));
+      const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
+      const store = collection.props.selection.multiple.store;
+      await act(async () => { store.setSelectedKeys([LARGE, UNKNOWN]); });
+      const bar = () => screen.findAll(node => node.props.testID === 'storage:selection' && node.props.actions).at(0);
+      await vi.waitFor(() => expect(bar()?.props.actions.find((action: { id: string }) => action.id === 'delete')?.disabled).toBe(false));
+      await act(async () => { bar()!.props.actions.find((action: { id: string }) => action.id === 'delete').onPress(); });
+      await vi.waitFor(() => expect(mutations).toContainEqual(expect.objectContaining({ method: 'DELETE', path: expect.stringContaining(`/v1/artifacts/${UNKNOWN}/revision/`) })));
+      await vi.waitFor(() => expect([...store.getSnapshot().selectedKeys]).toEqual([LARGE]));
+    } finally { await screen.unmount(); await disconnect(); }
+  });
+
   it("clears an Artifact's old versions and removes a Discussion file through their Actions, from each row's menu", async () => {
     const disconnect = await serve(null);
     try {
@@ -797,9 +875,9 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
           .at(0);
         await vi.waitFor(() => expect(rowMenu(`discussionAttachments-${BLOB}`)).toBeDefined());
         const ids = (key: string) => ((rowMenu(key)?.props.items ?? []) as Array<{ id: string }>).map((item) => item.id);
-        expect(ids(`discussionAttachments-${BLOB}`)).toEqual(['show', 'remove']);
+        expect(ids(`discussionAttachments-${BLOB}`)).toEqual(['show', 'remove', 'selection.select']);
         // Someone else's file the server does not let this viewer remove still opens where it lives.
-        await vi.waitFor(() => expect(ids(`discussionAttachments-${OTHER_BLOB}`)).toEqual(['show']));
+        await vi.waitFor(() => expect(ids(`discussionAttachments-${OTHER_BLOB}`)).toEqual(['show', 'selection.select']));
         await act(async () => { await rowMenu(`discussionAttachments-${BLOB}`)!.props.onSelect('show'); });
         const pushed = String(routerMock.spies.push.mock.calls.at(-1)?.[0] ?? '');
         expect(pushed).toContain('discussion-1');

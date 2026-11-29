@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { openCatalogAction } from './openCatalogAction';
+import { executeCatalogActionTargets, openCatalogAction } from './openCatalogAction';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -18,6 +18,24 @@ vi.mock('@/modal', async () => {
 });
 
 beforeEach(() => vi.clearAllMocks());
+
+it('isolates preparation failures per selected row, keeps typed causes and continues without an input form', async () => {
+    const seen: string[] = [];
+    await executeCatalogActionTargets([
+        { label: 'Unreadable file', execute: async () => { seen.push('first'); throw new Error('artifact_content_unavailable'); } },
+        { label: 'Refused file', execute: async () => { seen.push('second'); return {
+            ok: false, errorCode: 'unsupported_action', error: 'unsupported_action', requestId: 'row-request',
+        }; } },
+        { label: 'Healthy file', execute: async () => { seen.push('third'); return { ok: true, result: {} }; } },
+    ]);
+    expect(seen).toEqual(['first', 'second', 'third']);
+    expect(vi.mocked(Modal.alert).mock.calls.map(call => call[0])).toEqual(['Unreadable file', 'Refused file']);
+    const details = vi.mocked(Modal.alert).mock.calls[1]?.[2]?.find(button => button.quiet === true);
+    details?.onPress?.();
+    expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('unsupported_action');
+    expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('row-request');
+    expect(Modal.show).not.toHaveBeenCalled();
+});
 
 it('seeds domain input once, rebinds selected identities and leaves canceled targets quiet', async () => {
     const seen: unknown[] = [];
