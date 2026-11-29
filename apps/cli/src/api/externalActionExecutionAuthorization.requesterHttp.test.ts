@@ -1304,6 +1304,26 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     }
   });
 
+  it.each([
+    { name: 'structured Home error', bodyCode: 'internal_error', expectedCode: 'internal_error' },
+    { name: 'unrecognized error', bodyCode: 'unrecognized_home_error', expectedCode: undefined },
+  ])('preserves the typed cause from a $name on the mint route', async ({ bodyCode, expectedCode }) => {
+    vi.spyOn(axios, 'post').mockResolvedValue({
+      status: 500,
+      data: { error: 'Internal Server Error', code: bodyCode, message: 'An unexpected error occurred', statusCode: 500 },
+    });
+    const outcome = await executionAuthorizationOwner.mintExternalActionExecutionAuthorization({
+      actionId: 'ui.current_context.read', envelope: { ...envelope, input: {} }, machineId: target.machineId,
+      pat: accountToken, serverHttpBaseUrl: 'https://home.test',
+    });
+    expect(outcome).toEqual({
+      ok: false, code: 'auth_unavailable', retryable: true,
+      ...(expectedCode ? { failureCause: {
+        phase: 'home.authorization.mint', errorClass: 'HttpStatusError', errorCode: expectedCode, httpStatus: 500,
+      } } : {}),
+    });
+  });
+
   it('preserves retryable Home mint transport failure during requester preparation', async () => {
     const post = vi.spyOn(axios, 'post').mockRejectedValue(Object.assign(new Error('private connection detail'), { code: 'ECONNRESET' }));
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 7,

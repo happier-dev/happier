@@ -10,8 +10,8 @@ import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { projectExternalActionHttpFailureV1, type ExternalActionHttpErrorCode } from '@happier-dev/protocol/actions/externalActionHttpError';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionHttpErrorCodeSchema, projectExternalActionHttpFailureV1, type ExternalActionHttpErrorCode } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type ExternalActionAuthorizationHttpFailure = Pick<ActionExecuteFailure, 'details' | 'failureCause' | 'requestId'> & Readonly<{
   ok: false;
@@ -135,7 +135,14 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
     return { ok: false, code: 'server_unavailable' };
   }
   if (response.status < 200 || response.status >= 300) {
+    // Home's shared 5xx handler sits outside the Action refusal envelope.
+    const homeCode = response.status >= 500 && response.data && typeof response.data === 'object' && 'code' in response.data
+      ? ExternalActionHttpErrorCodeSchema.safeParse(response.data.code) : undefined;
     return { ok: false, code: 'auth_unavailable',
+      ...(homeCode?.success ? { failureCause: readActionFailureCauseV1({
+        phase: 'home.authorization.mint', errorClass: 'HttpStatusError',
+        errorCode: homeCode.data, httpStatus: response.status,
+      }) } : {}),
       ...(classifyServerEndpointError(createHttpStatusError(response.status, 'Home authorization unavailable')).retryable
         ? { retryable: true as const } : {}) };
   }
