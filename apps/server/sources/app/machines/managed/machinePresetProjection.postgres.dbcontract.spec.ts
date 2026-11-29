@@ -66,16 +66,19 @@ describe('preset projection cost on disposable PostgreSQL', () => {
         const census = await readMachinePresetRecipientCensus({ accountId: manager.id, input: { homeId, owner } });
         if (census.kind !== 'ready') throw new Error('Expected manager census');
         const ids = Array.from({ length: 32 }, () => randomUUID()).sort();
-        await db.managedMachinePreset.createMany({ data: ids.map((id, index) => ({
-            id, homeId, teamId: team.id, name: '',
-            ...(index % 2 === 0 ? { controllerMachineId: controller.id, controllerInstallationId: controller.installationId } : {}),
-            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee',
-                ...(index % 2 !== 0 ? { controllerPoolId: poolId } : {}),
-                ...sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
-                    content: { v: 1, name: 'Owed', setup: { scripts: [{ body: 'echo ready' }] } },
-                    recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes }),
-            }),
-        })) });
+        await db.managedMachinePreset.createMany({ data: ids.map((id, index) => {
+            const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+                content: { v: 1, name: 'Owed', setup: { scripts: [{ body: 'echo ready' }] } },
+                recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
+            return {
+                id, homeId, teamId: team.id, name: '',
+                ...(index % 2 === 0 ? { controllerMachineId: controller.id, controllerInstallationId: controller.installationId } : {}),
+                launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee',
+                    ...(index % 2 !== 0 ? { controllerPoolId: poolId } : {}),
+                    content: sealed.content, recipients: [...sealed.recipients],
+                }),
+            };
+        }) });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: joining.id, role: 'member' } });
         const custodyReads: string[] = [];
         const stopObserving = observePrismaRequests(db, { before: ({ model, action }) => {
