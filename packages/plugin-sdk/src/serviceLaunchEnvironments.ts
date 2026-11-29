@@ -22,7 +22,12 @@ export type PluginServiceLaunchEnvironmentInputV1 = Readonly<{
     serviceId: string;
     /** The admitted declaration name or native target label for display. */
     serviceName?: string;
-    executionPlacement: Readonly<{ mode: 'spawn' | 'native'; machineId: string }>;
+    executionPlacement: Readonly<{
+        mode: 'spawn' | 'native';
+        machineId: string;
+        /** The admitted native lifecycle cannot establish access to daemon loopback. */
+        hostLoopback?: 'unverified';
+    }>;
     /** Admitted physical execution-root comparison identity, equal to removal.worktreePath.
      * Host-private; retain verbatim so cleanup needs no filesystem lookup after deletion. */
     physicalRootIdentity: string;

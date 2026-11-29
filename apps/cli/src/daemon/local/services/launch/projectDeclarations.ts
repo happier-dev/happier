@@ -1017,7 +1017,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                             requester: { accountId: ingress.machineAdmission!.actorAccountId,
                                 installationId: ingress.machineAdmission!.installationId },
                             executionPlacement: { mode: current.processMode.kind === 'native' ? 'native' as const : 'spawn' as const,
-                                machineId: current.plan.workspace.machineId },
+                                machineId: current.plan.workspace.machineId,
+                                // The admitted Docker engine can run outside the daemon's network namespace.
+                                ...(builtinNative ? { hostLoopback: 'unverified' as const } : {}) },
                             assignedPorts: runtimeInputs.assignment.listenerPorts,
                             requestListenerPorts: listenerKeys => getHostWorktreePortsOwner().assign({
                                 rootPath: listenerRootPath, listenerKeys, signal }),

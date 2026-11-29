@@ -100,7 +100,10 @@ lifetime, and projects each optional contribution warning on the running Service
 A contribution can supply a public `diagnostic` with a code and a message. Its
 `reason` stays private. Omitted diagnostics use the ordinary optional integration
 warning. Telemetry supplies public capture reasons such as an occupied listener
-port.
+port. A Worktree Start owned by native Compose marks daemon loopback unverified
+in the private launch input. Capture returns `unsupported_execution_placement`
+without binding listeners or changing the original launch environment. Start
+continues and the running Service shows the Capture warning.
 
 The required `physicalRootIdentity` is the execution source's physical root in
 the worktree-port owner's canonical comparison form. Retain it verbatim: the

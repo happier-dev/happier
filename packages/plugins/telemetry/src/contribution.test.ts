@@ -30,6 +30,14 @@ describe('local capture SDK launch contribution', () => {
   expect(await on.prepare({ ...original, requester: undefined })).toEqual({ kind: 'unchanged' });
   expect(await on.prepare({ ...original, executionPlacement: { mode: 'spawn', machineId: 'remote' } })).toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'unsupported_execution_placement' });
  });
+ it('refuses Capture before reading or allocating for a native launch without host loopback', async () => {
+  const unexpected = () => { throw new Error('Unexpected private environment or listener access'); };
+  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true, acquireLocalCapture: unexpected });
+  const executionPlacement = { mode: 'native', machineId: 'machine', hostLoopback: 'unverified' } as const;
+  await expect(contribution.prepare({ ...input({}), executionPlacement, readEnvironment: unexpected, requestListenerPorts: unexpected }))
+   .resolves.toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable',
+    reason: 'unsupported_execution_placement', diagnostic: { code: 'telemetry_capture_unavailable' } });
+ });
  it('groups credential-distinct URLs by upstream, binds B assignments, preserves authored OTLP and releases real sockets', async () => {
   const f = createCaptureSqliteFixture();
   const runtime = createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });

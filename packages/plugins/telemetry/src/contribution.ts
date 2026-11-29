@@ -21,7 +21,7 @@ function captureUnavailableMessage(reason: string): string {
  switch (reason) {
   case 'EADDRINUSE': return "Capture isn't available: the listener port is already in use.";
   case 'EACCES': return "Capture isn't available: the listener port could not be opened.";
-  case 'unsupported_execution_placement': return "Capture isn't available on this execution Machine.";
+  case 'unsupported_execution_placement': return "Capture isn't available in this service's execution environment.";
   case 'unsupported_otlp_transport': return "Capture isn't available with the configured OTLP protocol.";
   default: return "Capture isn't available: capture setup could not be completed.";
  }
@@ -38,7 +38,8 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
   // Captures belong to the admitted launch requester; an unattributed launch records nothing.
   if (!input.requester || !await options.readEnabled(scope)) return { kind: 'unchanged' };
   const ownerAccountId = input.requester.accountId;
-  if (input.executionPlacement.machineId !== input.workspace.machineId) return unavailable('unsupported_execution_placement');
+  if (input.executionPlacement.machineId !== input.workspace.machineId
+      || input.executionPlacement.hostLoopback === 'unverified') return unavailable('unsupported_execution_placement');
   const { projectedEnvironment: environment } = await input.readEnvironment();
   const selected: { slot: string; offer: Omit<CaptureUrlOffer, 'assignedPort'> }[] = [];
   const keys = new Set<string>();
