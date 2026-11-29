@@ -113,6 +113,27 @@ describe('portable plugin brand Resource admission', () => {
         expect(owner.getPluginBrandAsset('acme.brand')).toEqual({ state: 'retired' });
     });
 
+    it('projects the verified brand for each admitted source revision without a package inventory', async () => {
+        const bytes = await createPng(64, 64);
+        const fixture = await brandFixture({ pluginId: 'acme.source-brand', bytes });
+        const registry = { resources: [fixture.contribution] };
+        const initial = await createStablePluginResourcesOwner({
+            registry,
+            generations: new Map([[fixture.occurrenceId.pluginId, { ...fixture.occurrenceId, files: null }]]),
+        });
+        initial.retirePlugin(fixture.occurrenceId.pluginId);
+
+        const updated = await createStablePluginResourcesOwner({
+            registry,
+            generations: new Map([[fixture.occurrenceId.pluginId, {
+                ...fixture.occurrenceId, immutableGenerationId: 'source-revision-two', files: null,
+            }]]),
+        });
+        expect(updated.getPluginBrandAsset(fixture.occurrenceId.pluginId)).toMatchObject({
+            state: 'available', digest: digest(bytes), width: 64, height: 64,
+        });
+    });
+
     it('turns missing, malformed, rectangular, and over-budget declared brand files into fallbacks without rejecting the plugin', async () => {
         const valid = await createPng(64, 64);
         const malformed = await brandFixture({

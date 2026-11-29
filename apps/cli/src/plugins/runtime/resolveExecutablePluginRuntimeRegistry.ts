@@ -1240,7 +1240,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const rootPath = authority.kind === 'bundled_first_party' ? authority.resolvedRoot
                 : authority.kind === 'development' ? authority.canonicalRoot : null;
             if (!rootPath || (target && !pluginSourceCustodyEqual(resolvePluginSourceCustody(authority), custody))) continue;
-            resourceGenerations.set(pluginId, { pluginId, immutableGenerationId: occurrenceId, rootPath, files: null });
+            const brand = (target?.manifest ?? declaration.manifest).brand;
+            resourceGenerations.set(pluginId, {
+                pluginId, immutableGenerationId: occurrenceId, rootPath, files: null,
+                ...(brand?.iconResourceId === undefined ? {} : { brandIconResourceId: brand.iconResourceId }),
+                ...(brand?.monochrome === undefined ? {} : { brandMonochrome: brand.monochrome }),
+            });
         }
     }
     const hasCommittedResourceActivationTarget = (pluginId: string): boolean => {

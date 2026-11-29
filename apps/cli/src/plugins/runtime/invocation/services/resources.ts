@@ -1339,10 +1339,15 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 const bytes = await withStableResourceErrors(() => observePackagedBytes(
                     admitted, MAX_PLUGIN_RESOURCE_BYTES, () => undefined, file.byteLength,
                 ));
-                if (qualifiesAsBrand) {
-                    dimensions = await decodePortablePluginBrandPng(bytes);
-                    if (!dimensions) brandAssetsByPluginId.set(contribution.pluginId, brandAssetFallback('invalid'));
-                }
+                if (qualifiesAsBrand) dimensions = await decodePortablePluginBrandPng(bytes);
+            } else if (qualifiesAsBrand) {
+                const bytes = await withStableResourceErrors(() => observePackagedBytes(
+                    admitted, MAX_PLUGIN_BRAND_ICON_BYTES, () => undefined,
+                ));
+                dimensions = await decodePortablePluginBrandPng(bytes);
+            }
+            if (qualifiesAsBrand && !dimensions) {
+                brandAssetsByPluginId.set(contribution.pluginId, brandAssetFallback('invalid'));
             }
             const byId = admittedByPlugin.get(contribution.pluginId) ?? new Map<string, AdmittedResource>();
             if (byId.has(contribution.id)) {
