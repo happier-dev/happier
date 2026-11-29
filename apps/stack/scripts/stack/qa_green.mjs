@@ -13,7 +13,7 @@ import { readJsonIfExists, writeJsonAtomic } from '../utils/fs/json.mjs';
  * hosts (the build), its server and daemon loaded from that tree (Protocol included), and one fake
  * Agent started (`--verify` on a QA bed, whose Claude is the fake Claude). Plain QA reloads select it
  * instead of HEAD (prepareSourceRuntimeReload), so committed code that does not load never reaches an
- * acceptance Stack. The rolling HEAD job kicks it after every commit; one check runs at a time and
+ * acceptance Stack. The rolling HEAD job kicks it after a green runtime verdict; one check runs at a time and
  * always takes the newest HEAD, so commits that land during a check coalesce into the next one.
  * The base trees a check prepares are the shared per-revision bases acceptance reloads adopt.
  */
@@ -53,10 +53,14 @@ export async function readQaGreen({ stateDir }) {
  * Every verdict is appended to checks.log; a READY one moves green forward (never backwards: a
  * rewound HEAD proven later is not newer than the green it descends from).
  */
-export async function runQaGreenPass({ repoDir, stateDir, check, log = () => {} }) {
+export async function runQaGreenPass({ repoDir, stateDir, check, ready = async () => true, log = () => {} }) {
   const head = await git(repoDir, ['rev-parse', 'HEAD']);
   const last = await readJsonIfExists(join(stateDir, 'checked.json')).catch(() => null);
   if (last?.revision === head) return { revision: head, skipped: true };
+  if (!await ready(head)) {
+    log(`[qa-green] waiting for a green runtime entry verdict for ${head}`);
+    return { revision: head, status: 'UNAVAILABLE' };
+  }
   await mkdir(stateDir, { recursive: true });
   const startedAt = Date.now();
   const verdict = await check(head);
@@ -110,11 +114,16 @@ export async function checkRevisionOnBed({ repoDir, stackName, revision, env = p
 export async function runQaGreenRolling({ repoDir, env = process.env, stackName = env.HAPPIER_STACK_QA_GREEN_STACK || DEFAULT_QA_GREEN_STACK,
   signal, check = revision => checkRevisionOnBed({ repoDir, stackName, revision, env, signal }), log = message => console.error(message) }) {
   const stateDir = await resolveQaGreenStateDir({ repoDir, env });
+  const { readRollingRuntimeEntryVerdict } = await import('../../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const ready = async revision => {
+    const verdict = readRollingRuntimeEntryVerdict({ repo: repoDir, env });
+    return verdict?.revision === revision && verdict.status === 'GREEN';
+  };
   for (;;) {
     let last;
     try {
       await withWorkspaceBundleLock(async () => {
-        do last = await runQaGreenPass({ repoDir, stateDir, check, log });
+        do last = await runQaGreenPass({ repoDir, stateDir, check, ready, log });
         while (!last.skipped && last.status !== 'UNAVAILABLE');
       }, { lockPath: join(stateDir, 'check.lock'), timeoutMs: null, wait: false });
     } catch (error) {

@@ -514,9 +514,6 @@ if [ "$1" = update-ref ] && [ "${'$'}{2-}" = -m ]; then
   case "$head" in
   ${moves}
   esac
-  if [ "$head" = "$TEST_FINAL_HEAD" ]; then
-    [ -f "$TEST_FINAL_ACTIVE" ] || { echo 'Final CAS ran outside the entry grant' >&2; exit 94; }
-  fi
 fi
 exec "$real_git" "$@"
 `, { mode: 0o755 });
@@ -840,38 +837,10 @@ test('only a packet that clears a fleet preflight input drift runs ahead of wait
   await wrongBytes.closed;
 });
 
-for (const scenario of ['one combined check', 'bisected refusal', 'known missing import', 'refused writer retires', 'arrival during the check']) {
-  test(`checks queued CLI packets as one exact tree (${scenario})`, { skip: !hasFlock }, async t => {
-    const badEntry = scenario === 'bisected refusal';
-    const retired = scenario === 'refused writer retires';
-    const badImport = scenario === 'known missing import' || retired;
-    const bad = badEntry || badImport;
-    const late = scenario === 'arrival during the check';
+for (const scenario of ['all valid', 'missing producer']) {
+  test(`lands queued CLI packets with one ref move (${scenario})`, { skip: !hasFlock }, async t => {
+    const badImport = scenario === 'missing producer';
     const { f } = treeGraphReplayFixture(t);
-    const probeLog = path.join(f.cwd, 'group-probes');
-    const lateReady = path.join(f.cwd, 'late-writer-ready');
-    f.write('apps/stack/scripts/perf/entry-load.mjs', `
-      import { appendFileSync, existsSync, readdirSync } from 'node:fs';
-      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
-      export async function loadEntryGraph({ id, entry }) {
-        const files = readdirSync('apps/cli/src').filter(name => /^group-[1-5][.]mjs$/.test(name)).sort();
-        appendFileSync(process.env.TEST_PROBE_LOG, JSON.stringify(files) + String.fromCharCode(10));
-        if (process.env.TEST_LATE_READY && files.length === Number(process.env.TEST_WAIT_GROUP_SIZE)) {
-          for (let attempt = 0; !existsSync(process.env.TEST_LATE_READY) && attempt < 500; attempt++) {
-            await new Promise(resolve => setTimeout(resolve, 20));
-          }
-          if (!existsSync(process.env.TEST_LATE_READY)) throw new Error('Late writer never reached the queue');
-        }
-        try {
-          for (const file of files) await import(new URL('../../../cli/src/' + file, import.meta.url));
-          return { graph: id, entry, status: 'passed', elapsedMs: 1 };
-        } catch (error) {
-          return { graph: id, entry, status: 'failed', elapsedMs: 1, loadError: { message: error.message } };
-        }
-      }
-    `);
-    f.git('add', '--', 'apps/stack/scripts/perf/entry-load.mjs');
-    f.git('commit', '-qm', 'test: record exact probe trees');
     const head = f.git('rev-parse', 'HEAD').trim();
     const tickets = path.join(f.cwd, '.git', 'p03-commit-partial.lock.writers');
     const predecessor = path.join(tickets, '0000000000000000-blocker');
@@ -888,7 +857,6 @@ for (const scenario of ['one combined check', 'bisected refusal', 'known missing
     const startWriter = async id => {
       const file = `apps/cli/src/group-${id}.mjs`;
       let source = 'export const value = 1;\n';
-      if (id === 2 && badEntry) source = 'throw new Error("bad group packet");\n';
       if (id === 2 && badImport) source = 'import "./missing-group-producer.mjs";\n';
       f.write(file, source);
       const message = `group-message-${id}`;
@@ -898,8 +866,7 @@ for (const scenario of ['one combined check', 'bisected refusal', 'known missing
       ], { cwd: f.cwd, stdio: ['ignore', 'ignore', 'pipe'], env: {
         ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(id),
         HAPPIER_COMMIT_TYPECHECK_GATE: 'report', HAPPIER_COMMIT_TYPECHECK_DIR: path.join(f.cwd, '.git', 'typecheck-state'),
-        TEST_GROUP_QUEUE: '1', TEST_PROBE_LOG: probeLog,
-        TEST_LATE_READY: late || retired ? lateReady : '', TEST_WAIT_GROUP_SIZE: retired ? '3' : '4',
+
       } });
       t.after(() => { if (child.exitCode === null) child.kill(); });
       let stderr = '';
@@ -913,50 +880,16 @@ for (const scenario of ['one combined check', 'bisected refusal', 'known missing
       }
     };
     for (const id of [1, 2, 3, 4]) await startWriter(id);
-    const probeStarted = late || retired ? new Promise((resolve, reject) => {
-      const watcher = fs.watch(f.cwd, (_, file) => {
-        if (file !== path.basename(probeLog)) return;
-        watcher.close();
-        resolve(true);
-      });
-      watcher.once('error', reject);
-      t.after(() => watcher.close());
-    }) : undefined;
     blocker.stdin.end();
-    const [, started] = await Promise.all([blockerDone, probeStarted && Promise.race([
-      probeStarted, writers[0].closed.then(() => false),
-    ])]);
-    if (probeStarted) {
-      assert.ok(started, writers[0].stderr());
-      if (retired) {
-        const refused = writers[1];
-        const exited = once(refused.child, 'exit');
-        refused.child.kill('SIGTERM');
-        await exited;
-        const ticket = fs.readdirSync(tickets).find(name => name.startsWith('0000000000000002-'));
-        if (ticket) fs.rmSync(path.join(tickets, ticket), { recursive: true });
-      } else {
-        await startWriter(5);
-      }
-      f.write('late-writer-ready', '');
-    }
-    const expectedStatuses = bad ? [0, 1, 0, 0] : late ? [0, 0, 0, 0, 0] : [0, 0, 0, 0];
+    await blockerDone;
+    const expectedStatuses = badImport ? [0, 1, 0, 0] : [0, 0, 0, 0];
     for (const [i, writer] of writers.entries()) {
-      const [code, signal] = await writer.closed;
-      if (retired && i === 1) assert.equal(signal, 'SIGTERM');
-      else assert.equal(code, expectedStatuses[i], writer.stderr());
+      const [code] = await writer.closed;
+      assert.equal(code, expectedStatuses[i], writer.stderr());
     }
-    const probes = fs.readFileSync(probeLog, 'utf8').trim().split('\n').map(line => JSON.parse(line).map(name => Number(name[6])));
-    const all = [1, 2, 3, 4];
-    const expectedProbes = badEntry ? [all, [1, 2], [1], [1, 2], [1, 3, 4]]
-      : badImport ? [[1, 3, 4]] : late ? [all, [...all, 5]] : [all];
-    assert.deepEqual(probes, expectedProbes);
-    assert.equal(Number(f.git('rev-list', '--count', `${head}..HEAD`)), bad ? 3 : late ? 5 : 4);
-    const reflog = f.git('reflog', '-3', '--format=%H', 'HEAD').split('\n');
-    assert.equal(reflog[late ? 2 : 1], head);
-    if (late) assert.equal(f.git('rev-parse', 'HEAD^').trim(), reflog[1]);
-    if (badEntry) assert.match(writers[1].stderr(), /bad group packet/u);
-    if (badImport && !retired) assert.match(writers[1].stderr(), /missing-group-producer/u);
+    assert.equal(Number(f.git('rev-list', '--count', `${head}..HEAD`)), badImport ? 3 : 4);
+    assert.equal(f.git('reflog', '-2', '--format=%H', 'HEAD').split('\n')[1], head);
+    if (badImport) assert.match(writers[1].stderr(), /missing-group-producer/u);
   });
 }
 
@@ -980,72 +913,18 @@ test('refuses a duplicate TypeScript import in the committed CLI entry closure b
   assert.equal(f.git('rev-parse', 'HEAD').trim(), head);
 });
 
-test('refuses an unloadable CLI entry even when its parent is broken and the legacy mode is off', { skip: !hasFlock }, t => {
-  const { f } = treeGraphReplayFixture(t);
+test('a runtime-only error lands for asynchronous checking without admitting an entry load', { skip: !hasFlock }, t => {
+  const { f, base } = treeGraphReplayFixture(t);
   const entry = 'apps/cli/src/index.mjs';
   f.write(entry, 'throw new Error("Cannot load this CLI");\n');
-  f.git('add', '--', entry);
-  f.git('commit', '-qm', 'test: broken CLI parent');
-  const head = f.git('rev-parse', 'HEAD').trim();
-  f.write(entry, 'throw new Error("Cannot load this CLI");\nexport const value = 1;\n');
 
-  const { result } = runWithCommitLockContender(f, head, entry, { treeGateMode: 'off' });
+  const { result, treeGateLocks, finalGrants } = runWithCommitLockContender(f, base, entry, { refuseFinalAdmission: true });
 
-  assert.notEqual(result.status, 0, result.stdout);
-  assert.match(result.stderr, /cli: .*Cannot load this CLI/);
-  assert.equal(f.git('rev-parse', 'HEAD').trim(), head);
-});
-
-test('refuses an unloadable daemon entry even when its parent is broken', { skip: !hasFlock }, t => {
-  const { f } = treeGraphReplayFixture(t);
-  const entry = 'apps/cli/src/daemon/startDaemon.ts';
-  fs.mkdirSync(path.join(f.cwd, 'apps/cli/src/daemon'));
-  f.write(entry, 'throw new Error("Cannot load this daemon");\n');
-  f.write('apps/stack/scripts/perf/entry-graphs.mjs', `export const ENTRY_GRAPHS = ${JSON.stringify([
-    { id: 'cli', entry: 'apps/cli/src/index.mjs' }, { id: 'daemon', entry },
-  ])};`);
-  f.git('add', '--', 'apps');
-  f.git('commit', '-qm', 'test: broken daemon parent');
-  const head = f.git('rev-parse', 'HEAD').trim();
-  f.write(entry, 'throw new Error("Cannot load this daemon");\nexport const value = 1;\n');
-
-  const { result } = runWithCommitLockContender(f, head, entry);
-
-  assert.notEqual(result.status, 0, result.stdout);
-  assert.match(result.stderr, /daemon: .*Cannot load this daemon/);
-  assert.equal(f.git('rev-parse', 'HEAD').trim(), head);
-});
-
-test('leaves HEAD unchanged if the selected CLI entry does not return a result', { skip: !hasFlock }, t => {
-  const { f, base } = treeGraphReplayFixture(t);
-  const harness = 'apps/stack/scripts/perf/entry-load.mjs';
-  f.write(harness, 'export const ENTRY_GRAPHS = [];\nexport async function loadEntryGraph() {}\n');
-
-  const { result } = runWithCommitLockContender(f, base, harness);
-
-  assert.notEqual(result.status, 0, result.stdout);
-  assert.match(result.stderr, /0\/1 results/);
-  assert.equal(f.git('rev-parse', 'HEAD').trim(), base);
-});
-
-test('checks each exact parent before taking the ref lock', { skip: !hasFlock }, t => {
-  const { f, base, winner, packet } = treeGraphReplayFixture(t, { uiGraph: true });
-  const { result, acquisitions, treeGateLocks, finalGrants } = runWithCommitLockContender(f, winner, packet);
   assert.equal(result.status, 0, result.stderr);
-  assert.ok(treeGateLocks.length >= 2 && treeGateLocks.every(probe => probe.endsWith(':0')), treeGateLocks.join(', '));
-  assert.deepEqual(acquisitions, [base, winner]);
-  assert.deepEqual(finalGrants, [base]);
-  assert.equal(f.git('rev-parse', 'HEAD^').trim(), winner);
-});
-
-test('a refused entry admission leaves the commit lock and HEAD untouched', { skip: !hasFlock }, t => {
-  const { f, base, winner, packet } = treeGraphReplayFixture(t, { uiGraph: true });
-  const { result, acquisitions, treeGateLocks } = runWithCommitLockContender(f, winner, packet, { refuseFinalAdmission: true });
-  assert.equal(result.status, 11, result.stderr);
-  assert.match(result.stderr, /entry-load-admission-unavailable/);
-  assert.deepEqual(acquisitions, []);
   assert.deepEqual(treeGateLocks, []);
-  assert.equal(f.git('rev-parse', 'HEAD').trim(), base);
+  assert.deepEqual(finalGrants, []);
+  assert.equal(f.git('rev-parse', 'HEAD^').trim(), base);
+  assert.match(f.git('show', `HEAD:${entry}`), /Cannot load this CLI/u);
 });
 
 test('a foreign CAS winner is preserved without replaying the gate', { skip: !hasFlock }, t => {
@@ -1059,7 +938,7 @@ test('a foreign CAS winner is preserved without replaying the gate', { skip: !ha
   const { result, acquisitions, treeGateLocks } = runWithCommitLockContender(f, winner, packet, { additionalWinners: [casWinner] });
   assert.notEqual(result.status, 0, result.stderr);
   assert.deepEqual(acquisitions, [base, winner]);
-  assert.ok(treeGateLocks.length > 0 && treeGateLocks.every(probe => probe === 'cli:0'), treeGateLocks.join(', '));
+  assert.deepEqual(treeGateLocks, []);
   assert.equal(f.git('rev-parse', 'HEAD').trim(), casWinner);
 });
 

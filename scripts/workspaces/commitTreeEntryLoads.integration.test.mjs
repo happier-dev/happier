@@ -437,6 +437,7 @@ test('route composition subsumes standalone server startup and defers preparatio
   git('commit', '-qm', 'candidate');
   const tree = git('rev-parse', 'HEAD');
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base, tree, phase: 'commit' })).selected, ['server-routes']);
+  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: tree, tree, phase: 'commit', fullCommitScope: true })).selected, ['server-routes']);
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base, tree, phase: 'deferred' })).selected, ['prepare-fixture']);
 });
 
@@ -461,6 +462,7 @@ test('selects the Action DTO check only for post-commit Action changes', async t
   const tree = git('rev-parse', 'HEAD');
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base, tree: middle, phase: 'deferred' })).selected, []);
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: middle, tree, phase: 'commit' })).selected, []);
+  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: tree, tree, phase: 'commit', fullCommitScope: true })).selected, []);
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: middle, tree, phase: 'deferred' })).selected, ['action-dtos']);
 });
 

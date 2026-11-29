@@ -13,6 +13,7 @@ const self = fileURLToPath(import.meta.url);
 const tooling = new URL('../../', import.meta.url);
 const ENTRY_LOAD_ADMISSION_CLASS = 'gate-entry-loads';
 const ENTRY_LOAD_RESULT = 'HAPPIER_COMMIT_ENTRY_LOAD_RESULT ';
+export const ROLLING_ENTRY_LOAD_RESULT = 'HAPPIER_ROLLING_ENTRY_LOAD_RESULT ';
 const ENTRY_LOAD_OOM = 'HAPPIER_COMMIT_ENTRY_LOAD_OOM ';
 const ENTRY_ACTIVE = 'ENTRY_ACTIVE ';
 // Twice the 2.672 GiB process-tree RSS peak on 2f4434a5bc0, rounded up
@@ -73,7 +74,7 @@ export function readCommitTreeWorkspacePackages(repo, tree) {
 }
 
 /** The commit gate loads affected runtime entry points. Reports can include the full harness. */
-export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'report' }) {
+export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'report', fullCommitScope = false }) {
   const git = gitAt(repo);
   const hasPath = (revision, path) => git(['ls-tree', '--name-only', revision, '--', path]).length > 0;
   const hasRegistry = revision => hasPath(revision, ENTRY_GRAPHS_PATH);
@@ -118,7 +119,7 @@ export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'r
   try { git(['cat-file', '-e', `${tree}:${SERVER_ROUTES_ENTRY}`]); routes = true; } catch { /* no server in this tree */ }
   const entries = routes ? [...graphs, { id: SERVER_ROUTES_GRAPH, entry: SERVER_ROUTES_ENTRY }] : graphs;
   const inputs = phase === 'commit' ? changed.filter(path => !TEST_OR_DOC.test(path) || HARNESS.test(path)) : changed;
-  if (!inputs.length) return { graphs: entries.map(graph => graph.id), selected: [], changed };
+  if (!inputs.length && !fullCommitScope) return { graphs: entries.map(graph => graph.id), selected: [], changed };
   const rootInput = phase === 'commit' ? COMMIT_ROOT_RUNTIME_INPUT : ROOT_RUNTIME_INPUT;
   const candidatePackages = treeWorkspacePackages(git, tree);
   const basePackages = phase === 'commit' ? treeWorkspacePackages(git, base) : null;
@@ -129,11 +130,11 @@ export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'r
     return [...workspaceSourcePackageClosure(packages, roots)]
       .some(name => inputs.some(path => path.startsWith(`${packages.get(name).root}/`)));
   };
-  const checkRoutes = routes && inputs.some(path => SERVER_ROUTES_INPUT.test(path));
+  const checkRoutes = routes && (fullCommitScope || inputs.some(path => SERVER_ROUTES_INPUT.test(path)));
   const selected = entries.filter(({ id, entry, args, testFiles, preparationComponent, postCommitPaths, commitInputs }) => {
     if (commitInputs && phase === 'deferred') return false;
     if (commitInputs && phase === 'commit') {
-      return inputs.some(path => commitInputs.paths.some(pattern => pattern.test(path)))
+      return fullCommitScope || inputs.some(path => commitInputs.paths.some(pattern => pattern.test(path)))
         || reachesWorkspaceInputs(candidatePackages, commitInputs.workspaceRoots)
         || reachesWorkspaceInputs(basePackages, commitInputs.workspaceRoots);
     }
@@ -144,7 +145,7 @@ export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'r
     // Route composition includes the server startup probe in the same process.
     if (phase === 'commit' && id === 'server' && checkRoutes) return false;
     if (id === SERVER_ROUTES_GRAPH) return checkRoutes;
-    return candidateReaches(entry) || baseReaches(entry);
+    return fullCommitScope || candidateReaches(entry) || baseReaches(entry);
   });
   return { graphs: entries.map(graph => graph.id), selected: selected.map(graph => graph.id), changed };
 }
@@ -356,16 +357,17 @@ function entryLoadAdmissionCommand(repo, projects, payload, { base, tree, admiss
   if (process.platform === 'win32') return payload;
   const localLauncher = join(repo, 'apps/stack/bin/hstack-exec');
   const launcher = existsSync(localLauncher) ? localLauncher : fileURLToPath(new URL('apps/stack/bin/hstack-exec', tooling));
-  return [launcher, '--heavyweight-admission', `--class=${admissionClass}`, '--machine=local',
+  return [launcher, '--heavyweight-admission', `--class=${admissionClass}`, `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
     `--projects=${projects.join('\n')}`, '--identity-arg=node', '--identity-arg=scripts/workspaces/commitTreeEntryLoads.mjs',
     ...(base && tree ? [`--judged-trees=${base},${tree}`] : []),
     '--', ...payload];
 }
 
-async function spawnEntryLoadCommand({ repo, projects, payload, signal, env, stdio, ...options }) {
-  const [command, ...args] = entryLoadAdmissionCommand(repo, projects, payload, options);
+async function spawnEntryLoadCommand({ repo, installDir, projects, payload, signal, env, stdio, ...options }) {
+  const cwd = existsSync(join(repo, 'apps/stack/bin/hstack-exec')) ? repo : installDir ?? repo;
+  const [command, ...args] = entryLoadAdmissionCommand(cwd, projects, payload, options);
   const { spawnForegroundCommand } = await import(new URL('apps/stack/scripts/utils/proc/proc.mjs', tooling).href);
-  return spawnForegroundCommand(command, args, { cwd: repo, env, signal, stdio, ownedProcessGroup: true });
+  return spawnForegroundCommand(command, args, { cwd, env, signal, stdio, ownedProcessGroup: true });
 }
 
 export class EntryLoadAdmissionRequired extends Error {}
@@ -772,7 +774,18 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     }
     const record = entry => { if (ledger) appendFileSync(ledger, `${JSON.stringify({ at: new Date().toISOString(), label, base, tree, ...entry })}\n`); };
     try {
-      const result = await commitTreeEntryLoads({ repo, base, tree, phase: args.includes('--post-commit') ? 'deferred' : 'report', installDir: resolve(option('install-dir') ?? repo), signal: stop.signal });
+      const rolling = args.includes('--rolling-runtime');
+      const graphIds = rolling && option('graphs') ? JSON.parse(option('graphs')) : undefined;
+      if (graphIds !== undefined && (!Array.isArray(graphIds) || !graphIds.every(graph => typeof graph === 'string'))) {
+        throw new Error('rolling entry-load graphs must be an array of graph ids');
+      }
+      const result = await commitTreeEntryLoads({ repo, base, tree,
+        phase: rolling ? 'commit' : args.includes('--post-commit') ? 'deferred' : 'report',
+        graphIds, installDir: resolve(option('install-dir') ?? repo), signal: stop.signal });
+      if (rolling) {
+        console.log(ROLLING_ENTRY_LOAD_RESULT + JSON.stringify(result));
+        process.exit(0); // The controller attributes runtime failures from the structured result.
+      }
       for (const finding of result.findings) console.error(`tree entry load: ${finding}`);
       if (args.includes('--post-commit')) {
         for (const { graph, status } of result.results) {
@@ -791,7 +804,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       process.exitCode = result.findings.length ? (args.includes('--post-commit') ? 10 : 1) : 0;
     } catch (error) {
       console.error(`commit tree entry loads unavailable: ${String(error?.stack ?? error).slice(0, 800)}`);
-      record({ verdict: 'unavailable', error: String(error?.message ?? error).slice(0, 400) });
+      if (!args.includes('--rolling-runtime')) record({ verdict: 'unavailable', error: String(error?.message ?? error).slice(0, 400) });
       process.exitCode = 75;
     }
   }

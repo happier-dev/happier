@@ -52,6 +52,19 @@ test('a NOT_READY HEAD keeps the previous green and is recorded with the failing
   assert.equal(calls, 0);
 });
 
+test('a red exact runtime verdict keeps the prior QA pointer and prevents a build', async t => {
+  const { repoDir, stateDir, commit } = await gitRepo(t);
+  const good = await commit('known good');
+  await runQaGreenPass({ repoDir, stateDir, check: async () => ({ status: 'READY' }) });
+  const bad = await commit('bad runtime registration');
+  const result = await runQaGreenPass({
+    repoDir, stateDir, ready: revision => revision === good,
+    check: async () => assert.fail('an unproven revision must not start the QA build'),
+  });
+  assert.deepEqual(result, { revision: bad, status: 'UNAVAILABLE' });
+  assert.equal((await readQaGreen({ stateDir })).revision, good);
+});
+
 test('green never moves to a revision that is not a descendant of the current green', async t => {
   const { repoDir, stateDir, commit } = await gitRepo(t);
   const first = await commit('first');

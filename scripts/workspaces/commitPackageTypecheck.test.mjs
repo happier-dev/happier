@@ -12,7 +12,7 @@ import { inspectDependencyRefresh, publishDependencyRefreshMarker } from '../../
 import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
-import { attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, drainCommitGateReports, queueCommitGateReport, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, rollingBroadReport, rollingHeadTypecheckPass } from './commitPackageTypecheck.mjs';
+import { attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, drainCommitGateReports, queueCommitGateReport, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
 
 async function workspace(t) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-commit-package-typecheck-'));
@@ -1308,7 +1308,57 @@ test('the controller declaration gate admits and judges both Git trees with its 
   assert.deepEqual(await readdir(scratch), []);
 });
 
-test('the synchronous gate loads the CLI without admitting a declaration comparison', { skip: process.platform === 'win32' }, async t => {
+test('rolling runtime loads confirm the introducing commit, notify its lane once and allow a green fix forward', async t => {
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') };
+  const green = await commit('README.md', 'green');
+  const red = await commit('apps/cli/src/index.ts', 'throw new Error("unknown route");', 'bad registration\n\nLane: Fixture Lane');
+  const next = await commit('README.md', 'still red');
+  const fix = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const checked = [];
+  const posted = [];
+  const redRevisions = new Set([red, next]);
+  const probe = async (base, revision) => {
+    checked.push([base, revision]);
+    const failed = redRevisions.has(revision);
+    return { findings: failed ? ['cli: unknown route'] : [],
+      results: [{ graph: 'cli', status: failed ? 'failed' : 'passed' }] };
+  };
+  const run = head => rollingRuntimeEntryLoads({ repo, head, env, probe, log: () => {}, post: text => posted.push(text) });
+  assert.equal(await run(green), 0);
+  assert.equal(await run(next), 10);
+  assert.deepEqual(checked.slice(1), [[green, next], [red, red], [green, green]]);
+  assert.match(posted[0], /Fixture Lane, Systemic — URGENT/u);
+  assert.ok(posted[0].includes(red));
+  assert.deepEqual(readRollingRuntimeEntryVerdict({ repo, env }), { revision: next, base: green, status: 'RED', culprit: red });
+  assert.equal(await run(next), 10);
+  assert.equal(posted.length, 1);
+  assert.equal(await run(fix), 0);
+  assert.deepEqual(readRollingRuntimeEntryVerdict({ repo, env }), { revision: fix, base: green, status: 'GREEN' });
+});
+
+test('the first rolling probe attributes an inherited runtime failure to its actual introducing commit', async t => {
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') };
+  const green = await commit('README.md', 'base');
+  const red = await commit('apps/cli/src/index.ts', 'throw new Error("unknown route");', 'registration\n\nLane: Registration Lane');
+  const parent = await commit('docs/parent.md', 'first unchecked documentation change');
+  const head = await commit('docs/head.md', 'second unchecked documentation change', 'documentation\n\nLane: Documentation Lane');
+  const posted = [];
+  const probe = async (base, revision, graphs) => {
+    if (graphs === undefined && revision !== red) return { findings: [], results: [] };
+    const failed = revision !== green;
+    return { findings: failed ? ['cli: unknown route'] : [],
+      results: [{ graph: 'cli', status: failed ? 'failed' : 'passed' }] };
+  };
+  const status = await rollingRuntimeEntryLoads({ repo, head, env, probe, log: () => {}, post: entry => posted.push(entry) });
+  assert.equal(status, 10);
+  assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).culprit, red);
+  assert.match(posted[0], /Registration Lane, Systemic — URGENT/u);
+  assert.equal(posted[0].includes(parent), false);
+});
+
+test('the synchronous gate lands a candidate without any runtime probe admission', { skip: process.platform === 'win32' }, async t => {
   const { repo, candidate, scratch, env } = await controllerDeclarationFixture(t);
   const checked = [];
   const result = await runCommitGate({ repo, base: `${candidate}^`, tree: candidate, env, label: 'commit-partial',
@@ -1319,7 +1369,7 @@ test('the synchronous gate loads the CLI without admitting a declaration compari
     },
   });
   assert.equal(result.verdict, 'pass', JSON.stringify(result));
-  assert.deepEqual(checked, ['cli']);
+  assert.deepEqual(checked, []);
   assert.equal(existsSync(join(repo, 'admissions')), false);
   assert.deepEqual(await readdir(scratch), []);
 });

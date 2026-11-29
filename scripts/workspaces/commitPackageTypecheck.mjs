@@ -47,7 +47,7 @@ import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, withWorkspaceBundleLock } from '
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { readCommitTreeWorkspacePackages } from './commitTreeEntryLoads.mjs';
+import { readCommitTreeWorkspacePackages, selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT } from './commitTreeEntryLoads.mjs';
 import { collectPackageBuildOutputTargets } from '../../packages/cli-common/packageBuildOutputTargets.mjs';
 
 const EXACT_DECLARATION_DIRS = new Set(['packages/protocol', 'packages/plugin-sdk']);
@@ -56,7 +56,8 @@ const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 /** App workspaces the rolling HEAD typecheck follows, one scope each. */
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
 const BROAD_SCOPE = 'broad';
-const ROLLING_TURN_SCOPES = [...ROLLING_APP_SCOPES, BROAD_SCOPE];
+const ENTRY_LOAD_SCOPE = 'entry-loads';
+const ROLLING_TURN_SCOPES = [ENTRY_LOAD_SCOPE, ...ROLLING_APP_SCOPES, BROAD_SCOPE];
 const isAppScope = dir => ROLLING_APP_SCOPES.includes(dir);
 const PACKAGE_PATH = /^packages\/([^/]+)\//u;
 const GLOBAL_DIAGNOSTIC = /^error TS(\d+): (.+)$/u;
@@ -1034,6 +1035,64 @@ function rollingBase(repo, recorded, head) {
   return ancestor ? recorded : gitAt(repo)(['rev-parse', `${head}^`]).trim();
 }
 
+const runtimeEntryVerdictPath = state => join(state, 'rolling-runtime-entry-loads.json');
+
+export function readRollingRuntimeEntryVerdict({ repo, env = process.env }) {
+  try { return JSON.parse(readFileSync(runtimeEntryVerdictPath(commitPackageTypecheckStateDir(repo, env)), 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+}
+
+/** Verify the newest exact tree. On red, probe the introducing commit against its own parent. */
+export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, log = console.error,
+  post = entry => postBoardEntry(repo, entry), probe }) {
+  const state = commitPackageTypecheckStateDir(repo, env);
+  const git = gitAt(repo);
+  const prior = readRollingRuntimeEntryVerdict({ repo, env });
+  const base = rollingBase(repo, prior?.status === 'RED' ? prior.base : prior?.revision, head);
+  const run = probe ?? runtimeEntryLoadWorker({ repo, state, env, log });
+  try {
+    // A first run has no verified base. While red, recheck the full graph set
+    // so an unrelated commit cannot skip an inherited failure.
+    const current = await run(base, head, prior?.status === 'GREEN' ? undefined : 'all');
+    const failure = current.findings[0] ?? current.preexisting?.[0];
+    let culprit;
+    if (current.results.some(row => row.status === 'failed')) {
+      if (!failure) throw new Error('an incomplete diagnostic cannot be attributed');
+      const graph = current.results.find(row => row.status === 'failed' && failure.startsWith(`${row.graph}:`))?.graph;
+      if (!graph) throw new Error(`could not match a failed graph to ${failure}`);
+      let exact = current;
+      let parent;
+      // Replay this graph even across commits that would not select it from
+      // their changed paths. The first clear parent proves the transition.
+      for (culprit = head; ; culprit = parent) {
+        [, parent] = git(['rev-list', '--first-parent', '--max-count=2', culprit]).trim().split('\n');
+        if (!parent) break;
+        const previous = await run(parent, parent, [graph]);
+        if (![...previous.findings, ...(previous.preexisting ?? [])].includes(failure)) break;
+        exact = previous;
+      }
+      if (prior?.culprit !== culprit) {
+        const lane = commitLane(git, culprit) ?? 'P03 ORCH';
+        const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+        const addressees = lane === 'Systemic' ? lane : `${lane}, Systemic`;
+        await post(`### ${stamp} UTC — P03-COMMIT-CHECKS → ${addressees} — URGENT — Runtime entry loads failed for ${culprit.slice(0, 11)}\n\n`
+          + `Fix forward from exact commit ${culprit}${parent ? `, checked against ${parent}` : ''}. The QA green pointer stays on the prior revision.\n`
+          + [...exact.findings, ...(exact.preexisting ?? [])].map(finding => `- ${finding.replace(/\s+/gu, ' ').slice(0, 350)}\n`).join('') + '\n');
+      }
+    }
+    const verdict = { revision: head, base, status: culprit ? 'RED' : 'GREEN', ...(culprit ? { culprit } : {}) };
+    mkdirSync(state, { recursive: true });
+    const path = runtimeEntryVerdictPath(state);
+    writeFileSync(`${path}.tmp`, JSON.stringify(verdict));
+    renameSync(`${path}.tmp`, path);
+    log(`[rolling-entry-loads] ${verdict.status} ${head}${culprit ? ` introduced by ${culprit}` : ''}`);
+    return culprit ? 10 : 0;
+  } catch (error) {
+    log(`[rolling-entry-loads] incomplete ${head}: ${error.message}`);
+    return 75;
+  }
+}
+
 /** Check the newest broad range, with the original replay used for red probes and exact parent proof. */
 export async function rollingBroadReport({ repo, env = process.env, recorded, head, post, log = console.error }) {
   const state = commitPackageTypecheckStateDir(repo, env);
@@ -1336,14 +1395,8 @@ async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, a
   });
 }
 
-/**
- * Ships the Git trees incrementally to the worker selected from the executor's pool. The worker runs the committed
- * controller tools with the executor's SSH and custody, and materializes each judged tree in its warm worktree under
- * its own compiler admission. No Mutagen mirror is involved.
- * Unreachable or failed: every package is null (INCOMPLETE in verdicts.log); never a controller compile.
- */
-export function workerTreeRows({ repo, state, env = process.env, log = message => process.stderr.write(`${message}\n`), scope = 'packages',
-  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport }) {
+/** Ship exact trees through the executor's Git-object transport to the worker's warm worktree. */
+function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass }) {
   const slug = basename(state);
   const remoteRepo = `${WORKER_STATE}/${slug}/repo.git`;
   if (!/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..') throw new Error('Invalid commit typecheck state name');
@@ -1368,21 +1421,7 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
   };
   const ref = lane ? `rolling-${lane}` : 'rolling';
   const git = gitAt(repo);
-  // `(treeId, dirs, side)` -> Map dir -> rows; `([treeIds], dirs, [sides])` -> Map treeId -> (Map dir -> rows), all trees in
-  // one push and one worker request.
-  return async (treeId, dirs, side) => {
-    const many = Array.isArray(treeId);
-    const treeIds = many ? treeId : [treeId];
-    const sides = many ? side : [side];
-    const label = sides.join('+');
-    const unjudged = () => new Map(dirs.map(dir => [dir, undefined]));
-    const none = many ? new Map(treeIds.map(id => [id, unjudged()])) : unjudged();
-    const unavailable = code => {
-      const sides = many ? none.values() : [none];
-      for (const rows of sides) for (const dir of dirs) setTypecheckFailure(rows, dir, code);
-      return none;
-    };
-    const resourceClass = lane === GATE_LANE ? GATE_PACKAGE_CHECK_CLASS : 'compilation';
+  return async (treeIds, { label, args, unavailable }) => {
     const connections = transport ? undefined : typecheckWorkerConnections(repo, env, resourceClass);
     const [worker] = transport ? filterExecutionWorkers(workers ?? [], env)
       : workers ? workers.filter(worker => connections.has(worker)) : connections.keys();
@@ -1419,8 +1458,39 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     }
     writeFileSync(`${tipPath}.${process.pid}`, commit);
     renameSync(`${tipPath}.${process.pid}`, tipPath);
-    const run = await io.dispatch(worker, ['--worker-rows', `--slug=${slug}`, ...(lane ? [`--lane=${lane}`] : []), `--ref=${ref}`, `--scope=${scope}`,
-      `--tree=${treeIds.join(',')}`, `--packages=${dirs.join(',')}`, `--side=${sides.join(',')}`], ssh, controllerTree);
+    return await io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${ref}`,
+      ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree);
+  };
+}
+
+/**
+ * Ships the Git trees incrementally to the worker selected from the executor's pool. The worker runs the committed
+ * controller tools with the executor's SSH and custody, and materializes each judged tree in its warm worktree under
+ * its own compiler admission. No Mutagen mirror is involved.
+ * Unreachable or failed: every package is null (INCOMPLETE in verdicts.log); never a controller compile.
+ */
+export function workerTreeRows({ repo, state, env = process.env, log = message => process.stderr.write(`${message}\n`), scope = 'packages',
+  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport }) {
+  const dispatch = gitTreeWorker({ repo, state, env, log, workers, lane, entry, transport,
+    resourceClass: lane === GATE_LANE ? GATE_PACKAGE_CHECK_CLASS : 'compilation' });
+  // `(treeId, dirs, side)` -> Map dir -> rows; `([treeIds], dirs, [sides])` -> Map treeId -> (Map dir -> rows), all trees in
+  // one push and one worker request.
+  return async (treeId, dirs, side) => {
+    const many = Array.isArray(treeId);
+    const treeIds = many ? treeId : [treeId];
+    const sides = many ? side : [side];
+    const label = sides.join('+');
+    const unjudged = () => new Map(dirs.map(dir => [dir, undefined]));
+    const none = many ? new Map(treeIds.map(id => [id, unjudged()])) : unjudged();
+    const unavailable = code => {
+      const sides = many ? none.values() : [none];
+      for (const rows of sides) for (const dir of dirs) setTypecheckFailure(rows, dir, code);
+      return none;
+    };
+    const run = await dispatch(treeIds, { label, unavailable: code => code,
+      args: ['--worker-rows', ...(lane ? [`--lane=${lane}`] : []), `--scope=${scope}`,
+        `--tree=${treeIds.join(',')}`, `--packages=${dirs.join(',')}`, `--side=${sides.join(',')}`] });
+    if (typeof run === 'string') return unavailable(run);
     const line = run.status === 0 && run.stdout?.split('\n').find(entry => entry.startsWith(WORKER_ROWS));
     if (!line) {
       log(`[rolling-head-typecheck] worker ${worker} returned no rows for ${label} (${run.failure?.code ?? run.status ?? run.signal})`);
@@ -1615,6 +1685,68 @@ async function compileControllerDeclarations({ repo, trees, packages, sides, scr
 
 /** Worker side of workerTreeRows: compile the shipped tree in this host's warm worktree under its own broker. A lane
  * (`--lane=gate`) has its own worktree, lock and incremental state under the slug, beside the shared bare repository. */
+function runtimeEntryLoadWorker({ repo, state, env, log }) {
+  const git = gitAt(repo);
+  const workers = ['nl1', 'nl3'].map(worker => gitTreeWorker({ repo, state, env, log, workers: [worker],
+    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads' }));
+  return async (base, head, forcedGraphs) => {
+    const plan = await selectCommitTreeEntryGraphs({ repo, base, tree: head, phase: 'commit',
+      fullCommitScope: forcedGraphs === 'all' });
+    const selected = Array.isArray(forcedGraphs) ? plan.graphs.filter(graph => forcedGraphs.includes(graph)) : plan.selected;
+    if (!selected.length) return { findings: [], results: [] };
+    const trees = git(['rev-parse', `${base}^{tree}`, `${head}^{tree}`]).trim().split('\n');
+    for (const dispatch of workers) {
+      const run = await dispatch(trees, { label: `entry loads ${head}`, unavailable: () => null,
+        args: ['--worker-runtime-entry-loads', `--base=${trees[0]}`, `--tree=${trees[1]}`, `--graphs=${JSON.stringify(selected)}`] });
+      const line = run?.status === 0 && run.stdout.split('\n').find(row => row.startsWith(ROLLING_ENTRY_LOAD_RESULT));
+      if (!line) continue;
+      const result = JSON.parse(line.slice(ROLLING_ENTRY_LOAD_RESULT.length));
+      const judged = new Map(result.results.map(row => [row.graph, row.status]));
+      if (selected.every(graph => ['passed', 'failed'].includes(judged.get(graph)))) return result;
+    }
+    throw new Error('neither nl1 nor nl3 returned a verdict for every selected graph');
+  };
+}
+
+async function workerRuntimeEntryLoads(argv, entry) {
+  if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') return 75;
+  const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const slug = option('slug');
+  const ref = option('ref');
+  const base = option('base');
+  const tree = option('tree');
+  const controllerTree = option('tooling-tree');
+  const graphs = option('graphs');
+  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== 'rolling'
+    || !graphs || ![base, tree, controllerTree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
+  const state = join(homedir(), WORKER_STATE, slug);
+  const repo = join(state, 'repo.git');
+  const worktree = join(state, 'worktree');
+  mkdirSync(state, { recursive: true });
+  return await withWorkspaceBundleLock(async () => {
+    const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref });
+    if (!prepare.prepared(controllerTree)) {
+      const request = { repo, trees: [controllerTree], ref };
+      const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+        HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify(request) };
+      const command = admittedCommand(state, [process.execPath, entry, '--prepare-dependencies'], false, undefined, 'dependency-install');
+      const prepared = spawnSync(command[0], command.slice(1), { env, stdio: 'inherit' });
+      if (prepared.error) throw prepared.error;
+      if (prepared.status !== 0) return prepared.status ?? 75;
+    }
+    // Run committed tooling with the worker's installation. The candidate and
+    // comparison source still come only from the exact Git objects.
+    if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== controllerTree) {
+      moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, controllerTree);
+    }
+    const child = spawn(process.execPath, [join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
+      '--rolling-runtime', '--repo', repo, '--base', base, '--tree', tree, '--graphs', graphs, '--install-dir', worktree],
+    { cwd: worktree, stdio: 'inherit' });
+    const [status] = await once(child, 'close');
+    return status ?? 75;
+  }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });
+}
+
 async function workerRows(argv, entry) {
   if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
     console.error('[rolling-head-typecheck] --worker-rows runs only on an execution host (hstack-exec --target=<worker>)');
@@ -1740,16 +1872,6 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   } finally {
     closeSync(descriptor);
   }
-  // The same kick moves the QA green pointer (owner 2026-11-18): its own lock and state, never this worktree.
-  const greenCheck = fileURLToPath(new URL('../../apps/stack/scripts/stack/qa_green.mjs', import.meta.url));
-  if (existsSync(greenCheck)) {
-    const greenLog = openSync(join(state, 'runs', 'qa-green.log'), 'a');
-    try {
-      spawn(process.execPath, [greenCheck, '--rolling', repo], { cwd: repo, env: childEnv, detached: true, stdio: ['ignore', greenLog, greenLog] }).unref();
-    } finally {
-      closeSync(greenLog);
-    }
-  }
   return `rolling HEAD typecheck kicked; verdicts in ${join(state, 'verdicts.log')}`;
 }
 
@@ -1800,7 +1922,11 @@ async function rolling(repo) {
   const worktree = join(state, 'worktree');
   const scopes = ['packages', ...ROLLING_TURN_SCOPES];
   const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', env: gitEnv() }).trim();
-  const recorded = scope => { const path = rollingHeadPath(state, scope); return existsSync(path) ? readFileSync(path, 'utf8').trim() : ''; };
+  const recorded = scope => {
+    if (scope === ENTRY_LOAD_SCOPE) return readRollingRuntimeEntryVerdict({ repo })?.revision ?? '';
+    const path = rollingHeadPath(state, scope);
+    return existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
+  };
   const behind = () => scopes.filter(scope => recorded(scope) !== head());
   const payload = [process.execPath, ...process.execArgv, fileURLToPath(import.meta.url), '--compiler-admitted'];
   for (;;) {
@@ -1809,7 +1935,15 @@ async function rolling(repo) {
       stalledHead = await withWorkspaceBundleLock(async () => {
         const stalled = await runRollingVerdictRound({
           scopes, head, recorded, log: console.error, drainExact: () => drainCommitGateReports({ repo }),
-          run: (scope, before, current) => {
+          run: async (scope, before, current) => {
+            if (scope === ENTRY_LOAD_SCOPE) {
+              const status = await rollingRuntimeEntryLoads({ repo, head: current });
+              if (status === 0) {
+                const { kickQaGreenCheck } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
+                console.error(await kickQaGreenCheck({ repoDir: repo }));
+              }
+              return status;
+            }
             if (scope === BROAD_SCOPE) return rollingBroadReport({ repo, recorded: before, head: current });
             ensureWorktree(repo, worktree);
             const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_ROLLING: '1', HAPPIER_COMMIT_TYPECHECK_REPO: repo,
@@ -1850,6 +1984,7 @@ async function rolling(repo) {
 export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(import.meta.url)) {
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete process.env[name];
   if (argv.includes('--worker-rows')) return await workerRows(argv, entry);
+  if (argv.includes('--worker-runtime-entry-loads')) return await workerRuntimeEntryLoads(argv, entry);
   if (argv.includes('--prepare-dependencies') && process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST) {
     // Admitted on the worker as a dependency-install step for the selected tree.
     const request = JSON.parse(process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST);
