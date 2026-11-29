@@ -242,21 +242,23 @@ describe.skipIf(provider === 'mysql')(`Team Discussion publication costs (${prov
             expect(firstReconcile).toBeGreaterThan(0);
             // Admission may census the pre-state. Reconciliation resolves the
             // new audience once, before writes, then witnesses it at publication.
-            const resolutions = operations.map((operation, index) => ({ ...operation, index })).filter(operation => operation.audienceIds);
+            const observed = operations.map((operation, index) => ({ ...operation, index }));
+            const resolutions = observed.filter(operation => operation.audienceIds);
             const [resolve, witness] = resolutions.slice(-2);
             expect(resolve?.index).toBeLessThan(firstReconcile);
             expect(witness?.index).toBeGreaterThan(firstReconcile);
             for (const operation of [resolve, witness]) expect(operation?.audienceIds?.slice().sort()).toEqual(discussionIds);
             if (provider === 'postgres') {
-                const lock = operations.findIndex(operation => operation.accountLockIds);
-                expect(lock).toBeGreaterThanOrEqual(0);
-                expect(lock).toBeLessThan(firstReconcile);
-                expect(operations[lock]?.accountLockIds).toEqual([...expectedCohort].sort());
-                const terminalLock = operations.findLastIndex(operation => operation.accountLockIds);
+                const locks = observed.filter(operation => operation.accountLockIds);
+                const admission = locks[0];
+                const terminal = locks.at(-1);
+                const cohort = [...expectedCohort].sort();
+                expect(admission?.index).toBeLessThan(firstReconcile);
+                expect(admission?.accountLockIds).toEqual(cohort);
                 // Archive holds its exclusive admission locks through the witness.
-                expect(operations[terminalLock]?.query).toMatch(/^(NO KEY UPDATE|UPDATE)$/);
-                expect(terminalLock).toBeLessThan(witness.index);
-                expect(operations[terminalLock]?.accountLockIds).toEqual([...expectedCohort].sort());
+                expect(terminal?.query).toMatch(/^(NO KEY UPDATE|UPDATE)$/);
+                expect(terminal?.index).toBeLessThan(witness.index);
+                expect(terminal?.accountLockIds).toEqual(cohort);
             }
             return result;
         }
