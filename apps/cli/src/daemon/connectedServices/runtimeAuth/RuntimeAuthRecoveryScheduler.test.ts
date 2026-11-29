@@ -1003,6 +1003,40 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     }
   });
 
+  it('checks the connected profile before reset and continues only after its provider reports readiness', async () => {
+    const nowMs = 1_000;
+    const probes: string[] = [];
+    const continued: string[] = [];
+    const failure = classificationFor({ groupId: null, resetsAtMs: 60_000 });
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      recover: async () => ({ status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } }),
+      continueAfterUsageLimitReset: async (intent, options) => {
+        expect(options?.probeBeforeReset).toBe(true);
+        probes.push(intent.sessionId);
+        if (intent.sessionId === 'exhausted') return { status: 'not_ready' };
+        continued.push(intent.sessionId);
+        return { ok: true, status: 'continuation_enqueued' };
+      },
+    });
+    try {
+      for (const sessionId of ['ready', 'exhausted', 'off']) {
+        await scheduler.beginClassifiedFailure({ sessionId, switchesThisTurn: 0, classification: failure,
+          ...(sessionId === 'off' ? { resumePromptMode: 'off' as const } : {}) });
+      }
+      await scheduler.wakeMatchingQuotaRecoveries({
+        providerAccountId: null, providerOrganizationId: null, fetchedAtMs: nowMs + 1,
+        matchesSource: () => true, matchesProfile: () => true, matchesAllowance: () => true,
+      });
+      expect(probes.sort()).toEqual(['exhausted', 'ready']);
+      expect(continued).toEqual(['ready']);
+      expect(scheduler.read('exhausted')).toMatchObject({ status: 'waiting', attemptCount: 0, nextRetryAtMs: 60_000 });
+      expect(scheduler.readForSession('ready')[0]?.status).toBe('resumed_awaiting_proof');
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
   it('bounds timer proof waits without letting manual checks exhaust an admitted continuation', async () => {
     let nowMs = 1000;
     const pending: string[] = [];

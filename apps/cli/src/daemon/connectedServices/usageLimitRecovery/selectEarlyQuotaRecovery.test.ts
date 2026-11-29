@@ -25,7 +25,9 @@ describe('early quota recovery observation', () => {
     const trigger = readQuotaRecoveryTrigger(previous, snapshot, 3_000);
     expect(trigger?.('shared')).toBe(true);
     expect(trigger?.('other-model')).toBe(false);
-    expect(trigger?.(null)).toBe(false);
+    expect(trigger?.(null)).toBe(true);
+    expect(readQuotaRecoveryTrigger({ ...previous, meters: [{ ...weekly, utilizationPct: 20 }, unrelated] },
+      snapshot, 3_000)).toBeNull();
     expect(readQuotaRecoveryTrigger(snapshot, snapshot, 3_000)).toBeNull();
     expect(readQuotaRecoveryTrigger(previous, snapshot, 70_000)).toBeNull();
   });

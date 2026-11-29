@@ -159,7 +159,10 @@ export type RuntimeAuthRecoverySchedulerDeps = Readonly<{
     source: 'scheduler_retry';
     interruptedOriginId?: string;
   }>) => Promise<unknown>;
-  continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent) => Promise<unknown>;
+  continueAfterUsageLimitReset?: (
+    intent: RuntimeAuthRecoveryIntent,
+    options?: Readonly<{ probeBeforeReset: true }>,
+  ) => Promise<unknown>;
   gate?: (input: Readonly<{ sessionId: string; intent: RuntimeAuthRecoveryIntent }>) => DurableRecoveryGateResult;
   recordDiagnostic?: (event: RuntimeAuthRecoveryDiagnostic) => void;
   durableStore?: DurableRecoveryStore<RuntimeAuthRecoveryIntent>;
@@ -1365,14 +1368,15 @@ export class RuntimeAuthRecoveryScheduler {
               && resetAtMs <= deps.nowMs()));
           const awaitingContinuation = dueUsageLimit && Boolean(deps.continueAfterUsageLimitReset)
             && intent.lastError === USAGE_LIMIT_CONTINUATION_PROOF_WAIT_ERROR;
+          const probeBeforeReset = !dueUsageLimit && intent.groupId === null && context.reason === 'quota_observed';
           // An elapsed profile limit needs a provider retry, not another evaluation
           // of the historic failure as an action-required credential problem.
-          const result = dueUsageLimit && deps.continueAfterUsageLimitReset
+          const result = (dueUsageLimit || probeBeforeReset) && deps.continueAfterUsageLimitReset
             ? awaitingContinuation
               // Pending already owns this turn. Refresh the bounded proof wait without
               // replaying admission or attaching again while that turn is in flight.
               ? { ok: true, status: 'continuation_enqueued' }
-              : await deps.continueAfterUsageLimitReset(intent)
+              : await deps.continueAfterUsageLimitReset(intent, probeBeforeReset ? { probeBeforeReset: true } : undefined)
             : await deps.recover({
               sessionId: intent.sessionId,
               switchesThisTurn: intent.switchesThisTurn,
@@ -1384,6 +1388,15 @@ export class RuntimeAuthRecoveryScheduler {
               interruptedOriginId: intent.attemptId ?? buildRecoveryKeyForIntent(intent),
             });
           const continuationResult = readSwitchAttemptResult(result);
+          if (probeBeforeReset && continuationResult?.status === 'not_ready') {
+            return {
+              status: 'wait',
+              nextRetryAtMs: intent.nextRetryAtMs ?? resetAtMs ?? undefined,
+              lastError: intent.lastError,
+              intent: { ...intent, attemptCount: Math.max(0, intent.attemptCount - 1) },
+              exhaustOnMaxAttempt: false,
+            };
+          }
           if (continuationResult?.status === 'continuation_cancelled') {
             const reason = readString(continuationResult.reason) ?? 'usage_limit_continuation_cancelled';
             return { status: 'terminal', lastError: reason,
@@ -1899,10 +1912,11 @@ export class RuntimeAuthRecoveryScheduler {
   }
 
   async wakeMatchingQuotaRecoveries(input: Readonly<{
-    providerAccountId: string;
+    providerAccountId: string | null;
     providerOrganizationId: string | null;
     fetchedAtMs: number;
     matchesSource: (classification: ConnectedServiceRuntimeFailureClassification) => boolean;
+    matchesProfile?: (classification: ConnectedServiceRuntimeFailureClassification) => boolean;
     matchesAllowance: (providerLimitId: string | null) => boolean;
   }>): Promise<void> {
     await this.scheduler.wakeMatching({
@@ -1910,15 +1924,14 @@ export class RuntimeAuthRecoveryScheduler {
       matches: (intent) => {
         const source = intent.classification;
         const sourceOrganizationId = source.sourceProviderOrganizationId ?? null;
-        // Profiles still use reset-timed continuation. Only the group recovery path
-        // can reconsider quota before reset without treating the trigger as readiness.
-        return intent.status === 'waiting' && Boolean(intent.attemptId)
-          && intent.groupId !== null && source.kind === 'usage_limit'
-          && intent.resumePromptMode !== 'off' && input.fetchedAtMs > intent.armedAtMs
-          && source.sourceProviderAccountId === input.providerAccountId
+        if (intent.status !== 'waiting' || !intent.attemptId || source.kind !== 'usage_limit'
+          || intent.resumePromptMode === 'off' || input.fetchedAtMs <= intent.armedAtMs
+          || !input.matchesAllowance(source.providerLimitId ?? null)) return false;
+        if (intent.groupId === null) return Boolean(this.deps.continueAfterUsageLimitReset && input.matchesProfile?.(source));
+        return input.providerAccountId !== null && source.sourceProviderAccountId === input.providerAccountId
           && sourceOrganizationId === input.providerOrganizationId
           && (source.quotaScope !== 'organization' || sourceOrganizationId !== null)
-          && input.matchesSource(source) && input.matchesAllowance(source.providerLimitId ?? null);
+          && input.matchesSource(source);
       },
       isSameAttempt: (observed, current) => observed.attemptId === current.attemptId,
     });
