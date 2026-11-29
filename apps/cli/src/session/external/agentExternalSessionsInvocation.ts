@@ -1,3 +1,4 @@
+import { z } from 'zod/mini';
 import { createHash } from 'node:crypto';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 
@@ -16,6 +17,8 @@ import type {
     AgentExternalSessionTerminalObservation,
     AgentExternalSessionsContribution,
     AgentExternalSessionsInvocation,
+    AgentLocalHistoryContribution,
+    AgentLocalHistoryManagedEndpointDelete,
     AgentExternalSessionsFailureCode,
     AgentExternalSessionsManagedEndpointRead,
     AgentExternalSessionsReadAfterDiagnostic,
@@ -90,6 +93,10 @@ export type AgentExternalSessionsManagedEndpointReadHost = (
         signal: AbortSignal;
     }>,
 ) => Promise<AgentExternalSessionsManagedEndpointRead>;
+
+export type AgentLocalHistoryManagedEndpointDeleteHost = (
+    input: Parameters<AgentExternalSessionsManagedEndpointReadHost>[0],
+) => Promise<AgentLocalHistoryManagedEndpointDelete>;
 
 export function createUnavailableAgentExternalSessionsManagedEndpointRead(): AgentExternalSessionsManagedEndpointRead {
     return Object.freeze(async () => {
@@ -185,7 +192,7 @@ function boundManagedEndpointResponseBody(
 }
 
 type WithoutHostStampedInvocationServices<T> = T extends unknown
-    ? Omit<T, 'managedEndpointRead' | 'exec' | 'ripgrep' | 'media' | 'transcriptMediaAvailable'>
+    ? Omit<T, 'managedEndpointRead' | 'managedEndpointDelete' | 'exec' | 'ripgrep' | 'media' | 'transcriptMediaAvailable'>
     : never;
 
 /**
@@ -193,18 +200,30 @@ type WithoutHostStampedInvocationServices<T> = T extends unknown
  * generation-bound owner stamps the capability into the plugin leaf request.
  */
 export type BoundedAgentExternalSessionsContribution = Readonly<{
-    [Method in keyof AgentExternalSessionsContribution]:
+    [Method in keyof AgentExternalSessionsContribution as Method extends 'localHistory' ? never : Method]:
         NonNullable<AgentExternalSessionsContribution[Method]> extends (
             request: infer Request,
         ) => infer Result
             ? (request: WithoutHostStampedInvocationServices<Request>) => Result
             : never;
 }> & Readonly<{
+    localHistory?: BoundedAgentLocalHistoryContribution;
     supportsCandidateHydration: boolean;
     hydrateCandidates(request: WithoutHostStampedInvocationServices<AgentExternalSessionsHydrateCandidatesRequest>): Promise<AgentExternalSessionsResult<AgentExternalSessionsHydrateCandidatesResult>>;
     supportsAccounting: boolean;
     supportsTranscriptMedia: boolean;
     readAccounting(request: WithoutHostStampedInvocationServices<AgentExternalSessionsReadAccountingRequest>): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>>;
+}>;
+
+type BoundedLocalHistoryOperation<T> = NonNullable<T> extends (
+    request: infer Request,
+) => AgentExternalSessionsResult<infer Value> | Promise<AgentExternalSessionsResult<infer Value>>
+    ? (request: WithoutHostStampedInvocationServices<Request>) => Promise<AgentExternalSessionsResult<Value>>
+    : never;
+
+type BoundedAgentLocalHistoryContribution = Readonly<{
+    storage: AgentLocalHistoryContribution['storage'];
+    remove?: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['remove']>;
 }>;
 
 export async function bindAgentExternalSessionsManagedEndpointRead(input: Readonly<{
@@ -1126,6 +1145,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
     isCurrent(): boolean;
     retirementSignal: AbortSignal;
     managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
+    managedEndpointDelete?: AgentLocalHistoryManagedEndpointDeleteHost;
     /**
      * The caller owns construction of the generic Agent invocation service.
      * This wrapper owns only its admission, currentness, cancellation, and
@@ -1185,7 +1205,56 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
         && typeof params.createTranscriptMediaService === 'function';
     const hydrateCandidates = params.contribution.hydrateCandidates;
     const supportsCandidateHydration = typeof hydrateCandidates === 'function';
+    const nativeHistory = params.contribution.localHistory;
+    type HistoryRequest = WithoutHostStampedInvocationServices<Parameters<NonNullable<AgentLocalHistoryContribution['remove']>>[0]>;
+    const historyOperation = async <T>(
+        request: HistoryRequest,
+        operation: (context: AgentExternalSessionsInvocation & { source: AgentExternalSessionSource }) => unknown,
+        parseValue: (value: unknown) => T | null,
+    ): Promise<AgentExternalSessionsResult<T>> => {
+        const source = parseSource(request.source);
+        const maxSerializedBytes = request.maxSerializedBytes === undefined ? undefined : readMaxSerializedBytes(request.maxSerializedBytes);
+        if (!source || maxSerializedBytes === null) return invalidRequest();
+        return await invokeBounded({
+            signal: request.signal, retirementSignal: params.retirementSignal, isCurrent: params.isCurrent,
+            deadlineAtMs: request.deadlineAtMs,
+            operation: async (signal, deadlineAtMs, retainCleanup) => {
+                const invocation = await bindInvocationContext(source, signal, maxSerializedBytes, retainCleanup);
+                return await operation({ source, signal, deadlineAtMs, maxSerializedBytes, ...invocation });
+            },
+            parse: value => parseAndBoundResult(value, parseValue, maxSerializedBytes),
+        });
+    };
+    const parseSchema = <T>(schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }) =>
+        (value: unknown): T | null => {
+            const result = schema.safeParse(value);
+            return result.success ? result.data : null;
+        };
+    const readIdentity = (value: HistoryRequest) => {
+        const remoteSessionId = parseBoundedString(value.remoteSessionId, MAX_ID_CODE_UNITS);
+        const linkData = value.linkData === undefined ? undefined : parseLinkData(value.linkData);
+        if (!remoteSessionId || linkData === null) return null;
+        return { remoteSessionId, ...(linkData === undefined ? {} : { linkData }) };
+    };
+    const historyRemoval = nativeHistory?.storage === 'database' && nativeHistory.remove && params.managedEndpointDelete
+        ? async (request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['remove']>>[0]) => {
+            const identity = readIdentity(request);
+            if (!identity) return invalidRequest();
+            return await historyOperation(request, async context => {
+                const remove = await bindAgentExternalSessionsManagedEndpointRead({
+                    identity: params.identity,
+                    source: context.source,
+                    signal: context.signal,
+                    isCurrent: params.isCurrent,
+                    retirementSignal: params.retirementSignal,
+                    host: params.managedEndpointDelete,
+                    maxResponseBytes: context.maxSerializedBytes,
+                });
+                return await nativeHistory.remove!({ ...context, ...identity, managedEndpointDelete: remove });
+            }, parseSchema(z.strictObject({ removed: z.boolean() })));
+        } : undefined;
     const wrap = Object.freeze({
+        ...(historyRemoval && { localHistory: { storage: 'database' as const, remove: historyRemoval } }),
         supportsTranscriptMedia,
         async materializeTranscriptMedia(request) {
             const operation = params.contribution.materializeTranscriptMedia;

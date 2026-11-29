@@ -11,6 +11,8 @@ import type {
   AgentExternalSessionsResolvedIdentity,
   AgentExternalSessionsResult,
   AgentExternalSessionsTranscriptPage,
+  AgentLocalHistoryContribution,
+  AgentLocalHistoryManagedEndpointDelete,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   createAgentExternalSessionsProducerOverflowFailure,
@@ -24,6 +26,8 @@ import {
 } from './candidates.js';
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
+  createOpenCodeExternalSessionClient,
+  OpenCodeExternalSessionDeleteRefusal,
   type OpenCodeExternalSessionSource,
   projectOpenCodeExternalSessionSource,
   validateOpenCodeExternalSessionsSource,
@@ -351,8 +355,39 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
   env?: Readonly<Record<string, string | undefined>>;
 }> = {}): AgentExternalSessionsContribution {
   const readEnv = () => params.env ?? process.env;
+  const historyClient = async (
+    source: OpenCodeExternalSessionSource,
+    request: AgentExternalSessionsInvocation,
+    managedEndpointDelete?: AgentLocalHistoryManagedEndpointDelete,
+  ) => await createOpenCodeExternalSessionClient({
+    source,
+    dialect: await resolveRequestDialect(source, request),
+    env: readEnv(),
+    managedEndpointRead: request.managedEndpointRead,
+    managedEndpointDelete,
+    maxResponseBytes: request.maxSerializedBytes,
+  });
 
   return Object.freeze({
+    localHistory: {
+      storage: 'database',
+      async remove(request) {
+        const stopped = invocationFailure(request);
+        if (stopped) return stopped;
+        if (!request.managedEndpointDelete) return failed('agent_unavailable', 'OpenCode managed endpoint deletion is unavailable.');
+        const validation = validateSource({ source: request.source, env: readEnv() });
+        if (!validation.ok) return validation;
+        try {
+          const client = await historyClient(validation.value.source, request, request.managedEndpointDelete);
+          return ok({ removed: await client.sessionDelete({ sessionId: request.remoteSessionId, signal: request.signal }) });
+        } catch (error) {
+          if (error instanceof OpenCodeExternalSessionDeleteRefusal) {
+            return invocationFailure(request) ?? failed('unavailable', error.reason, true);
+          }
+          return operationFailure(request, error, 'OpenCode database session removal failed.');
+        }
+      },
+    } satisfies AgentLocalHistoryContribution,
     async readAccounting(request) {
       const stopped = invocationFailure(request); if (stopped) return stopped;
       const validation = validateSource({ source: request.source, env: readEnv() });

@@ -152,6 +152,9 @@ export function mapExternalSessionProviderFailureToExternalSessionsError(
 ): { ok: false; errorCode: ExternalSessionsErrorCode; error: string; retryable: boolean } | null {
     if (!isExternalSessionProviderFailureError(error)) return null;
     const errorCode = mapProviderFailureCodeToExternalSessionsErrorCode(error.code);
+    const localHistoryRefusal = error.operation === 'localHistory' && error.code === 'unavailable'
+        && (error.message === 'local_history_session_in_use' || error.message === 'local_history_session_activity_unavailable')
+        ? error.message : undefined;
     const diagnostic = readExternalSessionsSafeDiagnostic(error.message)
         ?? (error.code === 'source_invalid' ? { failureClass: 'source_validity', reason: 'source_validation' }
             : error.operation === 'pageTranscript' ? { failureClass: 'agent_failure', reason: 'transcript_agent_failure' } : {});
@@ -162,7 +165,8 @@ export function mapExternalSessionProviderFailureToExternalSessionsError(
         ...diagnostic,
     });
     return {
-        ...externalSessionsError(errorCode, errorCode === 'agent_format_unsupported' ? readUnsupportedFormatToken(error.message) : undefined),
+        ...externalSessionsError(errorCode, localHistoryRefusal
+            ?? (errorCode === 'agent_format_unsupported' ? readUnsupportedFormatToken(error.message) : undefined)),
         retryable: errorCode === 'agent_format_unsupported' ? false : error.retryable,
     };
 }

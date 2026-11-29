@@ -4,8 +4,24 @@ export type MachineDetailPageTranslations = typeof english;
 
 
 
-export function translated(value: MachineDetailPageTranslations): MachineDetailPageTranslations {
-    return value;
+type StorageTranslations = MachineDetailPageTranslations['machineStorage'];
+type MachineDetailPageLocale = Omit<MachineDetailPageTranslations, 'machineStorage'> & {
+    machineStorage: Omit<StorageTranslations, 'localHistory'> & Partial<Pick<StorageTranslations, 'localHistory'>>;
+};
+
+const localHistory = {
+    databaseDeleteInUse: 'Stop the active session or its active child sessions, then try deleting it again.',
+    databaseDeleteActivityUnavailable: 'Happier couldn’t verify whether this session or its child sessions are active. Try again.',
+};
+
+export function translated(value: MachineDetailPageLocale): MachineDetailPageTranslations {
+    return {
+        ...value,
+        machineStorage: {
+            ...value.machineStorage,
+            localHistory: value.machineStorage.localHistory ?? localHistory,
+        },
+    };
 }
 
 
@@ -1193,6 +1209,7 @@ export const english = {
             recipientTitle: "Your files",
             recipient: ({ machine }: { machine: string }) => `What Happier keeps on ${machine} is shown to the people who manage it.`,
         },
+        localHistory,
         categories: {
             worktrees: { title: 'Worktrees', short: 'Worktrees' },
             caches: { title: 'Plugin and tool caches', short: 'Caches' },

@@ -609,6 +609,20 @@ describe('host-synthesized external session candidate deletion', () => {
         })).resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable' });
     });
 
+    it.each(['local_history_session_in_use', 'local_history_session_activity_unavailable'])(
+        'preserves database delete refusal %s', async reason => {
+            resolveSourceWith(candidateLifecycleDouble({
+                negotiatedDeleteSupport: true,
+                deleteCandidate: async () => { throw new ExternalSessionProviderFailureError({
+                    code: 'unavailable', message: reason, operation: 'localHistory', retryable: true,
+                }); },
+            }));
+            await expect(executeExternalSessionCandidateDeleteAction({
+                machineId: 'machine-1', agentId: 'kimi', source, remoteSessionId: 'session-1',
+            })).resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable', error: reason });
+        },
+    );
+
     it('rejects a malformed deletion request before resolving any Agent source', async () => {
         resolveSourceWith(candidateLifecycleDouble({ negotiatedDeleteSupport: true, deleteCandidate: vi.fn() }));
 

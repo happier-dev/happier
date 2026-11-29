@@ -492,6 +492,53 @@ function declaringExternalSessionsRegistration(
 }
 
 describe('contribution-owned External Sessions managed endpoint', () => {
+    it('advertises and performs database candidate removal through the same occurrence lifecycle', async () => {
+        const managed = createManagedServicesDouble();
+        const retire = new AbortController();
+        const registry = await createTargetAgentRuntimeRegistry({
+            agents: [{ id: 'assistant', pluginId: 'acme.agent.fixture' }],
+            activationTargets: [target()],
+            targetRegistrations: [{
+                pluginId: 'acme.agent.fixture',
+                occurrenceId: 'generation-7',
+                registration: {
+                    family: 'agents',
+                    localId: 'assistant',
+                    value: { externalSessions: {
+                        ...externalSessionsContribution,
+                        resolveManagedEndpointService: () => HOST_MINTED_SPAWN_SPEC,
+                        localHistory: {
+                            storage: 'database',
+                            async remove({ remoteSessionId, managedEndpointDelete }) {
+                                if (!managedEndpointDelete) throw new Error('Missing admitted Session deletion');
+                                const response = await managedEndpointDelete({ pathAndQuery: `/session/${remoteSessionId}` });
+                                return { ok: true, value: { removed: response.ok } };
+                            },
+                        },
+                    } },
+                } satisfies ContributionRuntimeRegistration,
+            }],
+            isOccurrenceCurrent: () => !retire.signal.aborted,
+            retirementSignal: retire.signal,
+            createAgentInvocationServices: managed.createAgentInvocationServices,
+            onDuplicate: vi.fn(),
+        });
+        const lease = registry.get('assistant');
+        const source = { kind: 'opencodeServer', managedEndpoint: true };
+        const lifecycle = lease?.externalSessionCandidateLifecycle;
+        expect(lifecycle).toBeDefined();
+        const list = () => lease!.externalSessions!.listCandidates({ source, maxItems: 5, maxSerializedBytes: 1_048_576, signal: retire.signal });
+        await expect(lifecycle!.runListingRequest(list)).resolves.toMatchObject({ negotiatedDeleteSupport: true });
+        await expect(lifecycle!.deleteCandidate({ source, remoteSessionId: 'session-1' })).resolves.toMatchObject({ ok: true });
+        expect(managed.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            method: 'DELETE', pathAndQuery: '/session/session-1',
+        }));
+        retire.abort();
+        await expect(lifecycle!.runListingRequest(list)).resolves.toMatchObject({ negotiatedDeleteSupport: false });
+        await expect(lifecycle!.deleteCandidate({ source, remoteSessionId: 'session-1' })).rejects.toMatchObject({ code: 'unavailable' });
+        expect(managed.request).toHaveBeenCalledTimes(1);
+    });
+
     it('serves a browse listing from a daemon-owned service with no Session runner endpoint', async () => {
         const managed = createManagedServicesDouble({
             respond: () => Object.freeze({

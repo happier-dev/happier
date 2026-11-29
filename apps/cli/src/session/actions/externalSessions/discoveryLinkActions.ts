@@ -286,8 +286,7 @@ export async function executeExternalSessionLinkEnsureAction(
 /**
  * Delete one Agent-owned session a resume-only listing surfaced. The Happier
  * Session store is never touched here: the request addresses the Agent's own
- * record through the host-synthesized session-lifecycle owner for that source,
- * which re-checks negotiation on its own connection before acting.
+ * record through the occurrence-bound lifecycle for that source.
  */
 export async function executeExternalSessionCandidateDeleteAction(
     raw: unknown,

@@ -3035,18 +3035,17 @@ session id through the same ACP `session/load` path. This declaration does not e
 link identity, transcript paging or following, live takeover, terminal attachment, writer safety, or
 identity equivalence with an interactive CLI session.
 
-The same host-synthesized owner also carries the one destructive control that deliberately stays
-outside the plugin contribution: deleting an Agent-owned session record. The contribution family
-owns discovery, linking, and transcripts, never Agent session lifecycle, so a plugin cannot supply
-or reach this control. The host advertises it on a candidate listing only when the connection that
-served that listing negotiated ACP `session/delete`
-(`ExternalSessionsCandidatesListResponse.capabilities.deleteCandidate`), an absent capability is
-never inverted into an offer, and the `sessions.external.candidate.delete` Action re-checks
-negotiation on its own connection before acting. The opaque candidate id crosses unchanged, the
-Happier Session store is untouched, and nothing is removed from the listing until the Agent commits
-the deletion. Gating is generic: it follows the negotiated capability and the resume-only source
-declaration, never an Agent id. This is current source-tree behavior proven by owner tests; no live
-Agent round trip has exercised it on a released build.
+The External Sessions occurrence owns candidate deletion in 0.3 development. For ACP, Browse
+advertises `ExternalSessionsCandidatesListResponse.capabilities.deleteCandidate` only when the
+connection that served the listing negotiated `session/delete`. The Action negotiates on its own
+connection. A database-backed Source can instead contribute `localHistory.remove`. Its occurrence
+offers deletion when it can bind the managed Session endpoint and runs the Action through that same
+lifecycle. OpenCode uses its native status and parent information to refuse deletion while the
+session or one of its descendants is active, or while their activity cannot be verified.
+
+The opaque candidate ID crosses unchanged. The Happier Session store remains intact, and Browse
+keeps the row until the Agent confirms removal. An absent capability keeps the delete control
+hidden. Owner tests exercise both paths; live Browse replay is tracked separately.
 
 Each of those six callbacks receives the host's bounded invocation controls
 (`signal`, `deadlineAtMs`, and `maxSerializedBytes`) plus the existing

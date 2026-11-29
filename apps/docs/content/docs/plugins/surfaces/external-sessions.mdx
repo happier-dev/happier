@@ -355,6 +355,15 @@ depending on some runner having started the same server first. It adds no
 capability, manifest declaration, or contribution family, and it is not one of
 the six required methods.
 
+### Optional database-backed removal (0.3 development)
+
+A database-backed Source may implement `localHistory.remove` for an explicit deletion in Browse.
+The daemon exposes it through the same Source occurrence that advertises candidate deletion. It
+passes the opaque native session ID and a managed endpoint DELETE callback scoped to that invocation.
+The contribution reports whether it removed the session. Leave deletion unavailable when the
+Source has no native removal operation, and return the reason when the Agent cannot safely remove
+the session. The Happier Session remains available after its native source record is removed.
+
 ## Transcript records
 
 `pageTranscript` and `readAfterTranscript` return

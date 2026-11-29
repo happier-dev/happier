@@ -135,10 +135,9 @@ type OccurrenceBoundExternalSessionHooks = Readonly<{
 
 export type OccurrenceBoundExternalSessionCandidateLifecycle = Readonly<{
     /**
-     * Runs one candidate-listing request and reports the delete support the
-     * connection that served *that* request negotiated, under this generation.
-     * The capability is request-local and generation-local: it never survives
-     * the request that proved it, and a retired generation reports `false`.
+     * Reports this generation's deletion support for the candidate-listing
+     * request. ACP uses the connection that served those rows. Native history
+     * uses the occurrence's admitted managed Session deletion.
      */
     runListingRequest<T>(run: () => Promise<T>): Promise<Readonly<{
         value: T;
@@ -1365,6 +1364,9 @@ function createLease(params: Readonly<{
                 ...(managedEndpointRead
                     ? { managedEndpointRead }
                     : {}),
+                ...(contributionOwnedManagedEndpointRead && {
+                    managedEndpointDelete: contributionOwnedManagedEndpointRead.deleteSession,
+                }),
             })
             : undefined);
     /**
@@ -1393,6 +1395,7 @@ function createLease(params: Readonly<{
      * beside it: a retired generation can neither advertise nor perform a
      * destructive Agent-side deletion.
      */
+    const removeNativeCandidate = externalSessions?.localHistory?.remove;
     const externalSessionCandidateLifecycle: OccurrenceBoundExternalSessionCandidateLifecycle | undefined =
         params.acpSessionListingOwner
             ? Object.freeze({
@@ -1431,7 +1434,21 @@ function createLease(params: Readonly<{
                     }
                 },
             })
-            : undefined;
+            : removeNativeCandidate ? Object.freeze({
+                async runListingRequest(run) {
+                    const value = await run();
+                    return { value, negotiatedDeleteSupport: params.isOccurrenceCurrent() && !params.retirementSignal.aborted };
+                },
+                async deleteCandidate(request) {
+                    const result = await removeNativeCandidate({ ...request, signal: request.signal ?? params.retirementSignal });
+                    if (!result.ok) throw new ExternalSessionProviderFailureError({
+                        code: result.code, message: result.message ?? result.code, operation: 'localHistory', retryable: result.retryable,
+                    });
+                    return result.value.removed
+                        ? { ok: true, value: undefined }
+                        : { ok: false, code: 'unavailable', message: 'candidate_delete_not_found' };
+                },
+            } satisfies OccurrenceBoundExternalSessionCandidateLifecycle) : undefined;
     const externalSessionObservation = params.boundedExternalSessionObservation
         ?? (params.registration.externalSessionObservation
             ? createOccurrenceBoundExternalSessionObservation({

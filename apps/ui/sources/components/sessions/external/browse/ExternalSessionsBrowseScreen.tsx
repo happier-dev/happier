@@ -784,7 +784,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
             if (!result.ok) {
                 Modal.alert(
                     t('common.error'),
-                    resolveExternalSessionBrowseRpcErrorMessage(result.errorCode, 'delete'),
+                    resolveExternalSessionBrowseRpcErrorMessage(result.errorCode, 'delete', { agentError: result.error }),
                 );
                 return;
             }

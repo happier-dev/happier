@@ -15,6 +15,12 @@ import {
 } from './externalSessionBrowseErrorPresentation';
 
 describe('externalSessionBrowseErrorPresentation', () => {
+    it('gives a blocked native deletion the machine’s recovery action', () => {
+        expect(resolveExternalSessionBrowseRpcErrorMessage('agent_unavailable', 'delete', { agentError: 'local_history_session_in_use' }))
+            .toBe('machineStorage.localHistory.databaseDeleteInUse');
+        expect(resolveExternalSessionBrowseRpcErrorMessage('agent_unavailable', 'delete', { agentError: 'local_history_session_activity_unavailable' }))
+            .toBe('machineStorage.localHistory.databaseDeleteActivityUnavailable');
+    });
     it('gives an invalid source request an actionable listing diagnosis instead of a generic load failure', () => {
         expect(resolveExternalSessionBrowseRpcErrorMessage('invalid_request', 'list', { retryable: false }))
             .toBe('externalSessions.browseSourceInvalid');

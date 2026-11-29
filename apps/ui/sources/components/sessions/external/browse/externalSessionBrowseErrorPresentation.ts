@@ -24,7 +24,7 @@ function fallbackMessage(operation: ExternalSessionBrowseOperation): string {
 export function resolveExternalSessionBrowseRpcErrorMessage(
     errorCode: ExternalSessionsRpcErrorCode,
     operation: ExternalSessionBrowseOperation,
-    options?: Readonly<{ retryable?: boolean; agentName?: string | null }>,
+    options?: Readonly<{ retryable?: boolean; agentName?: string | null; agentError?: string }>,
 ): string {
     const agentFailed = () => t(options?.retryable === false
         ? 'externalSessions.browseAgentFailedNoRetry'
@@ -33,6 +33,10 @@ export function resolveExternalSessionBrowseRpcErrorMessage(
         case 'machine_offline':
             return t('newSession.machineOfflineInlineBody');
         case 'agent_unavailable':
+            if (operation === 'delete') {
+                if (options?.agentError === 'local_history_session_in_use') return t('machineStorage.localHistory.databaseDeleteInUse');
+                if (options?.agentError === 'local_history_session_activity_unavailable') return t('machineStorage.localHistory.databaseDeleteActivityUnavailable');
+            }
             return t('externalSessions.browseAgentUnavailable');
         case 'agent_timeout':
             return t('externalSessions.browseAgentTimedOut');

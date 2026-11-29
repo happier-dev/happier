@@ -55,6 +55,8 @@ export type { AgentExternalSessionTranscriptRawRecord } from '../../externalSess
 export { AgentExternalSessionTranscriptRawRecordSchema } from '../../externalSessions.js';
 export type { AgentExternalSessionUserProjection } from '../../externalSessions.js';
 export type { AgentExternalSessionsContribution } from '../../externalSessions.js';
+export type { AgentLocalHistoryContribution } from '../../externalSessions.js';
+export type { AgentLocalHistoryManagedEndpointDelete } from '../../externalSessions.js';
 export type { AgentExternalSessionsFailureCode } from '../../externalSessions.js';
 export type { AgentExternalSessionsInvocation } from '../../externalSessions.js';
 export type { AgentExternalSessionsInvocationBounds } from '../../externalSessions.js';

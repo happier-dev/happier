@@ -113,6 +113,11 @@ export type AgentExternalSessionsManagedEndpointRead = (
     request: AgentExternalSessionsManagedEndpointReadRequest,
 ) => Promise<AgentExternalSessionsManagedEndpointReadResponse>;
 
+/** Host-owned DELETE against the source endpoint, stamped only on an admitted database history removal. */
+export type AgentLocalHistoryManagedEndpointDelete = (
+    request: Readonly<{ pathAndQuery: string }>,
+) => Promise<AgentExternalSessionsManagedEndpointReadResponse>;
+
 /**
  * Caller-owned cancellation and optional operation budgets. Omission does not
  * establish an implicit deadline or serialized-result limit.
@@ -529,7 +534,21 @@ export type AgentExternalSessionsMaterializeTranscriptMediaRequest = AgentExtern
     media: Pick<SessionMediaService, 'publishToolResultMedia'>;
 }>;
 
+type AgentLocalHistoryResult<T> = AgentExternalSessionsResult<T> | Promise<AgentExternalSessionsResult<T>>;
+type AgentLocalHistoryIdentity = Readonly<{ remoteSessionId: string; linkData?: AgentExternalSessionLinkData }>;
+type AgentLocalHistorySourceRequest = AgentExternalSessionsInvocation & Readonly<{ source: AgentExternalSessionSource }>;
+
+/** Native history removal exposed by a database-backed source. */
+export type AgentLocalHistoryContribution = Readonly<{
+    storage: 'files' | 'database';
+    /** Only database stores remove sessions directly. File stores use the Storage pile. */
+    remove?(request: AgentLocalHistorySourceRequest & AgentLocalHistoryIdentity & Readonly<{
+        managedEndpointDelete?: AgentLocalHistoryManagedEndpointDelete;
+    }>): AgentLocalHistoryResult<Readonly<{ removed: boolean }>>;
+}>;
+
 export type AgentExternalSessionsContribution = Readonly<{
+    localHistory?: AgentLocalHistoryContribution;
     /** Called only for an image-bearing item accepted by the ordered Session importer. */
     materializeTranscriptMedia?(
         request: AgentExternalSessionsMaterializeTranscriptMediaRequest,
