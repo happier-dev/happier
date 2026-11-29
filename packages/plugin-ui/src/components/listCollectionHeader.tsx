@@ -237,17 +237,18 @@ const keyCapStyle = { borderWidth: 1, alignItems: 'center' } as const;
 
 /**
  * The control that enters and leaves multi-selection: a touch-sized plain button ("Select" / "Done"). It ends a
- * phone's search row, so its words stay short.
+ * phone's search row, so its words stay short, and "Done" takes "Select"'s own slot, so nothing moves.
  * Every row's own menu and Space also enter selection; this is the visible way in on touch. On a hover-capable
- * pointer, modifier-click, Space and the row menu already select, so the list draws no "Select" there, only
- * "Done" while a selection is open. `null` when the list cannot select.
+ * pointer, modifier-click, Space and the row menu already select, and the selection bar's dismiss and Escape
+ * leave: the list draws no control there at all, since one appearing as a selection starts would move the rows
+ * under the pointer (a grid's "Done" took a row of its own). `null` when the list cannot select.
  */
 export function useListSelectionModeControl(store: ListMultiSelectionStore | null, selectable: boolean): ReactNode {
   const snapshot = useListMultiSelectionStoreSnapshot(store);
   const translate = usePluginTranslation();
   const precisePointer = useHappierPrecisePointer();
   if (store === null || !selectable) return null;
-  if (!snapshot.isSelectionMode && precisePointer) return null;
+  if (precisePointer) return null;
   return (
     <Button title={snapshot.isSelectionMode
       ? translate('happier.plugin-ui.list.finishSelection', 'Done')

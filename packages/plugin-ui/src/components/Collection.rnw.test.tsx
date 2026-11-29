@@ -7886,7 +7886,7 @@ describe("the search in the caller's header row", () => {
     view.unmount();
   });
 
-  it('on a pointer device selects by click and keys alone: no Select button, only the way back out while selecting', async () => {
+  it('on a pointer device selects by click and keys alone and adds no control, so starting a selection never moves the list', async () => {
     const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
     (globalThis as { matchMedia?: unknown }).matchMedia = (query: string) => ({
       matches: query === '(pointer: fine)' || query === '(hover: hover)',
@@ -7911,14 +7911,14 @@ describe("the search in the caller's header row", () => {
       });
       expect(store.getSnapshot().isSelectionMode).toBe(true);
       expect([...store.getSnapshot().selectedKeys]).toEqual(['a']);
-      expect(view.query('happier-list-selection-mode')?.textContent).toBe('Done');
+      // The way out is the selection bar's own dismiss (and Escape): no "Done" joins the header.
+      expect(view.query('happier-list-selection-mode')).toBeNull();
       expect(view.openChanges).toEqual([]);
       await act(async () => {
-        view!.query('happier-list-selection-mode')!.click();
+        view!.query('row:a')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       });
       expect(store.getSnapshot().isSelectionMode).toBe(false);
       expect([...store.getSnapshot().selectedKeys]).toEqual([]);
-      expect(view.query('happier-list-selection-mode')).toBeNull();
       await act(async () => {
         view!.query('row:b')!.focus();
         view!.query('row:b')!.dispatchEvent(
@@ -7931,10 +7931,10 @@ describe("the search in the caller's header row", () => {
       });
       expect(store.getSnapshot().isSelectionMode).toBe(true);
       expect([...store.getSnapshot().selectedKeys]).toEqual(['b']);
-      expect(view.query('happier-list-selection-mode')?.textContent).toBe('Done');
+      expect(view.query('happier-list-selection-mode')).toBeNull();
       expect(view.openChanges).toEqual([]);
       await act(async () => {
-        view!.query('happier-list-selection-mode')!.click();
+        view!.query('row:b')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       });
       expect(store.getSnapshot().isSelectionMode).toBe(false);
       expect([...store.getSnapshot().selectedKeys]).toEqual([]);
