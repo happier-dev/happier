@@ -12,6 +12,8 @@ import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.j
 import type { TriageAgentStateV1 } from '../detail/agentState.js';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksActionResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
 
+const EMPTY_SESSION_IDS: readonly string[] = Object.freeze([]);
+
 type LinksByEntry = ReadonlyMap<string, readonly string[]>;
 type LinkRead = Readonly<{ owner: PluginUiEphemeralSharedScope | null; links: LinksByEntry;
   status: 'reading' | 'ready' | 'unavailable'; linkedReadFailed: boolean }>;
@@ -85,8 +87,8 @@ export function useTriageListSessionActivityV1(input: Readonly<{
 }> {
   const host = usePluginHostApi();
   const owner = usePluginUiEphemeralSharedScope();
-  const keys = input.entryRefs.map(triageEntryRowKey).sort();
-  const keysIdentity = JSON.stringify(keys);
+  const keys = useMemo(() => input.entryRefs.map(triageEntryRowKey).sort(), [input.entryRefs]);
+  const keysIdentity = useMemo(() => JSON.stringify(keys), [keys]);
   const [read, setRead] = useState<LinkRead>({ owner, links: new Map(), status: 'reading', linkedReadFailed: false });
   const [demand, setDemand] = useState(0);
 
@@ -191,7 +193,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     [keysIdentity, currentRead.links]);
   const sessionIds = useMemo(() => [...displayedSessionIds, ...Array.from(observedClaims.values(), claim => claim.attemptBinding.sessionId)],
     [displayedSessionIds, observedClaims]);
-  const { sessions, refresh: refreshSessions } = useSessionStates(sessionIds, { includeActivity: false,
+  const { sessions, refresh: refreshSessions } = useSessionStates(input.active ? sessionIds : EMPTY_SESSION_IDS, { includeActivity: false,
     select: input.withSessionTitle === true ? selectAgentStateWithTitle : selectAgentState });
   const previousReleased = useRef<ReadonlyMap<string, TriageReleasedTaskClaimV1>>(new Map());
   const releasedClaims = useMemo(() => {

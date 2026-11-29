@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { usePluginHostApi, usePluginUiEphemeralSharedScope, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginSurfaceActivity, usePluginUiEphemeralSharedScope, useSurfaceContext } from '@happier-dev/plugin-ui';
 
 import { TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
 import { projectTriageListWindow } from '../../ui/window/mountedWindow.js';
@@ -52,7 +52,8 @@ export function useTriageSessionLinkCandidates(
     const links = useTriageSessionLinkedEntries(sessionId);
     const view = links.view;
     const sourceHealth = links.sourceHealth ?? NO_SOURCE_HEALTH;
-    useTriageListWindowViewDemand(true, window.refresh, window.readiness, window.readOwner);
+    const activity = usePluginSurfaceActivity();
+    useTriageListWindowViewDemand(activity.active, window.refresh, window.readiness, window.readOwner);
 
     useEffect(() => {
         if (view.kind === 'linked' && view.more && view.notice === null) {

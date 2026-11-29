@@ -121,7 +121,7 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
   const { active } = usePluginSurfaceActivity();
   const dataClient = usePluginUiDataClientOrNull();
   const durable = useTriageDurableAccount();
-  const readiness = usePluginHostReadiness(durable.collections === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
+  const readiness = usePluginHostReadiness(active && durable.collections === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const text = usePluginTranslation();
   // One owner, two transports. Direct Account Collections when this mount can
   // reach the Account — which is what keeps Pin working while no daemon is —

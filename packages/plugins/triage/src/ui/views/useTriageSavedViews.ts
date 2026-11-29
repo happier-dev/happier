@@ -74,7 +74,7 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
   const { active } = usePluginSurfaceActivity();
   const durable = useTriageDurableAccount();
   const dataClient = usePluginUiDataClientOrNull();
-  const readiness = usePluginHostReadiness(durable.savedViews === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
+  const readiness = usePluginHostReadiness(active && durable.savedViews === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const text = usePluginTranslation();
   const transport = useMemo(
     () => createTriageSavedViewsTransport(hostApi, durable.savedViews),

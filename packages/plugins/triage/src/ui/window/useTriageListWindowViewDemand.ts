@@ -22,7 +22,7 @@ export function useTriageListWindowViewDemand(
   readClientReadiness: PluginUiHostReadiness | undefined,
   readOwner: object | null,
 ): void {
-  const ownReadiness = usePluginHostReadiness(Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
+  const ownReadiness = usePluginHostReadiness(active && readClientReadiness === undefined && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const readiness = readClientReadiness ?? ownReadiness;
   const previous = useRef<Readonly<{
     active: boolean;
