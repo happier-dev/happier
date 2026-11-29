@@ -126,10 +126,13 @@ describe('codexAppServerUsageLimitRecoveryControlAdapter', () => {
 
   it('returns the check result while the fresh daemon observation is still in flight', async () => {
     const rawSnapshot = { primary: { used_percent: 42 } };
-    const runWithControlClient: RunWithControlClient = async (params) => ({
-      ok: true,
-      value: await params.run(createClient(async () => rawSnapshot)),
-    });
+    let nowMs = 42_000;
+    const runWithControlClient: RunWithControlClient = async (params) => {
+      const value = await params.run(createClient(async () => rawSnapshot));
+      // The temporary client may take time to close after the provider response.
+      nowMs = 43_000;
+      return { ok: true, value };
+    };
     const reportRateLimitSnapshot = vi.fn(async (_input: Readonly<{
       sessionId: string;
       rawSnapshot: unknown;
@@ -155,7 +158,7 @@ describe('codexAppServerUsageLimitRecoveryControlAdapter', () => {
       },
     };
 
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(42_000);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
     try {
       await expect(adapter.checkNow?.(createParams(metadata))).resolves.toMatchObject({ ok: true, status: 'ready' });
     } finally {
