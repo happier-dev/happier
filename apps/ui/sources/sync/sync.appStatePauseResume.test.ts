@@ -399,9 +399,9 @@ describe('sync AppState pause/resume', () => {
         pauseController.resume();
         await bootstrap;
 
-        // This isolated bootstrap harness has no mounted Artifact inventory consumer.
-        // The real HTTP count contract lives in sync.artifactInventoryDemand.test.tsx.
         expect(events).toContain('ready');
+        // With no mounted inventory consumer, bootstrap does not schedule an Artifact read.
+        expect(events).not.toContain('artifacts');
     });
 
     it('pauses on background and resumes on active (disconnect/connect socket)', async () => {

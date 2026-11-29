@@ -8994,11 +8994,14 @@ class Sync {
           // Home and runtime inventories remain eager. Peripheral views acquire
           // their existing queues only while they consume them.
           this.selectMachineRefresh();
-          this.selectArtifactRefresh(undefined, 'load');
+          const inventories = [this.machinesSync];
+          if (this.readArtifactInventoryConsumers().length > 0) {
+              this.selectArtifactRefresh(undefined, 'load');
+              inventories.push(this.artifactsSync);
+          }
           this.pluginAvailabilityProjectionHydrator.requireFullRefresh();
-          for (const syncUnit of [
-              this.machinesSync, this.artifactsSync, this.pluginAvailabilitySync,
-          ]) syncUnit.invalidateCoalesced();
+          inventories.push(this.pluginAvailabilitySync);
+          for (const syncUnit of inventories) syncUnit.invalidateCoalesced();
           // Envelope repair is independent of the first Session snapshot. If Settings
           // failed its first attempt, let repair proceed while Settings retries.
           const repairsReady = coreFirstAttempts[0].status === 'rejected' ? routeReady : sessionsFirstAttempt;
