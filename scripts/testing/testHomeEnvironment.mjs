@@ -96,8 +96,9 @@ function isolateTestExecutables(root) {
   const directories = [bin];
   const systemRoot = process.env.SystemRoot;
   if (process.platform === 'win32' && systemRoot && isAbsolute(systemRoot)) {
-    // Windows process identity checks launch the native PowerShell executable directly.
-    directories.push(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0'));
+    // Native process and service checks need the Windows system tools.
+    const systemDirectory = join(systemRoot, 'System32');
+    directories.push(systemDirectory, join(systemDirectory, 'WindowsPowerShell', 'v1.0'));
   }
   process.env.PATH = directories.join(delimiter);
 }
