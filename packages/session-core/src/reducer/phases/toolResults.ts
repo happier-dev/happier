@@ -47,6 +47,11 @@ export function resolveSidechainToolMessage(state: ReducerState, toolUseId: stri
     return owner && ownerSidechainId ? { messageId: owner, sidechainId: ownerSidechainId } : null;
 }
 
+/** Root rows take precedence over an unscoped sidechain call with the same ID. */
+export function resolveUnscopedToolMessageId(state: ReducerState, toolUseId: string): string | undefined {
+    return state.toolIdToMessageId.get(toolUseId) ?? resolveSidechainToolMessage(state, toolUseId)?.messageId;
+}
+
 /** Actual sidechain calls own descendants; permission-only root mirrors do not. */
 export function resolveSidechainParentMessageId(state: ReducerState, sidechainId: string): string | null {
     return state.sidechainToolIdToMessageId.get(sidechainId)
@@ -71,9 +76,7 @@ export function runToolResultsPhase(params: Readonly<{
                 const c = content;
                 if (c.type === 'tool-result') {
                     // Find the message containing this tool
-                    const mainMessageId = state.toolIdToMessageId.get(c.tool_use_id);
-                    const sidechain = mainMessageId ? null : resolveSidechainToolMessage(state, c.tool_use_id);
-                    const messageId = mainMessageId ?? sidechain?.messageId;
+                    const messageId = resolveUnscopedToolMessageId(state, c.tool_use_id);
                     if (!messageId) {
                         const toolResult = toToolResultUpdate(c, msg);
                         bufferOrphanToolResult({

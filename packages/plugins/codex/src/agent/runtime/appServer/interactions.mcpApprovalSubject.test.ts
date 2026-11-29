@@ -203,6 +203,55 @@ describe('Codex MCP approval subjects through real session grants', () => {
     expect(tools[0]?.tool).toMatchObject({ id: 'exec-native-command', result: expect.objectContaining({ aggregatedOutput: '/workspace\n' }) });
   });
 
+  it('shows the pending approval on an already published script command', async () => {
+    const f = createFixture();
+    stops.push(f.stop);
+    const projector = createCodexAppServerToolEventProjector();
+    // Replay the recording's raw Script call, child start, and approval in wire order.
+    const scriptId = 'call_Pkc71j9ucbYuZ9MrnYu1Cpxh';
+    const commandId = 'exec-2b988c1b-b8ad-421a-8241-20cb2a08d8d5';
+    const project = (method: string, item: Record<string, unknown>) => projector.project({
+      method, scopeId: 'turn-1', codeModeOnly: true, notificationParams: { item },
+    });
+    const calls = [
+      ...project('rawResponseItem/completed', {
+        type: 'custom_tool_call', call_id: scriptId, name: 'exec',
+        input: 'const r = await tools.exec_command({"cmd":"pwd"});\ntext(r);\n',
+      }),
+      ...project('item/started', {
+        type: 'commandExecution', id: commandId, command: '/bin/bash -lc pwd',
+        cwd: '/workspace', status: 'inProgress',
+      }),
+    ];
+    const state = createReducer();
+    const messages = calls.map((event, index) => {
+      const { sidechainId, ...body } = event;
+      const message = normalizeRawMessage(`script-tool-${index}`, null, 1_000 + index, {
+        role: 'agent', content: { type: 'acp', agentId: 'codex',
+          data: { ...body, id: `script-tool-${index}`, ...(sidechainId ? { sidechainId } : {}) } },
+      });
+      if (!message) throw new Error('Native tool output must satisfy the transcript consumer');
+      return message;
+    });
+    const first = reducer(state, messages);
+    expect(first.messages).toEqual(expect.arrayContaining([expect.objectContaining({
+      tool: expect.objectContaining({ id: scriptId }),
+      children: [expect.objectContaining({ tool: expect.objectContaining({ id: commandId }) })],
+    })]));
+    const reply = f.command(commandId);
+    const pending = await f.pending();
+    expect(pending.id).toBe(commandId);
+    const update = reducer(state, [], f.session.state);
+    await f.respond(pending.id, 'approved');
+    await expect(reply).resolves.toEqual({ decision: 'accept' });
+    expect(update.messages).toEqual([expect.objectContaining({
+      tool: expect.objectContaining({ id: scriptId }),
+      children: [expect.objectContaining({
+        tool: expect.objectContaining({ id: commandId, permission: expect.objectContaining({ status: 'pending' }) }),
+      })],
+    })]);
+  });
+
   it.each(['populated', 'empty', 'malformed'] as const)('publishes the native model list through the real host Session model publisher (%s)', async outcome => {
     let metadata: Metadata = createTestMetadata({ sessionModelsV1: {
       v: 1, agentId: 'codex', currentModelId: 'fixture-model',

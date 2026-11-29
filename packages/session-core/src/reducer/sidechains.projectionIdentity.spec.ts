@@ -110,6 +110,41 @@ describe('sidechain published snapshots', () => {
     expect(projectSidechainMessages(state, 'outer')[1]).toBe(right);
   });
 
+  it('updates a published sidechain tool in place when its approval arrives later', () => {
+    const state = createReducer();
+    const initial = reducer(state, [call('outer'), call('child', 'outer'), call('sibling', 'outer')]);
+    const parent = initial.messages[0];
+    if (parent?.kind !== 'tool-call') throw new Error('Expected parent tool call');
+    const [child, sibling] = parent.children;
+    expect(child).toMatchObject({ realID: 'call_child', tool: { id: 'child', state: 'running' } });
+
+    const request = { tool: 'SubAgentRun', arguments: { runId: 'child' }, createdAt: 2000 };
+    const pendingState = { requests: { child: request } };
+    const pending = reducer(state, [], pendingState);
+    expect(pending.messages).toMatchObject([{
+      id: parent.id,
+      children: [
+        { id: child.id, tool: { id: 'child', permission: { id: 'child', status: 'pending' } } },
+        { id: sibling.id },
+      ],
+    }]);
+    const updatedParent = pending.messages[0];
+    if (updatedParent?.kind !== 'tool-call') throw new Error('Expected updated parent');
+    expect(updatedParent.children[1]).toBe(sibling);
+    expect(reducer(state, [], pendingState).messages).toEqual([]);
+
+    const approved = reducer(state, [], {
+      completedRequests: { child: { ...request, completedAt: 3000, status: 'approved' } },
+    });
+    expect(approved.messages).toMatchObject([{
+      id: parent.id,
+      children: [
+        { id: child.id, tool: { state: 'running', permission: { id: 'child', status: 'approved' } } },
+        { id: sibling.id },
+      ],
+    }]);
+  });
+
   it('snapshots mutable permission decisions and keeps repeated projections stable', () => {
     const state = createReducer();
     const input = { command: 'true' };

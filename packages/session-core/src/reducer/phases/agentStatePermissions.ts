@@ -11,6 +11,7 @@ import { equalOptionalStringArrays } from "../helpers/arrays.js";
 import type { ReducerState } from "../reducer.js";
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
 import { setThinkingMergeCursor } from "../helpers/mergeCursors.js";
+import { resolveUnscopedToolMessageId } from "./toolResults.js";
 import {
     buildReducerStoredPermissionFromCompletedRequest,
     buildToolPermissionFromStored,
@@ -123,7 +124,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                 }
 
                 // Check if we already have a message for this permission ID
-                const existingMessageId = state.toolIdToMessageId.get(permId);
+                const existingMessageId = resolveUnscopedToolMessageId(state, permId);
                 if (existingMessageId != null) {
                     // Update existing tool message with permission info and latest arguments
                     const message = state.messages.get(existingMessageId);
@@ -302,7 +303,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                 const storedPermission = buildReducerStoredPermissionFromCompletedRequest(completed);
                 const completedAllowedTools = getCompletedAllowedTools(completed);
                 // Check if we have a message for this permission ID
-                const messageId = state.toolIdToMessageId.get(permId);
+                const messageId = resolveUnscopedToolMessageId(state, permId);
                 if (messageId != null) {
                     const message = state.messages.get(messageId);
                     if (message?.tool) {
@@ -407,10 +408,9 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             if (isTerminalState) {
                                 // Keep terminal tool states intact when late AgentState permission updates arrive.
                             }
-                            // Permission can be approved before the tool-call event arrives.
-                            // Keep that placeholder as completed until execution actually starts,
-                            // otherwise the UI can show an endless running timer after aborts.
-                            else if (!message.tool.startedAt) {
+                            // Unstarted root placeholders can settle before the call arrives.
+                            // A published sidechain call already exists even with no startedAt.
+                            else if (!message.tool.startedAt && !state.transcriptMetadataIndex?.sidechainByMessageId.has(messageId)) {
                                 const completedAt = completed.completedAt || Date.now();
                                 if (message.tool.state !== 'completed') {
                                     message.tool.state = 'completed';
