@@ -654,6 +654,8 @@ export const DeploymentReceiptGetResultV1Schema = lazyZodSchema(() => z.union([
       pullRequestNumber: z.number().check(z.int(), z.positive()),
       deployedSha: DeploymentRepositorySourceIntentV1Schema.shape.sha,
       targetUrl: z.nullable(z.string()),
+      /** The serving runtime has no attached Domain. Older hosts omit this fact. */
+      domainless: z.optional(z.literal(true)),
     })),
     cancellationConsequence: z.optional(DeploymentCancellationConsequenceV1Schema),
     /** Admitted read-time presentation fact. Absent on older readers, never inferred by clients. */

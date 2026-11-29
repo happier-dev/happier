@@ -46,8 +46,8 @@ export type PluginCheckpointedEventSourceAdapterV1<TSource, TCheckpoint> = Reado
     observe(input: PluginCheckpointedEventAttemptContextV1<TSource>): Promise<PluginCheckpointedEventAttemptResultV1<TCheckpoint>>;
     /** Continue advancing provider deadlines during admission; observe must preserve the retained candidate until save. */
     observeWhileAdmissionPending?: boolean;
-    /** Set only when a recurring observation intentionally shares the first occurrence's ID after local history is cleared. */
-    checkpointOnOccurrenceConflict?: true;
+    /** Use only for recurring observations that intentionally share the first occurrence's ID as evidence changes. */
+    checkpointOnOccurrenceConflict?: true | ((source: TSource) => true | undefined);
     save(input: PluginCheckpointedEventAttemptContextV1<TSource> & Readonly<{
         checkpoint: TCheckpoint;
         /** Supplied after all observations are safe and this admitted cycle was not cancelled. */
@@ -447,7 +447,8 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         const processing = processCheckpointedAttempt({ context: cycleContext, definitions: group, observations: result.observations, complete: result.complete,
                             isCurrent, save: async disposition => {
                                 if (!detached && result.checkpoint !== undefined) await source.save({ ...attemptContext, checkpoint: result.checkpoint, disposition });
-                            } }, pending, source.checkpointOnOccurrenceConflict);
+                            } }, pending, typeof source.checkpointOnOccurrenceConflict === 'function'
+                                ? source.checkpointOnOccurrenceConflict(attemptContext.source) : source.checkpointOnOccurrenceConflict);
                         if (detached) {
                             const attempt: NonNullable<ReturnType<typeof admitting.get>> = { context: attemptContext, result,
                                 nextEligibleAt: eligibility(result.nextEligibleAt) };

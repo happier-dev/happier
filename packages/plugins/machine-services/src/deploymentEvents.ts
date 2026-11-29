@@ -169,6 +169,7 @@ function projectReceiptObservation(input: Readonly<{
     receipt: Receipt; environment: Environment; event: EventId; serverId: string; sourceInstanceId: string;
     observationReceivedAt: number; domainFingerprint?: string; completion?: ReceiptCompletion;
     previewStatus?: NonNullable<ReturnType<typeof projectDeploymentPreviewPublicationStatusV1>>;
+    domainless?: true;
 }>): PluginEventObservationV1 {
     const { receipt, event } = input;
     const { projectSourceId } = input.environment;
@@ -182,7 +183,7 @@ function projectReceiptObservation(input: Readonly<{
     return { eventRef: { pluginId, localId: event }, sourceInstanceId: input.sourceInstanceId, sourceContractVersion: 1,
         occurrenceId: computeCanonicalDomainSeparatedDigest('happier.deployment.receipt-event.v1',
             [input.serverId, receipt.environmentId, receipt.id, event, ...(input.previewStatus
-                ? ['preview-status', input.previewStatus]
+                ? ['preview-status', input.previewStatus, ...(input.domainless ? ['domainless'] : [])]
                 : [String(observedAt), ...(event === changedEvent ? [String(receipt.revision), input.domainFingerprint ?? ''] : [])])]),
         occurredAt: observedAt, observationReceivedAt: input.observationReceivedAt, observedDelta: 1,
         ...(receipt.originRunId ? { originRunId: receipt.originRunId } : {}),
@@ -230,13 +231,16 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
         }, async event => {
             for (const entityId of event.payload.entityIds) {
                 const change = readDeploymentAccountChangeV1({ kind: 'account', entityId });
-                if (!change || change.deploymentId || change.activityChanged) continue;
+                if (!change || change.activityChanged) continue;
                 const entries = new Map<string, PendingReceipt>();
                 for (const [id, state] of states) {
-                    if (state.event !== changedEvent || state.config.environmentId !== undefined && !state.config.previewChildren && state.config.environmentId !== change.environmentId) continue;
-                    const entry: PendingReceipt = entries.get(state.config.serverId) ?? { environmentId: change.environmentId, latest: true };
+                    if (state.event !== changedEvent || change.deploymentId !== undefined && !state.config.previewChildren
+                        || state.config.environmentId !== undefined && !state.config.previewChildren && state.config.environmentId !== change.environmentId) continue;
+                    const entry: PendingReceipt = entries.get(state.config.serverId) ?? {
+                        environmentId: change.environmentId, latest: change.deploymentId === undefined,
+                    };
                     entries.set(state.config.serverId, entry);
-                    state.pending.set(`environment:${change.environmentId}`, entry);
+                    state.pending.set(change.deploymentId ?? `environment:${change.environmentId}`, entry);
                     await wakeSources?.(id);
                 }
             }
@@ -260,6 +264,9 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
     };
     return {
         decode,
+        // Home keeps the first Run for a milestone. Changed evidence for that same
+        // milestone can settle the checkpoint so later milestones keep flowing.
+        checkpointOnOccurrenceConflict: source => source.previewChildren ? true : undefined,
         async observe({ context, definition, source }) {
             const event = definition.eventRef.localId as EventId;
             const state = adopt(definition, source);
@@ -432,6 +439,7 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                         || event !== changedEvent && (observedAt === undefined || observedAt < source.observingSince
                             || (completion?.state ?? receipt.state) !== outcome.state || outcome.operation !== null && receipt.operation !== outcome.operation)) continue;
                     let previewStatus: ReturnType<typeof projectDeploymentPreviewPublicationStatusV1> = null;
+                    let domainless: true | undefined;
                     if (event === changedEvent && source.previewChildren) {
                         let targetUrl: string | null = null;
                         if (receipt.operation !== 'teardown' && receipt.state === 'succeeded') {
@@ -444,8 +452,9 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                             }), { phase: 'deployment.events.read', causeKind: 'native_failure', error: read });
                             if (!read.previewStatus) continue;
                             targetUrl = read.previewStatus.targetUrl;
+                            domainless = read.previewStatus.domainless;
                         }
-                        previewStatus = projectDeploymentPreviewPublicationStatusV1(receipt, targetUrl);
+                        previewStatus = projectDeploymentPreviewPublicationStatusV1(receipt, targetUrl, domainless);
                         if (previewStatus === null) continue;
                     }
                     let observedReceipt = receipt;
@@ -467,6 +476,7 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                     observations.push(projectReceiptObservation({ receipt: observedReceipt, environment, event, serverId: source.serverId,
                         sourceInstanceId: definition.sourceInstanceId, observationReceivedAt: now(),
                         domainFingerprint: domainFacts.get(receipt.id), ...(previewStatus ? { previewStatus } : {}),
+                        ...(domainless ? { domainless } : {}),
                         ...(completion ? { completion } : {}) }));
                 }
                 state.observations = observations;
@@ -514,8 +524,9 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
             const receipts = host.subscribe({ eventId: '@happier/deployment/receipt-invalidated', scope: { kind: 'account' } }, async event => {
                 const { completion, ...address } = event.payload;
                 const entry: PendingReceipt = { environmentId: address.environmentId, completion };
-                for (const [id, state] of states) if (state.config.serverId === event.payload.serverId
-                    && (state.config.environmentId === undefined || state.config.environmentId === event.payload.environmentId || state.config.previewChildren)) {
+                // Preview status follows the Account change feed, which also replays a missed socket wake.
+                for (const [id, state] of states) if (!state.config.previewChildren && state.config.serverId === address.serverId
+                    && (state.config.environmentId === undefined || state.config.environmentId === address.environmentId)) {
                     const pending = state.pending.get(address.deploymentId);
                     if (outcomes[state.event].state !== 'outcome_unknown' || pending?.completion?.state !== 'outcome_unknown') {
                         state.pending.set(address.deploymentId, entry);

@@ -84,7 +84,7 @@ import { parseGithubDeploymentMonitoringSourceConfig } from './githubProviderCon
 import { publishGithubDeploymentReviewNoticesV1 } from '../actions/deploymentNotices.js';
 import { GithubDeploymentMonitorCursorV1Schema, type GithubDeploymentMonitorCursorV1 } from '../actions/deploymentReviewProtocol.js';
 import { readGithubDeploymentReviewCandidateV1, projectGithubDeploymentReviewCandidateV1, type GithubDeploymentReviewCandidateV1 } from './githubDeploymentMonitor.js';
-import { readGithubPreviewHeadUpdates } from './githubPreviewHeadUpdates.js';
+import { createGithubOpenPreviewPullRequestReader, readGithubPreviewHeadUpdates } from './githubPreviewHeadUpdates.js';
 import { GithubCiReadError } from '../actions/reads.js';
 import type { GithubDeploymentWebhookWakeV1 } from '../webhookAction.js';
 import {
@@ -980,7 +980,8 @@ type GithubGroupCheckpointReadV1 = Readonly<{
 }>;
 type GithubGroupProviderCandidateV1 =
   | Readonly<{ kind: 'repository'; polled: GithubRepositoryEventsPollResultV1<GithubRepositoryEventFactsV1>;
-    previewHeads: PromiseSettledResult<Awaited<ReturnType<typeof readGithubPreviewHeadUpdates>>> | null }>
+    previewHeads: PromiseSettledResult<Awaited<ReturnType<typeof readGithubPreviewHeadUpdates>>> | null;
+    readOpenPreviewPullRequest?: ReturnType<typeof createGithubOpenPreviewPullRequestReader> }>
   | Readonly<{ kind: 'checks'; surface: Awaited<ReturnType<typeof readGithubPullRequestChecks>> }>
   | Readonly<{ kind: 'deployment'; candidate: GithubDeploymentReviewCandidateV1 }>;
 
@@ -1031,11 +1032,12 @@ async function readGroupProviderCandidate(input: Readonly<{
   const agreed = cursor?.etag !== null && cursor?.etag !== undefined && cursors.every(value => value?.etag === cursor.etag);
   const polled = await pollRepositoryEvents({ context: input.context, source, cursor: agreed ? cursor : null, client });
   if (polled.kind === 'notModified') return { kind: 'repository', polled, previewHeads: null };
+  const readOpenPreviewPullRequest = createGithubOpenPreviewPullRequestReader(client, source.repository);
   const [previewHeads] = await Promise.allSettled([readGithubPreviewHeadUpdates({
-    context: input.context, client, repository: source.repository,
+    context: input.context, readOpenPullRequest: readOpenPreviewPullRequest, repository: source.repository,
     templates: eligible.flatMap(member => member.row && member.source.previewTemplate ? [member.source.previewTemplate] : []),
   })] as const);
-  return { kind: 'repository', polled, previewHeads };
+  return { kind: 'repository', polled, previewHeads, readOpenPreviewPullRequest };
 }
 
 async function runObservedSource(input: Readonly<{
@@ -1322,15 +1324,23 @@ async function runObservedSource(input: Readonly<{
           };
         })
       : [];
-    const observations: PluginEventObservationV1[] = [...classified.observations
-      .flat()
-      .filter(observation => observation.eventRef.localId === input.source.definition.eventRef.localId)
-      .map((observation): PluginEventObservationV1 => ({
+    const observations: PluginEventObservationV1[] = [];
+    for (const observation of classified.observations.flat()) {
+      if (observation.eventRef.localId !== input.source.definition.eventRef.localId) continue;
+      if (template && candidate.readOpenPreviewPullRequest && 'pullRequest' in observation.payload) {
+        const { action, id, number } = observation.payload.pullRequest;
+        // The timeline records past activity. Only a still-open PR can start Preview work.
+        if ((action === 'opened' || action === 'reopened' || action === 'synchronize')
+          && !await candidate.readOpenPreviewPullRequest(number, id)) continue;
+      }
+      observations.push({
         eventRef: observation.eventRef, sourceInstanceId: input.source.definition.sourceInstanceId,
         sourceContractVersion: input.source.definition.sourceContractVersion,
         occurrenceId: observation.occurrenceId, occurredAt: observation.occurredAtMs,
         observationReceivedAt: observedAtMs, observedDelta: 1, payload: observation.payload,
-      })), ...previewObservations];
+      });
+    }
+    observations.push(...previewObservations);
     const retained = existing;
     const disposition = await processCheckpointedPluginEventAttemptV1({
       context: input.context, definitions: [input.source.definition], observations, complete: true, isCurrent: input.isDefinitionCurrent,

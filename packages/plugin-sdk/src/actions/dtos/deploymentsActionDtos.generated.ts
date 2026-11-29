@@ -1747,6 +1747,7 @@ export type DeploymentsActionResultById = {
             pullRequestNumber: number;
             deployedSha: string;
             targetUrl: null | string;
+            domainless?: true | undefined;
         };
         cancellationConsequence?: undefined | {
             kind: 'may-leave-service-down-until-rollback' | 'service-down-until-rollback';

@@ -52,6 +52,7 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
     let settleNextObserve: 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown' | null = null;
     let safe = true;
     const admissions: unknown[] = [];
+    const admittedPreviewOccurrences = new Map<string, string>();
     const reads: string[] = [];
     const listeners = new Map<string, Set<(event: { payload: Record<string, unknown> }) => void | Promise<void>>>();
     const materialization = { pluginId, machineId: 'machine-a', materializationId: 'installed' };
@@ -67,7 +68,20 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
         if (id === 'automation.event.sources.list') return input.knownRevision === '1'
             ? { kind: 'unchanged', revision: '1' } : { kind: 'page', revision: '1', definitions: [definition], nextCursor: null };
         if (id === 'automation.event.source.status.report') return { kind: 'reported' };
-        if (id === 'automation.event.admit') { admissions.push(input); return { results: safe ? [{ kind: 'skipped', reason: 'occurrenceRejected', checkpointSafe: true }] : [] }; }
+        if (id === 'automation.event.admit') {
+            admissions.push(input);
+            if (!safe) return { results: [] };
+            if (!previewChildren) return { results: [{ kind: 'skipped', reason: 'occurrenceRejected', checkpointSafe: true }] };
+            const occurrenceId = String(input.occurrenceId);
+            const evidence = JSON.stringify([input.occurredAt, input.payload]);
+            const previous = admittedPreviewOccurrences.get(occurrenceId);
+            if (previous !== undefined && previous !== evidence) {
+                return { results: [{ kind: 'blocked', reason: 'occurrenceConflict', checkpointSafe: false }] };
+            }
+            admittedPreviewOccurrences.set(occurrenceId, evidence);
+            return { results: [{ kind: previous === undefined ? 'admitted' : 'rejoined',
+                runId: occurrenceId, checkpointSafe: true }] };
+        }
         if (id === 'deployments.observation.get') return targetKind === 'ownServer'
             ? { ok: false, error: 'unsupported_action' }
             : { ok: true, environment, targetLink, credentialPrincipal: config.credentialPrincipal };
@@ -93,6 +107,7 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
             return input.deploymentId === current.id ? { ok: true, deployment: current,
                 ...(input.projection === 'previewStatus' ? { previewStatus: {
                     targetUrl: domain.state === 'active' ? 'https://preview.example.test/' : null,
+                    ...(domain.state === 'absent' ? { domainless: true } : {}),
                 } } : {}),
                 ...(investigationSource ? { investigation: { source: investigationSource === 'repository'
                     ? { kind: 'repository', projectSourceId: 'repository-source', sourceRevision: 1, sha: 'a'.repeat(40) }
@@ -126,11 +141,16 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
     async function emit(eventId: string, payload: Record<string, unknown>) {
         await Promise.all([...listeners.get(eventId) ?? []].map(listener => listener({ payload })));
     }
-    return { context, controller, definition, execute, admissions, reads, settle, environment,
+    return { context, controller, definition, execute, admissions, admittedPreviewOccurrences, reads, settle, environment,
         setDomain(revision: number, state = domain.state) { domain = { ...domain, revision, state }; },
         setReceipt(overrides: Partial<typeof current>) { current = { ...current, ...overrides }; },
         receiptChanged(environmentId = config.environmentId, deploymentId = current.id) {
             return emit('@happier/deployment/receipt-invalidated', { serverId: config.serverId, environmentId, deploymentId });
+        },
+        async previewReceiptChanged(environmentId = config.environmentId, deploymentId = current.id) {
+            await emit('@happier/account/entities-invalidated', { serverId: config.serverId,
+                entityIds: [`deployment-receipt:${environmentId}:${deploymentId}:observer`] });
+            await new Promise<void>(resolve => setImmediate(resolve));
         },
         reconnect() { return emit('@happier/automation/event-sources-invalidated', { reason: 'reconnect', definitionsChanged: false }); },
         settleOnNextObserve(state: 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown' = 'failed') { settleNextObserve = state; }, deferNextObserve() { pendingNextObserve = true; },
@@ -492,33 +512,33 @@ it('admits one distinct preview occurrence per publication milestone across depl
     const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
     expect(adapter.decode(h.definition)).toMatchObject({ previewChildren: true });
     const running = runCheckpointedPluginEventObserverV1({ context: h.context, source: adapter, now: () => 1200 });
-    // Home consumes repeated occurrence IDs idempotently.
-    const distinctOccurrences = () => new Set(h.admissions.map(input => (input as { occurrenceId: string }).occurrenceId)).size;
+    const distinctOccurrences = () => h.admittedPreviewOccurrences.size;
     try {
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(distinctOccurrences()).toBe(1);
         for (let revision = 3; revision <= 8; revision++) {
             h.setReceipt({ revision });
             h.setDomain(revision);
-            await h.receiptChanged();
+            await h.previewReceiptChanged();
         }
+        h.setDomain(9, 'absent');
         h.setReceipt({ state: 'succeeded', revision: 9, settledAtMs: 1100 });
-        await h.receiptChanged();
-        expect.soft(distinctOccurrences()).toBe(1);
-        h.setDomain(10, 'active');
-        await h.receiptChanged();
-        h.setDomain(11, 'active');
-        await h.receiptChanged();
+        await h.previewReceiptChanged();
         expect.soft(distinctOccurrences()).toBe(2);
+        h.setDomain(10, 'active');
+        await h.previewReceiptChanged();
+        h.setDomain(11, 'active');
+        await h.previewReceiptChanged();
+        expect.soft(distinctOccurrences()).toBe(3);
 
         h.setReceipt({ id: 'teardown', operation: 'teardown', state: 'running', revision: 1, settledAtMs: undefined });
-        await h.receiptChanged();
+        await h.previewReceiptChanged();
         h.setDomain(12, 'removed');
         h.setReceipt({ revision: 2 });
-        await h.receiptChanged();
-        expect.soft(distinctOccurrences()).toBe(2);
+        await h.previewReceiptChanged();
+        expect.soft(distinctOccurrences()).toBe(3);
         h.setReceipt({ state: 'succeeded', revision: 3, settledAtMs: 1150 });
-        await h.receiptChanged();
-        expect(distinctOccurrences()).toBe(3);
+        await h.previewReceiptChanged();
+        expect(distinctOccurrences()).toBe(4);
     } finally { h.controller.abort(); await running; }
 });

@@ -17,14 +17,42 @@ type HeadUpdate = Readonly<{
   occurrenceId: string;
 }>;
 
+/** One provider read per PR per polling attempt, shared by lifecycle and serving-head reconciliation. */
+export function createGithubOpenPreviewPullRequestReader(client: GithubApiClientV1, repository: GithubRepositorySourceConfigV1) {
+  const identity = normalizeScmHostingRepositoryIdentity({
+    kind: 'github', deployment: 'https://github.com', repository: repository.nameWithOwner,
+  });
+  const requests = new Map<number, ReturnType<typeof readPullRequest>>();
+  async function readPullRequest(number: number) {
+    if (!identity) return null;
+    const response = await client.request({ url: `${githubRepositoryUrl(repository)}/pulls/${number}` });
+    if (response.status !== 200) throw new GithubCiReadError(classifyGithubResponseFailure(response, Date.now()));
+    const value = decodeGithubJsonResponse(response);
+    if (typeof value !== 'object' || value === null || !('state' in value)) {
+      throw new Error('GitHub pull request response is missing its state');
+    }
+    if (value.state === 'closed') return null;
+    if (value.state !== 'open') throw new Error('GitHub pull request response has an unsupported state');
+    const pullRequest = normalizeGithubPullRequestLifecycle(value, 'synchronize');
+    return pullRequest?.number === number && sameScmHostingRepositoryIdentity(pullRequest.baseRepository, identity)
+      ? pullRequest : null;
+  }
+  return async (number: number, id: string) => {
+    const request = requests.get(number) ?? readPullRequest(number);
+    requests.set(number, request);
+    const pullRequest = await request;
+    return pullRequest?.id === id ? pullRequest : null;
+  };
+}
+
 /** The current pull attempt owns all of these reads. Ordinary repository Event sources do not have a template. */
 export async function readGithubPreviewHeadUpdates(input: Readonly<{
   context: PluginInvocationContext;
-  client: GithubApiClientV1;
+  readOpenPullRequest: ReturnType<typeof createGithubOpenPreviewPullRequestReader>;
   repository: GithubRepositorySourceConfigV1;
   templates: readonly Template[];
 }>): Promise<ReadonlyMap<string, readonly HeadUpdate[]>> {
-  const { context, repository, client } = input;
+  const { context, repository } = input;
   const updates = new Map<string, HeadUpdate[]>();
   if (!input.templates.length) return updates;
   const identity = normalizeScmHostingRepositoryIdentity({
@@ -32,14 +60,6 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
   });
   if (identity === null) return updates;
   const templates = new Map(input.templates.map(template => [JSON.stringify([template.serverId, template.environmentId]), template]));
-  const requests = new Map<number, ReturnType<typeof readPullRequest>>();
-  async function readPullRequest(number: number) {
-    const response = await client.request({ url: `${githubRepositoryUrl(repository)}/pulls/${number}` });
-    if (response.status !== 200) throw new GithubCiReadError(classifyGithubResponseFailure(response, Date.now()));
-    const value = decodeGithubJsonResponse(response);
-    if (typeof value !== 'object' || value === null || !('state' in value) || value.state !== 'open') return null;
-    return normalizeGithubPullRequestLifecycle(value, 'synchronize');
-  }
   for (const [key, template] of templates) {
     const observations: HeadUpdate[] = [];
     let cursor: string | undefined;
@@ -65,13 +85,8 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
         const head = result.previewHead;
         if (!head || head.templateEnvironmentId !== template.environmentId || head.pullRequestId !== child.previewPullRequestId
           || !sameScmHostingRepositoryIdentity(head.repository, identity)) continue;
-        const number = head.pullRequestNumber;
-        const request = requests.get(number) ?? readPullRequest(number);
-        requests.set(number, request);
-        const pullRequest = await request;
-        if (!pullRequest || pullRequest.id !== head.pullRequestId || pullRequest.number !== number
-          || !sameScmHostingRepositoryIdentity(pullRequest.baseRepository, identity)
-          || !deploymentPreviewHeadNeedsRedeployV1(head.deployedSha, pullRequest.headSha)) continue;
+        const pullRequest = await input.readOpenPullRequest(head.pullRequestNumber, head.pullRequestId);
+        if (!pullRequest || !deploymentPreviewHeadNeedsRedeployV1(head.deployedSha, pullRequest.headSha)) continue;
         // Repeat the same occurrence until the serving Receipt changes. A later force-push
         // back to a previously used SHA is a new occurrence against the new serving Receipt.
         observations.push({ pullRequest, occurrenceId: computeCanonicalDomainSeparatedDigest('happier.github.preview-sync.v1',

@@ -47,8 +47,14 @@ const FACTS = {
   removed: { state: 'success', description: 'Preview removed' },
 } as const;
 
+function publicationFact(input: Publication) {
+  return input.status === 'ready' && input.targetUrl === null
+    ? { state: 'success', description: 'Preview deployed' }
+    : FACTS[input.status];
+}
+
 function matchesStatus(value: Status | null, input: Publication, context: string): boolean {
-  const fact = FACTS[input.status];
+  const fact = publicationFact(input);
   return value !== null && value.context.toLowerCase() === context
     && value.state === fact.state && value.description === fact.description && value.targetUrl === input.targetUrl;
 }
@@ -99,13 +105,14 @@ async function readLatestStatus(input: Readonly<{
 
 /** One exact commit-status write. Deployment readiness and retry custody remain with their owners. */
 export async function publishGithubPullRequestPreviewStatus(input: Publication & Readonly<{
-  localRef: GithubTriageEntryLocalRefV1; route: GithubRepositoryRouteV1; templateTargetLinkId: string;
+  localRef: GithubTriageEntryLocalRefV1; route: GithubRepositoryRouteV1; templateTargetLinkId: string; pullRequestId: string;
 }>, dependencies: GithubGetDependenciesV1): Promise<GithubPullRequestPreviewStatusResultV1> {
   const repositories = createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
   const current = await readGithubPullRequest(input.localRef, input.route, repositories, dependencies);
   if (current.observation.kind !== 'present' || current.facts === null) return { kind: 'failed',
     failure: current.observation.kind === 'unresolved' ? toTriageFailure(current.observation.failure)
       : { class: 'unknown', code: 'github_entry_not_observed' } };
+  if (current.facts.pullRequestId !== input.pullRequestId) return { kind: 'refused', reason: 'preview_context_changed' };
   if (current.facts.headRevision !== input.expectedHeadSha) return { kind: 'refused', reason: 'head_advanced' };
   if (input.status !== 'removed' && current.facts.state !== 'open') return { kind: 'refused', reason: 'state_changed' };
   const context = previewContext(input.templateEnvironmentId, input.templateTargetLinkId);
@@ -113,7 +120,7 @@ export async function publishGithubPullRequestPreviewStatus(input: Publication &
   const before = await read();
   if (!before.ok) return { kind: 'failed', failure: before.failure };
   dependencies.signal.throwIfAborted();
-  const fact = FACTS[input.status];
+  const fact = publicationFact(input);
   const matches = (value: Status | null) => matchesStatus(value, input, context);
   const applied = (observed: Status): GithubPullRequestPreviewStatusResultV1 => ({ kind: 'applied', publication: {
     serverId: input.serverId, environmentId: input.environmentId, templateEnvironmentId: input.templateEnvironmentId,
@@ -124,6 +131,7 @@ export async function publishGithubPullRequestPreviewStatus(input: Publication &
   // do not re-read deployment authority or invalidate an already admitted publication after sending.
   const latest = await readGithubPullRequest(input.localRef, input.route, repositories, dependencies);
   if (latest.facts?.headRevision !== input.expectedHeadSha) return { kind: 'refused', reason: 'head_advanced' };
+  if (latest.facts.pullRequestId !== input.pullRequestId) return { kind: 'refused', reason: 'preview_context_changed' };
   if (latest.facts.state !== current.facts.state) return { kind: 'refused', reason: 'state_changed' };
   // Explicit retry first observes the current owned fact; a matching status needs no duplicate write.
   if (before.status !== null && matches(before.status)) return applied(before.status);

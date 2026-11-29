@@ -65,6 +65,8 @@ export function previewStatusInput() {
 export function previewStatusTransport(options: Readonly<{
   pullRequestId?: string;
   tombstoned?: boolean;
+  listedReceiptRevision?: number; latestReceiptRevision?: number; listedReceiptState?: 'queued' | 'running';
+  providerPullRequestId?: string;
   replacementChild?: boolean;
   headSha?: string; foreignSource?: boolean; foreignReceipt?: boolean; artifactRevision?: number;
   native?: boolean; loseResponse?: boolean; publicationNotObserved?: boolean; deny?: boolean; existing?: boolean;
@@ -85,7 +87,9 @@ export function previewStatusTransport(options: Readonly<{
     projectSourceId: options.foreignSource && purpose === 'preview' ? 'foreign-source' : 'preview-source', revision: 1,
     owner: { kind: 'account', accountId: 'preview-owner' }, protection: 'nonProduction', purpose,
     deployerMode: 'managers', dataEditorMode: 'off', dataAgentAccess: 'none', controllerMachineId: 'preview-controller',
-    runtimeTargetLinkId: purpose === 'preview' ? 'preview-runtime' : 'template-runtime',
+    ...(purpose === 'preview' && id === childId && options.tombstoned ? {} : {
+      runtimeTargetLinkId: purpose === 'preview' ? 'preview-runtime' : 'template-runtime',
+    }),
     ...(purpose === 'preview' ? { previewTemplateEnvironmentId: 'preview-template', previewRepositoryId: 'preview-source',
       previewPullRequestId: pullRequestId, previewTargetLinkId: 'template-runtime' } : {}),
     ...reference(id), createdByAccountId: 'preview-owner', createdAtMs: 1, updatedAtMs: 1,
@@ -97,7 +101,8 @@ export function previewStatusTransport(options: Readonly<{
     source: options.native ? { kind: 'plugin', contribution: { pluginId: 'native-provider', localId: 'runtime' } }
       : { kind: 'host', id: 'own-server' }, targetKind: 'ownServer', state: 'none', machines: ['preview-machine'],
     members: [{ machineId: 'preview-machine', installationId: 'preview-installation', state: 'active' }],
-    ...(options.retiredLink || options.tombstoned && environmentId === childId ? { detachedAtMs: 2 } : {}),
+    ...(options.retiredLink ? { detachedAtMs: 2 } : {}),
+    ...(options.tombstoned && environmentId === childId ? { deletedAtMs: 2 } : {}),
     ...reference(id), createdByAccountId: 'preview-owner', createdAtMs: 1, updatedAtMs: 1 });
   const sourceIntent = { kind: 'repository', projectSourceId: 'preview-source', sourceRevision: 1, sha: OBSERVED_HEAD,
     compose: { path: 'compose.yaml', services: ['app'], profiles: [] }, pullRequestHead: { number: 1284 } };
@@ -151,9 +156,12 @@ export function previewStatusTransport(options: Readonly<{
           requestedAtMs: 1, startedAtMs: 1, settledAtMs: 1, ...reference(deploymentId),
           ...(options.headerOnlyReceipt ? { contentArtifactId: null } : {}) };
         if (actionId === 'deployments.receipts.list') return { ok: true,
-          items: options.noReceipt ? [] : [deployment], nextCursor: null };
+          items: options.noReceipt ? [] : [{ ...deployment, revision: options.listedReceiptRevision ?? deployment.revision,
+            state: options.listedReceiptState ?? deployment.state }], nextCursor: null };
+        if (options.latestReceiptRevision !== undefined) deployment.revision = options.latestReceiptRevision;
         if (options.artifactRevision && options.artifactRevision !== 1) return { ok: false, error: 'deployment_conflict' };
-        if (request.projection !== 'previewStatus') return { ok: true, deployment };
+        if (request.projection !== 'previewStatus' || options.inactiveReceipt || options.retiredLink || options.deletedChild
+          || options.native) return { ok: true, deployment };
         const { templateEnvironmentId, runtimeTargetLinkId, pullRequestNumber } = provenance;
         const targetUrl = second ? 'https://second.example.test/' : options.operation === 'deploy'
           && !options.inactiveReceipt && !options.receiptState && options.domainState === 'active'
@@ -162,7 +170,8 @@ export function previewStatusTransport(options: Readonly<{
           : null;
         return { ok: true, deployment, previewStatus: { templateEnvironmentId: second ? 'preview-second-template' : templateEnvironmentId,
           runtimeTargetLinkId: second ? 'preview-second-template-runtime' : runtimeTargetLinkId,
-          repository, pullRequestId, pullRequestNumber, deployedSha: OBSERVED_HEAD, targetUrl } };
+          repository, pullRequestId, pullRequestNumber, deployedSha: OBSERVED_HEAD, targetUrl,
+          ...(!second && options.operation === 'deploy' && !options.receiptState && !options.domainState ? { domainless: true } : {}) } };
       }
       if (actionId === 'deployments.domains.list' && request.environmentId === 'preview-second') return { ok: true,
         environmentId: 'preview-second', revision: 1, nextCursor: null,
@@ -208,7 +217,7 @@ export function previewStatusTransport(options: Readonly<{
         if (options.previewReadDenied) return json({ message: 'Forbidden' }, 403);
         pullRequestReads += 1;
         const headSha = options.advanceHeadAfterRead && pullRequestReads > 1 ? ADVANCED_HEAD : options.headSha;
-        return json({ ...pullRequestBody({ state: options.pullRequestState ?? 'closed', ...(headSha ? { headSha } : {}) }), id: Number(pullRequestId) });
+        return json({ ...pullRequestBody({ state: options.pullRequestState ?? 'closed', ...(headSha ? { headSha } : {}) }), id: Number(options.providerPullRequestId ?? pullRequestId) });
       }
       if (request.method === 'GET' && path === `${REPOSITORY_PATH}/commits/${OBSERVED_HEAD}/statuses`) {
         if (options.publicationReadDenied) return json({ message: 'Resource not accessible by integration' }, 403);

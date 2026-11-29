@@ -189,8 +189,8 @@ describe('GitHub preview-status registered Action', () => {
   });
 
   it.each([
-    { operation: 'deploy', receiptState: 'running', pullRequestState: 'open', status: 'pending' },
-    { operation: 'deploy', pullRequestState: 'open', status: 'pending' },
+    { operation: 'deploy', receiptState: 'running', pullRequestState: 'open', latestReceiptRevision: 2, status: 'pending' },
+    { operation: 'deploy', pullRequestState: 'open', listedReceiptState: 'running', latestReceiptRevision: 2, status: 'ready' },
     { operation: 'deploy', domainState: 'active', pullRequestState: 'open', status: 'ready' },
     { operation: 'deploy', receiptState: 'failed', pullRequestState: 'open', status: 'failed' },
     { tombstoned: true, status: 'removed' },
@@ -209,6 +209,8 @@ describe('GitHub preview-status registered Action', () => {
 
   it.each([
     { options: { foreignReceipt: true }, templateEnvironmentId: 'preview-template', deploymentId: 'preview-teardown', reason: 'preview_context_changed' },
+    { options: { listedReceiptRevision: 2 }, templateEnvironmentId: 'preview-template', deploymentId: 'preview-teardown', reason: 'preview_context_changed' },
+    { options: { providerPullRequestId: '12345' }, templateEnvironmentId: 'preview-template', deploymentId: 'preview-teardown', reason: 'preview_context_changed' },
     { options: {}, templateEnvironmentId: 'other-template', deploymentId: 'preview-teardown', reason: 'preview_context_changed' },
     { options: {}, templateEnvironmentId: 'preview-template', deploymentId: 'old-receipt', reason: 'preview_context_changed' },
     { options: { headSha: ADVANCED_HEAD }, templateEnvironmentId: 'preview-template', deploymentId: 'preview-teardown', reason: 'head_advanced' },
@@ -239,6 +241,19 @@ describe('GitHub preview-status registered Action', () => {
     });
     expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(attempts);
     expect(stub.completedPublication()).toBeNull();
+  });
+
+  it('refuses a saved receipt source for another repository before reading or updating GitHub', async () => {
+    const stub = previewStatusTransport();
+    await expect(invokeRegisteredGithubMutation('github/pull-request/preview-status', {
+      v: 1, serverId: 'srv_preview', environmentId: 'preview-child', deploymentId: 'preview-teardown',
+      templateEnvironmentId: 'preview-template',
+      sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT, repository: {
+        v: 1, repositoryId: '4210', owner: GITHUB_FIXTURE_OWNER, name: 'other-repository',
+        nameWithOwner: `${GITHUB_FIXTURE_OWNER}/other-repository`,
+      } },
+    }, stub)).rejects.toMatchObject({ code: 'preview_context_changed' });
+    expect(stub.requests).toHaveLength(0);
   });
 
   it('refuses an old removal when a newer live child owns the same template target', async () => {
@@ -303,6 +318,7 @@ describe('GitHub preview-status registered Action', () => {
   it.each([
     ['pending', 'running', 'pending', 'Preview deployment pending'],
     ['failed', 'failed', 'failure', 'Preview deployment failed'],
+    ['ready', undefined, 'success', 'Preview deployed'],
   ] as const)('publishes %s from its admitted deployment receipt without a URL', async (status, receiptState, state, description) => {
     const stub = previewStatusTransport({ receiptState, operation: 'deploy', pullRequestState: 'open' });
     expect(await invoke({ ...previewStatusInput(), status }, stub)).toMatchObject({ kind: 'applied', publication: { status, targetUrl: null } });
@@ -364,10 +380,10 @@ describe('GitHub preview-status registered Action', () => {
     expect(stub.requests).toHaveLength(0);
   });
 
-  it('does not claim ready without current P41 readiness and URL facts', async () => {
+  it('does not claim ready for a teardown receipt', async () => {
     const stub = previewStatusTransport();
     expect(await invoke({ ...previewStatusInput(), status: 'ready' }, stub))
-      .toMatchObject({ kind: 'refused', reason: 'preview_url_unavailable' });
+      .toMatchObject({ kind: 'refused', reason: 'preview_context_changed' });
     expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(0);
   });
 

@@ -494,9 +494,14 @@ it('saves a preview disable when its display-only Project name cannot be read', 
     } finally { await f.app.close(); }
 });
 
-it('publishes ready through the enrolled receipt Workflow and the registered Forge Action', async () => {
+it.each([
+    { operation: 'deploy', pullRequestState: 'open', domainState: 'active', status: 'ready', targetUrl: 'https://pr-1284.example.test/' },
+    { operation: 'deploy', pullRequestState: 'open', status: 'ready', targetUrl: null },
+    { operation: 'deploy', pullRequestState: 'open', receiptState: 'running', status: 'pending', targetUrl: null },
+    { operation: 'teardown', tombstoned: true, status: 'removed', targetUrl: null },
+] as const)('publishes $status from $operation through the enrolled Workflow and native Account reader', async ({ status: publicationStatus, targetUrl, ...options }) => {
     const f = await fixture(false, true);
-    const transport = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'active' });
+    const transport = previewStatusTransport(options);
     const execute = transport.context.services.actions.execute;
     const { credentials, rows } = createPlainAccountArtifactHttpBoundary();
     for (const [id, defaults] of [
@@ -586,7 +591,7 @@ it('publishes ready through the enrolled receipt Workflow and the registered For
         if (leaf?.kind !== 'action') throw new Error('The receipt Workflow must invoke the registered Forge Action');
         const payload = DeploymentReceiptChangedEventV1Schema.parse({ environmentId: 'preview-child',
             deploymentId: 'preview-teardown', targetLinkId: 'preview-runtime', receiptRevision: 1, observedAt: 1,
-            operation: 'deploy', state: 'succeeded' });
+            operation: options.operation, state: 'receiptState' in options ? options.receiptState : 'succeeded' });
         const triggerEventValues = sealWorkflowTriggerEventValuesV1([definition], {
             event: DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, payload,
         });
@@ -597,7 +602,7 @@ it('publishes ready through the enrolled receipt Workflow and the registered For
         const action = parseQualifiedPluginActionId(leaf.actionId);
         if (!action || action.pluginId !== PLUGIN_MANIFEST.id) throw new Error('Expected the qualified Forge status Action');
         expect(await plugin.invokeAction(action.localId, operand)).toMatchObject({ kind: 'applied', publication: {
-            environmentId: 'preview-child', status: 'ready', targetUrl: 'https://pr-1284.example.test/' } });
+            environmentId: 'preview-child', status: publicationStatus, targetUrl } });
         const posts = () => transport.requests.filter(request => request.method === 'POST'
             && new URL(request.url).pathname.endsWith(`/statuses/${OBSERVED_HEAD}`));
         expect(posts()).toHaveLength(1);

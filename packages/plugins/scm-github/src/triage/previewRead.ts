@@ -41,7 +41,7 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
         if (status !== null) {
           const publicationInput = GithubPullRequestPreviewStatusInputV1Schema.safeParse({ ...request,
             environmentId, templateEnvironmentId: preview.provenance.templateEnvironmentId,
-            targetLinkId: preview.environment.runtimeTargetLinkId!, deploymentId: preview.deployment.id,
+            targetLinkId: preview.deployment.targetLinkId, deploymentId: preview.deployment.id,
             expectedHeadSha: headSha, status, targetUrl });
           // The commit can serve the PR even when GitHub's exact revision cannot be offered for a status write.
           if (publicationInput.success) {

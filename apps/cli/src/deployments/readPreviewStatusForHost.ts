@@ -7,6 +7,23 @@ import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost'
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
 
 type Receipt = Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>;
+type OpenedEnvironment = Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>;
+
+/** A live child owns its selected runtime. A completed teardown owns only its exact retained link. */
+function findDeploymentPreviewReceiptRuntimeLinkV1(
+    environment: OpenedEnvironment['environment'],
+    receipt: Receipt['deployment'],
+    links: OpenedEnvironment['targetLinks'],
+) {
+    const link = links.find(value => value.id === receipt.targetLinkId && value.environmentId === environment.id
+        && value.role === 'runtime');
+    if (!link || link.detachedAtMs !== undefined) return;
+    if (environment.deletedAtMs === undefined) {
+        return link.id === environment.runtimeTargetLinkId && link.deletedAtMs === undefined ? link : undefined;
+    }
+    if (receipt.operation === 'teardown' && receipt.state === 'succeeded'
+        && environment.runtimeTargetLinkId === undefined && link.deletedAtMs !== undefined) return link;
+}
 
 /** Native Account storage reads the exact private documents and returns only publication facts. */
 export async function readDeploymentPreviewStatusForHost(
@@ -23,13 +40,9 @@ export async function readDeploymentPreviewStatusForHost(
         || !hasDeploymentReceiptContentV1(receipt)) return detail;
     const { environment, content, targetLinks } = await host.readEnvironment(receipt.environmentId);
     const preview = content.previewProvenance;
-    const removed = receipt.operation === 'teardown' && receipt.state === 'succeeded';
-    const link = targetLinks.find(value => value.id === receipt.targetLinkId);
-    if (!preview || environment.id !== receipt.environmentId || environment.serverId !== address.serverId
-        || environment.purpose !== 'preview' || !removed && environment.deletedAtMs !== undefined
-        || environment.runtimeTargetLinkId !== receipt.targetLinkId || !link || link.environmentId !== environment.id
-        || link.role !== 'runtime' || !isOwnServerPreviewTargetV1(link)
-        || !removed && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined)
+    const link = findDeploymentPreviewReceiptRuntimeLinkV1(environment, receipt, targetLinks);
+    if (!preview || environment.id !== receipt.environmentId || environment.serverId !== address.serverId || environment.purpose !== 'preview'
+        || !link || !isOwnServerPreviewTargetV1(link)
         || environment.previewTemplateEnvironmentId !== preview.templateEnvironmentId
         || environment.previewTargetLinkId !== preview.runtimeTargetLinkId
         || environment.previewPullRequestId !== preview.pullRequestId) return detail;
@@ -39,7 +52,10 @@ export async function readDeploymentPreviewStatusForHost(
         || sourceIntent.pullRequestHead?.number !== preview.pullRequestNumber) return detail;
 
     let targetUrl: string | null = null;
-    if (receipt.operation !== 'teardown' && receipt.state === 'succeeded' && link.activeDeploymentId === receipt.id) {
+    let domainless = false;
+    if (receipt.operation !== 'teardown' && receipt.state === 'succeeded') {
+        if (link.activeDeploymentId !== receipt.id) return detail;
+        domainless = true;
         let cursor: string | undefined;
         do {
             const raw = await host.listDomains(environment.id, cursor);
@@ -47,6 +63,8 @@ export async function readDeploymentPreviewStatusForHost(
             const page = DeploymentActionOutputSchemasV1['deployments.domains.list'].parse(raw);
             if (!page.ok) return page;
             for (const domain of page.domains) {
+                if (domain.environmentId !== link.environmentId || domain.targetLinkId !== link.id || domain.deletedAtMs !== undefined) continue;
+                domainless = false;
                 if (!isReadyDeploymentPreviewDomainV1(domain, link)) continue;
                 const opened = readDeploymentDomainArtifactV1(domain, await host.open(domain.contentArtifactId, context));
                 if (opened.ok) targetUrl = readDeploymentDomainServingUrlV1(opened.content);
@@ -58,6 +76,6 @@ export async function readDeploymentPreviewStatusForHost(
     return DeploymentReceiptGetResultV1Schema.parse({ ...detail, previewStatus: {
         templateEnvironmentId: preview.templateEnvironmentId, runtimeTargetLinkId: preview.runtimeTargetLinkId,
         repository: preview.repository, pullRequestId: preview.pullRequestId, pullRequestNumber: preview.pullRequestNumber,
-        deployedSha: sourceIntent.sha, targetUrl,
+        deployedSha: sourceIntent.sha, targetUrl, ...(domainless ? { domainless: true } : {}),
     } });
 }

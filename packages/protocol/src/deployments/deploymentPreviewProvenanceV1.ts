@@ -60,9 +60,11 @@ export function projectDeploymentPreviewStateV1(deployment: Pick<DeploymentRecei
 
 /** The current deployment facts which can produce a repository commit status. */
 export function projectDeploymentPreviewPublicationStatusV1(
-  deployment: Pick<DeploymentReceiptHeaderV1, 'operation' | 'state'>, targetUrl: string | null,
+  deployment: Pick<DeploymentReceiptHeaderV1, 'operation' | 'state'>,
+  targetUrl: string | null, domainless?: true,
 ): 'pending' | 'ready' | 'failed' | 'removed' | null {
   const state = projectDeploymentPreviewStateV1(deployment, targetUrl);
+  if (state === 'deploying' && deployment.state === 'succeeded' && domainless) return 'ready';
   if (state !== 'deploying') return state;
   return deployment.operation !== 'teardown'
     && (deploymentInProgressStates().includes(deployment.state) || deployment.state === 'succeeded') ? 'pending' : null;

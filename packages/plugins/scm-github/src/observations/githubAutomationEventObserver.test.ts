@@ -1507,6 +1507,56 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     if (liveCount) expect(admissions[0]?.payload).toMatchObject({ pullRequest: { action: 'synchronize', headSha } });
   });
 
+  it('does not admit a historical opening for a closed PR when the Preview source resumes', async () => {
+    const def = definition({ automationId: 'preview-reenabled', sourceSelectorId: sourceSelectorA,
+      eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
+    const source = { ...def, deploymentPreview: { serverId: 'srv_preview', environmentId: 'preview-template' } };
+    const checkpoints = createCheckpointCollection([checkpointRow({ automationId: source.automationId,
+      sourceSelectorId: source.sourceSelectorId, eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle })]);
+    const stale = structuredClone(capturedRepositoryPullRequestEvent);
+    const live = { ...structuredClone(stale), id: 'fresh-open', payload: { ...stale.payload,
+      action: 'reopened', pull_request: { ...stale.payload.pull_request, id: 456, number: 34 } } };
+    const closed = { ...structuredClone(stale), id: 'actual-close', payload: { ...stale.payload, action: 'closed' } };
+    const admissions: AutomationEventAdmitInput[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [source]);
+      if (action === 'automation.event.source.status.report') return {};
+      if (action === 'deployments.environments.list') return { ok: true, items: [], nextCursor: null, coverage: 'complete' };
+      if (action === 'automation.event.admit') {
+        admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+        return { results: [{ kind: 'admitted', runId: 'preview-run', checkpointSafe: true }] };
+      }
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    let now = 2_000;
+    let pullReadUnavailable = true;
+    const http = { request: vi.fn(async ({ url }: { url: string }) => {
+      const path = new URL(url).pathname;
+      if (pullReadUnavailable && path.endsWith('/34')) return { status: 503, headers: {}, body: new Uint8Array() };
+      const pr = path.endsWith('/34') ? live.payload.pull_request : stale.payload.pull_request;
+      const body = path.endsWith('/events') ? [closed, live, stale, {
+        id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: stale.repo, payload: {},
+      }] : { ...pr, state: pr.number === 33 ? 'closed' : 'open',
+        user: { id: 99, login: 'fixture-actor', type: 'User' },
+        head: { ...pr.head, repo: { id: 77, full_name: 'acme/widgets' } },
+        base: { ...pr.base, repo: { id: 77, full_name: 'acme/widgets' } } };
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+    }) };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toHaveLength(0);
+    pullReadUnavailable = false;
+    now += 60_000;
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    const prs = admissions.map(({ payload }) => (payload as { pullRequest: { number: number; action: string } }).pullRequest);
+    expect(prs).toHaveLength(2);
+    expect(prs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ number: 34, action: 'reopened' }),
+      expect.objectContaining({ number: 33, action: 'closed' }),
+    ]));
+  });
+
   it.each(['own', 'fork'] as const)('admits the captured %s repository Events API PR through the checkpointed observer', async kind => {
     const source = definition({ automationId: 'lifecycle', sourceSelectorId: sourceSelectorA,
       eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });

@@ -221,8 +221,9 @@ where the template offers that choice. See [Saved Secret bindings](/plugins/serv
 for how integrations carry references into a later approved operation.
 
 In **PRs & Issues**, open the pull request to see its preview, serving commit,
-and deployment receipt. If publication fails, retry publication there. An
-unavailable controller pauses new work until its Machine is reachable or you
+and deployment receipt. GitHub can show a successful deployment status even
+when you skip the Domain. If publication fails, retry publication in Happier.
+An unavailable controller pauses new work until its Machine is reachable or you
 choose another controller. Closing a pull request starts cleanup for the
 preview's owned resources. If cleanup fails, open the child Environment to
 inspect the recorded result and retry the remaining cleanup.

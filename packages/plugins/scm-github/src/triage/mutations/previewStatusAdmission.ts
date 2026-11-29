@@ -32,7 +32,7 @@ type PreviewDeployment = (Refusal | Readonly<{ kind: 'deployment'; environment: 
   state: ReturnType<typeof projectDeploymentPreviewStateV1> }>) & Pick<Environment, 'controller'>;
 
 export function readGithubPreviewPublicationStatus(preview: Extract<PreviewDeployment, { kind: 'deployment' }>): Request['status'] | null {
-  return projectDeploymentPreviewPublicationStatusV1(preview.deployment, preview.targetUrl);
+  return projectDeploymentPreviewPublicationStatusV1(preview.deployment, preview.targetUrl, preview.provenance.domainless);
 }
 
 export function classifyGithubPreviewReadFailure(fallbackCode: string, requestId?: string, cause?: unknown): TriageSourceFailureV1 {
@@ -78,20 +78,8 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   const deployment = receiptRaw.items[0];
   if (!deployment) return { ...fail('deployment_unavailable', context.requestId), ...controller };
   const environment = child.environment;
-  // Cleanup tombstones the ordinary Environment before its Workflow publishes
-  // removal. Its retained successful receipt is still the effect authority.
-  const removed = deployment.operation === 'teardown' && deployment.state === 'succeeded';
   if (environment.id !== request.environmentId || environment.serverId !== request.serverId
-    || environment.purpose !== 'preview' || !removed && environment.deletedAtMs !== undefined
-    || !environment.previewTemplateEnvironmentId
-    || deployment.environmentId !== environment.id
-    || deployment.targetLinkId !== environment.runtimeTargetLinkId) return changed();
-  const link = child.targetLinks.find(value => value.id === environment.runtimeTargetLinkId && value.environmentId === environment.id);
-  if (!link || link.role !== 'runtime' || !removed && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined)) return changed();
-  if (!isOwnServerPreviewTargetV1(link))
-    return { kind: 'refused', reason: 'provider_native_preview' };
-  const { contentArtifactId } = deployment;
-  if (contentArtifactId === null) return { ...fail('deployment_content_unavailable', context.requestId), ...controller };
+    || environment.purpose !== 'preview' || !environment.previewTemplateEnvironmentId) return changed();
   let template: Environment | Refusal;
   let sourceResult;
   let receipt;
@@ -108,8 +96,12 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   if (!sourceResult.ok) return fail(sourceResult.error, context.requestId);
   if (isPluginActionApprovalRequestCreated(receipt)) return fail('deployment_unavailable', context.requestId);
   if (!receipt.ok) return fail(receipt.error, context.requestId);
-  if (receipt.deployment.id !== deployment.id || receipt.deployment.revision !== deployment.revision
-    || receipt.deployment.environmentId !== deployment.environmentId || receipt.deployment.targetLinkId !== deployment.targetLinkId) return changed();
+  // The list selects the latest receipt identity. Its exact detail owns current operation and state.
+  const current = receipt.deployment;
+  if (current.id !== deployment.id || current.revision < deployment.revision || current.environmentId !== environment.id
+    || current.environmentId !== deployment.environmentId || current.targetLinkId !== deployment.targetLinkId) return changed();
+  if (current.contentArtifactId === null) return { ...fail('deployment_content_unavailable', context.requestId), ...controller };
+  // Only the native Account projection decides whether the receipt owns this child's runtime.
   const provenance = receipt.previewStatus;
   if (!provenance) return changed();
   const source = sourceResult.source;
@@ -135,8 +127,8 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
     return { kind: 'refused', reason: 'provider_native_preview' };
 
   const { targetUrl, deployedSha: servingSha } = provenance;
-  return { kind: 'deployment' as const, environment, deployment, provenance, servingSha,
-    state: projectDeploymentPreviewStateV1(deployment, targetUrl), targetUrl, ...controller };
+  return { kind: 'deployment' as const, environment, deployment: current, provenance, servingSha,
+    state: projectDeploymentPreviewStateV1(current, targetUrl), targetUrl, ...controller };
 }
 
 /** Caller text can assert an address, but only the shared private owner supplies it. */
@@ -172,7 +164,7 @@ async function publishReceiptPreviewStatus(request: ReceiptRequest,
   if (preview.provenance.templateEnvironmentId !== request.templateEnvironmentId || preview.deployment.id !== request.deploymentId) return changed();
   const status = readGithubPreviewPublicationStatus(preview);
   if (status === null) return changed();
-  return publishAdmittedPreview({ ...request, targetLinkId: preview.environment.runtimeTargetLinkId!,
+  return publishAdmittedPreview({ ...request, targetLinkId: preview.deployment.targetLinkId,
     expectedHeadSha: preview.servingSha, status, targetUrl: status === 'ready' ? preview.targetUrl : null }, preview, admitted, context);
 }
 
@@ -194,12 +186,12 @@ async function publishAdmittedPreview(request: Pick<Request, 'serverId' | 'envir
   if (!environments.ok) return fail(environments.error, context.requestId);
   if (!environments.items.some(environment => environment.id === request.environmentId)) return changed();
   if (preview.environment.previewTemplateEnvironmentId !== request.templateEnvironmentId
-    || preview.environment.runtimeTargetLinkId !== request.targetLinkId || preview.deployment.id !== request.deploymentId
+    || preview.deployment.targetLinkId !== request.targetLinkId || preview.deployment.id !== request.deploymentId
     || preview.servingSha !== request.expectedHeadSha) return changed();
-  if (request.status === 'ready' && preview.targetUrl === null) return { kind: 'refused', reason: 'preview_url_unavailable' };
   if (readGithubPreviewPublicationStatus(preview) !== request.status) return changed();
   if (request.targetUrl !== null && request.targetUrl !== preview.targetUrl) return { kind: 'refused', reason: 'preview_url_unavailable' };
   return publishGithubPullRequestPreviewStatus({ ...request, targetUrl: request.status === 'ready' ? preview.targetUrl : null,
-    localRef: admitted.localRef, route: admitted.route, templateTargetLinkId: preview.provenance.runtimeTargetLinkId },
+    localRef: admitted.localRef, route: admitted.route, templateTargetLinkId: preview.provenance.runtimeTargetLinkId,
+    pullRequestId: preview.provenance.pullRequestId },
   { client: admitted.client, now: Date.now, signal: admitted.signal });
 }

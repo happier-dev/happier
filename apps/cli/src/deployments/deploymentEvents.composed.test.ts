@@ -12,6 +12,7 @@ import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployment
 import { UpdateBodySchema } from '@happier-dev/protocol/updates';
 import { createDeploymentReceiptEventSourceAdapter, deploymentEventActions } from '../../../../packages/plugins/machine-services/src/deploymentEvents';
 import { projectDeploymentReceiptInvalidationsForHost } from './receiptEventInvalidation';
+import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
 import type { DeploymentTargetRoleResultV1, JsonValue } from '@happier-dev/plugin-sdk';
 import { plugin as cloudflare } from '../../../../packages/plugins/deploy-cloudflare/src/manifest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -35,9 +36,7 @@ function fixture(event: string | readonly string[] = 'deployment-failed', pageSi
     const rollback = createDeploymentReceiptHeaderV1({ ...failed, id: 'rollback', operation: 'rollback', state: 'succeeded' });
     const rows = [failed, rollback, { ...failed, id: 'running', state: 'running' as const, settledAtMs: undefined }];
     let safe = true;
-    let domainRevision = 1;
-    let domainCount = 1;
-    let domainsAvailable = true;
+    let domainState: 'pending' | 'active' | 'absent' | 'unavailable' = 'absent';
     const reads: string[] = [];
     const admissions: ReturnType<typeof AutomationEventAdmitInputV1Schema.parse>[] = [];
     const listeners = new Map<string, Set<(event: { payload: JsonValue }) => void | Promise<void>>>();
@@ -61,19 +60,16 @@ function fixture(event: string | readonly string[] = 'deployment-failed', pageSi
                 : offset + pageSize < selected.length ? String(offset + pageSize) : null };
         }
         if (id === 'deployments.receipts.get') {
-            const deployment = rows.find(row => row.id === input.deploymentId);
-            return deployment ? { ok: true, deployment,
-                failureSummary: deployment.state === 'failed' ? { code: 'build_failed', phase: 'build' } : null }
-                : { ok: false, error: 'deployment_unavailable' };
-        }
-        if (id === 'deployments.domains.list') {
-            if (!domainsAvailable) return { ok: false, error: 'deployment_unavailable' };
-            const offset = input.cursor ? Number(input.cursor) : 0;
-            const domains = Array.from({ length: domainCount }, (_, index) => ({
-                id: `domain-${index}`, environmentId: 'env', revision: domainRevision,
-            }));
-            return { ok: true, domains: domains.slice(offset, offset + 1),
-                nextCursor: offset + 1 < domains.length ? String(offset + 1) : null };
+            const deployment = rows.find(row => row.id === input.deploymentId && row.environmentId === input.environmentId);
+            if (!deployment || input.projection === 'previewStatus' && domainState === 'unavailable') {
+                return { ok: false, error: 'deployment_unavailable' };
+            }
+            return { ok: true, deployment,
+                failureSummary: deployment.state === 'failed' ? { code: 'build_failed', phase: 'build' } : null,
+                ...(input.projection === 'previewStatus' ? { previewStatus: {
+                    targetUrl: domainState === 'active' ? 'https://preview.example.test/' : null,
+                    ...(domainState === 'absent' ? { domainless: true } : {}),
+                } } : {}) };
         }
         if (id === 'deployments.environments.get') return { ok: true, environment: { id: input.environmentId, revision: 1, projectSourceId: 'source',
             ...(input.environmentId === 'env' ? { previewTemplateEnvironmentId: 'template' } : {}) } };
@@ -116,12 +112,12 @@ function fixture(event: string | readonly string[] = 'deployment-failed', pageSi
         async wake(environmentId = 'env', deploymentId = 'failed') {
             for (const listener of listeners.get('@happier/deployment/receipt-invalidated') ?? []) await listener({ payload: { serverId: 'home', environmentId, deploymentId } });
         },
-        domainsAvailable(value: boolean) { domainsAvailable = value; },
-        domains(count: number) { domainCount = count; },
-        async environmentChanged(changed = true) {
-            if (changed) domainRevision += 1;
-            const change = buildDeploymentAccountChangeV1({ environmentId: 'env', projectSourceId: 'source', revision: 1 });
-            for (const listener of listeners.get('@happier/account/entities-invalidated') ?? []) await listener({ payload: { entityIds: [change.entityId] } });
+        setDomain(state: typeof domainState) { domainState = state; },
+        async deploymentChanged(environmentId = 'env', deploymentId?: string) {
+            const change = buildDeploymentAccountChangeV1({ environmentId, deploymentId, projectSourceId: 'source', revision: 1 });
+            const event = projectAccountEntitiesInvalidationForHost({ t: 'account-change', entityIds: [change.entityId] });
+            if (!event) throw new Error('The Account feed must project the committed deployment invalidation');
+            for (const listener of listeners.get(event.eventId) ?? []) await listener(event);
         },
         async reconnect() {
             for (const listener of listeners.get('@happier/automation/event-sources-invalidated') ?? []) await listener({ payload: { reason: 'reconnect', definitionsChanged: false } });
@@ -181,12 +177,12 @@ describe('deployment receipt Events through canonical admission', () => {
             payload: { environmentId: 'env', deploymentId: 'preview', state: 'running' } });
         for (const [state, operation, revision] of [['succeeded', 'deploy', 2], ['failed', 'deploy', 3], ['succeeded', 'teardown', 4]] as const) {
             f.rows[0] = createDeploymentReceiptHeaderV1({ ...f.rows[0], state, operation, revision, settledAtMs: revision + 2 });
-            await f.wake('env', 'preview'); await f.cycle();
+            await f.deploymentChanged('env', 'preview'); await f.cycle();
             expect(f.admissions.at(-1)).toMatchObject({ payload: { environmentId: 'env', deploymentId: 'preview', state, operation,
                 receiptRevision: revision } });
         }
         expect(f.admissions).toHaveLength(4);
-        await f.wake('unrelated', 'preview'); await f.cycle();
+        await f.deploymentChanged('unrelated', 'preview'); await f.cycle();
         expect(f.admissions).toHaveLength(4);
         expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.observe')).toHaveLength(0);
         expect(f.execute.mock.calls.find(([id]) => id === 'deployments.environments.list')?.[1]).toMatchObject({
@@ -197,25 +193,26 @@ describe('deployment receipt Events through canonical admission', () => {
     it('reprojects the current receipt after a later serving Environment change without polling', async () => {
         const f = fixture('deployment-receipt-changed', 10);
         f.configure({ ...config, environmentId: 'template', previewChildren: true });
-        f.domains(2);
+        f.setDomain('pending');
         f.rows.splice(0, f.rows.length, createDeploymentReceiptHeaderV1({ ...f.rows[0], id: 'preview', state: 'succeeded' }));
         expect(f.subscriptions('@happier/account/entities-invalidated')).toBe(0);
         await f.cycle();
         expect(f.subscriptions('@happier/account/entities-invalidated')).toBe(1);
         expect(f.admissions).toHaveLength(1);
-        await f.environmentChanged(); await f.cycle();
+        f.setDomain('active');
+        await f.deploymentChanged(); await f.cycle();
         expect(f.admissions).toHaveLength(2);
         expect(f.admissions[1]).toMatchObject({ payload: { deploymentId: 'preview', receiptRevision: 1, state: 'succeeded' } });
         expect(f.admissions[1]!.occurrenceId).not.toBe(f.admissions[0]!.occurrenceId);
-        await f.environmentChanged(false); await f.cycle();
+        await f.deploymentChanged(); await f.cycle();
         expect(f.admissions[2]!.occurrenceId).toBe(f.admissions[1]!.occurrenceId);
-        expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.domains.list')).toHaveLength(6);
+        expect(f.execute.mock.calls.filter(([id, input]) => id === 'deployments.receipts.get' && input.projection === 'previewStatus')).toHaveLength(3);
         expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.domains.get')).toHaveLength(0);
         f.execute.mockClear(); await f.cycle();
         expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.domains.list' || id === 'deployments.receipts.list')).toHaveLength(0);
-        f.domainsAvailable(false); await f.environmentChanged(); await f.cycle();
+        f.setDomain('unavailable'); await f.deploymentChanged(); await f.cycle();
         expect(f.admissions).toHaveLength(3);
-        f.domainsAvailable(true); f.domains(0); await f.environmentChanged(); await f.cycle();
+        f.setDomain('absent'); await f.deploymentChanged(); await f.cycle();
         expect(f.admissions).toHaveLength(4);
         expect(f.admissions[3]!.occurrenceId).not.toBe(f.admissions[2]!.occurrenceId);
         expect(f.admissions[3]!.payload).not.toHaveProperty('targetUrl');
