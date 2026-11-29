@@ -20,6 +20,7 @@ import { createConversationSessionProjectionFrontierRowId } from './sessionProje
 import { isChannelStateJsonRecord, readConversationBindingUpdateRow } from './accountLocalBindingPolicy.js';
 import { createConversationOutwardDeliveryCollectionStore } from './outwardDelivery.js';
 import { startConversationDeliveryAttempt } from './deliveryCustody.js';
+import { manageSessionPullRequestBindingForInvocation } from './management.js';
 import { channelsOperationOnlyTargetedContributionsFixture } from './testkit/operationOnlyTargetedContributionsFixture.js';
 
 describe('registered Session PR URL attach', () => {
@@ -513,5 +514,76 @@ describe('registered Session PR URL attach', () => {
       }, { surface: 'mcp', services })).toEqual(raced);
       await expect(driveRacingAttach(17, false)).rejects.toMatchObject({ code: 'channels_binding_create_conflict' });
     } finally { await core.dispose(); await completion.dispose(); await peer.dispose(); await provider.dispose(); }
+  });
+
+  it('dispatches independent PR attach reads concurrently and preserves caller Session authorization refusal', async () => {
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const seen: string[] = [];
+    const execute = vi.fn(async (actionId: string) => {
+      seen.push(actionId);
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      inFlight -= 1;
+      if (actionId === 'session.transcript.get') {
+        throw new PluginError({ code: 'session_forbidden', message: 'Caller cannot read Session.' });
+      }
+      if (actionId === 'session.status.get') {
+        return {
+          session: { id: 'session-1' },
+          acceptedWorkspace: { repository: { kind: 'github', deployment: 'github.com', repository: 'acme/widgets' } },
+        };
+      }
+      throw new Error(`Unexpected action: ${actionId}`);
+    });
+    const observeForSelf = vi.fn(() => ({
+      async readCurrent() {
+        seen.push('targetedContributions.readCurrent');
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        inFlight -= 1;
+        return {
+          sourceCustody: 'host',
+          contributions: [{
+            protocol: CHANNELS_PROVIDER_POINT_REF.protocol,
+            contributor: { pluginId: 'happier.scm.forge.github', contributionId: 'github-provider', sourceCustody: 'host' },
+            descriptor: {
+              v: 1,
+              displayName: 'GitHub',
+              pullRequests: {
+                repositoryKind: 'github',
+                deployment: 'github.com',
+                repositoryConnectionKeyPrefix: 'github:repo:',
+                urlHosts: ['github.com'],
+                urlPathPrefix: '/pull/',
+              },
+            },
+            operations: {},
+          }],
+        };
+      },
+      dispose() {},
+    }));
+    const context = {
+      signal: new AbortController().signal,
+      services: {
+        actions: { execute },
+        targetedContributions: { observeForSelf },
+      },
+    } as unknown as PluginInvocationContext;
+
+    await expect(manageSessionPullRequestBindingForInvocation({
+      kind: 'attach',
+      sessionId: 'session-1',
+      pullRequest: { repository: 'acme/widgets', number: 12 },
+      credentialRef: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: '99' },
+    }, context)).rejects.toMatchObject({ code: 'session_forbidden' });
+
+    expect(seen).toContain('session.transcript.get');
+    expect(seen).toContain('session.status.get');
+    expect(seen).toContain('targetedContributions.readCurrent');
+    expect(maxConcurrent).toBe(3);
   });
 });

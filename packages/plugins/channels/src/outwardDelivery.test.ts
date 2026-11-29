@@ -25,6 +25,7 @@ import { createConversationSessionProjectionFrontierRow } from './sessionProject
 import { collectionMigrations } from './manifest.js';
 import {
   acceptConversationOutwardDeliveryReady,
+  checkConversationOutwardDeliveryRouteCurrentness,
   createConversationOutwardDeliveryCollectionAuthority,
   createConversationOutwardDeliveryCollectionScanner,
   createConversationOutwardDeliveryCollectionStore,
@@ -4000,5 +4001,55 @@ describe('Channels control-response outward custody', () => {
       },
     })).toEqual({ kind: 'notAttempted', reason: 'obligationConflict' });
     expect(providerCalled).toBe(false);
+  });
+
+  it('reads connectionRow and bindingRow in parallel while preserving connectionDisabled precedence over bindingUnavailable', async () => {
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const requestedIds: string[] = [];
+    const fixture = createCurrentConversationConnectionFixture({
+      connectionId: 'connection-1',
+      authority: {
+        providerPluginId: providerTransportOrigin.materializationRef.pluginId,
+        providerContributionSelection: { contributionId: 'delivery-test-provider' },
+        providerSetupInput: { source: 'test' },
+        credentialRef: null,
+        transportOrigin: providerTransportOrigin,
+        providerConnectionKey: 'provider-connection-1',
+        providerConfig: { account: 'account-1' },
+        routingIdentityKey: 'a'.repeat(43),
+        integrationPrincipal: { id: 'provider:principal-1' },
+        authorityEpoch: 4,
+      },
+      transport: { kind: 'checkpointedPull' },
+      overlapSafety: 'safe',
+      replayContinuity: 'checkpointed',
+      enabled: false,
+    });
+    const disabledConnectionRow = {
+      rowId: 'connection-1',
+      revision: 1,
+      value: fixture,
+    };
+    const stateCollection = {
+      get: vi.fn(async (id: string) => {
+        requestedIds.push(id);
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        inFlight -= 1;
+        return id === 'connection-1' ? disabledConnectionRow : null;
+      }),
+    } as unknown as Parameters<typeof checkConversationOutwardDeliveryRouteCurrentness>[0]['stateCollection'];
+
+    const result = await checkConversationOutwardDeliveryRouteCurrentness({
+      stateCollection,
+      signal: new AbortController().signal,
+      obligation: obligation(),
+    });
+
+    expect(requestedIds).toEqual(['connection-1', 'binding-1']);
+    expect(maxConcurrent).toBe(2);
+    expect(result).toEqual({ kind: 'suppressed', reason: 'connectionDisabled' });
   });
 });

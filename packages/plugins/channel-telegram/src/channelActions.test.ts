@@ -1,3 +1,4 @@
+import { createConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -206,6 +207,8 @@ describe('Telegram Channel provider actions', () => {
       content: { text: 'hello' }, deliveryKey: 'ordinary-identity-read', linkPreviewPolicy: 'suppress' }, coreContext(http)))
       .resolves.toEqual({ kind: 'delivered', providerMessageIds: ['88'] });
     expect(http.request.mock.calls.filter(([request]) => request.url.endsWith('/getMe'))).toHaveLength(0);
+    expect(http.request.mock.calls.filter(([request]) => request.url.endsWith('/getChat'))).toHaveLength(1);
+    expect(http.request.mock.calls.filter(([request]) => request.url.endsWith('/sendMessage'))).toHaveLength(1);
   });
 
   it('fetches a descriptor after observation using fresh HTTP state and refuses message and credential mismatches', async () => {
@@ -232,6 +235,33 @@ describe('Telegram Channel provider actions', () => {
       return { ...response(null), finalUrl: input.url, body: new TextEncoder().encode('hello') };
     }) };
     await expect(fetchTelegramAttachments(request, coreContext(http))).resolves.toEqual({ kind: 'fetched', attachments: [{ attachmentId, base64: 'aGVsbG8=' }] });
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const multiIds = ['f1', 'f2', 'f3'].map(fileId =>
+      createConversationAttachmentIdV1('telegram', ['123', '2', fileId, 1]),
+    );
+    const multiHttp = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getFile')) {
+        const { file_id: fileId } = JSON.parse(new TextDecoder().decode(input.body)) as { file_id: string };
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        const delayMs = fileId === 'f1' ? 25 : fileId === 'f2' ? 15 : 5;
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+        inFlight -= 1;
+        return response({ ok: true, result: { file_id: fileId, file_path: `docs/${fileId}.bin`, file_size: 1 } });
+      }
+      const byte = input.url.includes('f1') ? 1 : input.url.includes('f2') ? 2 : 3;
+      return { status: 200, finalUrl: input.url, headers: {}, body: Uint8Array.of(byte) };
+    }) };
+    await expect(fetchTelegramAttachments({ ...connection, messageId: '2', attachmentIds: multiIds }, coreContext(multiHttp))).resolves.toEqual({
+      kind: 'fetched',
+      attachments: [
+        { attachmentId: multiIds[0], base64: 'AQ==' },
+        { attachmentId: multiIds[1], base64: 'Ag==' },
+        { attachmentId: multiIds[2], base64: 'Aw==' },
+      ],
+    });
+    expect(maxConcurrent).toBe(3);
     expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(0);
     expect(http.request.mock.calls.some(([input]) => input.method === 'GET')).toBe(true);
     http.request.mockClear();
@@ -1196,11 +1226,13 @@ describe('Telegram Channel provider actions', () => {
     { type: 'group', id: -456, forum: false, privateTopics: false },
     { type: 'supergroup', id: -100456, forum: false, privateTopics: false },
     { type: 'private', id: 456, forum: false, privateTopics: false },
-  ])('refuses an ordinary reply thread retained or manually entered on a chat without topics ($type)', async ({ type, id, forum, privateTopics }) => {
+  ])('refuses an ordinary reply thread at resolve time and maps native sendMessage refusal on delivery ($type)', async ({ type, id, forum, privateTopics }) => {
     const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
       if (input.url.endsWith('/getMe')) return response({ ...botIdentity(), result: { ...botIdentity().result, has_topics_enabled: privateTopics } });
       if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id, type, is_forum: forum } });
-      if (input.url.endsWith('/sendMessage')) return response({ ok: true, result: { message_id: 88 } });
+      if (input.url.endsWith('/sendMessage')) {
+        return response({ ok: false, error_code: 400, description: 'Bad Request: message thread not found' });
+      }
       throw new Error(`Unexpected Telegram request: ${input.url}`);
     }) };
     await expect(resolveTelegramEndpoint({ ...connection, query: `${id}:17` }, coreContext(http)))
@@ -1209,8 +1241,9 @@ describe('Telegram Channel provider actions', () => {
       endpoint: { kind: 'thread', audience: type === 'private' ? 'direct' : 'shared', id: `${id}:17`, parentId: String(id) },
       content: { text: 'not a topic' }, deliveryKey: 'invalid-topic',  linkPreviewPolicy: 'suppress',
     }, coreContext(http))).resolves.toEqual({ kind: 'notDelivered', retry: 'never' });
-    expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/sendMessage'))).toBe(false);
-    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(type === 'private' ? 2 : 0);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/sendMessage'))).toHaveLength(1);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getChat'))).toHaveLength(1);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(type === 'private' ? 1 : 0);
   });
 
   it.each([
@@ -1261,7 +1294,8 @@ describe('Telegram Channel provider actions', () => {
 
       linkPreviewPolicy: 'suppress',
     }, coreContext(http))).resolves.toEqual({ kind: 'delivered', providerMessageIds: ['88'] });
-    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(1);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(0);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getChat'))).toHaveLength(0);
 
     const sendMessage = http.request.mock.calls.find(([input]) => input.url.endsWith('/sendMessage'))?.[0];
     expect(JSON.parse(new TextDecoder().decode(sendMessage?.body))).toMatchObject({
@@ -1364,13 +1398,13 @@ describe('Telegram Channel provider actions', () => {
     expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/sendMessage'))).toBe(false);
   });
 
-  it('preserves pre-send Telegram API retry classification without dispatching a message', async () => {
+  it('preserves native sendMessage and newThread pre-send Telegram API retry classification', async () => {
     for (const scenario of [
       {
-        name: 'getMe rate limit',
+        name: 'sendMessage rate limit',
+        newThread: undefined,
         request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id: 456, type: 'private' } });
-          if (input.url.endsWith('/getMe')) {
+          if (input.url.endsWith('/sendMessage')) {
             return response({
               ok: false,
               error_code: 429,
@@ -1383,35 +1417,10 @@ describe('Telegram Channel provider actions', () => {
         expected: { kind: 'notDelivered' as const, retry: 'after' as const, retryAfterMs: 3_000 },
       },
       {
-        name: 'getMe transport failure',
+        name: 'sendMessage rate limit without a retry hint',
+        newThread: undefined,
         request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id: 456, type: 'private' } });
-          if (input.url.endsWith('/getMe')) throw new Error('connection reset');
-          throw new Error(`Unexpected Telegram request: ${input.url}`);
-        },
-        expected: { kind: 'notDelivered' as const, retry: 'safe' as const },
-      },
-      {
-        name: 'getChat rate limit',
-        request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) {
-            return response({
-              ok: false,
-              error_code: 429,
-              description: 'Too Many Requests',
-              parameters: { retry_after: 3 },
-            });
-          }
-          throw new Error(`Unexpected Telegram request: ${input.url}`);
-        },
-        expected: { kind: 'notDelivered' as const, retry: 'after' as const, retryAfterMs: 3_000 },
-      },
-      {
-        name: 'getChat rate limit without a retry hint',
-        request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) {
+          if (input.url.endsWith('/sendMessage')) {
             return response({
               ok: false,
               error_code: 429,
@@ -1423,19 +1432,10 @@ describe('Telegram Channel provider actions', () => {
         expected: { kind: 'notDelivered' as const, retry: 'safe' as const },
       },
       {
-        name: 'getChat transport failure',
+        name: 'sendMessage invalid target',
+        newThread: undefined,
         request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) throw new Error('connection reset');
-          throw new Error(`Unexpected Telegram request: ${input.url}`);
-        },
-        expected: { kind: 'notDelivered' as const, retry: 'safe' as const },
-      },
-      {
-        name: 'getChat invalid target',
-        request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) {
+          if (input.url.endsWith('/sendMessage')) {
             return response({
               ok: false,
               error_code: 400,
@@ -1447,29 +1447,59 @@ describe('Telegram Channel provider actions', () => {
         expected: { kind: 'notDelivered' as const, retry: 'never' as const },
       },
       {
-        name: 'getChat permission denial',
+        name: 'sendMessage permission denial',
+        newThread: undefined,
         request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) {
+          if (input.url.endsWith('/sendMessage')) {
             return response({ ok: false, error_code: 403, description: 'Forbidden' });
           }
           throw new Error(`Unexpected Telegram request: ${input.url}`);
         },
         expected: { kind: 'notDelivered' as const, retry: 'never' as const },
       },
+      {
+        name: 'newThread getChat rate limit',
+        newThread: { subject: 'Brief', recipients: ['456'] },
+        request: async (input: TelegramHttpRequestInput) => {
+          if (input.url.endsWith('/getChat')) {
+            return response({
+              ok: false,
+              error_code: 429,
+              description: 'Too Many Requests',
+              parameters: { retry_after: 3 },
+            });
+          }
+          throw new Error(`Unexpected Telegram request: ${input.url}`);
+        },
+        expected: { kind: 'notDelivered' as const, retry: 'after' as const, retryAfterMs: 3_000 },
+      },
+      {
+        name: 'newThread getChat transport failure',
+        newThread: { subject: 'Brief', recipients: ['456'] },
+        request: async (input: TelegramHttpRequestInput) => {
+          if (input.url.endsWith('/getChat')) throw new Error('connection reset');
+          throw new Error(`Unexpected Telegram request: ${input.url}`);
+        },
+        expected: { kind: 'notDelivered' as const, retry: 'safe' as const },
+      },
     ]) {
       const http = { request: vi.fn(scenario.request) };
       await expect(deliverTelegramMessage({
         ...connection,
-        endpoint: scenario.name.startsWith('getMe')
-          ? { kind: 'thread', audience: 'direct', id: '456:17', parentId: '456' }
+        endpoint: scenario.newThread !== undefined
+          ? { kind: 'shared', audience: 'shared', id: '-100456' }
           : { kind: 'direct', audience: 'direct', id: '456' },
+        ...(scenario.newThread === undefined ? {} : { newThread: scenario.newThread }),
         content: { text: 'reply' },
         deliveryKey: `delivery-${scenario.name}`,
 
         linkPreviewPolicy: 'suppress',
       }, coreContext(http))).resolves.toEqual(scenario.expected);
-      expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/sendMessage'))).toBe(false);
+      if (scenario.newThread !== undefined) {
+        expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/sendMessage'))).toBe(false);
+      } else {
+        expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/getChat') || input.url.endsWith('/getMe'))).toBe(false);
+      }
     }
   });
 

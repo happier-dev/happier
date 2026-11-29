@@ -412,7 +412,10 @@ export function createDiscordBotApi(input: Readonly<{
 
   return {
     async getIdentity(options) {
-      const applicationResponse = await requestJson('/oauth2/applications/@me', 'GET', undefined, options);
+      const [applicationResponse, userResponse] = await Promise.all([
+        requestJson('/oauth2/applications/@me', 'GET', undefined, options),
+        requestJson('/users/@me', 'GET', undefined, options),
+      ]);
       if (!applicationResponse) return { kind: 'notReady', reason: 'network' };
       if (applicationResponse.status < 200 || applicationResponse.status >= 300) {
         return failureFromResponse(applicationResponse.status, applicationResponse.body);
@@ -425,7 +428,6 @@ export function createDiscordBotApi(input: Readonly<{
         applicationResponse.body,
       );
 
-      const userResponse = await requestJson('/users/@me', 'GET', undefined, options);
       if (!userResponse) return { kind: 'notReady', reason: 'network' };
       if (userResponse.status < 200 || userResponse.status >= 300) {
         return failureFromResponse(userResponse.status, userResponse.body);

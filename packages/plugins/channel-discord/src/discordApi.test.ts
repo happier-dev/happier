@@ -348,3 +348,34 @@ describe('Discord channel lookup', () => {
     }
   });
 });
+
+describe('Discord identity concurrency', () => {
+  it('fetches /oauth2/applications/@me and /users/@me in parallel', async () => {
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const api = createDiscordBotApi({
+      token: 'bot-token',
+      http: {
+        request: vi.fn(async (input) => {
+          inFlight += 1;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlight -= 1;
+          if (input.url.endsWith('/oauth2/applications/@me')) {
+            return response({ id: 'app-1', flags: 1 << 18 });
+          }
+          if (input.url.endsWith('/users/@me')) {
+            return response({ id: 'bot-1', username: 'Happier', bot: true });
+          }
+          throw new Error(`Unexpected URL: ${input.url}`);
+        }),
+      },
+    });
+    await expect(api.getIdentity()).resolves.toMatchObject({
+      applicationId: 'app-1',
+      botUserId: 'bot-1',
+      botLabel: 'Happier',
+    });
+    expect(maxConcurrent).toBe(2);
+  });
+});

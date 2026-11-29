@@ -2526,15 +2526,33 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
     if (isPluginError(error)) throw error;
     return { kind: 'unavailable', reason: 'stateUnavailable' };
   }
+  const needsConnectionRow = input.admittedConnectionRow === undefined;
+  const needsBindingRow = input.obligation.bindingId !== undefined && input.admittedBindingRow === undefined;
+  let connectionRowPromise: Promise<StoredCollectionRow | null> | undefined;
+  let bindingRowPromise: Promise<StoredCollectionRow | null> | undefined;
+  if (needsConnectionRow && needsBindingRow) {
+    const [connectionSettled, bindingSettled] = await Promise.allSettled([
+      input.stateCollection.get(input.obligation.connectionId, { signal: input.signal }) as unknown as Promise<StoredCollectionRow | null>,
+      input.stateCollection.get(input.obligation.bindingId!, { signal: input.signal }) as unknown as Promise<StoredCollectionRow | null>,
+    ]);
+    connectionRowPromise = connectionSettled.status === 'fulfilled'
+      ? Promise.resolve(connectionSettled.value)
+      : Promise.reject(connectionSettled.reason);
+    bindingRowPromise = bindingSettled.status === 'fulfilled'
+      ? Promise.resolve(bindingSettled.value)
+      : Promise.reject(bindingSettled.reason);
+    // Avoid unhandled rejection if connection checks short-circuit before bindingRowPromise is awaited.
+    bindingRowPromise.catch(() => {});
+  }
   let connectionRow: StoredCollectionRow | null;
   if (input.admittedConnectionRow !== undefined) {
     connectionRow = input.admittedConnectionRow;
   } else {
     try {
-      connectionRow = await input.stateCollection.get(
+      connectionRow = await (connectionRowPromise ?? (input.stateCollection.get(
         input.obligation.connectionId,
         { signal: input.signal },
-      ) as unknown as StoredCollectionRow | null;
+      ) as unknown as Promise<StoredCollectionRow | null>));
     } catch (error) {
       if (isPluginError(error)) throw error;
       return {
@@ -2568,10 +2586,10 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
     bindingRow = input.admittedBindingRow;
   } else {
     try {
-      bindingRow = await input.stateCollection.get(
+      bindingRow = await (bindingRowPromise ?? (input.stateCollection.get(
         input.obligation.bindingId,
         { signal: input.signal },
-      ) as unknown as StoredCollectionRow | null;
+      ) as unknown as Promise<StoredCollectionRow | null>));
     } catch (error) {
       if (isPluginError(error)) throw error;
       return {

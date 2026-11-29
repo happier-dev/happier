@@ -494,11 +494,44 @@ export async function fetchTelegramAttachments(input: unknown, context: PluginIn
   const botId = parseConnectionKey(request.providerConnectionKey)!;
   const files = request.attachmentIds.map(id => readTelegramAttachmentId(id, botId, request.messageId));
   if (files.some(file => file === null)) return { kind: 'notReady', reason: 'unsupported', diagnostic: 'The Telegram attachment does not belong to this bot and message.' };
+  const validatedFiles = files as NonNullable<typeof files[number]>[];
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(context.signal.reason);
+  if (context.signal.aborted) {
+    controller.abort(context.signal.reason);
+  } else {
+    context.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const outcomes = new Array<Awaited<ReturnType<typeof api.downloadFile>> | undefined>(validatedFiles.length);
+  let nextIndex = 0;
+  try {
+    const workerCount = Math.min(4, validatedFiles.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (!controller.signal.aborted) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= validatedFiles.length) return;
+        try {
+          const result = await api.downloadFile(validatedFiles[index]!, { signal: controller.signal });
+          outcomes[index] = result;
+          if (result.kind !== 'downloaded') {
+            controller.abort();
+            return;
+          }
+        } catch (error) {
+          if (controller.signal.aborted && !context.signal.aborted) return;
+          controller.abort();
+          throw error;
+        }
+      }
+    }));
+  } finally {
+    context.signal.removeEventListener('abort', onParentAbort);
+  }
+  context.signal.throwIfAborted();
   const attachments: { attachmentId: string; base64: string }[] = [];
-  for (const [index, file] of files.entries()) {
-    if (file === null) throw new Error('Validated Telegram attachment is missing');
-    const result = await api.downloadFile(file, { signal: context.signal });
-    context.signal.throwIfAborted();
+  for (const [index, result] of outcomes.entries()) {
+    if (result === undefined) continue;
     if (result.kind !== 'downloaded') return ConversationAttachmentFetchResultV1Schema.parse(result);
     attachments.push({ attachmentId: request.attachmentIds[index]!, base64: encodeConversationAttachmentBytesV1(result.bytes) });
   }
@@ -547,19 +580,6 @@ async function chatSupportsTopics(
   // returned by getChat or ordinary destinations' stored bot identity.
   const identity = await readConnectionIdentity(api, input, signal);
   return 'kind' in identity ? identity : identity.hasTopicsEnabled;
-}
-
-function endpointMatches(endpoint: ConversationResolvedEndpointV1, chat: TelegramChat, supportsTopics: boolean): boolean {
-  const audience = chat.type === 'private'
-    ? 'direct'
-    : (chat.type === 'group' || chat.type === 'supergroup' ? 'shared' : null);
-  if (audience === null || endpoint.audience !== audience) return false;
-  const address = telegramEndpointAddress(endpoint);
-  return address?.chatId === chat.id
-    && ((endpoint.kind === 'direct' && chat.type === 'private')
-      || (endpoint.kind === 'shared' && (chat.type === 'group' || chat.type === 'supergroup'))
-      || (endpoint.kind === 'thread' && supportsTopics
-        && (chat.type !== 'supergroup' || address.messageThreadId !== '1')));
 }
 
 function preSendFailureResult(result: ConversationProviderFailureV1): ConversationDeliveryResultV1 {
@@ -1006,18 +1026,27 @@ export async function deliverTelegramHostMessage(input: unknown, context: Plugin
   ) {
     return { kind: 'notDelivered', retry: 'never' };
   }
-  const chat = await api.getChat({ chatId }, { signal: context.signal });
-  context.signal.throwIfAborted();
-  if ('kind' in chat) return preSendFailureResult(readFailure(chat));
-  const supportsTopics = request.endpoint.kind === 'thread'
-    ? await chatSupportsTopics(chat, api, request, context.signal) : false;
-  if (typeof supportsTopics !== 'boolean') return preSendFailureResult(supportsTopics);
-  if (!endpointMatches(request.endpoint, chat, supportsTopics)) return { kind: 'notDelivered', retry: 'never' };
+  const expectedAudience = chatId.startsWith('-') ? 'shared' : 'direct';
+  if (
+    request.endpoint.audience !== expectedAudience
+    || (request.endpoint.kind === 'direct' && expectedAudience !== 'direct')
+    || (request.endpoint.kind === 'shared' && expectedAudience !== 'shared')
+    || (request.endpoint.kind === 'thread' && chatId.startsWith('-100') && messageThreadId === '1')
+  ) {
+    return { kind: 'notDelivered', retry: 'never' };
+  }
   if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
   if (request.newThread !== undefined) {
-    if (chat.type !== 'supergroup' || !chat.isForum || request.replyContext !== undefined) {
+    if (request.replyContext !== undefined) {
       return { kind: 'notReady', reason: 'unsupported' };
     }
+    const chat = await api.getChat({ chatId }, { signal: context.signal });
+    context.signal.throwIfAborted();
+    if ('kind' in chat) return preSendFailureResult(readFailure(chat));
+    if (chat.id !== chatId || chat.type !== 'supergroup' || !chat.isForum) {
+      return { kind: 'notReady', reason: 'unsupported' };
+    }
+    if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
     // Only the native topic title is shortened; the complete text goes through
     // the existing Channels splitter and native send owner.
     const name = Array.from(request.newThread.subject.trim()).slice(0, TELEGRAM_MAX_TOPIC_NAME_CODE_POINTS).join('');

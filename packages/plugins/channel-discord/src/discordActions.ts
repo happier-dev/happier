@@ -51,6 +51,7 @@ import {
   createDiscordSetupResult,
   DISCORD_REQUIRED_PERMISSIONS,
   verifyDiscordEndpointPermissions,
+  type DiscordGuildRolePermissionEvidence,
 } from './discordSetup.js';
 import {
   createDiscordChannelEndpointId,
@@ -255,11 +256,48 @@ function isDiscordApiFailure(value: unknown): value is DiscordApiFailure {
   return typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'notReady';
 }
 
+type DiscordGuildPermissionEvidence = Readonly<{
+  botRoleIds: readonly string[];
+  guildRoles: readonly DiscordGuildRolePermissionEvidence[];
+}>;
+
+async function readGuildPermissionEvidence(input: Readonly<{
+  api: DiscordBotApi;
+  guildId: string;
+  botUserId: string;
+  signal: AbortSignal;
+  cache?: Map<string, Promise<DiscordGuildPermissionEvidence | ConversationProviderFailureV1>>;
+}>): Promise<DiscordGuildPermissionEvidence | ConversationProviderFailureV1> {
+  const existing = input.cache?.get(input.guildId);
+  if (existing !== undefined) return existing;
+  const load = (async (): Promise<DiscordGuildPermissionEvidence | ConversationProviderFailureV1> => {
+    const [member, roles] = await Promise.all([
+      input.api.getGuildMember({ guildId: input.guildId, userId: input.botUserId }, { signal: input.signal }),
+      input.api.getGuildRoles({ guildId: input.guildId }, { signal: input.signal }),
+    ]);
+    input.signal.throwIfAborted();
+    if (member === null) {
+      return {
+        kind: 'notReady',
+        reason: 'permissionMissing',
+        diagnostic: 'Discord did not confirm the current bot as a member of this target guild.',
+      };
+    }
+    if ('kind' in member) return failureFromApi(member);
+    if (isDiscordApiFailure(roles)) return failureFromApi(roles);
+    return { botRoleIds: member.roleIds, guildRoles: roles };
+  })();
+  input.cache?.set(input.guildId, load);
+  return load;
+}
+
 async function verifyCurrentDiscordEndpointPermissions(input: Readonly<{
   api: DiscordBotApi;
   botUserId: string;
   channel: DiscordKnownChannel;
   signal: AbortSignal;
+  knownChannelsByChannelId?: ReadonlyMap<string, DiscordKnownChannel>;
+  guildPermissionEvidenceCache?: Map<string, Promise<DiscordGuildPermissionEvidence | ConversationProviderFailureV1>>;
 }>): Promise<ConversationProviderFailureV1 | null> {
   if (input.channel.kind === 'direct') return null;
   if (input.channel.kind !== 'shared' && input.channel.kind !== 'thread') {
@@ -271,7 +309,10 @@ async function verifyCurrentDiscordEndpointPermissions(input: Readonly<{
     if (parentChannelId === undefined) {
       return invalidConfiguration('Discord did not return a parent channel for this thread target.');
     }
-    permissionChannel = await input.api.getChannel({ channelId: parentChannelId }, { signal: input.signal });
+    const knownParent = input.knownChannelsByChannelId?.get(parentChannelId);
+    permissionChannel = knownParent !== undefined
+      ? knownParent
+      : await input.api.getChannel({ channelId: parentChannelId }, { signal: input.signal });
   } else {
     permissionChannel = input.channel;
   }
@@ -293,29 +334,21 @@ async function verifyCurrentDiscordEndpointPermissions(input: Readonly<{
     return invalidConfiguration('Discord did not return current guild permission evidence for this target.');
   }
 
-  const member = await input.api.getGuildMember(
-    { guildId, userId: input.botUserId },
-    { signal: input.signal },
-  );
+  const evidence = await readGuildPermissionEvidence({
+    api: input.api,
+    guildId,
+    botUserId: input.botUserId,
+    signal: input.signal,
+    ...(input.guildPermissionEvidenceCache === undefined ? {} : { cache: input.guildPermissionEvidenceCache }),
+  });
   input.signal.throwIfAborted();
-  if (member === null) {
-    return {
-      kind: 'notReady',
-      reason: 'permissionMissing',
-      diagnostic: 'Discord did not confirm the current bot as a member of this target guild.',
-    };
-  }
-  if ('kind' in member) return failureFromApi(member);
-
-  const roles = await input.api.getGuildRoles({ guildId }, { signal: input.signal });
-  input.signal.throwIfAborted();
-  if (isDiscordApiFailure(roles)) return failureFromApi(roles);
+  if ('kind' in evidence) return evidence;
   const verification = verifyDiscordEndpointPermissions({
     endpointKind: input.channel.kind,
     guildId,
     botUserId: input.botUserId,
-    botRoleIds: member.roleIds,
-    guildRoles: roles,
+    botRoleIds: evidence.botRoleIds,
+    guildRoles: evidence.guildRoles,
     permissionOverwrites: permissionChannel.permissionOverwrites,
   });
   if (verification.kind === 'verified') return null;
@@ -343,15 +376,6 @@ function preSendFailureResult(result: ConversationProviderFailureV1): Conversati
   // No outbound side effect has started, so transient provider uncertainty is
   // safe to retry. A rate limit without an authoritative delay remains safe.
   return { kind: 'notDelivered', retry: 'safe' };
-}
-
-function resolveEndpointLookupFailure(result: DiscordApiFailure): ConversationDeliveryResultV1 {
-  if (result.reason === 'network') return { kind: 'notDelivered', retry: 'safe' };
-  if (result.reason === 'rateLimited' && result.retryAfterMs !== undefined) {
-    return { kind: 'notDelivered', retry: 'after', retryAfterMs: result.retryAfterMs };
-  }
-  if (result.reason === 'rateLimited') return { kind: 'notDelivered', retry: 'safe' };
-  return { kind: 'notDelivered', retry: 'never' };
 }
 
 export async function setupDiscordChannels(
@@ -453,6 +477,8 @@ export async function resolveDiscordHostEndpoint(input: unknown, context: Plugin
   });
   if ('kind' in channels) return failureFromApi(channels);
   const channelsById = new Map(channels.map(channel => [createDiscordChannelEndpointId(channel.channelId), channel]));
+  const knownChannelsByChannelId = new Map(channels.map(channel => [channel.channelId, channel]));
+  const guildPermissionEvidenceCache = new Map<string, Promise<DiscordGuildPermissionEvidence | ConversationProviderFailureV1>>();
   const candidates = resolveDiscordEndpointCandidates({
     query: request.query, knownChannels: channels,
     ...(request.kinds === undefined ? {} : { kinds: request.kinds }),
@@ -465,6 +491,8 @@ export async function resolveDiscordHostEndpoint(input: unknown, context: Plugin
       botUserId: ready.identity.botUserId,
       channel,
       signal: context.signal,
+      knownChannelsByChannelId,
+      guildPermissionEvidenceCache,
     });
     if (permissionFailure !== null) {
       // A name search can match channels the bot cannot use; other matches
@@ -500,7 +528,14 @@ export async function deliverDiscordHostMessage(input: unknown, context: PluginI
   const ready = await readyConnection(context, request);
   if ('kind' in ready) return preSendFailureResult(ready);
   const channelId = readDiscordChannelEndpointId(request.endpoint.id);
-  if (!channelId) return { kind: 'notDelivered', retry: 'never' };
+  if (
+    !channelId
+    || (request.endpoint.kind === 'direct' && request.endpoint.audience !== 'direct')
+    || (request.endpoint.kind === 'shared' && request.endpoint.audience !== 'shared')
+    || (request.endpoint.kind === 'thread' && (request.endpoint.audience !== 'shared' || !request.endpoint.parentId))
+  ) {
+    return { kind: 'notDelivered', retry: 'never' };
+  }
   const endpointThreadId = request.endpoint.kind === 'thread' ? channelId : undefined;
   const requestedThreadId = request.replyContext !== undefined && 'threadId' in request.replyContext
     ? request.replyContext.threadId
@@ -529,29 +564,6 @@ export async function deliverDiscordHostMessage(input: unknown, context: PluginI
     return { kind: 'notDelivered', retry: 'safe' };
   }
   if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
-  let currentChannel: Awaited<ReturnType<typeof ready.api.getChannel>>;
-  try {
-    currentChannel = await ready.api.getChannel({ channelId }, { signal: context.signal });
-  } catch (error) {
-    if (!context.signal.aborted) throw error;
-    return { kind: 'notDelivered', retry: 'safe' };
-  }
-  if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
-  if (currentChannel !== null && currentChannel.kind === 'notReady') {
-    return resolveEndpointLookupFailure(currentChannel);
-  }
-  const currentEndpoint = currentChannel === null
-    ? undefined
-    : resolveDiscordEndpointCandidates({ query: channelId, knownChannels: [currentChannel] })[0];
-  if (
-    currentEndpoint === undefined
-    || currentEndpoint.kind !== request.endpoint.kind
-    || currentEndpoint.audience !== request.endpoint.audience
-    || currentEndpoint.id !== request.endpoint.id
-    || currentEndpoint.parentId !== request.endpoint.parentId
-  ) {
-    return { kind: 'notDelivered', retry: 'never' };
-  }
   return await deliverDiscordText({ api: ready.api, request, channelId, payload, signal: context.signal });
 }
 
@@ -577,14 +589,52 @@ export async function fetchDiscordAttachment(input: unknown, context: PluginInvo
   context.signal.throwIfAborted();
   if (native === null) return { kind: 'notReady', reason: 'unsupported', diagnostic: 'Discord message is no longer available.' };
   if ('kind' in native) return failureFromApi(native);
-  const attachments: { attachmentId: string; base64: string }[] = [];
+  const matched: { reference: typeof references[number]; attachment: typeof native[number] }[] = [];
   for (const reference of references) {
     const attachment = native.find(candidate => candidate.id === reference.nativeAttachmentId);
     if (attachment === undefined) return { kind: 'notReady', reason: 'unsupported', diagnostic: 'Discord attachment is no longer part of this message.' };
-    const downloaded = await ready.api.downloadAttachment({ channelId, attachment }, { signal: context.signal });
-    context.signal.throwIfAborted();
+    matched.push({ reference, attachment });
+  }
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(context.signal.reason);
+  if (context.signal.aborted) {
+    controller.abort(context.signal.reason);
+  } else {
+    context.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const outcomes = new Array<Awaited<ReturnType<typeof ready.api.downloadAttachment>> | undefined>(matched.length);
+  let nextIndex = 0;
+  try {
+    const workerCount = Math.min(4, matched.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (!controller.signal.aborted) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= matched.length) return;
+        const { attachment } = matched[index]!;
+        try {
+          const downloaded = await ready.api.downloadAttachment({ channelId, attachment }, { signal: controller.signal });
+          outcomes[index] = downloaded;
+          if (downloaded.kind === 'notReady') {
+            controller.abort();
+            return;
+          }
+        } catch (error) {
+          if (controller.signal.aborted && !context.signal.aborted) return;
+          controller.abort();
+          throw error;
+        }
+      }
+    }));
+  } finally {
+    context.signal.removeEventListener('abort', onParentAbort);
+  }
+  context.signal.throwIfAborted();
+  const attachments: { attachmentId: string; base64: string }[] = [];
+  for (const [index, downloaded] of outcomes.entries()) {
+    if (downloaded === undefined) continue;
     if (downloaded.kind === 'notReady') return failureFromApi(downloaded);
-    attachments.push({ attachmentId: reference.attachmentId, base64: encodeConversationAttachmentBytesV1(downloaded.bytes) });
+    attachments.push({ attachmentId: matched[index]!.reference.attachmentId, base64: encodeConversationAttachmentBytesV1(downloaded.bytes) });
   }
   return ConversationAttachmentFetchResultV1Schema.parse({ kind: 'fetched', attachments });
 }

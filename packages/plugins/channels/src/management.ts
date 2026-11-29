@@ -4174,40 +4174,39 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
   const parsed = SessionPullRequestBindingInputV1Schema.parse(input);
   if (parsed.kind === 'readRelations') return (await selectSessionPullRequestRelations(parsed, context)).result;
   const sessionId = SessionIdSchema.parse(parsed.sessionId);
-  let selected = parsed.kind === 'attach' && ('pullRequestUrl' in parsed || 'pullRequestUrls' in parsed)
-    ? await readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal }) : undefined;
-  function resolveRequest() {
-    if (parsed.kind !== 'attach') return { ...parsed, sessionId };
-    const pullRequests = 'pullRequest' in parsed ? [parsed.pullRequest] : 'pullRequests' in parsed ? parsed.pullRequests
-      : ('pullRequestUrl' in parsed ? [parsed.pullRequestUrl] : parsed.pullRequestUrls).map(url => {
-        const target = parseSessionPullRequestUrl(selected!.contribution.descriptor.pullRequests!, url);
-        if (target === null) throw pluginError('channels_pr_link_url_invalid', 'The URL must identify one supported pull request.');
-        return { repository: target.repository, number: target.number };
-      });
-    return { kind: 'attach' as const, sessionId, credentialRef: parsed.credentialRef,
-      expectedRepositoryId: parsed.expectedRepositoryId, target: 'target' in parsed ? parsed.target : undefined,
-      bulk: 'pullRequests' in parsed || 'pullRequestUrls' in parsed, pullRequests, pullRequest: pullRequests[0]! };
-  }
-  const request = resolveRequest();
-  // The canonical Action reader retains the invoking caller's Session scope;
-  // Account collection access by itself does not authorize this Session.
-  const session = await context.services.actions.execute('session.transcript.get', {
+  const readSession = () => context.services.actions.execute('session.transcript.get', {
     sessionId, projection: 'externalShareableV1', limit: 1,
   }, { signal: context.signal });
-  if (isPluginActionApprovalRequestCreated(session) || session.sessionId !== sessionId || session.projection !== 'externalShareableV1') {
-    throw pluginError('channels_pr_link_session_not_verified', 'The calling principal could not read the requested Session.');
-  }
-  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  if (request.kind !== 'attach') {
+  const verifySession = (session: Awaited<ReturnType<typeof readSession>>) => {
+    if (isPluginActionApprovalRequestCreated(session) || session.sessionId !== sessionId || session.projection !== 'externalShareableV1') {
+      throw pluginError('channels_pr_link_session_not_verified', 'The calling principal could not read the requested Session.');
+    }
+  };
+  if (parsed.kind !== 'attach') {
+    const request = { ...parsed, sessionId };
     if (request.kind === 'unlink') {
-      const bindings = await readSessionPullRequestBindings(request.sessionId, context);
+      const [sessionResult, bindingsResult, providerResult] = await Promise.allSettled([
+        // The canonical Action reader retains the invoking caller's Session scope;
+        // Account collection access by itself does not authorize this Session.
+        readSession(),
+        readSessionPullRequestBindings(request.sessionId, context),
+        'states' in request
+          ? readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal })
+          : Promise.resolve(undefined),
+      ]);
+      if (sessionResult.status === 'rejected') throw sessionResult.reason;
+      verifySession(sessionResult.value);
+      if (bindingsResult.status === 'rejected') throw bindingsResult.reason;
+      const bindings = bindingsResult.value;
+      const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
       const pullRequestOf = (binding: ConversationBindingV1) => binding.target.kind === 'session' ? binding.target.pullRequestLink
         : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.pullRequest : undefined;
       const relationKey = (binding: ConversationBindingV1) => JSON.stringify([binding.connectionId, pullRequestOf(binding)]);
       const selectedRelations = new Set<string>();
       if ('states' in request) {
         if (bindings.length === 0) return { kind: 'removed' };
-        const { contribution } = await readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal });
+        if (providerResult.status === 'rejected') throw providerResult.reason;
+        const { contribution } = providerResult.value!;
         const links = resolveSessionPullRequestLinksV1(bindings.map(({ binding }) => binding), contribution.descriptor.pullRequests!)
           .find(link => link.sessionId === request.sessionId)?.pullRequestLinks ?? [];
         const selectedPullRequests = new Set(links.filter(link => request.states.includes(link.state ?? 'unknown'))
@@ -4218,11 +4217,18 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
         }
       } else {
         const operands = 'bindings' in request ? request.bindings : [request];
+        const missingOperands = operands.filter(operand => !bindings.some(({ binding }) => binding.id === operand.bindingId));
+        const missingRows = missingOperands.length > 0
+          ? new Map(await Promise.all(missingOperands.map(async operand => [
+            operand.bindingId,
+            await collection.get(operand.bindingId, { signal: context.signal }),
+          ] as const)))
+          : new Map<string, Awaited<ReturnType<typeof collection.get>>>();
         // Verify the complete explicit selection before the first local mutation.
         for (const operand of operands) {
           const selected = bindings.find(({ binding }) => binding.id === operand.bindingId);
           if (selected === undefined) {
-            const row = await collection.get(operand.bindingId, { signal: context.signal });
+            const row = missingRows.get(operand.bindingId) ?? null;
             if (row !== null) {
               const { binding } = readConversationBindingUpdateRow({ row, bindingId: operand.bindingId });
               const targetSessionId = binding.target.kind === 'session' ? binding.target.sessionId : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.sessionId : undefined;
@@ -4234,27 +4240,56 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
           selectedRelations.add(relationKey(selected.binding));
         }
       }
-      for (const candidate of bindings) {
-        if (!selectedRelations.has(relationKey(candidate.binding))) continue;
-        // Revocation is the canonical unlink fact. Its incumbent bounded wake
-        // owns physical cleanup; no new finalizer or provider write is added.
-        await deleteConversationBindingForInvocation({ bindingId: candidate.binding.id, expectedRevision: candidate.row.revision }, context);
-      }
+      const toDelete = bindings.filter(candidate => selectedRelations.has(relationKey(candidate.binding)));
+      // Revocation is the canonical unlink fact. Its incumbent bounded wake
+      // owns physical cleanup; no new finalizer or provider write is added.
+      await Promise.all(toDelete.map(candidate =>
+        deleteConversationBindingForInvocation({ bindingId: candidate.binding.id, expectedRevision: candidate.row.revision }, context),
+      ));
       return { kind: 'removed' };
     }
+    const session = await readSession();
+    verifySession(session);
     if (request.kind === 'removeTrigger') {
       await disableSessionPullRequestTriggerBindings(request, context);
       return { kind: 'removed' };
     }
     return readSessionPullRequestLinks(request.sessionId, context);
   }
-  const status = await context.services.actions.execute('session.status.get', {
-    sessionId: request.sessionId, includeAcceptedWorkspace: true,
-  }, { signal: context.signal });
-  selected ??= await readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal });
-  const providerSelection = selected!.selection;
-  const provider = providerFromSelectedContribution(selected!.contribution);
-  const native = selected!.contribution.descriptor.pullRequests!;
+  const [selectedResult, sessionResult, statusResult] = await Promise.allSettled([
+    readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal }),
+    // The canonical Action reader retains the invoking caller's Session scope;
+    // Account collection access by itself does not authorize this Session.
+    readSession(),
+    context.services.actions.execute('session.status.get', {
+      sessionId, includeAcceptedWorkspace: true,
+    }, { signal: context.signal }),
+  ]);
+  const needsUrlParse = 'pullRequestUrl' in parsed || 'pullRequestUrls' in parsed;
+  if (needsUrlParse && selectedResult.status === 'rejected') throw selectedResult.reason;
+  const pullRequests = 'pullRequest' in parsed ? [parsed.pullRequest] : 'pullRequests' in parsed ? parsed.pullRequests
+    : ('pullRequestUrl' in parsed ? [parsed.pullRequestUrl] : parsed.pullRequestUrls).map(url => {
+      const target = parseSessionPullRequestUrl(
+        (selectedResult as PromiseFulfilledResult<Awaited<ReturnType<typeof readSessionPullRequestProvider>>>).value.contribution.descriptor.pullRequests!,
+        url,
+      );
+      if (target === null) throw pluginError('channels_pr_link_url_invalid', 'The URL must identify one supported pull request.');
+      return { repository: target.repository, number: target.number };
+    });
+  const request = {
+    kind: 'attach' as const, sessionId, credentialRef: parsed.credentialRef,
+    expectedRepositoryId: parsed.expectedRepositoryId, target: 'target' in parsed ? parsed.target : undefined,
+    bulk: 'pullRequests' in parsed || 'pullRequestUrls' in parsed, pullRequests, pullRequest: pullRequests[0]!,
+  };
+  if (sessionResult.status === 'rejected') throw sessionResult.reason;
+  verifySession(sessionResult.value);
+  if (statusResult.status === 'rejected') throw statusResult.reason;
+  const status = statusResult.value;
+  if (selectedResult.status === 'rejected') throw selectedResult.reason;
+  const selected = selectedResult.value;
+  const providerSelection = selected.selection;
+  const provider = providerFromSelectedContribution(selected.contribution);
+  const native = selected.contribution.descriptor.pullRequests!;
   const requestedRepository = normalizeScmHostingRepositoryIdentity({
     kind: native.repositoryKind, deployment: native.deployment, repository: request.pullRequest.repository,
   });

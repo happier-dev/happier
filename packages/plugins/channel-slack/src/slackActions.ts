@@ -208,11 +208,12 @@ async function readyDestination(context: PluginInvocationContext, request: Conne
   if ('kind' in ready) return preSendFailure(ready);
   const selected = readSlackEndpointId(request.endpoint.id);
   if (!selected || selected.teamId !== ready.identity.teamId) return { kind: 'notDelivered', retry: 'never' };
-  const channel = await ready.api.getChannel(selected.channelId, { signal: context.signal });
-  if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
-  if ('kind' in channel) return preSendFailure(channel);
-  if (!areConversationEndpointIdentitiesEqual(endpointFor(ready.identity, channel, selected.threadTs), request.endpoint)) return { kind: 'notDelivered', retry: 'never' };
-  if (channel.isArchived) return { kind: 'endpointArchived', recovery: 'ownerMustUnarchiveOrRebind' };
+  const expected = createSlackEndpointIdentity(
+    ready.identity,
+    { id: selected.channelId, isIm: selected.channelId.startsWith('D'), isMpim: false },
+    selected.threadTs,
+  );
+  if (!areConversationEndpointIdentitiesEqual(expected, request.endpoint)) return { kind: 'notDelivered', retry: 'never' };
   return { api: ready.api, selected };
 }
 
@@ -280,12 +281,45 @@ export async function fetchSlackAttachments(input: unknown, context: PluginInvoc
     }
     references.push({ attachmentId, fileId: parts[3] });
   }
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(context.signal.reason);
+  if (context.signal.aborted) {
+    controller.abort(context.signal.reason);
+  } else {
+    context.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const outcomes = new Array<Awaited<ReturnType<typeof ready.api.downloadFile>> | undefined>(references.length);
+  let nextIndex = 0;
+  try {
+    const workerCount = Math.min(4, references.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (!controller.signal.aborted) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= references.length) return;
+        try {
+          const result = await ready.api.downloadFile(references[index]!.fileId, { signal: controller.signal });
+          outcomes[index] = result;
+          if (result.kind === 'notReady') {
+            controller.abort();
+            return;
+          }
+        } catch (error) {
+          if (controller.signal.aborted && !context.signal.aborted) return;
+          controller.abort();
+          throw error;
+        }
+      }
+    }));
+  } finally {
+    context.signal.removeEventListener('abort', onParentAbort);
+  }
+  context.signal.throwIfAborted();
   const attachments: { attachmentId: string; base64: string }[] = [];
-  for (const reference of references) {
-    const result = await ready.api.downloadFile(reference.fileId, { signal: context.signal });
-    context.signal.throwIfAborted();
+  for (const [index, result] of outcomes.entries()) {
+    if (result === undefined) continue;
     if (result.kind === 'notReady') return result;
-    attachments.push({ attachmentId: reference.attachmentId, base64: encodeConversationAttachmentBytesV1(result.bytes) });
+    attachments.push({ attachmentId: references[index]!.attachmentId, base64: encodeConversationAttachmentBytesV1(result.bytes) });
   }
   return ConversationAttachmentFetchResultV1Schema.parse({ kind: 'fetched', attachments });
 }

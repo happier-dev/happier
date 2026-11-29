@@ -100,8 +100,7 @@ describe('Slack provider Actions', () => {
       { channel: 'C1', ts: '1700000000.000002', text: 'Finished.' },
     ]);
     expect(b.request.mock.calls.map(([request]) => new URL(request.url).pathname))
-      .toEqual(['/api/conversations.info', '/api/chat.postMessage', '/api/conversations.info', '/api/chat.update',
-        '/api/conversations.info', '/api/chat.update', '/api/conversations.info', '/api/chat.update']);
+      .toEqual(['/api/chat.postMessage', '/api/chat.update', '/api/chat.update', '/api/chat.update']);
   });
 
   it('rejects arbitrary status content and foreign or contradictory destinations before a Slack write', async () => {
@@ -193,16 +192,30 @@ describe('Slack provider Actions', () => {
     expect(await resolveSlackPrincipal({ ...connection, endpoint: { ...endpoint, id: 'slack:T2:channel:C1' }, query: 'U2' }, boundary().context))
       .toMatchObject({ kind: 'notReady', reason: 'invalidConfiguration' });
   });
-  it('revalidates destination topology and refuses contradictory thread routes before any post', async () => {
+  it('delivers directly via chat.postMessage without conversations.info and refuses contradictory destinations before any post', async () => {
     const input = { ...connection, endpoint: { kind: 'thread', audience: 'shared', id: 'slack:T1:channel:C1:thread:1700000000.000001', parentId: 'slack:T1:channel:C1' },
       content: { text: 'hello' }, deliveryKey: 'delivery-1',  linkPreviewPolicy: 'suppress' };
     const good = boundary();
     expect(await deliverSlackMessage(input, good.context)).toEqual({ kind: 'delivered', providerMessageIds: ['1700000000.000002'] });
     expect(good.effects).toMatchObject([{ channel: 'C1', thread_ts: '1700000000.000001', text: 'hello' }]);
-    for (const [request, b] of [[input, boundary({ foreignChannel: true })], [{ ...input, replyContext: { threadId: '1700000000.999999' } }, boundary()]] as const) {
+    expect(good.request.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual(['/api/chat.postMessage']);
+    for (const [request, b] of [
+      [{ ...input, endpoint: { ...input.endpoint, id: 'slack:T2:channel:C1:thread:1700000000.000001', parentId: 'slack:T2:channel:C1' } }, boundary()],
+      [{ ...input, replyContext: { threadId: '1700000000.999999' } }, boundary()],
+    ] as const) {
       expect(await deliverSlackMessage(request, b.context)).toMatchObject({ kind: 'notDelivered', retry: 'never' });
       expect(b.effects).toEqual([]);
+      expect(b.request).not.toHaveBeenCalled();
     }
+    const archivedBoundary = boundary();
+    archivedBoundary.request.mockImplementationOnce(async () => ({
+      status: 200, headers: {}, finalUrl: 'https://slack.com/api/chat.postMessage',
+      body: new TextEncoder().encode(JSON.stringify({ ok: false, error: 'is_archived' })),
+    }));
+    expect(await deliverSlackMessage(input, archivedBoundary.context)).toEqual({
+      kind: 'endpointArchived', recovery: 'ownerMustUnarchiveOrRebind',
+    });
+    expect(archivedBoundary.request.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual(['/api/chat.postMessage']);
   });
 });
 
@@ -215,4 +228,46 @@ it.each([
     attachmentIds: [createConversationAttachmentIdV1('slack', parts)] }, b.context);
   expect(result).toMatchObject({ kind: 'notReady', reason: 'unsupported' });
   expect(b.request).not.toHaveBeenCalled();
+});
+
+it('downloads multiple Slack attachments concurrently while preserving input order', async () => {
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const ids = ['F1', 'F2', 'F3'].map(fileId =>
+    createConversationAttachmentIdV1('slack', ['T1', 'C1', '1700000000.000001', fileId]),
+  );
+  const b = boundary();
+  b.request.mockImplementation(async (req: { url: string }) => {
+    const url = new URL(req.url);
+    if (url.pathname === '/api/files.info') {
+      const fileId = url.searchParams.get('file')!;
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      const delayMs = fileId === 'F1' ? 25 : fileId === 'F2' ? 15 : 5;
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      inFlight -= 1;
+      return {
+        status: 200, headers: {}, finalUrl: req.url,
+        body: new TextEncoder().encode(JSON.stringify({
+          ok: true, file: { id: fileId, url_private_download: `https://files.slack.com/files-pri/T1-${fileId}/f.bin` },
+        })),
+      };
+    }
+    const byte = req.url.includes('T1-F1') ? 1 : req.url.includes('T1-F2') ? 2 : 3;
+    return { status: 200, headers: {}, finalUrl: req.url, body: Uint8Array.of(byte) };
+  });
+  const result = await fetchSlackAttachments({
+    ...connection,
+    messageId: '1700000000.000001',
+    attachmentIds: ids,
+  }, b.context);
+  expect(result).toEqual({
+    kind: 'fetched',
+    attachments: [
+      { attachmentId: ids[0], base64: 'AQ==' },
+      { attachmentId: ids[1], base64: 'Ag==' },
+      { attachmentId: ids[2], base64: 'Aw==' },
+    ],
+  });
+  expect(maxConcurrent).toBe(3);
 });

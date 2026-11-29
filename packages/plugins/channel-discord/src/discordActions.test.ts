@@ -684,12 +684,12 @@ describe('Discord Channels provider Actions', () => {
     }
   });
 
-  it('keeps no-effect Discord destination lookup failures retryable before a message POST', async () => {
+  it('classifies native Discord message POST rate-limit and server responses without a pre-send channel GET', async () => {
     for (const scenario of [
       {
-        name: 'network',
+        name: 'server error after POST',
         response: jsonResponse({ message: 'Discord is unavailable' }, 500),
-        expected: { kind: 'notDelivered' as const, retry: 'safe' as const },
+        expected: { kind: 'outcomeUnknown' as const },
       },
       {
         name: 'rate limited',
@@ -710,7 +710,7 @@ describe('Discord Channels provider Actions', () => {
       const { context } = channelsCallerContext({
         async request(request) {
           requests.push(request);
-          if (request.url.endsWith('/channels/channel-1')) return scenario.response;
+          if (request.url.endsWith('/channels/channel-1/messages')) return scenario.response;
           throw new Error(`Unexpected Discord request: ${request.url}`);
         },
       });
@@ -729,7 +729,8 @@ describe('Discord Channels provider Actions', () => {
         linkPreviewPolicy: 'suppress',
       }, context as Parameters<typeof deliverDiscordMessage>[1])).resolves.toEqual(scenario.expected);
 
-      expect(requests.filter((request) => request.method === 'POST' && request.url.endsWith('/messages'))).toEqual([]);
+      expect(requests.map((request) => `${request.method ?? 'GET'} ${new URL(request.url).pathname}`))
+        .toEqual(['POST /api/v10/channels/channel-1/messages']);
     }
   });
 
@@ -1125,15 +1126,15 @@ describe('Discord Channels provider Actions', () => {
   it('keeps cancellation before the native message POST safely retryable', async () => {
     const controller = new AbortController();
     let postCount = 0;
+    const originalDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+    const digestSpy = vi.spyOn(globalThis.crypto.subtle, 'digest').mockImplementationOnce(async (...args) => {
+      const result = await originalDigest(...args);
+      controller.abort();
+      return result;
+    });
     const { context } = channelsCallerContext({
       signal: controller.signal,
       async request(request) {
-        if (request.url.endsWith('/oauth2/applications/@me')) return jsonResponse({ id: 'application-1' });
-        if (request.url.endsWith('/users/@me')) return jsonResponse({ id: 'discord-bot-1', username: 'Happier', bot: true });
-        if (request.url.endsWith('/channels/channel-1')) {
-          controller.abort();
-          return jsonResponse({ id: 'channel-1', type: 0 });
-        }
         if (request.url.endsWith('/channels/channel-1/messages')) {
           postCount += 1;
           return jsonResponse({ id: 'message-1', channel_id: 'channel-1' });
@@ -1141,27 +1142,30 @@ describe('Discord Channels provider Actions', () => {
         throw new Error(`Unexpected Discord request: ${request.url}`);
       },
     });
+    try {
+      await expect(deliverDiscordMessage({
+        v: 1,
+        connectionId: 'connection-1',
+        providerConnectionKey: 'discord:application:application-1',
+        providerConfigVersion: 1,
+        providerConfig: {
+          applicationId: 'application-1',
+          botUserId: 'discord-bot-1',
+          inviteUrl: 'https://discord.com/oauth2/authorize?client_id=application-1&scope=bot&permissions=274877975552',
+        },
+        credentialRef,
+        endpoint: { kind: 'shared', audience: 'shared', id: 'discord:channel:channel-1' },
+        content: { text: 'a'.repeat(2_000) },
+        deliveryKey: 'delivery-cancelled-before-post',
 
-    await expect(deliverDiscordMessage({
-      v: 1,
-      connectionId: 'connection-1',
-      providerConnectionKey: 'discord:application:application-1',
-      providerConfigVersion: 1,
-      providerConfig: {
-        applicationId: 'application-1',
-        botUserId: 'discord-bot-1',
-        inviteUrl: 'https://discord.com/oauth2/authorize?client_id=application-1&scope=bot&permissions=274877975552',
-      },
-      credentialRef,
-      endpoint: { kind: 'shared', audience: 'shared', id: 'discord:channel:channel-1' },
-      content: { text: 'a'.repeat(2_000) },
-      deliveryKey: 'delivery-cancelled-before-post',
-
-      linkPreviewPolicy: 'providerDefault',
-    }, context as Parameters<typeof deliverDiscordMessage>[1])).resolves.toEqual({
-      kind: 'notDelivered',
-      retry: 'safe',
-    });
+        linkPreviewPolicy: 'providerDefault',
+      }, context as Parameters<typeof deliverDiscordMessage>[1])).resolves.toEqual({
+        kind: 'notDelivered',
+        retry: 'safe',
+      });
+    } finally {
+      digestSpy.mockRestore();
+    }
 
     expect(postCount).toBe(0);
   });
@@ -1208,7 +1212,7 @@ describe('Discord Channels provider Actions', () => {
     expect(postCount).toBe(1);
   });
 
-  it('does not post when Discord no longer confirms frozen topology and keeps a lookup network failure safely retryable', async () => {
+  it('refuses invalid endpoint IDs and contradictory thread reply routes without posting', async () => {
     const requests: Array<Readonly<{
       url: string;
       method?: string;
@@ -1218,12 +1222,6 @@ describe('Discord Channels provider Actions', () => {
     const { context } = channelsCallerContext({
       async request(request) {
         requests.push(request);
-        if (request.url.endsWith('/oauth2/applications/@me')) return jsonResponse({ id: 'application-1' });
-        if (request.url.endsWith('/users/@me')) return jsonResponse({ id: 'discord-bot-1', username: 'Happier', bot: true });
-        if (request.url.endsWith('/channels/direct-1')) return jsonResponse({ id: 'direct-1', type: 0 });
-        if (request.url.endsWith('/channels/thread-1')) return jsonResponse({ id: 'thread-1', type: 11, parent_id: 'parent-current' });
-        if (request.url.endsWith('/channels/network-1')) return jsonResponse({ message: 'Discord is unavailable' }, 500);
-        if (request.url.endsWith('/messages')) return jsonResponse({ id: 'must-not-send' });
         throw new Error(`Unexpected Discord request: ${request.url}`);
       },
     });
@@ -1245,25 +1243,220 @@ describe('Discord Channels provider Actions', () => {
 
     await expect(deliverDiscordMessage({
       ...connection,
-      deliveryKey: 'delivery-direct',
-      endpoint: { kind: 'direct', audience: 'direct', id: 'discord:channel:direct-1' },
+      deliveryKey: 'delivery-invalid-id',
+      endpoint: { kind: 'direct', audience: 'direct', id: 'not-a-discord-channel-id' },
     }, context as Parameters<typeof deliverDiscordMessage>[1])).resolves.toEqual({ kind: 'notDelivered', retry: 'never' });
     await expect(deliverDiscordMessage({
       ...connection,
-      deliveryKey: 'delivery-thread',
+      deliveryKey: 'delivery-contradictory-thread',
       endpoint: {
         kind: 'thread',
         audience: 'shared',
         id: 'discord:channel:thread-1',
-        parentId: 'discord:channel:parent-frozen',
+        parentId: 'discord:channel:parent-1',
       },
+      replyContext: { threadId: 'other-thread' },
     }, context as Parameters<typeof deliverDiscordMessage>[1])).resolves.toEqual({ kind: 'notDelivered', retry: 'never' });
-    await expect(deliverDiscordMessage({
-      ...connection,
-      deliveryKey: 'delivery-network',
-      endpoint: { kind: 'direct', audience: 'direct', id: 'discord:channel:network-1' },
-    }, context as Parameters<typeof deliverDiscordMessage>[1])).resolves.toEqual({ kind: 'notDelivered', retry: 'safe' });
 
-    expect(requests.filter((request) => request.method === 'POST' && request.url.endsWith('/messages'))).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  it('delivers directly via POST without a pre-send GET /channels/:id and maps native POST refusals', async () => {
+    const seenUrls: string[] = [];
+    const { context } = channelsCallerContext({
+      async request(request) {
+        seenUrls.push(`${request.method ?? 'GET'} ${new URL(request.url).pathname}`);
+        if (request.url.endsWith('/channels/channel-ok/messages')) {
+          return jsonResponse({ id: 'message-ok', channel_id: 'channel-ok' });
+        }
+        if (request.url.endsWith('/channels/channel-archived/messages')) {
+          return jsonResponse({ code: 50_083, message: 'Thread is archived' }, 403);
+        }
+        if (request.url.endsWith('/channels/channel-missing/messages')) {
+          return jsonResponse({ code: 10_003, message: 'Unknown Channel' }, 404);
+        }
+        throw new Error(`Unexpected Discord request: ${request.method ?? 'GET'} ${request.url}`);
+      },
+    });
+    const base = {
+      v: 1 as const,
+      connectionId: 'connection-1',
+      providerConnectionKey: 'discord:application:application-1',
+      providerConfigVersion: 1 as const,
+      providerConfig: { applicationId: 'application-1', botUserId: 'discord-bot-1' },
+      credentialRef,
+      content: { text: 'Hello' },
+      linkPreviewPolicy: 'suppress' as const,
+    };
+    await expect(deliverDiscordMessage({
+      ...base,
+      deliveryKey: 'direct-post-ok',
+      endpoint: { kind: 'shared', audience: 'shared', id: 'discord:channel:channel-ok' },
+    }, context)).resolves.toEqual({ kind: 'delivered', providerMessageIds: ['message-ok'] });
+    await expect(deliverDiscordMessage({
+      ...base,
+      deliveryKey: 'direct-post-archived',
+      endpoint: { kind: 'thread', audience: 'shared', id: 'discord:channel:channel-archived', parentId: 'discord:channel:parent-1' },
+    }, context)).resolves.toEqual({ kind: 'endpointArchived', recovery: 'ownerMustUnarchiveOrRebind' });
+    await expect(deliverDiscordMessage({
+      ...base,
+      deliveryKey: 'direct-post-missing',
+      endpoint: { kind: 'shared', audience: 'shared', id: 'discord:channel:channel-missing' },
+    }, context)).resolves.toEqual({ kind: 'notDelivered', retry: 'never' });
+    expect(seenUrls).toEqual([
+      'POST /api/v10/channels/channel-ok/messages',
+      'POST /api/v10/channels/channel-archived/messages',
+      'POST /api/v10/channels/channel-missing/messages',
+    ]);
+  });
+
+  it('hoists per-guild member/role reads, reuses in-memory parent channels, and parallelizes guild discovery waves', async () => {
+    const counts = {
+      listGuilds: 0,
+      guildChannels: 0,
+      guildThreads: 0,
+      getChannel: 0,
+      getGuildMember: 0,
+      getGuildRoles: 0,
+    };
+    let inFlightDiscovery = 0;
+    let maxConcurrentDiscovery = 0;
+    let inFlightPerms = 0;
+    let maxConcurrentPerms = 0;
+
+    const { context } = channelsCallerContext({
+      async request(input) {
+        const url = new URL(input.url);
+        if (url.pathname.endsWith('/users/@me/guilds')) {
+          counts.listGuilds += 1;
+          return jsonResponse([{ id: 'guild-1' }]);
+        }
+        if (url.pathname.endsWith('/guilds/guild-1/channels')) {
+          counts.guildChannels += 1;
+          inFlightDiscovery += 1;
+          maxConcurrentDiscovery = Math.max(maxConcurrentDiscovery, inFlightDiscovery);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlightDiscovery -= 1;
+          return jsonResponse(
+            Array.from({ length: 5 }, (_, i) => ({
+              id: `${100 + i}`,
+              type: 0,
+              guild_id: 'guild-1',
+              name: `deploy-${i}`,
+              permission_overwrites: [],
+            })),
+          );
+        }
+        if (url.pathname.endsWith('/guilds/guild-1/threads/active')) {
+          counts.guildThreads += 1;
+          inFlightDiscovery += 1;
+          maxConcurrentDiscovery = Math.max(maxConcurrentDiscovery, inFlightDiscovery);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlightDiscovery -= 1;
+          return jsonResponse({
+            threads: Array.from({ length: 3 }, (_, i) => ({
+              id: `${200 + i}`,
+              type: 11,
+              guild_id: 'guild-1',
+              parent_id: `${100 + i}`,
+              name: `deploy-thread-${i}`,
+            })),
+          });
+        }
+        if (url.pathname.includes('/channels/')) {
+          counts.getChannel += 1;
+          throw new Error(`Unexpected per-thread getChannel: ${url.pathname}`);
+        }
+        if (url.pathname.endsWith('/guilds/guild-1/members/discord-bot-1')) {
+          counts.getGuildMember += 1;
+          inFlightPerms += 1;
+          maxConcurrentPerms = Math.max(maxConcurrentPerms, inFlightPerms);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlightPerms -= 1;
+          return jsonResponse({ roles: [] });
+        }
+        if (url.pathname.endsWith('/guilds/guild-1/roles')) {
+          counts.getGuildRoles += 1;
+          inFlightPerms += 1;
+          maxConcurrentPerms = Math.max(maxConcurrentPerms, inFlightPerms);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlightPerms -= 1;
+          return jsonResponse([{ id: 'guild-1', permissions: '274877975552' }]);
+        }
+        throw new Error(`Unexpected Discord request: ${url.pathname}`);
+      },
+    });
+
+    const result = await resolveDiscordEndpoint({
+      v: 1,
+      connectionId: 'connection-1',
+      providerConnectionKey: 'discord:application:application-1',
+      providerConfigVersion: 1,
+      providerConfig: { applicationId: 'application-1', botUserId: 'discord-bot-1' },
+      credentialRef,
+      query: 'deploy',
+    }, context);
+
+    expect(result.kind).toBe('resolved');
+    if (result.kind === 'resolved') expect(result.candidates).toHaveLength(8);
+    expect(counts).toEqual({
+      listGuilds: 1,
+      guildChannels: 1,
+      guildThreads: 1,
+      getChannel: 0,
+      getGuildMember: 1,
+      getGuildRoles: 1,
+    });
+    expect(maxConcurrentDiscovery).toBe(2);
+    expect(maxConcurrentPerms).toBe(2);
+  });
+
+  it('downloads multiple Discord attachments concurrently while preserving input order', async () => {
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const ids = ['file-1', 'file-2', 'file-3'].map((fileId) =>
+      createConversationAttachmentIdV1('discord', ['channel-1', 'message-1', fileId]),
+    );
+    const { context } = channelsCallerContext({
+      async request(input) {
+        if (input.url.endsWith('/channels/channel-1/messages/message-1')) {
+          return jsonResponse({
+            id: 'message-1',
+            channel_id: 'channel-1',
+            attachments: [
+              { id: 'file-1', filename: 'a.bin', url: 'https://cdn.discordapp.com/attachments/channel-1/file-1/a.bin', size: 1 },
+              { id: 'file-2', filename: 'b.bin', url: 'https://cdn.discordapp.com/attachments/channel-1/file-2/b.bin', size: 1 },
+              { id: 'file-3', filename: 'c.bin', url: 'https://cdn.discordapp.com/attachments/channel-1/file-3/c.bin', size: 1 },
+            ],
+          });
+        }
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        const delayMs = input.url.includes('file-1') ? 25 : input.url.includes('file-2') ? 15 : 5;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        inFlight -= 1;
+        const byte = input.url.includes('file-1') ? 1 : input.url.includes('file-2') ? 2 : 3;
+        return { status: 200, finalUrl: input.url, headers: {}, body: Uint8Array.of(byte) };
+      },
+    });
+    const result = await fetchDiscordAttachment({
+      v: 1,
+      connectionId: 'connection-1',
+      providerConnectionKey: 'discord:application:application-1',
+      providerConfigVersion: 1,
+      providerConfig: { applicationId: 'application-1', botUserId: 'discord-bot-1' },
+      credentialRef,
+      messageId: 'message-1',
+      attachmentIds: ids,
+    }, context);
+    expect(result).toEqual({
+      kind: 'fetched',
+      attachments: [
+        { attachmentId: ids[0], base64: 'AQ==' },
+        { attachmentId: ids[1], base64: 'Ag==' },
+        { attachmentId: ids[2], base64: 'Aw==' },
+      ],
+    });
+    expect(maxConcurrent).toBe(3);
   });
 });
