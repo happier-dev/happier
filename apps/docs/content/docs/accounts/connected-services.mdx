@@ -49,6 +49,27 @@ From there you can:
 - inspect profile details such as provider email, account id, and quota meters
 - disconnect individual profiles
 
+### Read account usage
+
+In development builds, each service whose quota Happier reads itself (Claude
+subscription, Codex/ChatGPT, Gemini and Antigravity) has a **Read account usage**
+switch on its page under Settings -> Connected services, and on the matching
+agent's page under AI backends. When it is on, Happier checks the service's usage
+endpoint on the quota interval to show quota and reset times.
+
+- It is on by default, with no dialog, for every service except the Google ones.
+  Gemini and Antigravity keep it off by default and ask you to confirm first; for
+  them, adding an account to a pool also turns reads on for that pool's members
+  (see below).
+- Turning it off stops Happier's own usage checks (polling and pre-switch probes)
+  for that service's accounts, pool members included. Usage the agent reports
+  during a session, such as Claude Code's rate-limit events, is still shown,
+  because it needs no extra request. Pools keep switching on failures and on that
+  session-reported usage.
+- While a session has recently reported an account's usage, Happier skips its own
+  check for that account until the reported figures go stale. Idle accounts are
+  checked as before.
+
 In the CLI:
 
 - `happier connect status`
@@ -96,8 +117,9 @@ Google by default. Usage limits, reset times and verification requests come from
 the Antigravity CLI's own failure message in the session. Account status turns on
 in either of two ways, and neither needs the other:
 
-- **Settings → AI & Agents → AI backends → Antigravity → Show quota and account
-  status** (off by default) turns it on for every connected Antigravity account.
+- The Antigravity **Read account usage** switch (off by default, under Connected
+  services or AI backends → Antigravity) turns it on for every connected
+  Antigravity account. A value set before this switch moved to the service is kept.
 - Adding accounts to an Antigravity **pool** turns it on for the pool's members.
   Pools also use it to choose accounts and switch automatically.
 

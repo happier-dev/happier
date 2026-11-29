@@ -30,6 +30,11 @@ function mapQuotaSourceToUsageSource(source: ConnectedServiceQuotaSnapshotV1['so
   return mapped[normalized];
 }
 
+/** Whether a quota observation came from a live session's runtime (in-band events), not a Happier read. */
+export function isRuntimeConnectedServiceQuotaSource(source: ConnectedServiceQuotaSnapshotV1['source']): boolean {
+  return mapQuotaSourceToUsageSource(source) === 'runtimeSignal';
+}
+
 function mapQuotaConfidenceToUsageConfidence(
   confidence: ConnectedServiceQuotaSnapshotV1['confidence'],
 ): ProviderAccountUsageConfidenceV1 {

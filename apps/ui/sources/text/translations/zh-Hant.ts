@@ -1496,8 +1496,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     connectedServices: {
         accountStatusConsent: {
             sectionTitle: "帳號狀態",
-            toggleTitle: "顯示配額和帳號狀態",
-            toggleSubtitle: "讀取此代理已連結帳號的用量上限和驗證狀態。池會為其成員開啟此功能。",
+            toggleTitle: "讀取帳號用量",
+            toggleSubtitle: "讀取此服務帳號的用量上限和驗證狀態。池會為其成員開啟此功能。",
+            toggleSubtitleDefaultOn: "顯示此服務帳號的配額和重置時間。",
             noticeTitle: "關於帳號狀態",
             noticeBody: "從 Google 的帳號服務讀取用量。Google 並未正式支援第三方存取這些服務；是否啟用由你自行決定。",
             learnMore: "了解更多",

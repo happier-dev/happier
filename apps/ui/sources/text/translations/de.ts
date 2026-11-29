@@ -2589,8 +2589,9 @@ export const de: TranslationStructure = {
     connectedServices: {
         accountStatusConsent: {
             sectionTitle: "Kontostatus",
-            toggleTitle: "Kontingent und Kontostatus anzeigen",
-            toggleSubtitle: "Liest Nutzungslimits und Verifizierungsstatus der verbundenen Konten dieses Agents. Pools aktivieren dies für ihre Mitglieder.",
+            toggleTitle: "Kontonutzung lesen",
+            toggleSubtitle: "Liest Nutzungslimits und Verifizierungsstatus der Konten dieses Dienstes. Pools aktivieren dies für ihre Mitglieder.",
+            toggleSubtitleDefaultOn: "Zeigt Kontingent und Rücksetzzeiten der Konten dieses Dienstes.",
             noticeTitle: "Über den Kontostatus",
             noticeBody: "Liest die Nutzung aus dem Kontodienst von Google. Google unterstützt den Zugriff durch Drittanbieter auf diese Dienste offiziell nicht; die Aktivierung liegt in deinem Ermessen.",
             learnMore: "Mehr erfahren",

@@ -79,6 +79,7 @@ function buildMockRuntimeStore(): ConnectedServiceAuthGroupRuntimeQuotaSnapshotS
     },
     buildMemberStates() { return new Map(); },
     getSnapshot() { return null; },
+    getSnapshotEntry() { return null; },
   };
   return store as unknown as ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore & { recorded: Array<unknown> };
 }

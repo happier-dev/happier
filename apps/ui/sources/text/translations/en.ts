@@ -2589,8 +2589,9 @@ export const en = {
     connectedServices: {
         accountStatusConsent: {
             sectionTitle: "Account status",
-            toggleTitle: "Show quota and account status",
-            toggleSubtitle: "Reads usage limits and verification status for this agent's connected accounts. Pools turn this on for their members.",
+            toggleTitle: "Read account usage",
+            toggleSubtitle: "Reads usage limits and verification status for this service's accounts. Pools turn this on for their members.",
+            toggleSubtitleDefaultOn: "Show quota and reset times for this service's accounts.",
             noticeTitle: "About account status",
             noticeBody: "Reads usage from Google's account service. Google doesn't officially support third-party access to these services; enabling this is at your discretion.",
             learnMore: "Learn more",

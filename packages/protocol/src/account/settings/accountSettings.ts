@@ -12,6 +12,8 @@ import {
   ConnectedServicesProviderStateSharingSettingsV1Schema,
   ConnectedServicesAccountStatusByAgentIdV1Schema,
   DEFAULT_CONNECTED_SERVICES_ACCOUNT_STATUS_BY_AGENT_ID_V1,
+  ConnectedServicesAccountUsageReadsByServiceIdV1Schema,
+  DEFAULT_CONNECTED_SERVICES_ACCOUNT_USAGE_READS_BY_SERVICE_ID_V1,
   DEFAULT_CONNECTED_SERVICES_DEFAULT_AUTH_BY_AGENT_ID_V1,
   DEFAULT_CONNECTED_SERVICES_PROVIDER_STATE_SHARING_SETTINGS_V1,
   type ConnectedServicesDefaultAuthByAgentIdV1,
@@ -403,6 +405,9 @@ export const AccountSettingsSchema = lazySchema(() => z.preprocess(
         ),
       connectedServicesAccountStatusByAgentIdV1: ConnectedServicesAccountStatusByAgentIdV1Schema.default(
         DEFAULT_CONNECTED_SERVICES_ACCOUNT_STATUS_BY_AGENT_ID_V1,
+      ),
+      connectedServicesAccountUsageReadsByServiceIdV1: ConnectedServicesAccountUsageReadsByServiceIdV1Schema.default(
+        DEFAULT_CONNECTED_SERVICES_ACCOUNT_USAGE_READS_BY_SERVICE_ID_V1,
       ),
       notificationChannelsV1: NotificationChannelsV1Schema.default([
         deriveExpoPushNotificationChannelFromLegacySettings(DEFAULT_NOTIFICATIONS_SETTINGS_V1),

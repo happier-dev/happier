@@ -3116,8 +3116,9 @@ localTailscale: {
   connectedServices: {
     accountStatusConsent: {
       sectionTitle: "アカウントの状態",
-      toggleTitle: "クォータとアカウントの状態を表示",
-      toggleSubtitle: "このエージェントの接続済みアカウントの使用量上限と確認状態を読み取ります。プールはメンバーに対してこれを有効にします。",
+      toggleTitle: "アカウントの使用量を読み取る",
+      toggleSubtitle: "このサービスのアカウントの使用量上限と確認状態を読み取ります。プールはメンバーに対してこれを有効にします。",
+      toggleSubtitleDefaultOn: "このサービスのアカウントのクォータとリセット時刻を表示します。",
       noticeTitle: "アカウントの状態について",
       noticeBody: "Google のアカウントサービスから使用量を読み取ります。Google はこれらのサービスへのサードパーティからのアクセスを公式にはサポートしていません。有効にするかどうかはご自身でご判断ください。",
       learnMore: "詳細",

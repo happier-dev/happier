@@ -4,6 +4,8 @@ import {
     ConnectedServicesProviderStateSharingSettingsV1Schema,
     ConnectedServicesAccountStatusByAgentIdV1Schema,
     DEFAULT_CONNECTED_SERVICES_ACCOUNT_STATUS_BY_AGENT_ID_V1,
+    ConnectedServicesAccountUsageReadsByServiceIdV1Schema,
+    DEFAULT_CONNECTED_SERVICES_ACCOUNT_USAGE_READS_BY_SERVICE_ID_V1,
     DEFAULT_CONNECTED_SERVICES_DEFAULT_AUTH_BY_AGENT_ID_V1,
     DEFAULT_CONNECTED_SERVICES_PROVIDER_STATE_SHARING_SETTINGS_V1,
     buildSettingArtifacts,
@@ -151,7 +153,13 @@ export const ACCOUNT_CONNECTED_SERVICES_SETTING_DEFINITIONS = defineSettingDefin
     connectedServicesAccountStatusByAgentIdV1: {
         schema: ConnectedServicesAccountStatusByAgentIdV1Schema,
         default: DEFAULT_CONNECTED_SERVICES_ACCOUNT_STATUS_BY_AGENT_ID_V1,
-        description: 'Per agent: show quota and account status for its connected accounts (consent for provider account reads)',
+        description: 'Released per-agent account-status consent (Google services); read as the fallback for the per-service switch, no longer written',
+        storageScope: 'account',
+    },
+    connectedServicesAccountUsageReadsByServiceIdV1: {
+        schema: ConnectedServicesAccountUsageReadsByServiceIdV1Schema,
+        default: DEFAULT_CONNECTED_SERVICES_ACCOUNT_USAGE_READS_BY_SERVICE_ID_V1,
+        description: 'Per connected service: the "Read account usage" switch (Happier quota/usage polling and probes); absent means the service default',
         storageScope: 'account',
     },
     connectedServicesProviderStateSharingSettingsV1: {

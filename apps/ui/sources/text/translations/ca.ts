@@ -2675,8 +2675,9 @@ export const ca: TranslationStructure = {
     connectedServices: {
         accountStatusConsent: {
             sectionTitle: "Estat del compte",
-            toggleTitle: "Mostra la quota i l’estat del compte",
-            toggleSubtitle: "Llegeix els límits d’ús i l’estat de verificació dels comptes connectats d’aquest agent. Els pools ho activen per als seus membres.",
+            toggleTitle: "Llegeix l’ús del compte",
+            toggleSubtitle: "Llegeix els límits d’ús i l’estat de verificació dels comptes d’aquest servei. Els pools ho activen per als seus membres.",
+            toggleSubtitleDefaultOn: "Mostra la quota i les hores de restabliment dels comptes d’aquest servei.",
             noticeTitle: "Sobre l’estat del compte",
             noticeBody: "Llegeix l’ús des del servei de comptes de Google. Google no admet oficialment l’accés de tercers a aquests serveis; activar-ho queda a criteri teu.",
             learnMore: "Més informació",

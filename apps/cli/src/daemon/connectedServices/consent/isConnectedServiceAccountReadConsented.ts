@@ -1,27 +1,30 @@
-import { isConnectedServiceProviderAccountAccessAllowed } from '@happier-dev/agents';
+import { isConnectedServiceProviderAccountAccessAllowed, type ConnectedServiceAccountUsageReadSettings } from '@happier-dev/agents';
 import type { ConnectedServiceId } from '@happier-dev/protocol';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
-export function readActiveConnectedServicesAccountStatusByAgentId(): Readonly<Record<string, boolean>> | null {
-  return getActiveAccountSettingsSnapshot()?.settings.connectedServicesAccountStatusByAgentIdV1 ?? null;
+export function readActiveConnectedServiceAccountUsageReadSettings(): ConnectedServiceAccountUsageReadSettings | null {
+  const settings = getActiveAccountSettingsSnapshot()?.settings;
+  if (!settings) return null;
+  return {
+    byServiceId: settings.connectedServicesAccountUsageReadsByServiceIdV1 ?? null,
+    legacyByAgentId: settings.connectedServicesAccountStatusByAgentIdV1 ?? null,
+  };
 }
 
 /**
- * The host's single answer to "may Happier read this account's provider status": the account is a
- * pool member, or the person turned on the account-status setting of an agent that declares the
- * service (the process's active account settings unless the caller holds them). Every quota,
- * probe and verification-lookup path asks here.
+ * The host's single answer to "may Happier read this account's provider status": the service's
+ * "Read account usage" switch (declared default when unset), or pool membership for a service
+ * whose reads are off by default (the process's active account settings unless the caller holds
+ * them). Every quota, probe and verification-lookup path asks here; runtime events are not reads.
  */
 export function isConnectedServiceAccountReadConsented(input: Readonly<{
   serviceId: ConnectedServiceId;
   poolMember: boolean;
-  accountStatusByAgentId?: Readonly<Record<string, boolean>> | null;
+  settings?: ConnectedServiceAccountUsageReadSettings | null;
 }>): boolean {
   return isConnectedServiceProviderAccountAccessAllowed({
     serviceId: input.serviceId,
     poolMember: input.poolMember,
-    accountStatusByAgentId: input.accountStatusByAgentId === undefined
-      ? readActiveConnectedServicesAccountStatusByAgentId()
-      : input.accountStatusByAgentId,
+    settings: input.settings === undefined ? readActiveConnectedServiceAccountUsageReadSettings() : input.settings,
   });
 }

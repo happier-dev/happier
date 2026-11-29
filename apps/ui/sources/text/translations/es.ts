@@ -2805,8 +2805,9 @@ export const es: TranslationStructure = {
   connectedServices: {
     accountStatusConsent: {
       sectionTitle: "Estado de la cuenta",
-      toggleTitle: "Mostrar cuota y estado de la cuenta",
-      toggleSubtitle: "Lee los límites de uso y el estado de verificación de las cuentas conectadas de este agente. Los pools lo activan para sus miembros.",
+      toggleTitle: "Leer el uso de la cuenta",
+      toggleSubtitle: "Lee los límites de uso y el estado de verificación de las cuentas de este servicio. Los pools lo activan para sus miembros.",
+      toggleSubtitleDefaultOn: "Muestra la cuota y las horas de reinicio de las cuentas de este servicio.",
       noticeTitle: "Acerca del estado de la cuenta",
       noticeBody: "Lee el uso desde el servicio de cuentas de Google. Google no admite oficialmente el acceso de terceros a estos servicios; activarlo queda a tu criterio.",
       learnMore: "Más información",

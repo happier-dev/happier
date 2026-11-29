@@ -2838,8 +2838,9 @@ export const pl: TranslationStructure = {
   connectedServices: {
     accountStatusConsent: {
       sectionTitle: "Stan konta",
-      toggleTitle: "Pokaż limit i stan konta",
-      toggleSubtitle: "Odczytuje limity użycia i stan weryfikacji połączonych kont tego agenta. Pule włączają to dla swoich członków.",
+      toggleTitle: "Odczytuj użycie konta",
+      toggleSubtitle: "Odczytuje limity użycia i stan weryfikacji kont tej usługi. Pule włączają to dla swoich członków.",
+      toggleSubtitleDefaultOn: "Pokazuje limit i godziny odnowienia kont tej usługi.",
       noticeTitle: "O stanie konta",
       noticeBody: "Odczytuje użycie z usługi kont Google. Google oficjalnie nie wspiera dostępu stron trzecich do tych usług; włączenie tego zależy od Ciebie.",
       learnMore: "Dowiedz się więcej",

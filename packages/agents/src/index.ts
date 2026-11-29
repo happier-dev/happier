@@ -66,10 +66,13 @@ export {
   supportsAgentConnectedServiceSessionAuthSwitchTransition,
 } from './connectedServices/runtimeFallbackCapability.js';
 export {
+  isConnectedServiceAccountUsageReadsEnabled,
   isConnectedServiceProviderAccountAccessAllowed,
-  resolveAgentAccountStatusConsent,
+  resolveAgentAccountUsageReadServices,
+  resolveConnectedServiceAccountUsageReads,
   resolveConnectedServicePoolConsentPolicy,
-  type AgentAccountStatusConsent,
+  type ConnectedServiceAccountUsageReadSettings,
+  type ConnectedServiceAccountUsageReadsDeclaration,
   type ConnectedServicePoolConsentPolicy,
 } from './connectedServices/poolConsent.js';
 export {

@@ -29,7 +29,13 @@ import {
     buildConnectedServicesDefaultAuthSettingsPatch,
     type ConnectedServicesProviderStateSharingSettingsV1,
 } from '@happier-dev/protocol';
-import { getAgentSessionModeDescriptor, getAgentStaticModels, getProviderCliRuntimeSpec, isAgentAuthProbeSafeForBackgroundChecks } from '@happier-dev/agents';
+import {
+    getAgentSessionModeDescriptor,
+    getAgentStaticModels,
+    getProviderCliRuntimeSpec,
+    isAgentAuthProbeSafeForBackgroundChecks,
+    resolveAgentAccountUsageReadServices,
+} from '@happier-dev/agents';
 import {
     buildCatalogModelList,
     classifySessionModeDescriptor,
@@ -596,7 +602,9 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
 
                 {ExtraSectionsComponent ? <ExtraSectionsComponent providerId={providerId} /> : null}
 
-                <ConnectedServiceAccountStatusSettings agentId={providerId} />
+                {resolveAgentAccountUsageReadServices(providerId).map((entry) => (
+                    <ConnectedServiceAccountStatusSettings key={entry.serviceId} serviceId={entry.serviceId} />
+                ))}
 
                 <ItemGroup title={t('settingsProviders.cliConnection')}>
                     <Item

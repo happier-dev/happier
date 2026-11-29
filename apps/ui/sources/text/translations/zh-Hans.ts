@@ -2738,8 +2738,9 @@ export const zhHans: TranslationStructure = {
   connectedServices: {
     accountStatusConsent: {
       sectionTitle: "账号状态",
-      toggleTitle: "显示配额和账号状态",
-      toggleSubtitle: "读取此代理已连接账号的用量上限和验证状态。池会为其成员开启此功能。",
+      toggleTitle: "读取账号用量",
+      toggleSubtitle: "读取此服务账号的用量上限和验证状态。池会为其成员开启此功能。",
+      toggleSubtitleDefaultOn: "显示此服务账号的配额和重置时间。",
       noticeTitle: "关于账号状态",
       noticeBody: "从 Google 的账号服务读取用量。Google 并未正式支持第三方访问这些服务；是否启用由你自行决定。",
       learnMore: "了解更多",
