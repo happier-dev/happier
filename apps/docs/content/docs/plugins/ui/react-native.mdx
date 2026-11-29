@@ -765,6 +765,82 @@ The wrapper adds no keyboard stop or accessible name; label the input itself.
 It does not search or retain a query. A custom material adapter may use
 `renderSurface({ style, children })` while retaining the shared focus target.
 
+### Resource automations and subject pickers (0.3 development source)
+
+When your plugin declares a resource kind through [`subjectKinds`](/plugins/api/actions-tools-commands#plugin-subject-identities-03-development-source),
+import `AutomationSubjectPicker` and `AutomationsSection` from
+`@happier-dev/plugin-ui/components` (or `@happier-dev/plugin-ui`) inside your
+`defineUiSurface` tree to let the person pick a domain resource and view or
+author Automations attached to it:
+
+```tsx
+import * as React from 'react';
+import type {
+  AutomationSubjectV1,
+  PluginSubjectKindListInputV1,
+} from '@happier-dev/plugin-sdk/automations';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { defineUiSurface, usePluginHostApi } from '@happier-dev/plugin-ui';
+import {
+  AutomationsSection,
+  AutomationSubjectPicker,
+  Button,
+} from '@happier-dev/plugin-ui/components';
+
+export function TicketAutomationExample(props: Readonly<{
+  pluginId: string;
+  page?: Omit<PluginSubjectKindListInputV1, 'cursor'>;
+}>) {
+  const host = usePluginHostApi();
+  const [subject, setSubject] = React.useState<AutomationSubjectV1 | null>(null);
+  const kind = React.useMemo(() => ({
+    kind: 'plugin' as const,
+    pluginId: props.pluginId,
+    subjectKindId: 'ticket',
+  }), [props.pluginId]);
+
+  return <>
+    <AutomationSubjectPicker
+      testID="ticket-picker"
+      kind={kind}
+      page={props.page}
+      value={subject}
+      onChange={setSubject}
+    />
+    {subject ? (
+      <AutomationsSection
+        testID="ticket-automations"
+        subject={subject}
+      />
+    ) : null}
+    <Button
+      testID="ticket-close"
+      title="Close ticket"
+      disabled={subject?.kind !== 'plugin'}
+      onPress={async () => {
+        if (subject?.kind !== 'plugin') return;
+        await host.executeAction(
+          { pluginId: subject.pluginId, localId: 'close-ticket' },
+          { ticket: subject.identity },
+        );
+      }}
+    />
+  </>;
+}
+
+function TicketAutomationSurface(context: RenderContext) {
+  return <TicketAutomationExample pluginId={context.plugin.id} page={{ limit: 20 }} />;
+}
+
+export const renderSurface = defineUiSurface(TicketAutomationSurface);
+```
+
+Keep these boundaries when composing `AutomationSubjectPicker` and `AutomationsSection`:
+
+- **`AutomationSubjectPicker`** accepts your `kind` descriptor (`{ kind: 'plugin', pluginId, subjectKindId }`, plus core kinds such as `'healthCheck'` or `'app'`), optional `page` query/limit parameters (`Omit<PluginSubjectKindListInputV1, 'cursor'>` for `'plugin'`), `value: AutomationSubjectV1 | null`, `onChange(subject)`, optional `disabled`, and optional `testID`. A closed or disabled picker performs no reads; opening it runs the declared read-only `listAction` with host-owned cursor pagination and Machine/Account scope. Selecting an entry returns only the complete `AutomationSubjectV1` identity to `onChange`, never raw option lists or host handles.
+- **`AutomationsSection`** accepts the complete qualified `subject: AutomationSubjectV1`, optional `subjectName` (displayed by the host for that resource), and optional `testID`. Pass the full `AutomationSubjectV1` identity rather than a bare local id so Home, plugin id, kind id, and domain identity stay intact. The host owns trigger reads, authoring, and mutations within the active Account scope; an unmounted or hidden section makes no reads. Plugin subjects remain owner-only, including when a linked Workflow is shared.
+- **Host fallback**: on a host that does not supply the automation presentation binding, each component renders its localized unavailable message (addressed by `${testID}-unavailable` when `testID` is set) without inventing a plugin-side trigger store or picker.
+
 ## Code editing and device drafts (0.3 development)
 
 Render `CodeEditor` from `@happier-dev/plugin-ui/components` with the current
