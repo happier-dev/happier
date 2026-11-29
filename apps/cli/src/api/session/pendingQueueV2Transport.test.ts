@@ -59,7 +59,7 @@ describe('pendingQueueV2Transport', () => {
                 ciphertext: 'cipher',
                 requestedAction,
             },
-        })).resolves.toEqual({ didWrite: false, terminal: true, suppressed: false });
+        })).resolves.toEqual({ didWrite: false, terminal: true, suppressed: false, pendingCreatedAt: null });
 
         mockPost.mockResolvedValueOnce({
             data: {
@@ -115,7 +115,7 @@ describe('pendingQueueV2Transport', () => {
                 requestedAction: { v: 1, kind: 'send_now' },
                 deliveryMode: 'continuation_if_no_queued_user_input',
             },
-        })).resolves.toEqual({ didWrite: false, terminal: false, suppressed: true });
+        })).resolves.toEqual({ didWrite: false, terminal: false, suppressed: true, pendingCreatedAt: null });
         expect(mockPost).toHaveBeenCalledWith(
             expect.stringContaining('/v2/sessions/session-1/pending'),
             expect.objectContaining({
@@ -124,6 +124,19 @@ describe('pendingQueueV2Transport', () => {
             }),
             expect.any(Object),
         );
+    });
+
+    it('reads the admitted Pending row creation time from the enqueue response', async () => {
+        const body = { localId: 'local-1', ciphertext: 'cipher', requestedAction: { v: 1, kind: 'enqueue' } } as const;
+        mockPost.mockResolvedValueOnce({ data: { didWrite: true, pending: { localId: 'local-1', createdAt: 1_700_000_000_123 } } });
+        await expect(enqueuePendingQueueV2MessageViaHttp({ token: 'token', sessionId: 'session-1', body }))
+            .resolves.toEqual({ didWrite: true, terminal: false, suppressed: false, pendingCreatedAt: 1_700_000_000_123 });
+
+        for (const pending of [undefined, { localId: 'local-1' }, { localId: 'local-1', createdAt: '123' }, { localId: 'local-1', createdAt: -1 }]) {
+            mockPost.mockResolvedValueOnce({ data: { didWrite: true, ...(pending ? { pending } : {}) } });
+            await expect(enqueuePendingQueueV2MessageViaHttp({ token: 'token', sessionId: 'session-1', body }))
+                .resolves.toMatchObject({ pendingCreatedAt: null });
+        }
     });
 
     it('rejects whitespace-only enqueue identity before transport', async () => {

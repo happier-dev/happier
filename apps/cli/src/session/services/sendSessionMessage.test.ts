@@ -259,7 +259,7 @@ describe('sendSessionMessage', () => {
             return row(seq, localId, { role: 'user', content: { type: 'text', text }, meta: { providerObservedUserPrompt: true } });
         }
 
-        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void } = {}) {
+        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number; lateDuplicate?: boolean } = {}) {
             const exactRow = row(16, localId, { role: 'user' });
             const rows = [
                 observed(10, 'stale', 'hello\nworld'),
@@ -269,6 +269,7 @@ describe('sendSessionMessage', () => {
                 ...(options.noMatch ? [] : [observed(14, observedLocalId, 'hello\nworld')]),
                 row(15, null, { ...rawAcpMessage('reply'), meta: { happierStreamSegmentV1: { v: 1, segmentId: 'stream' } } }),
                 ...(options.commitRace ? [exactRow] : []),
+                ...(options.lateDuplicate ? [observed(16, 'provider-user-prompt:late', 'hello\nworld')] : []),
                 ...(options.noCompletion ? [] : [row(17, null, rawLifecycle('task_complete'))]),
             ];
             const fetchEncryptedTranscriptPageAfterSeq = vi.fn(async ({ afterSeq, limit }: { afterSeq: number; limit: number }) => {
@@ -292,7 +293,9 @@ describe('sendSessionMessage', () => {
                 findTranscriptEncryptedMessageByLocalIdV2,
             }));
             vi.doMock('@/api/session/pendingQueueV2Transport', () => ({
-                enqueuePendingQueueV2MessageViaHttp: vi.fn(async () => undefined),
+                enqueuePendingQueueV2MessageViaHttp: vi.fn(async () => options.pendingCreatedAt === undefined
+                    ? undefined
+                    : { didWrite: true, terminal: false, suppressed: false, pendingCreatedAt: options.pendingCreatedAt }),
                 readPendingQueueV2DeliveryByLocalIdFromServer,
             }));
             vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionById }));
@@ -318,6 +321,14 @@ describe('sendSessionMessage', () => {
             expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenNthCalledWith(1, expect.objectContaining({ afterSeq: 10 }));
             expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 13, limit: 20 }));
             expect(waitForIdleViaSocket).toHaveBeenCalledOnce();
+        });
+
+        it('skips an identical observed row written at or before admission', async () => {
+            // Row 14 follows the pre-admission seq (10) but its createdAt (140) is the admission time.
+            const { result, fetchEncryptedTranscriptPageAfterSeq } = await send({ pendingCreatedAt: 140, lateDuplicate: true });
+            expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 15, limit: 20 }));
+            expect(fetchEncryptedTranscriptPageAfterSeq).not.toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 13, limit: 20 }));
         });
 
         it('accepts handoff completion proof when the final transcript read crosses the deadline', async () => {

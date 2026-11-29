@@ -37,8 +37,11 @@ import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMe
  */
 
 export type SessionUserMessageAdmissionResult =
-  /** The row is in durable Pending custody. */
-  | Readonly<{ status: 'admitted' }>
+  /**
+   * The row is in durable Pending custody. `pendingCreatedAt` is the row's
+   * server-clock creation time, or null when the server did not report it.
+   */
+  | Readonly<{ status: 'admitted'; pendingCreatedAt: number | null }>
   /** The server declined to queue it (delivery-mode condition), with no error. */
   | Readonly<{ status: 'suppressed' }>
   /**
@@ -143,5 +146,5 @@ export async function admitSessionUserMessageToPendingQueue(params: Readonly<{
 
   if (enqueueResult?.suppressed === true) return { status: 'suppressed' };
   if (enqueueResult?.terminal === true) return { status: 'already_terminal' };
-  return { status: 'admitted' };
+  return { status: 'admitted', pendingCreatedAt: enqueueResult?.pendingCreatedAt ?? null };
 }

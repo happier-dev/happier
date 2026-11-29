@@ -819,7 +819,7 @@ export async function enqueuePendingQueueV2MessageViaHttp(params: {
     token: string;
     sessionId: string;
     body: PendingQueueWriteBody;
-}): Promise<Readonly<{ didWrite: boolean | null; terminal: boolean; suppressed: boolean }>> {
+}): Promise<Readonly<{ didWrite: boolean | null; terminal: boolean; suppressed: boolean; pendingCreatedAt: number | null }>> {
     const localId = requirePendingLocalId(params.body.localId);
     const serverUrl = resolveServerHttpBaseUrl();
     const response = await axios.post(
@@ -859,7 +859,15 @@ export async function enqueuePendingQueueV2MessageViaHttp(params: {
             : null,
         terminal,
         suppressed: data && typeof data === 'object' && (data as { suppressed?: unknown }).suppressed === true,
+        // Server-clock admission time of the Pending row; absent on older servers and on terminal or suppressed replies.
+        pendingCreatedAt: readPendingCreatedAt(data),
     };
+}
+
+function readPendingCreatedAt(data: unknown): number | null {
+    const pending = data && typeof data === 'object' ? (data as { pending?: unknown }).pending : null;
+    const createdAt = pending && typeof pending === 'object' ? (pending as { createdAt?: unknown }).createdAt : null;
+    return typeof createdAt === 'number' && Number.isSafeInteger(createdAt) && createdAt >= 0 ? createdAt : null;
 }
 
 export async function resolveAcceptedPendingQueueV2Delivery(params: {

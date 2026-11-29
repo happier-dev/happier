@@ -301,12 +301,17 @@ async function waitForObservedUserTurn(params: Readonly<{
   sessionId: string;
   ctx: SessionEncryptionContext;
   afterSeq: number;
+  admittedAtMs: number | null;
   text: string;
   deadlineMs: number;
 }>): Promise<CurrentUserTurn | null> {
   let afterSeq = params.afterSeq;
   const limit = 100;
   // Prompt templates and input transforms can rewrite provider text. Without an exact normalized match we time out.
+  // Without a handoff identity, an identical prompt that ran while this send sat in Pending can still be bound;
+  // the idle and failure checks after the bound row cover this send's own turn once it is published.
+  // Rows must follow both the pre-admission seq and, when the server reported it, the admission time
+  // (both server clock). Older servers report no admission time, so only the seq boundary applies.
   const expectedText = normalizePromptText(params.text);
   while (Date.now() < params.deadlineMs) {
     const rows = await fetchEncryptedTranscriptPageAfterSeq({
@@ -325,6 +330,7 @@ async function waitForObservedUserTurn(params: Readonly<{
       if (row.seq <= afterSeq) continue;
       afterSeq = row.seq;
       if (!row.localId) continue;
+      if (params.admittedAtMs !== null && row.createdAt <= params.admittedAtMs) continue;
       const value = asRecord(decryptTranscriptRowContent({ content: row.content, ctx: params.ctx }));
       if (value?.role !== 'user' || asRecord(value.meta)?.[PROVIDER_OBSERVED_USER_PROMPT_META_KEY] !== true) continue;
       const content = asRecord(value.content);
@@ -346,6 +352,7 @@ async function waitForCurrentPromptDelivery(params: Readonly<{
   localId: string;
   maxWaitMs: number;
   preAdmissionSeq: number | null;
+  admittedAtMs: number | null;
   text: string;
   ctx: SessionEncryptionContext;
 }>): Promise<CurrentPromptDeliveryOutcome> {
@@ -670,6 +677,7 @@ export async function sendSessionMessage(params: Readonly<{
       localId,
       maxWaitMs: Math.max(1, deadlineMs - Date.now()),
       preAdmissionSeq,
+      admittedAtMs: admission.pendingCreatedAt,
       text: params.message,
       ctx: sessionTarget.ctx,
     });
