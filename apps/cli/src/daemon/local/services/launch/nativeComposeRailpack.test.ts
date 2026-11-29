@@ -31,9 +31,10 @@ describe('admitted Railpack source builds', () => {
             });
             const prepares = requests.filter(request => request.args[0] === 'prepare');
             const builds = requests.filter(request => request.args[0] === 'buildx' && request.args[1] === 'build');
-            expect(prepares).toHaveLength(2);
+            expect(prepares).toHaveLength(1);
             expect(builds).toHaveLength(2);
-            expect(new Set(prepares.map(request => request.args[request.args.indexOf('--plan-out') + 1])).size).toBe(2);
+            const planPath = prepares[0]!.args[prepares[0]!.args.indexOf('--plan-out') + 1];
+            expect(builds.map(request => request.args[request.args.indexOf('--file') + 1])).toEqual([planPath, planPath]);
             expect(builds.every(request => request.args.some(arg => /^secrets-hash=.+:1$/u.test(arg)))).toBe(true);
             expect(result).toMatchObject({
                 buildSupport: { status: 'built', builtPlatforms: platforms },

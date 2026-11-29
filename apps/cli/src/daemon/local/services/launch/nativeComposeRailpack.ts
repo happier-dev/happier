@@ -122,46 +122,48 @@ export async function createNativeRailpackBuilder(input: Readonly<{
         await writeFile(configPath, JSON.stringify({ ...config, provider: input.overrides.framework }), { mode: 0o600 });
         frameworkArgs.push('--config-file', relative(root, configPath));
     }
+    const plannerDirectory = join(input.directory, 'railpack-plan');
+    await mkdir(plannerDirectory, { mode: 0o700 });
+    const planPath = join(plannerDirectory, 'plan.json');
+    const infoPath = join(plannerDirectory, 'info.json');
+    const planArgs = ['prepare', '--plan-out', planPath, '--info-out', infoPath, '--hide-pretty-plan', '--error-missing-start', ...frameworkArgs];
+    if (input.overrides.start) planArgs.push('--start-cmd', input.overrides.start);
+    await input.assertCurrent();
+    const prepared = await input.runPlanner({ command: tool.executablePath, args: [...planArgs, ...variableArgs, root], cwd: plannerDirectory, env,
+        ...(input.signal ? { signal: input.signal } : {}) });
+    input.signal?.throwIfAborted();
+    const info = await readRecord(infoPath);
+    if (prepared.exitCode !== 0 || info?.success !== true) {
+        const logs = Array.isArray(info?.logs) ? info.logs : [];
+        if (logs.some(entry => record(entry) && entry.Level === 'error' && typeof entry.Msg === 'string'
+            && entry.Msg.startsWith('No start command detected.'))) {
+            return refuse('railpack_missing_start', 'Review a start command for the Railpack service');
+        }
+        return invalidPlan();
+    }
+    const buildPlan = await readRecord(planPath);
+    if (info.railpackVersion !== RAILPACK_VERSION || !buildPlan || !record(buildPlan.deploy)) return invalidPlan();
+    const steps = buildPlan.steps ?? [];
+    if (!Array.isArray(steps)) return invalidPlan();
+    const framework = Array.isArray(info.detectedProviders) ? info.detectedProviders[0] : undefined;
+    if (typeof framework !== 'string' || !framework || input.overrides.framework && framework !== input.overrides.framework) return invalidPlan();
+    const start = buildPlan.deploy.startCommand;
+    if (typeof start !== 'string' || !start.trim()) return refuse('railpack_missing_start', 'Review a start command for the Railpack service');
+    const port = input.overrides.port ?? readPort(record(buildPlan.deploy.variables) ? buildPlan.deploy.variables.PORT : undefined);
+    if (port === undefined) return refuse('railpack_missing_port', 'Review a runtime port for the Railpack service');
+    const plan = { steps: steps.map(step => {
+        if (!record(step) || typeof step.name !== 'string' || !step.name) return invalidPlan();
+        return { name: step.name, secretNames: planNames(step.secrets) };
+    }), secretNames: planNames(buildPlan.secrets) };
+    const usedAliases = plan.secretNames.flatMap(name => {
+        const alias = aliases.get(name);
+        return alias === undefined ? [] : [{ name, alias }];
+    });
     return async (item: Readonly<{ service: string; platform: string; tag: string; index: number; noCache: boolean }>): Promise<Readonly<{
         archivePath: string; metadata: unknown; facts: Omit<DeploymentRailpackBuildV1, 'manifestDigest'>;
     }>> => {
         const scratch = join(input.directory, `railpack-${item.index}`);
         await mkdir(scratch, { mode: 0o700 });
-        const planPath = join(scratch, 'plan.json');
-        const infoPath = join(scratch, 'info.json');
-        const planArgs = ['prepare', '--plan-out', planPath, '--info-out', infoPath, '--hide-pretty-plan', '--error-missing-start', ...frameworkArgs];
-        if (input.overrides.start) planArgs.push('--start-cmd', input.overrides.start);
-        await input.assertCurrent();
-        const prepared = await input.runPlanner({ command: tool.executablePath, args: [...planArgs, ...variableArgs, root], cwd: scratch, env,
-            ...(input.signal ? { signal: input.signal } : {}) });
-        input.signal?.throwIfAborted();
-        const info = await readRecord(infoPath);
-        if (prepared.exitCode !== 0 || info?.success !== true) {
-            const logs = Array.isArray(info?.logs) ? info.logs : [];
-            if (logs.some(entry => record(entry) && entry.Level === 'error' && typeof entry.Msg === 'string'
-                && entry.Msg.startsWith('No start command detected.'))) {
-                return refuse('railpack_missing_start', 'Review a start command for the Railpack service');
-            }
-            return invalidPlan();
-        }
-        const buildPlan = await readRecord(planPath);
-        if (info.railpackVersion !== RAILPACK_VERSION || !buildPlan || !record(buildPlan.deploy)) return invalidPlan();
-        const steps = buildPlan.steps ?? [];
-        if (!Array.isArray(steps)) return invalidPlan();
-        const framework = Array.isArray(info.detectedProviders) ? info.detectedProviders[0] : undefined;
-        if (typeof framework !== 'string' || !framework || input.overrides.framework && framework !== input.overrides.framework) return invalidPlan();
-        const start = buildPlan.deploy.startCommand;
-        if (typeof start !== 'string' || !start.trim()) return refuse('railpack_missing_start', 'Review a start command for the Railpack service');
-        const port = input.overrides.port ?? readPort(record(buildPlan.deploy.variables) ? buildPlan.deploy.variables.PORT : undefined);
-        if (port === undefined) return refuse('railpack_missing_port', 'Review a runtime port for the Railpack service');
-        const plan = { steps: steps.map(step => {
-            if (!record(step) || typeof step.name !== 'string' || !step.name) return invalidPlan();
-            return { name: step.name, secretNames: planNames(step.secrets) };
-        }), secretNames: planNames(buildPlan.secrets) };
-        const usedAliases = plan.secretNames.flatMap(name => {
-            const alias = aliases.get(name);
-            return alias === undefined ? [] : [{ name, alias }];
-        });
         const archivePath = join(scratch, 'image.tar');
         const metadataPath = join(scratch, 'metadata.json');
         const buildArgs = ['buildx', 'build', '--platform', item.platform, '--provenance=false',
