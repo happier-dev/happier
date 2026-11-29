@@ -1,18 +1,10 @@
+import { isCurrentManagedSandboxOnControllerV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedControllerV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
 
 /** The admission owner identifies local resources; retention decides only their lifetime. */
 export function managedMachineSandboxController(machine: ManagedMachineV1): ManagedControllerV1 | null {
     return machine.acquisitionMode === 'resource-bound' ? machine.controller ?? null : null;
-}
-
-function isManagedMachineSandboxOnHost(machine: ManagedMachineV1, controller: ManagedControllerV1): boolean {
-    const host = managedMachineSandboxController(machine);
-    return host?.machineId === controller.machineId && host.installationId === controller.installationId;
-}
-
-export function selectHostMachineSandboxes(machines: readonly ManagedMachineV1[], controller: ManagedControllerV1): readonly ManagedMachineV1[] {
-    return machines.filter(machine => machine.archivedAt === undefined && isManagedMachineSandboxOnHost(machine, controller));
 }
 
 function hostKey(controller: ManagedControllerV1): string {
@@ -42,7 +34,7 @@ export function projectManagedPresetAllocationCounts(machines: readonly ManagedM
     for (const machine of machines) {
         if (!machine.preset || machine.archivedAt !== undefined || machine.creationState !== 'active'
             || machine.allocation !== 'bound' || isManagedMachineResourceAbsent(machine)) continue;
-        if (controller ? !isManagedMachineSandboxOnHost(machine, controller) : machine.acquisitionMode === 'resource-bound') continue;
+        if (controller ? !isCurrentManagedSandboxOnControllerV1(machine, controller) : machine.acquisitionMode === 'resource-bound') continue;
 
         const presetId = machine.preset.id;
         const count = counts.get(presetId) ?? { allocated: 0, running: 0, powerUnknown: false };

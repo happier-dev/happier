@@ -1,3 +1,4 @@
+import type { ManagedMachineRoles } from './managedRole';
 import { hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
 import { type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetResourceDependencyV1, isManagedOpaquePresetResourceDispositionV1, ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
@@ -189,10 +190,22 @@ export async function requireManagedCreationAccessInTx(tx: Tx,
     await requireManagedMachineAccessInTx(tx, row, actorAccountId, true);
     return 'manage';
 }
+type ManagedMachineActorFacts = Readonly<{ roles: ManagedMachineRoles; creator: boolean }>;
+
+async function readManagedMachineActorFactsInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string): Promise<ManagedMachineActorFacts> {
+    return { roles: await resolveManagedMachineRolesInTx(tx, row, actorAccountId), creator: isManagedMachineCreator(row, actorAccountId) };
+}
+
+function canReadManagedMachine({ roles, creator }: ManagedMachineActorFacts): boolean {
+    return roles.resourceRole !== null || creator;
+}
+
 export async function getManagedMachine(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.get">;
     enrolledMachineId?: string }>) {
-    const { input } = params;
+    const { input, actorAccountId } = params;
     return await inTx(async tx => {
+        const project = async (row: StoredManagedMachine, facts: ManagedMachineActorFacts) =>
+            projectManagedMachineReadForActor(row, await projectManagedMachineWithActorFactsInTx(tx, row, facts), actorAccountId);
         await requireHome(tx, input.homeId);
         if ('creationRequestId' in input) {
             if (params.enrolledMachineId !== undefined) throw new ManagedMachineError('managed_not_found');
@@ -201,41 +214,38 @@ export async function getManagedMachine(params: Readonly<{ actorAccountId: strin
             } } });
             if (!row) throw new ManagedMachineError('managed_not_found');
             const root = readManagedAdmissionState(row.admittedInput).continuation?.workflowRoot;
-            const manages = (await resolveManagedMachineRolesInTx(tx, row, params.actorAccountId)).resourceRole === 'manage';
+            const facts = await readManagedMachineActorFactsInTx(tx, row, actorAccountId);
             // Reservation custody and replay of the original Workflow request have distinct authority.
             let retainedWorkflowRoot: typeof root;
-            if (root?.binding.accountId === params.actorAccountId && root.binding.serverIdentityId === input.homeId) {
-                const account = await tx.account.findUnique({ where: { id: params.actorAccountId }, select: { encryptionMode: true } });
+            if (root?.binding.accountId === actorAccountId && root.binding.serverIdentityId === input.homeId && canReadManagedMachine(facts)) {
+                const account = await tx.account.findUnique({ where: { id: actorAccountId }, select: { encryptionMode: true } });
                 const mode = account && resolveEffectiveAccountEncryptionModeFromAccountRow(account);
                 if (mode?.status === 'ready' && isExternalActionRequestVersionAllowedForAccountModeV1({
                     accountEncryptionMode: mode.mode, envelopeVersion: root.envelope.v,
-                })) {
-                    try {
-                        await requireManagedMachineAccessInTx(tx, row, params.actorAccountId, false);
-                        retainedWorkflowRoot = root;
-                    } catch (error) {
-                        if (!(error instanceof ManagedMachineError && error.code === 'permission_denied')) throw error;
-                    }
-                }
+                })) retainedWorkflowRoot = root;
             }
-            if (!manages && !retainedWorkflowRoot) throw new ManagedMachineError('managed_not_found');
-            return { ...await projectManagedMachineReadForActorInTx(tx, row, params.actorAccountId),
+            if (facts.roles.resourceRole !== 'manage' && !retainedWorkflowRoot) throw new ManagedMachineError('managed_not_found');
+            return { ...await project(row, facts),
                 ...(retainedWorkflowRoot ? { retainedWorkflowRoot } : {}) };
         }
         const row = await readManagedMachineInTx(tx, input);
         if (params.enrolledMachineId !== undefined && row.enrolledMachineId !== params.enrolledMachineId) {
             throw new ManagedMachineError('managed_not_found');
         }
-        await requireManagedMachineAccessInTx(tx, row, params.actorAccountId, false);
-        return projectManagedMachineReadForActorInTx(tx, row, params.actorAccountId);
+        const facts = await readManagedMachineActorFactsInTx(tx, row, actorAccountId);
+        if (!canReadManagedMachine(facts)) throw new ManagedMachineError('permission_denied');
+        return project(row, facts);
     });
 }
 /** Private native custody and public creator results share one actor-aware projection. */
 export async function projectManagedMachineForActorInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
+    return projectManagedMachineWithActorFactsInTx(tx, row, await readManagedMachineActorFactsInTx(tx, row, actorAccountId), admittedRole);
+}
+
+async function projectManagedMachineWithActorFactsInTx(tx: Tx, row: StoredManagedMachine,
+    { roles, creator }: ManagedMachineActorFacts, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
     const machine = projectManagedMachine(row);
-    const roles = await resolveManagedMachineRolesInTx(tx, row, actorAccountId);
     const role = roles.guestActivityRole;
-    const creator = isManagedMachineCreator(row, actorAccountId);
     const viewerMachine = (admittedRole ?? roles.resourceRole) === 'manage'
         ? machine : redactManagedMachineCredentialReferences(machine);
     const projected = role ? { ...viewerMachine, guestActivityRole: role } : viewerMachine;
@@ -272,7 +282,8 @@ export async function listManagedMachines(params: Readonly<{ actorAccountId: str
         await requireHome(tx, input.homeId);
         // Retiring a controller must not conceal the custodian's retained managed
         // resources, including archived history and outstanding native cleanup.
-        const candidates = input.enrolledMachineId ? undefined
+        const { sandboxController } = input;
+        const candidates = input.enrolledMachineId || sandboxController ? undefined
             : await listMachineCandidatesInTx(tx, params.actorAccountId, { includeRevokedOwned: true });
         // Home, creator JSON path/value and Prisma pagination accompany each ID set.
         const selections = candidates ? portableQueryChunks({ values: candidates, bindingsPerValue: 2,
@@ -282,12 +293,18 @@ export async function listManagedMachines(params: Readonly<{ actorAccountId: str
             const selected = await tx.managedMachine.findMany({ where: { homeId: input.homeId,
             ...(input.presetId ? { presetId: input.presetId } : {}),
             ...(input.enrolledMachineId ? { enrolledMachineId: input.enrolledMachineId } : {}),
+            ...(sandboxController ? {
+                controllerMachineId: sandboxController.machineId,
+                controllerInstallationId: sandboxController.installationId,
+                admittedInput: jsonPathEquals(['acquisitionMode'], 'resource-bound'),
+            } : {}),
             ...(candidates ? { OR: [
                 ...(ids ? [{ controllerMachineId: { in: [...ids] } }, { enrolledMachineId: { in: [...ids] } }] : []),
                 ...(index === 0 ? [{ admittedInput: jsonPathEquals(['enrollmentAccountId'], params.actorAccountId) },
                     { custodianAccountId: params.actorAccountId, controllerMachineId: null }] : []),
             ] } : {}),
-            ...(input.archived === 'all' ? {} : { archivedAt: input.archived ? { not: null } : null }),
+            ...(sandboxController ? { archivedAt: null }
+                : input.archived === 'all' ? {} : { archivedAt: input.archived ? { not: null } : null }),
             }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
             for (const row of selected) rowsById.set(row.id, row);
         }

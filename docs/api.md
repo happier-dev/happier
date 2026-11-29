@@ -2874,7 +2874,12 @@ rather than ignored. List returns `{ pools: [...] }` and get returns one entry o
 the same shape: `{ pool, availability, access }`, where the saved definition and the
 separately observed availability never merge into one field. `availability` is
 either `{ state: 'known', connectedCount, enabledCount }` or `{ state: 'unknown' }`
-when the Home could not observe its Machine sockets.
+when the Home could not observe its Machine sockets. A List with
+`memberMachineIds` can request `projection: 'eligibility'` to return
+`{ pools: [], memberEligibility: [...] }` for those exact IDs without loading
+Pool definitions or observing custody availability. Omitting the projection
+keeps the combined response. On a schema refusal from an older 0.3 Home, the UI
+retries the combined request and consumes its eligibility results.
 
 For a Team-filtered list, a current member who loses Team sign-in qualification
 still receives their own Pools in that scope. The same response carries

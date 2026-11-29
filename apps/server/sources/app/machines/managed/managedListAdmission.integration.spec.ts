@@ -62,6 +62,13 @@ describe('managed list admission cost', () => {
             expect(admissions).toHaveBeenCalledTimes(1);
 
             admissions.mockClear();
+            const scoped = await app.inject({ ...request, payload: { homeId,
+                sandboxController: { machineId: 'host', installationId: 'installation' } } });
+            expect(scoped.statusCode, scoped.body).toBe(200);
+            expect(scoped.json()).toEqual({ machines: [] });
+            expect(admissions).toHaveBeenCalledTimes(1);
+
+            admissions.mockClear();
             const invalid = await app.inject({ ...request, payload: { homeId, archived: 'invalid' } });
             expect(invalid.statusCode, invalid.body).toBe(400);
             expect(admissions).toHaveBeenCalledTimes(1);

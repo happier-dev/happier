@@ -29,13 +29,12 @@ it('reads the host sandbox inventory only once the configured Machine has an ins
         workKinds: { sessions: { kind: 'sandbox', configuredSandboxId: 'build', lifecycle: 'fresh' },
             botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
     };
-    let hasInstallation = false;
-    const listArrivals: boolean[] = [];
+    const listArrivals: unknown[] = [];
     homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://isolation-installation.test',
         serverIdentityId: homeId, accountId: 'owner' }], route: request => {
         if (request.path === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: [preset] });
         if (request.path === '/v1/machines/managed/actions/list') {
-            listArrivals.push(hasInstallation);
+            listArrivals.push(request.body);
             return Response.json({ machines: [] });
         }
     } });
@@ -46,9 +45,8 @@ it('reads the host sandbox inventory only once the configured Machine has an ins
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Build environment'));
     expect(listArrivals).toEqual([]);
 
-    hasInstallation = true;
     await screen.update(<MachineIsolationPage serverId={serverId} machine={{ ...machine, installationId: 'installation' }} machineName="Host" online />);
-    await vi.waitFor(() => expect(listArrivals).toEqual([true]));
+    await vi.waitFor(() => expect(listArrivals).toEqual([{ homeId, sandboxController: { machineId: machine.id, installationId: 'installation' } }]));
 });
 
 it('keeps an unopened preset sandbox visible and openable beside a named sandbox', async () => {

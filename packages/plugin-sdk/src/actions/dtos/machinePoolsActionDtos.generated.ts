@@ -10,6 +10,7 @@ export type MachinePoolsActionInputById = {
     readonly "machines.pools.list": {
         sharedWithTeamId?: string | undefined;
         memberMachineIds?: string[] | undefined;
+        projection?: 'eligibility' | undefined;
     };
     readonly "machines.pools.get": {
         poolId: string;

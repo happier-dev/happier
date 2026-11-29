@@ -7,7 +7,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import * as prismaStorage from '@/storage/prisma';
 import { createCreatorFixture } from './managedCreatorAccess.testkit';
-import { listManagedMachines, readManagedResourceDependenciesInTx } from './managedRead';
+import { getManagedMachine, listManagedMachines, readManagedResourceDependenciesInTx } from './managedRead';
 import { storeOpaquePresetLaunch } from './managedRows';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readManagedWakeTargets } from './managedWake';
@@ -121,6 +121,71 @@ describe('managed query selection on disposable databases', () => {
         await db.$connect();
     });
     afterAll(async () => { await stopLocalMachinePresenceTimeout(); if (sqlite) await sqlite.close(); else await db.$disconnect(); vi.unstubAllEnvs(); });
+
+    it('fetches only current resource-bound rows for the exact controller installation', async () => {
+        const { homeId, custodian, creator, stranger, controller, row, presetLaunch } = await createCreatorFixture();
+        const admittedInput = { enrollmentAccountId: creator.id, acquisitionMode: 'resource-bound' };
+        await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput } });
+        const otherController = await db.machine.create({ data: {
+            id: randomUUID(), accountId: custodian.id, metadata: '{}', installationId: randomUUID(),
+        } });
+        const base = { homeId, custodianAccountId: custodian.id, controllerMachineId: controller.id,
+            controllerInstallationId: controller.installationId!, admittedInput, launch: presetLaunch,
+            presetId: row.presetId, presetRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        await db.managedMachine.createMany({ data: [
+            ...Array.from({ length: 128 }, () => ({ ...base, controllerMachineId: otherController.id, admittedActionRequestId: randomUUID() })),
+            { ...base, controllerInstallationId: otherController.installationId!, admittedActionRequestId: randomUUID() },
+            { ...base, archivedAt: new Date(), admittedActionRequestId: randomUUID() },
+            { ...base, admittedInput: { enrollmentAccountId: creator.id }, admittedActionRequestId: randomUUID() },
+        ] });
+        const full = await measureManagedRows(() => listManagedMachines({ actorAccountId: creator.id, input: { homeId, archived: 'all' } }));
+        expect(full.value.machines).toHaveLength(132);
+        expect(full.rows).toBe(132);
+        const input = { homeId, sandboxController: { machineId: controller.id, installationId: controller.installationId! } };
+        const selected = await measureManagedRows(() => listManagedMachines({ actorAccountId: creator.id, input }));
+        expect(selected.rows).toBe(1);
+        expect(selected.managedQueries).toBe(1);
+        expect(selected.value.machines.map(machine => unwrapManagedMachineReadV1(machine).id)).toEqual([row.id]);
+        expect((await listManagedMachines({ actorAccountId: stranger.id, input })).machines).toEqual([]);
+        expect((await listManagedMachines({ actorAccountId: custodian.id, input })).machines.map(machine => unwrapManagedMachineReadV1(machine).id))
+            .toEqual([row.id]);
+    });
+
+    it('reads the managed role graph once for exact Get and eligible creation recovery', async () => {
+        const { homeId, custodian, creator, stranger, controller, row, launch } = await createCreatorFixture();
+        const guest = await db.machine.create({ data: { id: randomUUID(), accountId: creator.id, metadata: '{}' } });
+        await db.managedMachine.update({ where: { id: row.id }, data: {
+            enrolledMachineId: guest.id, presetId: null, presetRevision: null, launch,
+            bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'private-bootstrap' },
+        } });
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: guest.id, accountId: stranger.id,
+            accessLevel: 'view', createdByAccountId: creator.id } });
+        const read = (input: { homeId: string; managedId: string } | { homeId: string; creationRequestId: string }) =>
+            measureManagedRows(() => getManagedMachine({ actorAccountId: stranger.id, input }));
+        const exact = await read({ homeId, managedId: row.id });
+        expect(exact.value).toMatchObject({ id: row.id, guestActivityRole: 'use' });
+        expect(exact.value).not.toHaveProperty('bootstrapCredentialRef');
+        expect(exact.value).not.toHaveProperty('controllerAccess');
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: controller.id, accountId: stranger.id,
+            accessLevel: 'admin', createdByAccountId: custodian.id } });
+        const recovered = await read({ homeId, creationRequestId: row.admittedActionRequestId });
+        expect(recovered.value).toMatchObject({ id: row.id });
+        expect(recovered.value).not.toHaveProperty('retainedWorkflowRoot');
+        const target = { kind: 'machine', machineId: controller.id };
+        const retainedWorkflowRoot = {
+            binding: { serverIdentityId: homeId, accountId: stranger.id, authentication: { kind: 'account', tokenEpoch: 1 },
+                actionId: 'workflow.run.start', requestId: 'original-workflow-request', target },
+            envelope: { v: 1, requestId: 'original-workflow-request', target,
+                input: { runId: 'retained-workflow-run', source: { kind: 'saved', definitionId: 'definition', revision: 1 } } },
+        };
+        await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: {
+            enrollmentAccountId: creator.id,
+            continuation: { requestEnvelopeDigest: 'original-root-digest', workflowRoot: retainedWorkflowRoot },
+        } } });
+        const workflow = await read({ homeId, creationRequestId: row.admittedActionRequestId });
+        expect(workflow.value).toMatchObject({ id: row.id, retainedWorkflowRoot });
+        expect([exact.machineRoleReads, recovered.machineRoleReads, workflow.machineRoleReads]).toEqual([1, 1, 1]);
+    });
 
     it('follows an enrolled guest edge across the provider bind boundary', async () => {
         const { custodian, controller, row } = await createCreatorFixture();

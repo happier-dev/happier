@@ -163,7 +163,7 @@ export async function refreshMachinePools(serverId: string): Promise<readonly Ma
 
 /** Reads the server admission owner's decision without changing the saved Pool projection. */
 export async function getMachinePoolMemberEligibility(serverId: string, machineIds: readonly string[]): Promise<readonly MachinePoolMemberEligibilityV1[]> {
-    return await executeMachinePoolAction(serverId, 'machines.pools.list', { memberMachineIds: [...machineIds] }, (result) => {
+    return await executeMachinePoolAction(serverId, 'machines.pools.list', { memberMachineIds: [...machineIds], projection: 'eligibility' }, (result) => {
         if (result.memberEligibility === undefined) throw new Error('Machine Pool eligibility is unavailable.');
         return result.memberEligibility;
     });

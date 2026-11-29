@@ -341,6 +341,54 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
         });
     });
 
+    it('projects exact member eligibility with one lookup and no Pool graph or presence read', async () => {
+        await seedAccounts();
+        let censuses = 0;
+        const presence = presenceOf([machineId]);
+        await withPoolRoutes(async app => {
+            for (let index = 0; index < 4; index++) {
+                const created = await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: {
+                    poolId: `72ca3a14-59d7-4aef-bcd3-589a8460554${index}`,
+                    name: plainPrivateLabel('Pool'), members: [{ machineId, priorityTier: 0, enabled: true }],
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+            }
+            const memberMachineIds = [machineId, fallbackMachineId, foreignMachineId];
+            const read = (payload: object) => app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers, payload });
+            const statements = async () => {
+                const metric = await databaseQueryDurationHistogram.get();
+                return metric.values.find(sample => sample.metricName === `${metric.name}_count`)?.value ?? 0;
+            };
+            censuses = 0;
+            const beforeEmpty = await statements();
+            const empty = await read({ memberMachineIds: [], projection: 'eligibility' });
+            expect(empty.statusCode, empty.body).toBe(200);
+            expect(empty.json()).toEqual({ pools: [], memberEligibility: [] });
+            const requestOverhead = (await statements()) - beforeEmpty;
+            expect(censuses).toBe(0);
+
+            const before = await statements();
+            const combined = await read({ memberMachineIds });
+            expect(combined.statusCode, combined.body).toBe(200);
+            expect(MachinePoolListOutputV1Schema.parse(combined.json()).pools).toHaveLength(4);
+            expect((await statements()) - before).toBeGreaterThan(requestOverhead + 1);
+            expect(censuses).toBeGreaterThan(0);
+            censuses = 0;
+            const beforeEligibility = await statements();
+            const only = await read({ memberMachineIds, projection: 'eligibility' });
+            expect(only.statusCode, only.body).toBe(200);
+            expect((await statements()) - beforeEligibility).toBe(requestOverhead + 1);
+            expect(censuses).toBe(0);
+            expect(MachinePoolListOutputV1Schema.parse(only.json())).toEqual({ pools: [], memberEligibility: [
+                { machineId, eligible: true }, { machineId: fallbackMachineId, eligible: true },
+                { machineId: foreignMachineId, eligible: false, reason: 'not_owned_or_missing' },
+            ] });
+        }, { in: room => {
+            const adapter = presence.in(room);
+            return { fetchSockets: async () => { censuses++; return adapter.fetchSockets(); } };
+        } });
+    });
+
     it("creates, lists, gets, resolves, updates and deletes one aggregate through the authenticated contract", async () => {
         await seedAccounts();
 

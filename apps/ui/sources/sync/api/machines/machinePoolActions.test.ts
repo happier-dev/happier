@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { ServerFetch } from '@/sync/http/client';
 import { createMachinePoolActionClient, MachinePoolActionError } from './machinePoolActions';
 import { MachinePoolPrivateLabelStoredV1Schema, MachinePoolPrivateViewV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 
@@ -15,6 +16,18 @@ describe('machinePoolActions', () => {
             method: 'POST',
             body: '{}',
         }), { includeAuth: true, recoveryRead: 'unbounded' });
+    });
+
+    it('recovers eligibility on an older Home with the existing combined request', async () => {
+        const request = vi.fn<ServerFetch>()
+            .mockResolvedValueOnce(Response.json({ code: 'invalid_request', message: 'Invalid Machine Pool request.' }, { status: 400 }))
+            .mockResolvedValueOnce(Response.json({ pools: [], memberEligibility: [{ machineId: 'machine', eligible: true }] }));
+        const client = createMachinePoolActionClient({ request });
+        await expect(client.execute('machines.pools.list', { memberMachineIds: ['machine'], projection: 'eligibility' },
+            { serverId: 'home-a' })).resolves.toEqual({ pools: [], memberEligibility: [{ machineId: 'machine', eligible: true }] });
+        expect(request.mock.calls.map(([, init]) => typeof init?.body === 'string' ? JSON.parse(init.body) : undefined)).toEqual([
+            { memberMachineIds: ['machine'], projection: 'eligibility' }, { memberMachineIds: ['machine'] },
+        ]);
     });
 
     it('preserves the structured conflict result for editor recovery', async () => {

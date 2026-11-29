@@ -139,6 +139,7 @@ export type ManagedMachinesActionInputById = {
         archived?: 'all' | boolean | undefined;
         presetId?: string | undefined;
         enrolledMachineId?: string | undefined;
+        sandboxController?: ActionDtoShape_b1514a53343d4182;
     };
     readonly "machines.managed.get": {
         homeId: string;

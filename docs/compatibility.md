@@ -5233,8 +5233,11 @@ The existing closed V1 `machines.managed.list` request accepts optional exact
 Selection happens in the managed query before access projection; it grants no
 additional access. Omit `archived` or send `false` for current rows and send
 `true` for archived rows. The Machines collection sends `archived: 'all'`
-to read both in one request. This new selector requires a matching 0.3
-development client and Home.
+to read both in one request. The optional
+`sandboxController: { machineId, installationId }` selects current,
+resource-bound Sandboxes through the indexed controller pair before that same
+access projection. A current full receipt for the same Account and Home can
+also supply the host view.
 
 The existing `machines.managed.get` creation-request selector lets the retained
 custodian read an admitted reservation as soon as Home commits it, including
@@ -5254,9 +5257,12 @@ native identity or handle. Raw snapshots remain unchanged, and controller
 reassignment retains its destination validation. This corrects the 0.3 reader
 without changing persisted formats or admission authority.
 
-These selectors require a matching development Home. A reader never substitutes
-an unrestricted inventory when the selected operation is unavailable or rejects
-its input. The inspected immutable `server-v0.2.17` and
+On an older development Home that rejects the new `sandboxController` field
+during request validation, the UI retries the existing current-only List using
+the same Account transport, then selects the matching rows before opening their
+private content. Other refusals propagate. Existing `presetId` and
+`enrolledMachineId` selectors still require a matching development Home.
+The inspected immutable `server-v0.2.17` and
 `server-v0.2.17-preview.1` trees have no managed query owner; the clean scoped
 moving `../0.2` frontier at `c1e74e521fa2e725702ae21b472afe46a9d2d6c6`
 likewise has none. This changes no persisted format, wire epoch, package version

@@ -29,6 +29,7 @@ import { defineProtocolObject, defineProtocolString } from '@happier-dev/protoco
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { storage } from '@/sync/domains/state/storageStore';
+import { useHostMachineSandboxes } from './useHostMachineSandboxes';
 import { useMachinesSettingsViewModel } from '../machinesSettingsViewModel';
 
 installApprovalCommonModuleMocks();
@@ -47,6 +48,102 @@ function managedUiApprovalSettings(actionIds: readonly ('machines.managed.list' 
 }
 
 describe('managed Machine inventory', () => {
+    it('cold-opens only one controller installation and borrows a current full receipt on reopen', async () => {
+        const homeId = 'srv_host_scoped';
+        const controller = { machineId: 'host', installationId: 'install' };
+        const selected = ManagedMachineV1Schema.parse({
+            id: 'selected', homeId, custodianAccountId: 'owner', controller, acquisitionMode: 'resource-bound',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        });
+        const full = [selected, ...Array.from({ length: 128 }, (_, index) => ({ ...selected, id: `other-${index}`,
+            controller: { ...controller, installationId: 'old-install' } }))];
+        const listSizes: number[] = [];
+        const homes = await serveAccountHomes({ homes: [
+            { key: 'a', serverUrl: 'https://host-scoped.test', serverIdentityId: homeId, accountId: 'owner' },
+        ], route: request => {
+            if (request.path === '/v1/machines/managed/actions/list') {
+                const scoped = Reflect.get(request.body as object, 'sandboxController');
+                const machines = scoped ? [selected] : full;
+                listSizes.push(machines.length);
+                return Response.json({ machines });
+            }
+            if (request.path === '/v1/machines/managed/actions/get') return Response.json({ code: 'permission_denied' }, { status: 403 });
+            return undefined;
+        } });
+        const serverId = homes.homes.a!.id;
+        const cold = await renderHook(() => useHostMachineSandboxes({ serverId, controller }));
+        try {
+            await waitForHomeGovernance(() => expect(cold.getCurrent().sandboxes.map(row => row.id)).toEqual([selected.id]));
+            expect(listSizes).toEqual([1]);
+        } finally { await cold.unmount(); }
+        const census = await renderHook(() => useManagedMachineInventory([serverId], undefined, undefined, true));
+        try {
+            await waitForHomeGovernance(() => expect(census.getCurrent().machinesByServerId[serverId]).toHaveLength(129));
+        } finally { await census.unmount(); }
+        // Another installation has no retained scoped receipt and must borrow the full one.
+        const warm = await renderHook(() => useHostMachineSandboxes({ serverId, controller: { ...controller, installationId: 'old-install' } }));
+        const returned = await renderHook(() => useHostMachineSandboxes({ serverId, controller }));
+        try {
+            await waitForHomeGovernance(() => expect(warm.getCurrent().sandboxes).toHaveLength(128));
+            expect(listSizes).toEqual([1, 129]);
+            await act(async () => publishHomeAccountChange(serverId, [selected.id], { source: 'socket',
+                changeKinds: ['account'], managedMachineChangedIds: [selected.id], managedMachineInventoryAffect: true }));
+            await waitForHomeGovernance(() => expect(returned.getCurrent().sandboxes).toEqual([]));
+            expect(listSizes).toEqual([1, 129]);
+            expect(homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get')).toHaveLength(1);
+        } finally { await warm.unmount(); await returned.unmount(); }
+    });
+
+    it('starts all exact reads from one managed push before publishing any changed rows', async () => {
+        const homeId = 'srv_managed_exact_batch';
+        const first = ManagedMachineV1Schema.parse({
+            id: 'first', homeId, custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        });
+        const second = { ...first, id: 'second' };
+        const holdFirst = createDeferred<void>();
+        const started: string[] = [];
+        const homes = await serveAccountHomes({ homes: [
+            { key: 'a', serverUrl: 'https://managed-exact-batch.test', serverIdentityId: homeId, accountId: 'owner' },
+        ], route: async request => {
+            if (request.path === '/v1/machines/managed/actions/list') return Response.json({ machines: [first, second] });
+            if (request.path !== '/v1/machines/managed/actions/get') return undefined;
+            const input = ManagedGetInputV1Schema.parse(request.body);
+            if (!('managedId' in input)) throw new Error('expected exact managed ID');
+            started.push(input.managedId);
+            if (input.managedId === first.id) {
+                await holdFirst.promise;
+                return Response.json({ ...first, intentRevision: 2 });
+            }
+            return Response.json({ code: 'managed_not_found' }, { status: 404 });
+        } });
+        const serverId = homes.homes.a!.id;
+        const account = await captureLazyActionAccountContext(serverId);
+        const publications: ManagedMachineInventoryEntry[] = [];
+        const read = retainManagedMachineInventory(account.accountLifetime, entry => publications.push(entry));
+        const rows = () => read.getSnapshot().machines;
+        try {
+            await waitForHomeGovernance(() => expect(rows()).toHaveLength(2));
+            publications.length = 0;
+            const ids = [first.id, second.id];
+            const plan = planSyncActionsFromChanges(ids.map(entityId => ({ kind: 'account', entityId, cursor: 5, changedAt: 0,
+                hint: { managedMachinePolicy: true, machineId: 'controller' } })));
+            await act(async () => publishHomeAccountChange(serverId, ids, { ...plan, changeKinds: ['account'],
+                managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(plan) }));
+            await waitForHomeGovernance(() => expect([...started].sort()).toEqual(ids));
+            expect(rows().map(row => [row.id, row.intentRevision])).toEqual([[first.id, 1], [second.id, 1]]);
+            expect(publications).toHaveLength(0);
+            holdFirst.resolve();
+            await waitForHomeGovernance(() => expect(rows().map(row => [row.id, row.intentRevision])).toEqual([[first.id, 2]]));
+            expect(started).toHaveLength(2);
+            expect(publications).toHaveLength(1);
+        } finally { holdFirst.resolve(); read.dispose(); account.dispose(); }
+    });
+
     it('loads Machines once and leaves an open page quiet through three minutes of unrelated Home pushes', async () => {
         const homeId = 'srv_fleet_push_demand';
         const active = ManagedMachineV1Schema.parse({

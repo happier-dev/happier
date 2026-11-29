@@ -269,6 +269,7 @@ export type MachinePoolMemberEligibilityV1 = z.infer<typeof MachinePoolMemberEli
 export const MachinePoolListInputV1Schema = lazyZodSchema(() => z.strictObject({
   sharedWithTeamId: z.optional(z.string().check(z.minLength(1))),
   memberMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  projection: z.optional(z.literal('eligibility')),
 }));
 export type MachinePoolListInputV1 = z.infer<typeof MachinePoolListInputV1Schema>;
 

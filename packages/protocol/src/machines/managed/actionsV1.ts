@@ -453,6 +453,7 @@ export const ManagedAcceptedV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export const ManagedListInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), archived: mini.optional(z.union([mini.boolean(), z.literal('all')])),
   presetId: mini.optional(id()), enrolledMachineId: mini.optional(id()),
+  sandboxController: mini.optional(ManagedControllerV1Schema),
 }));
 /** An Account read of an opaque row carries the exact stored ciphertext and only that Account's envelope. */
 export const ManagedOpaquePresetReadV1Schema = lazyZodSchema(() => z.strictObject({
@@ -468,6 +469,11 @@ export type ManagedMachineReadV1 = z.infer<typeof ManagedMachineReadV1Schema>;
 /** Normalizes the two validated public read shapes before structural consumers inspect a Machine. */
 export function unwrapManagedMachineReadV1(read: ManagedMachineReadV1): ManagedMachineV1 {
   return 'machine' in read ? read.machine : read;
+}
+/** Current local resources belong to an exact controller installation. */
+export function isCurrentManagedSandboxOnControllerV1(machine: ManagedMachineV1, controller: z.infer<typeof ManagedControllerV1Schema>): boolean {
+  return machine.archivedAt === undefined && machine.acquisitionMode === 'resource-bound'
+    && machine.controller?.machineId === controller.machineId && machine.controller.installationId === controller.installationId;
 }
 export function isManagedOpaquePresetReadV1(value: unknown): value is ManagedOpaquePresetReadV1 {
   return ManagedOpaquePresetReadV1Schema.safeParse(value).success;
