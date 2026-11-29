@@ -3750,6 +3750,16 @@ export abstract class BasePermissionHandler {
                 return await this.handleIncomingPermissionResponseUnclaimed(response, options);
             }
 
+            const pending = this.pendingRequests.get(response.id);
+            if (context?.status === 'live' && pending?.coordinatorManaged && !pending.acknowledgeDecisionApplication
+                && !context.responseTarget && !options?.admittedRemoteRecord
+                && context.source !== HAPPIER_ACTION_REQUEST_SOURCE && response.nativeChoice === undefined) {
+                // The provider consumes the result only after the terminal CAS.
+                // There is no pre-completion effect to protect with a separate claim.
+                return await this.handleIncomingPermissionResponseUnclaimed(response, {
+                    ...options, directResponse: { occurrence: context, claim },
+                });
+            }
             const acquisition = await this.requestCoordinator.acquireResponseClaim({
                 requestId: response.id,
                 claim,
@@ -3793,6 +3803,7 @@ export abstract class BasePermissionHandler {
             answeredBy?: SessionQuestionHandlerV1;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
+            directResponse?: PermissionRequestCoordinatorCompletedRequest['directResponse'];
         }>,
     ): Promise<PermissionResponseRoutingResult> {
         const legacyPending = this.pendingRequests.get(response.id);
@@ -3865,6 +3876,7 @@ export abstract class BasePermissionHandler {
             ...(options?.answeredBy ? { answeredBy: options.answeredBy } : {}),
             ...(options?.admittedRemoteRecord ? { remoteMediationSettlementId: options.admittedRemoteRecord.record.settlementId } : {}),
             ...(isCurrent ? { isCurrent } : {}),
+            ...(options?.directResponse ? { directResponse: options.directResponse } : {}),
             ...(expectedQuestionOccurrence ? { expectedQuestionOccurrence } : {}),
         });
         return completed ? { status: 'resolved' } : { status: 'not_found' };
@@ -3878,7 +3890,7 @@ export abstract class BasePermissionHandler {
         answeredBy?: SessionQuestionHandlerV1;
         remoteMediationSettlementId?: string;
         isCurrent?: () => boolean;
-    }> & Pick<PermissionRequestCoordinatorCompletedRequest, 'expectedQuestionOccurrence'>): Promise<boolean> {
+    }> & Pick<PermissionRequestCoordinatorCompletedRequest, 'expectedQuestionOccurrence' | 'directResponse'>): Promise<boolean> {
         const {
             response,
             context,
@@ -3888,6 +3900,7 @@ export abstract class BasePermissionHandler {
             remoteMediationSettlementId,
             isCurrent,
             expectedQuestionOccurrence,
+            directResponse,
         } = params;
         // One point-of-effect policy decision for an approval. A remote answer
         // (settlement id present) was already decided at its admission.
@@ -3940,6 +3953,7 @@ export abstract class BasePermissionHandler {
             } } : {}),
             ...(isCurrent ? { isCurrent } : {}),
             ...(expectedQuestionOccurrence ? { expectedQuestionOccurrence } : {}),
+            ...(directResponse ? { directResponse } : {}),
         };
         const completed = await this.completePendingPermissionRequest(
             effectiveResponse.id,

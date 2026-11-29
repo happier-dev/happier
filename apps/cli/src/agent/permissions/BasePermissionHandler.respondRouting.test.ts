@@ -33,6 +33,7 @@ class FakeSession {
   agentState: any = { requests: {}, completedRequests: {} };
   metadata: any = null;
   permissionResponseClaimWriteCount = 0;
+  agentStateWriteCount = 0;
   private readonly responseTargetDispatcher = new AgentStateResponseTargetDispatcher();
 
   getAgentStateResponseTargetDispatcher() {
@@ -55,6 +56,7 @@ class FakeSession {
 
   updateAgentState(updater: any) {
     const nextState = updater(this.agentState);
+    if (nextState !== this.agentState) this.agentStateWriteCount += 1;
     if (Object.values(nextState.requests ?? {}).some((request: any) => (
       request
       && typeof request === 'object'
@@ -400,17 +402,35 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     expect((await promise).decision).toBe('approved');
   });
 
-  it('durably claims an authenticated present-user answer before settling the request', async () => {
+  it.each(['approved', 'denied'] as const)('settles a two-device permission race in one write (%s first)', async firstDecision => {
     const session = new FakeSession();
-    const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Test]' });
     handler.setPermissionMode('safe-yolo');
+    const id = 'direct-permission-race';
+    const provider = handler.handleToolCall(id, 'Write', { path: '/tmp/x', content: 'hi' });
+    await vi.waitFor(() => expect(session.agentState.requests[id]).toBeDefined());
+    const writesAtPublication = session.agentStateWriteCount;
+    const first = { id, approved: firstDecision === 'approved', decision: firstDecision };
+    const second = { id, approved: !first.approved, decision: first.approved ? 'denied' : 'approved' };
+    const respond = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
 
-    const promise = handler.handleToolCall('preactivation-request', 'Write', { path: '/tmp/x', content: 'hi' });
-    const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond');
+    const started = performance.now();
+    const providerResume = provider.then(() => performance.now() - started);
+    const [winner, loser] = await Promise.all([respond(first), respond(second)]);
+    expect(winner).toBeUndefined();
+    expect(loser).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+    await expect(provider).resolves.toMatchObject({ decision: firstDecision });
+    expect(session.agentState.requests[id]).toBeUndefined();
+    expect(session.agentState.completedRequests[id]).toMatchObject({ decision: firstDecision });
+    const writes = session.agentStateWriteCount - writesAtPublication;
+    expect(writes, `AgentState writes, provider resumed in ${await providerResume} ms`).toBe(1);
 
-    await expect(rpc!({ id: 'preactivation-request', approved: true, decision: 'approved' })).resolves.toBeUndefined();
-    await expect(promise).resolves.toEqual(expect.objectContaining({ decision: 'approved' }));
-    expect(session.permissionResponseClaimWriteCount).toBe(1);
+    // Replay through a fresh handler backed by the same persisted state.
+    new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Reload]' });
+    const replay = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+    await expect(replay(first)).resolves.toBeUndefined();
+    await expect(replay(second)).resolves.toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+
   });
 
   it('binds a provided question answer turn to the published request while preserving ordinary turnless answers', async () => {

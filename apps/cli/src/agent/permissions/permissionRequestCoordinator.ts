@@ -88,7 +88,7 @@ export type PermissionRequestCoordinatorCompletedRequest = Readonly<{
     extraCompletedFields?: Readonly<Record<string, unknown>> | null;
     /** Evaluated by the incumbent AgentState writer immediately before terminal persistence. */
     isCurrent?: () => boolean;
-}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence'>;
+}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse'>;
 
 export type PermissionRequestCoordinatorCompletion<TResult> = Readonly<{
     result: TResult;

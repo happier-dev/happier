@@ -347,6 +347,8 @@ export type AgentStateRequestCompletion = Readonly<{
      */
     isCurrent?: () => boolean;
     expectedQuestionOccurrence?: AgentStateOutstandingRequest;
+    /** A direct response claims this pending occurrence in the terminal CAS. */
+    directResponse?: Readonly<{ occurrence: AgentStateOutstandingRequest; claim: PermissionResponseClaim }>;
     fallback?: Readonly<{
         toolName: string;
         nativeChoices?: NativePermissionChoicesV1 | null;
@@ -1114,7 +1116,7 @@ export class AgentStateRequestStore {
         // The completed (or fallback) entry takes its stored form with the caller's own secrets (its hosted
         // Session's or detached Run's), wherever the write runs.
         const toStoredCompletedEntry = bindToTranscriptSecretScope(redactAgentStateRequestContent);
-        if (!params.applicationAcknowledged) {
+        if (!params.applicationAcknowledged && !params.directResponse) {
             const state = this.target.readState();
             const responseTarget = readResponseTarget(state?.requests?.[params.requestId]?.responseTarget);
             const apply = responseTarget && this.responseTargetDispatcher.readBeforeCompletionHandler(responseTarget.kind);
@@ -1208,6 +1210,15 @@ export class AgentStateRequestStore {
             return { state: currentState };
         }
         const existingEntry = clonePlainObjectToNullProto(existing);
+        if (params.directResponse) {
+            const { occurrence, claim } = params.directResponse;
+            if (!existingEntry || readResponseTarget(existingEntry.responseTarget)
+                || !matchesOutstandingRequestOccurrence(existingEntry, occurrence)) return { state: currentState };
+            if (hasOpaquePermissionResponseClaim(existingEntry)) {
+                const storedClaim = readPermissionResponseClaim(existingEntry.permissionResponseClaimV1, 'stored');
+                if (!storedClaim || !permissionResponseClaimsEqual(storedClaim, claim)) return { state: currentState };
+            }
+        }
         if (params.expectedQuestionOccurrence && !params.applicationAcknowledged
             && !matchesOutstandingRequestOccurrence(existingEntry, params.expectedQuestionOccurrence)) {
             return { state: currentState };
