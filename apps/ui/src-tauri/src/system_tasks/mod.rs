@@ -56,11 +56,14 @@ pub async fn desktop_uninstall_components(app: AppHandle) -> Result<(), String> 
     tauri::async_runtime::spawn_blocking(move || {
         handle
             .state::<SystemTasksState>()
-            .run_component_cleanup(|| uninstall_desktop_components(&handle))
+            .run_component_cleanup(|| {
+                uninstall_desktop_components(&handle)?;
+                crate::shutdown::prepare_after_component_removal(&handle);
+                Ok(())
+            })
     })
     .await
     .map_err(|error| format!("Desktop component cleanup did not finish: {error}"))??;
-    crate::shutdown::prepare_after_component_removal(&app);
     Ok(())
 }
 

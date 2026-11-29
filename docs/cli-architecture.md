@@ -1016,6 +1016,11 @@ quit, an OS shutdown or a logout that kills the app part-way through leaves it r
 update relaunch never asks at all. Nothing waits on a timer: a quit the webview cannot finish is
 finished by pressing Quit again.
 
+When a native system task is in flight, the desktop shell defers Quit until the task store is
+idle, then runs the same shutdown policy with the original request. A tray status refresh can
+briefly defer Quit without showing a setup error or requiring another click. An executor's final
+result is insufficient to resume Quit until the child has exited.
+
 **Which quit gestures reach the handoff.** Only `app.exit` produces `RunEvent::ExitRequested`, so a
 quit reaches the handoff exactly when it goes through a menu item this app owns. Two menus do, and
 both route through one global menu-event router (`src-tauri/src/menu.rs`), registered once at the app
