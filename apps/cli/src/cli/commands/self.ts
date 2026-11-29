@@ -35,19 +35,8 @@ import {
   type PublicReleaseRingId,
 } from '@happier-dev/release-runtime/releaseRings';
 import { resolveRunningCliPackageManagerOrigin } from '@/cli/runtime/update/cliUpdateFacts';
+import type { ServiceDaemonsRestartAfterUpdate } from '@/cli/runtime/update/restartServiceDaemonAfterUpdate';
 import { reportUpdaterAdmission } from '@/cli/runtime/update/updaterAdmission';
-import {
-  assertWindowsCliUpdateIsOutsideManagedProcessTree,
-  quiesceInstalledCliWindowsPayloadOwners,
-  resolvePayloadOwnerStopTimeoutMs,
-} from '@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners';
-import { planServiceDaemonsRestartAfterUpdate } from '@/cli/runtime/update/restartServiceDaemonAfterUpdate';
-import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
-import { resolveCliVersionFromBinary } from '@/daemon/service/resolveCliVersionFromBinary';
-import { handleSelfMigrateCommand } from './self/handleSelfMigrateCommand';
-import { handleSelfReleaseChannelCommand } from './self/handleSelfReleaseChannelCommand';
-import { maybeRunVersionGatedRuntimeMigration } from './self/maybeRunVersionGatedRuntimeMigration';
-import { maybeRunDoctorRepair } from './self/maybeRunDoctorRepair';
 
 type SelfChannel = PublicReleaseRingId;
 
@@ -296,6 +285,18 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
   })();
   const processEnv = { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir };
 
+  const [
+    { assertWindowsCliUpdateIsOutsideManagedProcessTree, quiesceInstalledCliWindowsPayloadOwners, resolvePayloadOwnerStopTimeoutMs },
+    { planServiceDaemonsRestartAfterUpdate },
+    { evaluateCurrentDaemonOwner },
+    { resolveCliVersionFromBinary },
+  ] = await Promise.all([
+    import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners'),
+    import('@/cli/runtime/update/restartServiceDaemonAfterUpdate'),
+    import('@/daemon/ownership/evaluateCurrentDaemonOwner'),
+    import('@/daemon/service/resolveCliVersionFromBinary'),
+  ]);
+
   await assertWindowsCliUpdateIsOutsideManagedProcessTree();
 
   // Observed before anything changes: on Windows the update stops the payload's processes, and only
@@ -359,6 +360,7 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
   if (restartPlan.kind === 'unmanaged') {
     console.log(chalk.yellow(restartPlan.message));
   }
+  const { maybeRunVersionGatedRuntimeMigration } = await import('./self/maybeRunVersionGatedRuntimeMigration');
   const migrationRan = await maybeRunVersionGatedRuntimeMigration({
     fromVersion: result.previousVersion,
     toVersion: result.targetVersion,
@@ -366,6 +368,7 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     argv: ['repair'],
     commandPath: `${updatedToolName} self migrate`,
   });
+  const { maybeRunDoctorRepair } = await import('./self/maybeRunDoctorRepair');
   await maybeRunDoctorRepair({
     migrationRan,
     channel: effective.channel,
@@ -414,6 +417,10 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
       const installed = lstatSync(binaryPath, { throwIfNoEntry: false })
         ?? lstatSync(installedPaths.currentPath, { throwIfNoEntry: false });
       if (installed) {
+        const [{ resolveCliVersionFromBinary }, { resolvePayloadOwnerStopTimeoutMs }] = await Promise.all([
+          import('@/daemon/service/resolveCliVersionFromBinary'),
+          import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners'),
+        ]);
         installedVersion = resolveCliVersionFromBinary({
           binaryPath,
           platform: process.platform,
@@ -428,22 +435,24 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
     assertManagedGuestCliVersion({ candidateVersion: packageJson.version, installedVersion });
   }
 
-  if (componentId === 'happier-cli') {
-    await assertWindowsCliUpdateIsOutsideManagedProcessTree();
-  }
-
   // The Windows quiesce stops every service daemon of the payload; each one observed running before
   // it comes back once the payload is promoted (R15). A daemon that does not come back is named and
-  // never fails the promotion. Elsewhere nothing is stopped, so nothing is restarted here.
-  const quiescedServiceRestart = componentId === 'happier-cli' && process.platform === 'win32'
-    ? await planServiceDaemonsRestartAfterUpdate({
+  // never fails the promotion.
+  let quiescedServiceRestart: ServiceDaemonsRestartAfterUpdate | undefined;
+  if (componentId === 'happier-cli' && process.platform === 'win32') {
+    const [{ assertWindowsCliUpdateIsOutsideManagedProcessTree, quiesceInstalledCliWindowsPayloadOwners },
+      { planServiceDaemonsRestartAfterUpdate }, { evaluateCurrentDaemonOwner }] = await Promise.all([
+      import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners'),
+      import('@/cli/runtime/update/restartServiceDaemonAfterUpdate'),
+      import('@/daemon/ownership/evaluateCurrentDaemonOwner'),
+    ]);
+    await assertWindowsCliUpdateIsOutsideManagedProcessTree();
+    quiescedServiceRestart = await planServiceDaemonsRestartAfterUpdate({
       channel,
       ownerBeforeUpdate: await evaluateCurrentDaemonOwner(),
       includeOtherServices: true,
       processEnv: process.env,
-    })
-    : null;
-  if (componentId === 'happier-cli') {
+    });
     await quiesceInstalledCliWindowsPayloadOwners({
       channel,
       processEnv: process.env,
@@ -471,6 +480,7 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
   }
 
   if (componentId === 'happier-cli' && !shouldSkipInstallPayloadMigration(process.env)) {
+    const { maybeRunVersionGatedRuntimeMigration } = await import('./self/maybeRunVersionGatedRuntimeMigration');
     const installedPaths = resolveInstalledFirstPartyComponentPaths({
       componentId: 'happier-cli',
       channel,
@@ -512,11 +522,13 @@ export async function handleSelfCliCommand(context: CommandContext): Promise<voi
       return;
     }
     if (sub === 'migrate') {
+      const { handleSelfMigrateCommand } = await import('./self/handleSelfMigrateCommand');
       await handleSelfMigrateCommand(argv.slice(1));
       process.exitCode = 0;
       return;
     }
     if (sub === 'release-channel') {
+      const { handleSelfReleaseChannelCommand } = await import('./self/handleSelfReleaseChannelCommand');
       await handleSelfReleaseChannelCommand(argv.slice(1));
       process.exitCode = 0;
       return;
