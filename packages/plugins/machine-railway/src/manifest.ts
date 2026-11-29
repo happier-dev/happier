@@ -54,6 +54,7 @@ export const PLUGIN = definePlugin({
     declaration: { title: 'Railway account', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
         id: 'oauth', title: 'Sign in with Railway', kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
+        browserReachability: 'unreachable',
         // Railway requires matching access levels. Project creation and project or volume deletion need admin.
         scopes: ['openid', 'email', 'profile', 'offline_access', 'workspace:admin', 'project:admin'],
         postAuthenticationFieldIds: railwayOAuthFields.map(field => field.id),

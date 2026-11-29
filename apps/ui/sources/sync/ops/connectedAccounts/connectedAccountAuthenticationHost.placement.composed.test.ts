@@ -76,6 +76,16 @@ for (const provider of blockedManualProviders) {
         packageName: `@happier-dev/plugins-${provider.directory}` });
     blockedManualInventories.push({ name: provider.name, service: { pluginId: manifest.id, localId: declared.id } });
 }
+const { PLUGIN_MANIFEST: boatManifest } = await import('../../../../../../packages/plugins/machine-boat/src/manifest');
+const boatDescriptor = boatManifest.contributes.connectedAccountDescriptors?.find(value => value.authentication.account);
+const boatTarget = boatDescriptor?.authentication.account;
+if (!boatDescriptor || !boatTarget) throw new Error('Actual Boat Account artifact is missing');
+await prepareAuthenticationInventory(packaged, { manifest: boatManifest, target: boatTarget,
+    projectPath: 'packages/plugins/machine-boat', entryPath: 'packages/plugins/machine-boat/src/manifest.ts',
+    packageName: '@happier-dev/plugins-machine-boat' });
+const boatService = { pluginId: boatManifest.id, localId: boatDescriptor.id };
+const railwayService = blockedManualInventories.find(provider => provider.name === 'Railway')!.service;
+
 const { Platform } = await import('react-native');
 const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -318,10 +328,20 @@ it.each([
     expect(fixture.machineReads()).toBe(0);
 });
 
-it.each(['beginConnect', 'beginReconnect'] as const)('routes Claude %s and its addressed continuation through the selected Machine', async operation => {
+it.each([
+    { name: 'Claude', operation: 'beginConnect', selectedService: service },
+    { name: 'Claude', operation: 'beginReconnect', selectedService: service },
+    { name: 'Boat', operation: 'beginConnect', selectedService: boatService },
+    { name: 'Railway', operation: 'beginConnect', selectedService: railwayService },
+] as const)('routes $name $operation and its addressed continuation through the selected Machine', async ({ operation, selectedService }) => {
     const machineId = 'oauth-executor';
-    const fixture = await restorePlacementAccount({ machineId, supportsAuthentication: true });
-    const input = operation === 'beginConnect' ? { service, modeId: 'oauth', machineId } : { account: fixture.account, machineId };
+    const fixture = await restorePlacementAccount({ service: selectedService, machineId, supportsAuthentication: true });
+    const placementContext = await captureLazyActionAccountContext(fixture.serverId);
+    try {
+        const modes = await createUiConnectedAccountAuthenticationHost(placementContext).readAccountAuthenticationModes(selectedService);
+        expect(modes).toMatchObject({ status: 'available', browserRequiredModeIds: expect.arrayContaining(['oauth']) });
+    } finally { placementContext.dispose(); }
+    const input = operation === 'beginConnect' ? { service: selectedService, modeId: 'oauth', machineId } : { account: fixture.account, machineId };
     const result = await createDefaultActionExecutor().execute(operation === 'beginConnect'
         ? 'connectedServices.authentication.beginConnect' : 'connectedServices.authentication.beginReconnect', input, fixture.context);
     const response = result.ok && result.result && typeof result.result === 'object' ? result.result : {};
@@ -374,7 +394,7 @@ it.each(blockedManualInventories)('routes $name manual Connect through the selec
         const host = createUiConnectedAccountAuthenticationHost(captured);
         const modes = await host.readAccountAuthenticationModes(selectedService);
         expect(modes, JSON.stringify(modes)).toMatchObject({
-            status: 'available', modeIds: [], machineRequiredModeIds: ['token'],
+            status: 'available', browserRequiredModeIds: expect.arrayContaining(['token']),
         });
         const refused = await host.authenticationCommand(undefined, { operation: 'beginConnect', service: selectedService, modeId: 'token' });
         expect(refused).toEqual({ status: 'unavailable', code: 'connected_account_browser_sign_in_machine_unavailable' });

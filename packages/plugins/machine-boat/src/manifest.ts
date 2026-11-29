@@ -169,6 +169,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
       fields: [{ id: 'token', title: 'API key', schema: { type: 'string', minLength: 1 }, secret: true }],
     }, {
       id: 'oauth', kind: 'oauthAuthorizationCode', title: 'Sign in with Boat', pkce: 'required',
+      browserReachability: 'unreachable',
       outcomeReconciliation: 'none', credentialKind: 'oauth', scopes: [...boatOAuthScopes],
     }] } },
     runtime: connectedAccountRuntime,

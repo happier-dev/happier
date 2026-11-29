@@ -240,9 +240,13 @@ proxy vendor tokens. Paste, callback and recovery remain addressed to the origin
 attempt's Machine, retaining that owner's state and PKCE; transport failures
 surface through the existing typed results without automatic retries.
 
-Among portable OAuth modes, only Claude OAuth declares `unreachable`: independent credential-free preflights
+Claude, Boat and Railway OAuth declare `unreachable`. For Claude, credential-free preflights
 on 2026-11-05 returned HTTP 403 and HTTP 400 without Access-Control-Allow-Origin
-for the required JSON POST. Codex device OAuth's HTTP 530 is inconclusive;
+for the required JSON POST. Boat's token response allowed a localhost origin
+and the browser blocked the exchange from the Happier web app. Railway's token
+endpoint allowed the test origin, but the GraphQL preflight for its required
+workspace and project reads allowed only the Railway origin.
+Codex device OAuth's HTTP 530 is inconclusive.
 Cloudflare's rejected unregistered preflight does not establish the behavior of
 its per-client registered origins or CORS-safelisted POST. Antigravity and Codex
 authorization-code OAuth allowed the tested origin in preflight. All four modes

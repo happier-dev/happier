@@ -298,16 +298,17 @@ it.each([
         modeIds: inventories.codex.modeIds, machineModeIds: ['native-import'], declarationLoads: 0, beginStatus: 'awaitingOAuth' },
     { provider: 'Vercel', service: inventories.vercel, defaultModeId: 'oauth', modeIds: ['oauth', 'token'], declarationLoads: 0,
         beginStatus: 'awaitingOAuth', publicClient: 'fixture-vercel-client' },
-    { provider: 'Railway', service: inventories.railway.service, defaultModeId: 'oauth', modeIds: ['oauth'], declarationLoads: 0,
-        machineModeIds: ['token'], beginStatus: 'awaitingOAuth', publicClient: 'fixture-railway-client' },
-    { provider: 'Railway without a Home client', service: inventories.railway.service, defaultModeId: 'oauth', modeIds: ['oauth'],
-        declarationLoads: 0, machineModeIds: ['token'], unavailableCode: 'railway_oauth_public_client_unavailable' },
+    { provider: 'Railway', service: inventories.railway.service, defaultModeId: 'oauth', modeIds: ['oauth', 'token'], declarationLoads: 0,
+        beginStatus: 'awaitingOAuth', publicClient: 'fixture-railway-client', native: true },
+    { provider: 'Railway without a Home client', service: inventories.railway.service, defaultModeId: 'oauth', modeIds: ['oauth', 'token'],
+        declarationLoads: 0, unavailableCode: 'railway_oauth_public_client_unavailable', native: true },
     { provider: 'DigitalOcean', service: inventories.digitalocean.service, defaultModeId: 'oauth', modeIds: ['oauth'], declarationLoads: 0,
         machineModeIds: ['token'], beginStatus: 'awaitingOAuth', publicClient: 'fixture-digitalocean-client' },
     { provider: 'DigitalOcean without a Home client', service: inventories.digitalocean.service, defaultModeId: 'oauth', modeIds: ['oauth'],
         declarationLoads: 0, machineModeIds: ['token'], unavailableCode: 'digitalocean_oauth_public_client_unavailable' },
 ])('demands $provider Account authentication through the service description wrapper', async testCase => {
     const { service, defaultModeId, modeIds, declarationLoads, publicClient } = testCase;
+    nativeHttpHost.available = 'native' in testCase && testCase.native === true;
     const railway = testCase.provider === 'Railway';
     const digitalocean = testCase.provider === 'DigitalOcean';
     const hostScopes = railway
