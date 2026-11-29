@@ -835,7 +835,12 @@ export function createAccountArtifactStore(params: Readonly<{
         if (!header || typeof header !== 'object' || Array.isArray(header) || Object.keys(header).length === 0) {
           throw new ArtifactEncryptionMaterialUnavailableError();
         }
-        if (options?.prepareRecipients !== false) await prepare(stored, codec, options?.signal, options?.authorizationHeaders);
+        if (options?.prepareRecipients !== false && codec.mode === 'e2ee') {
+          await prepare(stored, codec, options?.signal, options?.authorizationHeaders);
+          options?.signal?.throwIfAborted();
+          // Recipient repair crosses a write boundary during which the Account can convert.
+          await assertOwnerAccountMode(stored, undefined, options);
+        }
         options?.signal?.throwIfAborted();
         const provenance = stored.bodyVersion === undefined ? undefined
           : readProvenance(await openProvenanceCodec(stored), stored.provenance, stored.id, stored.bodyVersion);
