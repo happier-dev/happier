@@ -595,4 +595,51 @@ describe("mintDirectRouteGrantV1", () => {
             deriveSpy.mockRestore();
         }
     });
+
+    it("memoizes explicit signing key material, isolates caller mutations, and re-derives on key change or mode switch", () => {
+        const fromSecretSpy = vi.spyOn(tweetnacl.sign.keyPair, "fromSecretKey");
+        try {
+            const firstKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+            const secondKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+            const firstEnv: NodeJS.ProcessEnv = {
+                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "explicit_1",
+                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(firstKey.secretKey),
+            };
+            const first = resolvePeerMediationGrantSigningConfig(firstEnv);
+            const second = resolvePeerMediationGrantSigningConfig(firstEnv);
+            expect(first.ok).toBe(true);
+            expect(second.ok).toBe(true);
+            if (!first.ok || !second.ok) throw new Error("expected explicit signing config");
+            expect(second.capability).toEqual(first.capability);
+            expect(new Uint8Array(second.secretKey)).toEqual(new Uint8Array(first.secretKey));
+            expect(fromSecretSpy).toHaveBeenCalledTimes(1);
+
+            // Mutating a returned secretKey must not corrupt the cached explicit key.
+            first.secretKey.fill(0);
+            const third = resolvePeerMediationGrantSigningConfig(firstEnv);
+            expect(third.ok).toBe(true);
+            if (!third.ok) throw new Error("expected explicit signing config");
+            expect(new Uint8Array(third.secretKey)).toEqual(new Uint8Array(firstKey.secretKey));
+            expect(fromSecretSpy).toHaveBeenCalledTimes(1);
+
+            // Rotating explicit private key must derive the new key immediately.
+            const rotated = resolvePeerMediationGrantSigningConfig({
+                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "explicit_2",
+                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(secondKey.secretKey),
+            });
+            expect(rotated.ok).toBe(true);
+            if (!rotated.ok) throw new Error("expected rotated explicit signing config");
+            expect(rotated.capability.publicKey).toBe(toBase64Url(secondKey.publicKey));
+            expect(fromSecretSpy).toHaveBeenCalledTimes(2);
+
+            // Switching to master-secret mode clears the explicit cache so returning re-derives cleanly.
+            const master = resolvePeerMediationGrantSigningConfig({ HANDY_MASTER_SECRET: "switch-mode-secret" });
+            expect(master.ok).toBe(true);
+            const afterSwitch = resolvePeerMediationGrantSigningConfig(firstEnv);
+            expect(afterSwitch.ok).toBe(true);
+            expect(fromSecretSpy).toHaveBeenCalledTimes(3);
+        } finally {
+            fromSecretSpy.mockRestore();
+        }
+    });
 });

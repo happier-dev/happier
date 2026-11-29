@@ -163,6 +163,7 @@ export function resolvePeerMediationGrantSigningConfig(
         env[FEATURE_ENV_KEYS.peerMediationRouteGrantSigningExpiresAt],
     ];
     if (explicitFields.every((value) => value === undefined)) {
+        memoizedExplicitSigningKey = null;
         const masterSecret = (env.HANDY_MASTER_SECRET ?? "").trim();
         if (masterSecret) {
             let resolved = memoizedMasterSecretSigningConfig;
@@ -189,18 +190,30 @@ export function resolvePeerMediationGrantSigningConfig(
                 },
             };
         }
+        memoizedMasterSecretSigningConfig = null;
+    } else {
+        memoizedMasterSecretSigningConfig = null;
     }
 
     const keyId = env[FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]?.trim() ?? "";
-    if (!keyId) return { ok: false, reasonCode: "missing_key_id" };
+    if (!keyId) {
+        memoizedExplicitSigningKey = null;
+        return { ok: false, reasonCode: "missing_key_id" };
+    }
 
     const privateKey = env[FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]?.trim() ?? "";
-    if (!privateKey) return { ok: false, reasonCode: "missing_private_key" };
+    if (!privateKey) {
+        memoizedExplicitSigningKey = null;
+        return { ok: false, reasonCode: "missing_private_key" };
+    }
 
     let resolvedExplicit = memoizedExplicitSigningKey;
     if (!resolvedExplicit || resolvedExplicit.privateKey !== privateKey) {
         const secretKey = normalizeSigningSecretKey(privateKey);
-        if (!secretKey) return { ok: false, reasonCode: "invalid_private_key" };
+        if (!secretKey) {
+            memoizedExplicitSigningKey = null;
+            return { ok: false, reasonCode: "invalid_private_key" };
+        }
         const publicKey = tweetnacl.sign.keyPair.fromSecretKey(secretKey).publicKey;
         resolvedExplicit = {
             privateKey,

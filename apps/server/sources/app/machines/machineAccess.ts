@@ -483,6 +483,7 @@ function callerDataEncryptionKeyFromFacts(row: Pick<MachineFacts, 'id' | 'dataEn
 export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; machineIds: readonly string[];
     includeRecipientWork?: true | 'owned';
+    includeManagedWakeAvailability?: false;
     discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
     /** Host-verified finite admission; does not waive mode or recipient-envelope readiness. */
     admission?: SocketRpcMachineAdmissionContextV1;
@@ -527,9 +528,11 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
             callerDataEncryptionKey: key,
         });
     }
-    for (const machine of await withManagedWakeAvailabilityInTx(tx, [...result.values()].map(opening => opening.machine), rows)) {
-        const opening = result.get(machine.id);
-        if (opening) opening.machine = machine;
+    if (input.includeManagedWakeAvailability !== false) {
+        for (const machine of await withManagedWakeAvailabilityInTx(tx, [...result.values()].map(opening => opening.machine), rows)) {
+            const opening = result.get(machine.id);
+            if (opening) opening.machine = machine;
+        }
     }
     const managed = input.includeRecipientWork ? [...result.values()].filter(opening => (input.includeRecipientWork !== 'owned' || opening.owned)
         && opening.access.role === 'manage'
@@ -862,14 +865,9 @@ export async function lockMachinePublicationInTx(tx: Tx, machineId: string): Pro
 }
 
 /** Fence existing and prospective recipients before authority, key or grant reads. */
-export async function acquireMachineAccessPublicationLocksInTx(
-    tx: Tx,
-    machineId: string,
-    principal?: PrincipalRefV1,
-): Promise<Readonly<{ principalMemberAccountIds?: readonly string[] }>> {
+export async function acquireMachineAccessPublicationLocksInTx(tx: Tx, machineId: string, principal?: PrincipalRefV1): Promise<void> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
-    if (provider === 'sqlite') return {};
-    let principalMemberAccountIds: readonly string[] | undefined;
+    if (provider === 'sqlite') return;
     const readAudience = async () => {
         const machineIds = await expandMachineIdsWithManagedGuestsInTx(tx, [machineId]);
         const accountIds = [...new Set([...(await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds)).values()].flat())];
@@ -877,17 +875,11 @@ export async function acquireMachineAccessPublicationLocksInTx(
         else if (principal?.kind === 'team') {
             const team = await tx.team.findUnique({ where: { id: principal.teamId },
                 select: { memberships: { select: { accountId: true } } } });
-            if (team) {
-                principalMemberAccountIds = team.memberships.map(member => member.accountId);
-                accountIds.push(...principalMemberAccountIds);
-            }
+            accountIds.push(...team?.memberships.map(member => member.accountId) ?? []);
         } else if (principal?.kind === 'group') {
             const group = await tx.teamGroup.findUnique({ where: { id: principal.groupId },
                 select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } });
-            if (group) {
-                principalMemberAccountIds = group.memberships.map(member => member.teamMembership.accountId);
-                accountIds.push(...principalMemberAccountIds);
-            }
+            accountIds.push(...group?.memberships.map(member => member.teamMembership.accountId) ?? []);
         }
         return accountIds;
     };
@@ -896,11 +888,10 @@ export async function acquireMachineAccessPublicationLocksInTx(
     await lockMachinePublicationInTx(tx, machineId);
     // Materialization consumes the admitted audience; terminal publication
     // retains its locked CAS checks without repeating recipient discovery.
-    return principalMemberAccountIds === undefined ? {} : { principalMemberAccountIds };
 }
 /** Idempotent per-principal grants; Manage can delegate Manage without replacing custody. */
 export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Readonly<{ principal: PrincipalRefV1; level: 'view' | 'admin' }>): Promise<MachineAccessMutationResultV1> {
-    const locked = await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
+    await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
     const row = await managerInTx(tx, input);
     if (!row) return refusal('access_denied');
     if (row.kind !== 'persistent') return refusal('unsupported_operation');
@@ -925,7 +916,7 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
     const principalError = await validateResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
         ownerAccountId: row.accountId, principal, hasExistingGrant: previous !== null });
     if (principalError) return refusal(principalError === 'subject_not_found' ? 'principal_not_found' : 'principal_ineligible');
-    let targetAccountIds: readonly string[] = [];
+    let targetAccountIds: string[] = [];
     if (principal.kind === 'account') {
         if (resourceMode(row) === 'e2ee') {
             const account = await tx.account.findUniqueOrThrow({ where: { id: principal.accountId }, select: RECIPIENT_READINESS_SELECT });
@@ -933,8 +924,6 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
             if (readiness.status === 'unavailable' && readiness.reason === 'plain_account') return refusal('recipient_encryption_incompatible');
         }
         targetAccountIds = [principal.accountId];
-    } else if (locked.principalMemberAccountIds !== undefined) {
-        targetAccountIds = locked.principalMemberAccountIds;
     } else if (principal.kind === 'team') {
         const team = await tx.team.findUniqueOrThrow({ where: { id: principal.teamId }, select: { memberships: { select: { accountId: true } } } });
         targetAccountIds = team.memberships.map(member => member.accountId);
