@@ -11,6 +11,45 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 describe('production collector host', () => {
+    it('recovers a reset assignment read with a fresh publisher proof and preserves access refusals', async () => {
+        const proofs: Array<string | string[] | undefined> = [];
+        const assignments = [{ environmentId: 'team-environment', teamId: 'team-a', tokenHash: 'a'.repeat(64) }];
+        const server = createServer(async (request, response) => {
+            for await (const _ of request) {
+                // Read the submitted body before dropping the first response.
+            }
+            proofs.push(request.headers[PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]);
+            if (proofs.length === 1) {
+                request.socket.destroy();
+                return;
+            }
+            response.setHeader('Content-Type', 'application/json');
+            if (proofs.length === 2) {
+                response.end(JSON.stringify({ ok: true, assignments }));
+                return;
+            }
+            response.statusCode = 403;
+            response.end(JSON.stringify({ ok: false, error: 'deployment_access_denied' }));
+        });
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        cleanups.push(async () => {
+            server.closeAllConnections();
+            await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        });
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('missing address');
+        let nextProof = 0;
+        const service = createDeploymentTelemetryHost({
+            serverBaseUrl: `http://127.0.0.1:${address.port}`, token: 'account-token', machineId: 'collector-a',
+            createPublisherHeader: () => `installation-proof-${++nextProof}`,
+            subscribeMachineChanges: () => () => {}, onRefreshError: () => {},
+        }).bind(new AbortController().signal);
+
+        await expect(service.readAssignments()).resolves.toEqual(assignments);
+        await expect(service.readAssignments()).rejects.toMatchObject({ response: { status: 403 } });
+        expect(proofs).toEqual(['installation-proof-1', 'installation-proof-2', 'installation-proof-3']);
+    });
+
     it('uses only the explicit deployed-App port and refuses malformed declarations when the role reads it', () => {
         function createWithPort(port?: string) {
             return createDeploymentTelemetryHost({ serverBaseUrl: 'http://fixture', token: 'token', machineId: 'collector',

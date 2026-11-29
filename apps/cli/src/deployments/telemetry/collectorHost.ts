@@ -1,6 +1,7 @@
 import type { DeploymentTelemetryServiceV1 } from '@happier-dev/plugin-sdk';
 import { DeploymentTelemetryAssignmentsV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createDefaultPluginInstallationPublisherHeader, type CreatePluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -68,17 +69,27 @@ export function createDeploymentTelemetryHost(options: DeploymentTelemetryHostOp
                     return readDeployedTelemetryPort(options.environment ?? process.env);
                 },
                 async readAssignments(request = {}) {
-                    signal.throwIfAborted();
+                    const assignmentSignal = request.signal ? AbortSignal.any([signal, request.signal]) : signal;
                     const body = {};
-                    const publisherHeader = await (options.createPublisherHeader ?? createDefaultPluginInstallationPublisherHeader)({ method: 'POST', path, body });
-                    if (!publisherHeader) throw new Error('telemetry_assignment_publisher_proof_unavailable');
-                    const response = await axios.post(`${options.serverBaseUrl}${path}`, body, {
-                        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-                            Authorization: `Bearer ${options.token}`,
-                            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader },
-                        signal: request.signal ? AbortSignal.any([signal, request.signal]) : signal,
-                    });
-                    return DeploymentTelemetryAssignmentsV1Schema.parse(response.data).assignments;
+                    const read = async () => {
+                        assignmentSignal.throwIfAborted();
+                        const publisherHeader = await (options.createPublisherHeader ?? createDefaultPluginInstallationPublisherHeader)({ method: 'POST', path, body });
+                        if (!publisherHeader) throw new Error('telemetry_assignment_publisher_proof_unavailable');
+                        const response = await axios.post(`${options.serverBaseUrl}${path}`, body, {
+                            headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                                Authorization: `Bearer ${options.token}`,
+                                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader },
+                            signal: assignmentSignal,
+                        });
+                        return DeploymentTelemetryAssignmentsV1Schema.parse(response.data).assignments;
+                    };
+                    try {
+                        return await read();
+                    } catch (error) {
+                        if (readNormalizedConnectionErrorCode(error) !== 'ECONNRESET') throw error;
+                        // The assignment snapshot is read-only. A lost response may have spent its proof.
+                        return read();
+                    }
                 },
                 subscribeAssignmentsChanged(refresh) {
                     signal.throwIfAborted();
