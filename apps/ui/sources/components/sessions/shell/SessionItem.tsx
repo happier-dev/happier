@@ -1277,9 +1277,12 @@ const SessionItemContent = React.memo(
         // task list > managed Sessions; a completed count only while unread, D1; a note's own age only when it
         // predates the latest turn end, D4). A workflow step's row speaks its run instead.
         // Row details (View › Row details) choose whether these draw; rows outside the Sessions list keep both.
-        const nowLine = workflowOccurrence || rowContext?.currentWork === false
-            ? undefined : presentSessionAwarenessNowLineV1(sessionStatus.awareness);
-        const nowLineIsNote = sessionStatus.awareness.nowLineKind === 'note';
+        const isCoordinator = deriveSessionCoordinatorV1(resolvedSession) === true;
+        const asksTopic = isCoordinator ? sessionStatus.awareness.asksTopic : undefined;
+        const nowLine = workflowOccurrence || rowContext?.currentWork === false ? undefined
+            : asksTopic ? t('sessionWork.list.asksTopic', { topic: asksTopic })
+            : presentSessionAwarenessNowLineV1(sessionStatus.awareness);
+        const nowLineIsNote = !asksTopic && sessionStatus.awareness.nowLineKind === 'note';
         // A paused Bot starts nothing new until resumed (lab session-orchestration list-L1); its line says so before any other.
         const botPausedLine = resolvedSession.botPausedAt != null && Boolean(resolvedSessionMetadata?.bot)
             ? t('sessionWork.list.botPaused') : null;
@@ -1330,7 +1333,6 @@ const SessionItemContent = React.memo(
             />
         ) : null;
         // The one derivation the Only-coordinators filter uses; the row reads it, never a stored flag.
-        const isCoordinator = deriveSessionCoordinatorV1(resolvedSession) === true;
         const reportsAccessibilityLabel = [
             normalizedReportsDepth > 0 ? t('sessionWork.list.level', { level: normalizedReportsDepth + 1 }) : null,
             isCoordinator ? t('sessionWork.list.coordinator') : null,

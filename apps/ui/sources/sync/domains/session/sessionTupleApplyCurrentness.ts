@@ -91,6 +91,7 @@ type SessionRequestProjection = SessionTupleOrderingFields & Partial<Pick<Sessio
     hasPendingPermissionRequests?: boolean;
     hasPendingUserActionRequests?: boolean;
     currentRequestRef?: CollectionSessionRequestIdentity | null;
+    asksTopic?: string;
 };
 
 export function shouldPreserveSessionRequestProjection(
@@ -129,6 +130,7 @@ export function reconcileSessionRequestProjection<T extends SessionRequestProjec
     for (const key of [
         'pendingPermissionRequestCount', 'pendingUserActionRequestCount',
         'hasPendingPermissionRequests', 'hasPendingUserActionRequests', 'pendingRequestObservedAt', 'currentRequestRef',
+        'asksTopic',
     ] as const) preserve(key);
     return next;
 }
@@ -137,6 +139,7 @@ export function reconcileSessionRequestProjection<T extends SessionRequestProjec
 export const sessionTupleProjectionFields = [
     'agentState', 'agentStateVersion', 'pendingPermissionRequestCount', 'pendingUserActionRequestCount',
     'pendingRequestObservedAt', 'hasPendingPermissionRequests', 'hasPendingUserActionRequests', 'currentRequestRef',
+    'asksTopic',
     'metadataLayoutVersion', 'metadataProjection', 'metadata', 'metadataVersion',
     'ownerMetadataView', SESSION_OWNER_METADATA_PROJECTION, 'composerOptionsInput',
 ] as const satisfies readonly (keyof SessionTupleProjection)[];

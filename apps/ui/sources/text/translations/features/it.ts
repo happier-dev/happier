@@ -16139,6 +16139,7 @@ const it: typeof en = {
         hideReports: ({ name }) => `Nascondi le sessioni sotto ${name}`,
         reportsWorking: ({ count }) => `${count} al lavoro`,
         botPaused: 'In pausa · non parte nulla di nuovo',
+        asksTopic: ({ topic }) => `Chiede: ${topic}`,
         reportsNeedYou: ({ count }) => (count === 1 ? '1 sottosessione ha bisogno di te' : `${count} sottosessioni hanno bisogno di te`),
         reportsDoneA11y: ({ finished, total }) => `${finished} di ${total} sottosessioni completate`,
         progressA11y: ({ label, done, total }) => (label ? `${label}, ${done} di ${total} completati` : `${done} di ${total} completati`),

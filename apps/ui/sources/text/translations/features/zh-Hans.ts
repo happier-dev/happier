@@ -16015,6 +16015,7 @@ const zhHans: typeof en = {
         hideReports: ({ name }) => `隐藏 ${name} 下的会话`,
         reportsWorking: ({ count }) => `${count} 个进行中`,
         botPaused: '已暂停 · 不会开始新的工作',
+        asksTopic: ({ topic }) => `提问：${topic}`,
         reportsNeedYou: ({ count }) => `${count} 个子会话需要你`,
         reportsDoneA11y: ({ finished, total }) => `${total} 个子会话中已完成 ${finished} 个`,
         progressA11y: ({ label, done, total }) => (label ? `${label}，${total} 项中已完成 ${done} 项` : `${total} 项中已完成 ${done} 项`),

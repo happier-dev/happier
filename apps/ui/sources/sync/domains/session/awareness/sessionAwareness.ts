@@ -2,6 +2,7 @@ import type { UiSessionManagedWakeFacts } from '../attention/runtimePresentation
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
+import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { readSessionRuntimeWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { readSessionTerminalControlServiceabilityStateV1 } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -152,12 +153,22 @@ export function createUiSessionAwarenessInput(
     };
 }
 
+export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSessionManagedWakeFacts & Readonly<{ asksTopic?: string }>;
+
 export function projectUiSessionAwareness(
     session: Session | SessionListRenderableSession,
     nowMs: number,
     options?: UiSessionAwarenessOptions,
-): SessionAwarenessProjectionV1 & UiSessionManagedWakeFacts {
+): UiSessionAwarenessProjection {
     const awareness = projectSessionAwarenessV1(createUiSessionAwarenessInput(session, nowMs, options));
-    return options?.managedWakeProjection || options?.managedWakeMachine ? { ...awareness,
-        managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine } : awareness;
+    const row = options?.presentationSource?.row ?? (!('agentState' in session) ? session : undefined);
+    const asksTopic = isSessionAwarenessContentReadableV1(awareness.encryption) && awareness.operational.reasons.includes('action_required')
+        ? row?.asksTopic : undefined;
+    if (!asksTopic && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
+    return { ...awareness,
+        ...(asksTopic ? { asksTopic } : {}),
+        ...(options?.managedWakeProjection || options?.managedWakeMachine ? {
+            managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine,
+        } : {}),
+    };
 }

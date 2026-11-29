@@ -9,6 +9,34 @@ import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessio
 import { resolveSessionPersonalAttentionForViewer } from '../readState/sessionViewerAttention';
 
 describe('UI Session awareness acquisition adapter', () => {
+    it('publishes only changed question topics from the compact list projection', () => {
+        const ask = { kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: 1_000,
+            arguments: { questions: [{ question: 'Who gets rc.2 on TestFlight?' }] } };
+        const source = createSessionFixture({ id: 'lead', encryptionMode: 'plain', active: true, activeAt: 1_000,
+            presence: 'online', agentState: { requests: { ask } } });
+        const buildRow = (session: typeof source, previous?: ReturnType<typeof buildSessionListRenderableFromSession>) =>
+            buildSessionListRenderableFromSession(session, previous, []);
+        const row = buildRow(source);
+        expect(projectUiSessionAwareness(row, 1_001)).toHaveProperty('asksTopic', 'Who gets rc.2 on TestFlight?');
+        const peerSessions = Array.from({ length: 999 }, (_, index) =>
+            createSessionFixture({ id: `peer-${index}`, encryptionMode: 'plain', active: false }));
+        const peers = peerSessions.map(peer => buildRow(peer));
+        const initialRows = [row, ...peers];
+        const changed = buildRow({ ...source, agentStateVersion: source.agentStateVersion + 1,
+            agentState: { requests: { ask: { ...ask,
+                arguments: { questions: [{ question: 'Which build should ship?' }] },
+            } } } }, row);
+        const publishedRows = [changed, ...peerSessions.map((peer, index) => buildRow(peer, peers[index]))];
+        expect(publishedRows.filter((next, index) => next !== initialRows[index])).toEqual([changed]);
+        expect(projectUiSessionAwareness(changed, 1_001)).toHaveProperty('asksTopic', 'Which build should ship?');
+        expect(buildRow(source, row)).toBe(row);
+        const cleared = buildRow({ ...source, agentStateVersion: source.agentStateVersion + 2,
+            agentState: { requests: {} } }, changed);
+        expect(projectUiSessionAwareness(cleared, 1_001)).not.toHaveProperty('asksTopic');
+        expect(projectUiSessionAwareness({ ...row, encryptionMode: 'e2ee',
+            encryptedContentAvailability: 'encrypted_content_unavailable' }, 1_001)).not.toHaveProperty('asksTopic');
+    });
+
     it('retains compact server question attention without a request ledger only while running and unarchived', () => {
         const row = createSessionListRenderableSessionFixture({ active: true, activeAt: 1_000,
             hasPendingPermissionRequests: false, hasPendingUserActionRequests: true, pendingRequestObservedAt: 1_000 });

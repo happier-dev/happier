@@ -533,6 +533,7 @@ export function buildRenderableFromRowAndCache(
             guardState: previous.guardState,
             workerQuestionHandling: previous.workerQuestionHandling,
             currentRequestRef: previous.currentRequestRef,
+            asksTopic: previous.asksTopic,
         }) : renderable;
     }
     const existingSessionRenderable = existingSession
@@ -1037,6 +1038,10 @@ function buildHydratedSessionRenderablePatch(
     if (tupleCurrentness.agentStateCurrent
         && !areCollectionSessionRequestIdentitiesEqual(hydratedRenderable.currentRequestRef, currentRenderable.currentRequestRef)) {
         patch.currentRequestRef = hydratedRenderable.currentRequestRef;
+        patch.agentStateVersion = hydratedRenderable.agentStateVersion;
+    }
+    if (tupleCurrentness.agentStateCurrent && hydratedRenderable.asksTopic !== currentRenderable.asksTopic) {
+        patch.asksTopic = hydratedRenderable.asksTopic;
         patch.agentStateVersion = hydratedRenderable.agentStateVersion;
     }
 

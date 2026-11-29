@@ -16030,6 +16030,7 @@ const es: typeof en = {
         hideReports: ({ name }) => `Ocultar las sesiones bajo ${name}`,
         reportsWorking: ({ count }) => `${count} trabajando`,
         botPaused: 'En pausa · no empieza nada nuevo',
+        asksTopic: ({ topic }) => `Pregunta: ${topic}`,
         reportsNeedYou: ({ count }) => (count === 1 ? '1 subsesión te necesita' : `${count} subsesiones te necesitan`),
         reportsDoneA11y: ({ finished, total }) => `${finished} de ${total} subsesiones hechas`,
         progressA11y: ({ label, done, total }) => (label ? `${label}, ${done} de ${total} hechos` : `${done} de ${total} hechos`),

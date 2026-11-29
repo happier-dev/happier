@@ -1,7 +1,7 @@
 import { readUiSessionAwarenessWorkStatus, type UiSessionManagedWakeFacts } from '@/sync/domains/session/attention/runtimePresentation';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
+import { projectUiSessionAwareness, type UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { resolveSessionAwarenessContentLabel } from '@/sync/domains/session/awareness/sessionAwarenessContentLabels';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
@@ -92,7 +92,7 @@ export interface SessionStatus {
      * that has a `SessionStatus` always has the semantic answer too, so none of them needs a
      * second derivation path to fall back to.
      */
-    awareness: import('@happier-dev/protocol/sessions/awareness/projectionV1').SessionAwarenessProjectionV1 & UiSessionManagedWakeFacts;
+    awareness: UiSessionAwarenessProjection;
     state: SessionAwarenessPresentationStateV1;
     isConnected: boolean;
     bucket: ReturnType<typeof readSessionAwarenessWorkStatusV1>['bucket'];

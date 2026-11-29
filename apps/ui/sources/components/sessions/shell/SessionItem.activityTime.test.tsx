@@ -8,6 +8,7 @@ import {
     type TreeDropOverlaySharedValues,
 } from '@/components/ui/treeDragDrop/ui/treeDropOverlayTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionStatus } from '@/utils/sessions/sessionUtils';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
@@ -257,6 +258,21 @@ describe('SessionItem activity time', () => {
             rowViewModel={createSessionItemRowViewModel({ session: plain, serverId: 'server_a' })}
             serverId="server_a" pinned={false} selected={false} compact={false} />);
         expect(session.getTextContent()).not.toContain(t('sessionWork.list.botPaused'));
+    });
+
+    it('shows the current question topic on a Lead row', async () => {
+        const session = createSession('lead-question');
+        const row = {
+            ...buildSessionListRenderableFromSession({ ...session, agentState: { requests: {
+                ask: { kind: 'user_action', tool: 'AskUserQuestion', createdAt: Date.now(),
+                    arguments: { questions: [{ question: 'Who gets rc.2 on TestFlight?' }] } },
+            } } }, undefined, []),
+            receivedRuleCount: 1,
+        };
+        const screen = await renderScreen(<ArchiveProgressSessionItem session={row}
+            rowViewModel={createSessionItemRowViewModel({ session: row, serverId: 'server_a' })}
+            serverId="server_a" pinned={false} selected={false} compact={false} />);
+        expect(screen.getTextContent()).toContain(t('sessionWork.list.asksTopic', { topic: 'Who gets rc.2 on TestFlight?' }));
     });
 
     it('does not present inventory absence as withdrawn access on a live Session row', async () => {

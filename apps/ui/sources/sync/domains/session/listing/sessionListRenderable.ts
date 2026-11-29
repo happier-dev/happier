@@ -1,4 +1,5 @@
 import { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -256,6 +257,8 @@ export interface SessionListRenderableSession {
     pendingRequestObservedAt?: number | null;
     /** Memory-only address of the current request; no arguments, transcript or Session body. */
     currentRequestRef?: CollectionSessionRequestIdentity | null;
+    /** Opened, memory-only presentation from the same request projection as the address. */
+    asksTopic?: string;
     hasUnreadMessages?: boolean;
     /** Derived client operation presentation; never persisted as runtime authority. */
     archiving?: boolean;
@@ -632,21 +635,33 @@ export function buildSessionListRenderableFromSession(
     } : session;
     const pending = derivePendingRequestFlagsFromSession(pendingSession, messages, statesCache);
     const pendingRequestObservedAt = deriveLatestPendingRequestObservedAtFromSession(pendingSession, messages, statesCache);
-    const currentRequestRef = (() => {
+    const { currentRequestRef, asksTopic } = (() => {
         // An opened display omits both request ledgers. Even a retained, current Agent-state
         // witness cannot prove that newer shared metadata has no Action confirmation.
-        if (openedDisplay && metadataUndecided) return undefined;
-        if (preservePendingFlags) return pending.hasPendingPermissionRequests || pending.hasPendingUserActionRequests
-            ? previous?.currentRequestRef ?? null : null;
+        if (openedDisplay && metadataUndecided) return {};
+        if (preservePendingFlags) return {
+            currentRequestRef: pending.hasPendingPermissionRequests || pending.hasPendingUserActionRequests
+                ? previous?.currentRequestRef ?? null : null,
+            asksTopic: pending.hasPendingUserActionRequests ? previous?.asksTopic : undefined,
+        };
         const reason = pending.hasPendingPermissionRequests ? 'permission_required'
             : pending.hasPendingUserActionRequests ? 'user_action_required' : null;
         // Reuse this derivation's held Agent/shared-action facts and transcript aggregate. Never
         // consult storage or hydrate a Session just to acquire a row's request identity.
-        const request = reason ? selectOldestPendingRequest(listPendingSessionRequests(session, messages ?? [], statesCache)
-            .filter(value => resolvePendingRequestAttentionReasonV1(value) === reason)) : null;
+        const requests = reason ? listPendingSessionRequests(session, messages ?? [], statesCache) : [];
+        const request = selectOldestPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === reason));
+        const question = reason === 'user_action_required' ? request : pending.hasPendingUserActionRequests
+            ? selectOldestPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === 'user_action_required'))
+            : null;
+        const topic = question ? buildAgentRequestSemanticSummary({
+            kind: question.kind, toolName: question.tool, toolInput: question.arguments, questionV1: question.questionV1,
+        }).firstQuestionText : null;
         const identity = request ? createCollectionSessionRequestIdentity(request) : null;
-        return areCollectionSessionRequestIdentitiesEqual(previous?.currentRequestRef, identity)
-            ? previous?.currentRequestRef ?? null : identity;
+        return {
+            currentRequestRef: areCollectionSessionRequestIdentitiesEqual(previous?.currentRequestRef, identity)
+                ? previous?.currentRequestRef ?? null : identity,
+            asksTopic: topic ?? undefined,
+        };
     })();
     const previousMetadata: ReturnType<typeof readSessionListRenderableMetadataComparisonFromRenderable> = previous?.metadata
         ? readSessionListRenderableMetadataComparisonFromRenderable(previous.metadata)
@@ -846,6 +861,7 @@ export function buildSessionListRenderableFromSession(
             : {}),
         pendingRequestObservedAt,
         currentRequestRef,
+        asksTopic,
         hasUnreadMessages: deriveSessionListRenderableHasUnreadMessagesFromSession({
             ...session,
             latestReadyEventSeq,
@@ -937,6 +953,7 @@ function preserveSessionListRenderablePendingFlags(
         hasPendingUserActionRequests: previous.hasPendingUserActionRequests,
         pendingRequestObservedAt: preserveMissingFlags ? previous.pendingRequestObservedAt ?? null : next.pendingRequestObservedAt,
         currentRequestRef: preserveMissingFlags ? previous.currentRequestRef ?? null : next.currentRequestRef,
+        asksTopic: preserveMissingFlags ? previous.asksTopic : next.asksTopic,
     };
     if (preserveMissingFlags) return retainedPendingProjection;
     // An unopened inactive replay can omit proved-empty flags. Retain them only
@@ -1190,6 +1207,7 @@ export function areSessionListRenderablesEqual(
         && (previous.hasPendingUserActionRequests ?? null) === (next.hasPendingUserActionRequests ?? null)
         && (previous.pendingRequestObservedAt ?? null) === (next.pendingRequestObservedAt ?? null)
         && areCollectionSessionRequestIdentitiesEqual(previous.currentRequestRef, next.currentRequestRef)
+        && previous.asksTopic === next.asksTopic
         && (previous.hasUnreadMessages === true) === (next.hasUnreadMessages === true)
         && (previous.keepVisibleWhenInactive === true) === (next.keepVisibleWhenInactive === true)
         && (previous.metadataUnavailable === true) === (next.metadataUnavailable === true)
@@ -1445,6 +1463,7 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     if (JSON.stringify(previous.agentActivityHeadline ?? null) !== JSON.stringify(next.agentActivityHeadline ?? null)) return false;
     if (JSON.stringify(previous.forkV1 ?? null) !== JSON.stringify(next.forkV1 ?? null)) return false;
     if (previous.workDisplay !== next.workDisplay) return false;
+    if (previous.asksTopic !== next.asksTopic) return false;
     if (previous.workflowHeadline !== next.workflowHeadline) return false;
     if (JSON.stringify(previous.guardState ?? null) !== JSON.stringify(next.guardState ?? null)) return false;
     if (!areSessionListRenderableMetadataComparisonsEqual(

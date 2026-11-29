@@ -16075,6 +16075,7 @@ const ja: typeof en = {
         hideReports: ({ name }) => `${name} の下のセッションを隠す`,
         reportsWorking: ({ count }) => `${count} 件作業中`,
         botPaused: '一時停止中 · 新しい作業は始まりません',
+        asksTopic: ({ topic }) => `質問：${topic}`,
         reportsNeedYou: ({ count }) => `${count} 件のサブセッションが対応待ち`,
         reportsDoneA11y: ({ finished, total }) => `${total} 件中 ${finished} 件のサブセッションが完了`,
         progressA11y: ({ label, done, total }) => (label ? `${label}、${total} 件中 ${done} 件完了` : `${total} 件中 ${done} 件完了`),

@@ -201,6 +201,7 @@ export const en = {
         hideReports: ({ name }: { name: string }) => `Hide sessions under ${name}`,
         reportsWorking: ({ count }: { count: number }) => `${count} working`,
         botPaused: 'Paused · nothing new starts',
+        asksTopic: ({ topic }: { topic: string }) => `Asks: ${topic}`,
         reportsNeedYou: ({ count }: { count: number }) => (count === 1 ? '1 sub-session needs you' : `${count} sub-sessions need you`),
         reportsDoneA11y: ({ finished, total }: { finished: number; total: number }) => `${finished} of ${total} sub-sessions done`,
         progressA11y: ({ label, done, total }: { label: string; done: number; total: number }) => (label ? `${label}, ${done} of ${total} done` : `${done} of ${total} done`),

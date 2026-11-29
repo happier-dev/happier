@@ -16165,6 +16165,7 @@ const ru: typeof en = {
         hideReports: ({ name }) => `Скрыть сессии под ${name}`,
         reportsWorking: ({ count }) => `В работе: ${count}`,
         botPaused: 'На паузе · ничего нового не запускается',
+        asksTopic: ({ topic }) => `Спрашивает: ${topic}`,
         reportsNeedYou: ({ count }) => `Подсессий ждут вас: ${count}`,
         reportsDoneA11y: ({ finished, total }) => `Готово ${finished} из ${total} подсессий`,
         progressA11y: ({ label, done, total }) => (label ? `${label}, готово ${done} из ${total}` : `готово ${done} из ${total}`),

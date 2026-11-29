@@ -16015,6 +16015,7 @@ const zhHant: typeof en = {
         hideReports: ({ name }) => `隱藏 ${name} 下的工作階段`,
         reportsWorking: ({ count }) => `${count} 個進行中`,
         botPaused: '已暫停 · 不會開始新的工作',
+        asksTopic: ({ topic }) => `提問：${topic}`,
         reportsNeedYou: ({ count }) => `${count} 個子工作階段需要你`,
         reportsDoneA11y: ({ finished, total }) => `${total} 個子工作階段中已完成 ${finished} 個`,
         progressA11y: ({ label, done, total }) => (label ? `${label}，${total} 項中已完成 ${done} 項` : `${total} 項中已完成 ${done} 項`),

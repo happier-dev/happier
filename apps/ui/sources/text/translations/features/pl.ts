@@ -16162,6 +16162,7 @@ const pl: typeof en = {
         hideReports: ({ name }) => `Ukryj sesje pod ${name}`,
         reportsWorking: ({ count }) => `${count} pracuje`,
         botPaused: 'Wstrzymany · nic nowego się nie zaczyna',
+        asksTopic: ({ topic }) => `Pyta: ${topic}`,
         reportsNeedYou: ({ count }) => `Podsesje czekające na Ciebie: ${count}`,
         reportsDoneA11y: ({ finished, total }) => `Gotowe: ${finished} z ${total} podsesji`,
         progressA11y: ({ label, done, total }) => (label ? `${label}, ${done} z ${total} gotowe` : `${done} z ${total} gotowe`),
