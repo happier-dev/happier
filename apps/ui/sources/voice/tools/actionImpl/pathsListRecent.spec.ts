@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -8,6 +8,8 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { listRecentPathsForVoiceTool } from './pathsListRecent';
+
+import * as voiceOwnerMetadata from '@/voice/shared/readVoiceSessionOwnerMetadata';
 
 const workspacePath = '/Users/leeroy/projects/happier';
 
@@ -58,6 +60,22 @@ describe('listRecentPathsForVoiceTool', () => {
         storage.setState(previousState, true);
         useVoiceTargetStore.setState(previousVoiceState, true);
         await setServerUrl(previousServerUrl || null);
+    });
+
+    it('reads owner metadata once per session across twenty recent paths', async () => {
+        const sessions = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`s${i}`, createSessionFixture({
+            id: `s${i}`, serverId, updatedAt: i + 1,
+            metadata: { machineId: 'm1', path: `/repo/p${i % 20}` },
+        })]));
+        storage.setState({ sessions });
+        setRecentPaths(Array.from({ length: 20 }, (_, i) => ({ machineId: 'm1', path: `/repo/p${i}` })));
+        const reads = vi.spyOn(voiceOwnerMetadata, 'readVoiceSessionOwnerMetadataFromState');
+        try {
+            const result = await listRecentPathsForVoiceTool({ machineId: 'm1', limit: 20 });
+            expect(result).toHaveProperty('items.length', 20);
+            expect(result).toHaveProperty('items.0.lastUsedAt', 981);
+            expect(reads.mock.calls.length).toBeLessThanOrEqual(1001);
+        } finally { reads.mockRestore(); }
     });
 
     it('lists every recent folder by default and honors a requested 201-folder projection while redacting paths', async () => {

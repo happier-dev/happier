@@ -316,26 +316,15 @@ export function createVoiceToolHandlers(
 
     if (selected.errorCode === 'no_permission_request') {
       const ensureVisible = (sync as any).ensureSessionVisibleForMessageRoute;
-      if (typeof ensureVisible === 'function') {
-        await Promise.resolve(ensureVisible(resolvedSessionId)).catch(() => {});
-      }
       const refreshSessionMessages = (sync as any).refreshSessionMessages;
-      if (typeof refreshSessionMessages === 'function') {
-        await Promise.resolve(refreshSessionMessages(resolvedSessionId)).catch(() => {});
-      }
-      const hydratedSessions = (storage.getState() as any)?.sessions ?? {};
-      const hydratedResolvedSession = hydratedSessions?.[resolvedSessionId] ?? null;
-      const hydratedSelected = selectPendingRequestId(resolvedSessionId, hydratedResolvedSession, kind, explicitRequestId);
-      if (hydratedSelected.ok) {
-        return { ok: true, sessionId: resolvedSessionId, requestId: hydratedSelected.requestId };
-      }
-      if (hydratedSelected.errorCode !== 'no_permission_request') {
-        return hydratedSelected;
-      }
-
-      if (typeof ensureVisible === 'function') {
-        await Promise.resolve(ensureVisible(resolvedSessionId, { forceRefresh: true })).catch(() => {});
-      }
+      await Promise.all([
+        typeof ensureVisible === 'function'
+          ? Promise.resolve(ensureVisible(resolvedSessionId, { forceRefresh: true })).catch(() => {})
+          : undefined,
+        typeof refreshSessionMessages === 'function'
+          ? Promise.resolve(refreshSessionMessages(resolvedSessionId)).catch(() => {})
+          : undefined,
+      ]);
       const refreshedSessions = (storage.getState() as any)?.sessions ?? {};
       const refreshedResolvedSession = refreshedSessions?.[resolvedSessionId] ?? null;
       const refreshedSelected = selectPendingRequestId(resolvedSessionId, refreshedResolvedSession, kind, explicitRequestId);

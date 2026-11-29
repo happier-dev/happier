@@ -2696,6 +2696,9 @@ describe('voice tool handlers', () => {
   });
 
   it('does not answer a covered user-action request', async () => {
+    const { sync } = await import('@/sync/sync');
+    const ensureVisible = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute');
+    onTestFinished(() => ensureVisible.mockRestore());
     const questionPayload = { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] };
     state.sessions.s1.agentState.requests = {
       req_question_done: {
@@ -2729,6 +2732,8 @@ describe('voice tool handlers', () => {
       sessionId: 's1',
     });
     expect(daemonRpc.mock.calls.map(([request]) => request.method)).not.toContain(RPC_METHODS.SESSION_USER_ACTION_ANSWER);
+    expect(ensureVisible).toHaveBeenCalledTimes(1);
+    expect(ensureVisible).toHaveBeenCalledWith('s1', { forceRefresh: true });
   });
 
   it('answers the pending question under the saved waiver without granting present-user authority', async () => {

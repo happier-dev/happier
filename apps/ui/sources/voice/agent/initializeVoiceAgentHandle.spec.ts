@@ -49,6 +49,7 @@ const ensuredRuns: Array<{ sessionId: string; runId: string; resume?: boolean }>
 const startedSessions: string[] = [];
 const messageRequests: string[] = [];
 let beforeMessageResponse: (() => Promise<void>) | undefined;
+let beforeTranscriptMemoryResponse: (() => Promise<void>) | undefined;
 let corruptCarrierEnvelope = false;
 let corruptAfterRunList = false;
 let corruptedCarrierReads = 0;
@@ -214,6 +215,7 @@ describe('initializeVoiceAgentHandle', () => {
         corruptAfterRunList = false;
         corruptedCarrierReads = 0;
         beforeMessageResponse = undefined;
+        beforeTranscriptMemoryResponse = undefined;
         state = structuredClone(initialState);
         actionBoundaries = [];
         resetAcpCatalogSnapshotsForTests();
@@ -235,6 +237,9 @@ describe('initializeVoiceAgentHandle', () => {
                 for (const boundary of actionBoundaries) {
                     const response = await boundary.handle(new URL(String(url)), init);
                     if (response) return response;
+                }
+                if (new URL(String(url)).pathname === '/v1/kv/bulk') {
+                    await beforeTranscriptMemoryResponse?.();
                 }
                 const memoryResponse = await transcriptMemory.handleFetch(url, init);
                 if (memoryResponse) return memoryResponse;
@@ -391,6 +396,44 @@ describe('initializeVoiceAgentHandle', () => {
         await initializing;
         expect(messageRequests.filter(path => path.includes('/s1/'))).toHaveLength(1);
         expect(admittedStart().intent).toBe('voice_agent');
+    });
+
+    it('hydrates target context while the independent transcript epoch read is pending', async () => {
+        omitIncidentalProfile();
+        const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        beforeTranscriptMemoryResponse = async () => { entered.resolve(); await release.promise; };
+        const initializing = initializeVoiceAgentHandle({ sessionId: 's1',
+            getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
+            setDeferredTargetSessionContext: () => {} });
+        try {
+            await entered.promise;
+            await vi.waitFor(() => expect(messageRequests.filter(path => path.includes('/s1/'))).toHaveLength(1));
+            expect(start).not.toHaveBeenCalled();
+        } finally {
+            release.resolve();
+            await initializing;
+        }
+        expect(admittedStart().transcript).toEqual({ persistenceMode: 'persistent', epoch: 0 });
+    });
+
+    it('preserves transcript read failure precedence over target and runtime refusals', async () => {
+        omitIncidentalProfile();
+        const current = storage.getState();
+        storage.setState({ settings: { ...current.settings,
+            featureToggles: { ...current.settings.featureToggles, 'voice.agent': false } },
+            sessions: { ...current.sessions, s1: { ...current.sessions.s1, active: false } },
+            sessionListRowsByServerId: { ...current.sessionListRowsByServerId,
+                [sessionServerId]: { ...current.sessionListRowsByServerId[sessionServerId],
+                    s1: { ...current.sessionListRowsByServerId[sessionServerId].s1, active: false } } } });
+        sessionHttp.replaceSession('s1');
+        beforeTranscriptMemoryResponse = async () => { throw new Error('epoch-unavailable'); };
+        const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+        await expect(initializeVoiceAgentHandle({ sessionId: 's1',
+            getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
+            setDeferredTargetSessionContext: () => {} })).rejects.toThrow('epoch-unavailable');
+        expect(start).not.toHaveBeenCalled();
     });
 
     it.each(['list', 'get'] as const)('refuses an unopenable scoped carrier envelope during Run %s and presents decryption repair', async phase => {
@@ -907,6 +950,50 @@ describe('initializeVoiceAgentHandle', () => {
             sessionExecutionRunGet.mockReset().mockResolvedValue({ ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' });
             storage.setState({ settings: previousSettings });
             state = storage.getState();
+        }
+    });
+
+    it.each([false, true])('reads a persisted healthy Run once and persists only a changed resume handle (changed=%s)', async changed => {
+        omitIncidentalProfile();
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(sessionServerId);
+        try {
+            await new DaemonVoiceAgentClient(account.accountLifetime.scope).start({
+                sessionId: 's1', agentSource: 'agent', agentId: 'codex', chatModelId: 'fast', commitModelId: 'fast',
+                permissionIntent: 'read-only', idleTtlSeconds: 300, initialContext: 'ctx',
+            });
+        } finally { account.dispose(); }
+        start.mockClear();
+        const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+        const resumeHandle = { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'codex' }, providerSessionId: 'provider-old' } as const;
+        const runState = await import('./voiceAgentRunState');
+        await runState.persistVoiceAgentRunMetadata('s1', { runId: 'voice-agent-1', backendTarget, resumeHandle });
+        // Observe persistence preparation cost without replacing the real writer.
+        const persistMetadata = vi.spyOn(runState, 'persistVoiceAgentRunMetadata');
+        sessionHttp.writes.length = 0;
+        const run = ExecutionRunPublicStateSchema.parse({ runId: 'voice-agent-1', callId: 'call', sidechainId: 'sidechain',
+            intent: 'voice_agent', backendTarget, permissionMode: 'read-only',
+            retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+            resumeHandle: { ...resumeHandle, providerSessionId: changed ? 'provider-new' : resumeHandle.providerSessionId },
+            voicePolicy: { assistantLanguage: 'fr', welcome: { enabled: false, mode: 'on_first_turn' } } });
+        sessionExecutionRunList.mockResolvedValue({ runs: [run] });
+        sessionExecutionRunGet.mockResolvedValue({ run });
+        try {
+            const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+            const handle = await initializeVoiceAgentHandle({ sessionId: 's1',
+                getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
+                setDeferredTargetSessionContext: () => {} });
+            expect(handle.voicePolicy).toEqual(run.voicePolicy);
+            expect(start).not.toHaveBeenCalled();
+            expect(ensuredRuns).toEqual([{ sessionId: 's1', runId: run.runId }]);
+            expect.soft(sessionExecutionRunGet).toHaveBeenCalledTimes(1);
+            expect.soft(persistMetadata).toHaveBeenCalledTimes(changed ? 1 : 0);
+            expect.soft(sessionHttp.writes).toEqual(changed ? ['s1'] : []);
+            expect(readVoiceSessionOwnerMetadataFromState(storage.getState(), 's1')?.voiceAgentRunV1)
+                .toMatchObject({ runId: run.runId, backendTarget, resumeHandle: run.resumeHandle });
+        } finally {
+            sessionExecutionRunList.mockReset().mockResolvedValue({ runs: [] });
+            sessionExecutionRunGet.mockReset().mockResolvedValue({ ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' });
         }
     });
 

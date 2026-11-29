@@ -77,6 +77,8 @@ import { isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/vo
 import { projectVoiceAgentConnectedServices } from '@happier-dev/protocol/voice/settings/localConversation';
 import { readPersistentVoiceTranscriptEpoch } from '@/voice/persistence/voiceTranscriptMemory';
 import { createRpcCallError, readRpcErrorCode } from '@/sync/runtime/rpcErrors';
+import { buildVoiceAgentRunMetadataV1 } from '@happier-dev/protocol/voice/voiceAgentRunMetadataV1';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 function throwIfVoiceCarrierEncryptionUnavailable(result: SessionExecutionRunGetResult | SessionExecutionRunListResult | null): void {
     const code = result && 'errorCode' in result ? result.errorCode : undefined;
@@ -237,8 +239,6 @@ export async function initializeVoiceAgentHandle({
     const transcriptCfg = agentCfg?.transcript ?? null;
     const configuredTranscriptPersistenceMode =
         transcriptCfg?.persistenceMode === 'persistent' ? 'persistent' : 'ephemeral';
-    const transcriptEpoch = await readPersistentVoiceTranscriptEpoch({ accountLifetime, signal });
-    assertAccountCurrent();
     const resolveTranscriptConfig = (backend: 'daemon') => {
         if (backend === 'daemon') {
             return { persistenceMode: 'persistent' as const, epoch: transcriptEpoch };
@@ -328,27 +328,31 @@ export async function initializeVoiceAgentHandle({
     const daemonTargetSessionId = normalizeNonEmptyString(
         boundTargetSessionId ?? (isGlobalVoiceAgent ? null : sessionId),
     );
-    if (daemonTargetSessionId) {
-        await ensureSessionContextReady(
-            boundTargetSessionAddress?.sessionId === daemonTargetSessionId
-                ? boundTargetSessionAddress
-                : daemonTargetSessionId,
-            { forceRefresh: true },
-        );
-        // Keep the bound target's Home: capability is answered by that Home's daemon projection.
-        await assertActiveDaemonTargetSession(
-            boundTargetSessionAddress?.sessionId === daemonTargetSessionId
-                ? boundTargetSessionAddress
-                : daemonTargetSessionId,
-            signal,
-        );
-    } else if (boundTargetSessionId) {
-        await ensureSessionContextReady(boundTargetSessionId);
-    }
-    // The carrier supplies owner metadata, not client-authored context. Its
-    // retained conversation is replayed by the daemon through resolveReplaySeedRequest.
-    // Only a real coding target above needs client transcript hydration.
-    await ensureSessionContextReady(boundConversationSessionId, { forceRefresh: true, hydrateMessages: false });
+    assertAccountCurrent();
+    const [epochRead, targetReady, carrierReady, runtimeSupported] = await Promise.allSettled([
+        readPersistentVoiceTranscriptEpoch({ accountLifetime, signal }),
+        (async () => {
+            if (daemonTargetSessionId) {
+                const target = boundTargetSessionAddress?.sessionId === daemonTargetSessionId
+                    ? boundTargetSessionAddress
+                    : daemonTargetSessionId;
+                await ensureSessionContextReady(target, { forceRefresh: true });
+                // Keep the bound target's Home: capability is answered by that Home's daemon projection.
+                await assertActiveDaemonTargetSession(target, signal);
+            } else if (boundTargetSessionId) {
+                await ensureSessionContextReady(boundTargetSessionId);
+            }
+        })(),
+        // The carrier supplies owner metadata; daemon replay owns its transcript.
+        ensureSessionContextReady(boundConversationSessionId, { forceRefresh: true, hydrateMessages: false }),
+        assertDaemonVoiceAgentRuntimeSupported(),
+    ]);
+    // Independent reads overlap, while refusals retain their original precedence.
+    if (epochRead.status === 'rejected') throw epochRead.reason;
+    const transcriptEpoch = epochRead.value;
+    assertAccountCurrent();
+    if (targetReady.status === 'rejected') throw targetReady.reason;
+    if (carrierReady.status === 'rejected') throw carrierReady.reason;
 
     const {
         bootstrapInitialContext,
@@ -362,7 +366,7 @@ export async function initializeVoiceAgentHandle({
     if (daemonTargetSessionId == null) {
         await assertActiveDaemonTargetSession(sessionId, signal);
     }
-    await assertDaemonVoiceAgentRuntimeSupported();
+    if (runtimeSupported.status === 'rejected') throw runtimeSupported.reason;
 
     let daemonConversationSessionId =
         backend === 'daemon' && isGlobalVoiceAgent
@@ -643,14 +647,14 @@ export async function initializeVoiceAgentHandle({
     };
     await refreshStartState(backend, rpcSessionId);
     assertAccountCurrent();
-    const ensureInstallablesForCurrentStartState = async () => {
-        await ensureVoiceAgentInstallablesBackground({
+    const ensureInstallablesForCurrentStartState = () => {
+        fireAndForget(ensureVoiceAgentInstallablesBackground({
             agentId: backend === 'daemon' ? resolvedAgentId : null,
             sessionId: rpcSessionId,
             signal,
-        });
+        }), { tag: 'initializeVoiceAgentHandle.installables', logError: false });
     };
-    await ensureInstallablesForCurrentStartState();
+    ensureInstallablesForCurrentStartState();
     const bootstrap = resolveVoiceAgentBootstrapConfig({
         settings,
         agentCfg,
@@ -703,6 +707,25 @@ export async function initializeVoiceAgentHandle({
         bootstrap,
     });
     const buildStartTranscript = (nextBackend: 'daemon') => resolveTranscriptConfig(nextBackend);
+    const persistCurrentRunMetadata = async (
+        runId: string,
+        resumeHandle: VoiceAgentStartParams['resumeHandle'],
+    ) => {
+        if (!runMetadataSessionId || !resolvedBackendTarget) return;
+        const next = buildVoiceAgentRunMetadataV1({
+            runId,
+            backendTarget: resolvedBackendTarget,
+            resumeHandle: resumeHandle ?? null,
+            updatedAtMs: Date.now(),
+            welcomedEpoch: persistedRunMeta?.welcomedEpoch,
+            previous: persistedRunMeta,
+        });
+        if (next === persistedRunMeta) return;
+        await persistVoiceAgentRunMetadata(runMetadataSessionId, {
+            accountLifetime, runId, backendTarget: resolvedBackendTarget, resumeHandle,
+        });
+        persistedRunMeta = next;
+    };
 
     const started = await (async () => {
         const ensureExistingGlobalDaemonRunHasPersistentTranscript = async () => {
@@ -742,12 +765,17 @@ export async function initializeVoiceAgentHandle({
             if (matchingRuns.length === 0) return;
 
             const adoptedRun = matchingRuns[0]!;
-            const adoptedRunGet = await sessionExecutionRunGet(rpcSessionId, {
-                runId: adoptedRun.runId,
-                includeStructured: false,
-            }, runOptions);
-            throwIfVoiceCarrierEncryptionUnavailable(adoptedRunGet);
-            const adoptedRunState = 'run' in adoptedRunGet ? adoptedRunGet.run : null;
+            let adoptedRunState = retainedRunState?.runId === adoptedRun.runId && retainedRunState.status === 'running'
+                ? retainedRunState
+                : null;
+            if (!adoptedRunState) {
+                const adoptedRunGet = await sessionExecutionRunGet(rpcSessionId, {
+                    runId: adoptedRun.runId,
+                    includeStructured: false,
+                }, runOptions);
+                throwIfVoiceCarrierEncryptionUnavailable(adoptedRunGet);
+                adoptedRunState = 'run' in adoptedRunGet ? adoptedRunGet.run : null;
+            }
             if (requiresPersistentHiddenVoiceTranscript() && !hasPersistentTranscript(adoptedRunState)) {
                 for (const matchingRun of matchingRuns) {
                     await sessionExecutionRunStop(rpcSessionId, { runId: matchingRun.runId }, runOptions).catch(() => {});
@@ -776,14 +804,7 @@ export async function initializeVoiceAgentHandle({
             retainedRunState = adoptedRunState ?? adoptedRun;
             const adoptedResumeHandle = adoptedRunState?.resumeHandle ?? adoptedRun.resumeHandle ?? null;
             startResumeHandle = shouldUseProviderResume() ? adoptedResumeHandle : null;
-            if (resolvedBackendTarget) {
-                await persistVoiceAgentRunMetadata(runMetadataSessionId, {
-                    accountLifetime,
-                    runId: adoptedRun.runId,
-                    backendTarget: resolvedBackendTarget,
-                    resumeHandle: adoptedResumeHandle,
-                });
-            }
+            await persistCurrentRunMetadata(adoptedRun.runId, adoptedResumeHandle);
 
             const duplicateRuns = matchingRuns.slice(1);
             for (const duplicateRun of duplicateRuns) {
@@ -887,7 +908,7 @@ export async function initializeVoiceAgentHandle({
                     daemonConversationSessionId = await ensureVoiceConversationSessionId(signal);
                     await refreshStartState('daemon', daemonConversationSessionId ?? sessionId);
                     assertAccountCurrent();
-                    await ensureInstallablesForCurrentStartState();
+                    ensureInstallablesForCurrentStartState();
                     await ensureExistingGlobalDaemonRunHasPersistentTranscript();
                     await reconcileExistingDaemonRuns();
                     return await startDaemonForCurrentSession();
@@ -900,7 +921,10 @@ export async function initializeVoiceAgentHandle({
     if (runMetadataSessionId && resolvedBackendTarget) {
         // A policy snapshot is needed even if persisting the optional resume
         // pointer fails. A prior adoption read can still prove the same Run.
-        const getRes = await sessionExecutionRunGet(rpcSessionId, { runId: started.voiceAgentId, includeStructured: false }, runOptions).catch(() => null);
+        const retainedStartedRun = retainedRunState as ExecutionRunPublicState | null;
+        const getRes = retainedStartedRun?.runId === started.voiceAgentId && retainedStartedRun.status === 'running'
+            ? { run: retainedStartedRun }
+            : await sessionExecutionRunGet(rpcSessionId, { runId: started.voiceAgentId, includeStructured: false }, runOptions).catch(() => null);
         throwIfVoiceCarrierEncryptionUnavailable(getRes);
         if (getRes && 'run' in getRes) {
             retainedRunState = getRes.run;
@@ -920,12 +944,7 @@ export async function initializeVoiceAgentHandle({
         }
         try {
             const resumeHandle = getRes && 'run' in getRes ? getRes.run.resumeHandle ?? null : null;
-            await persistVoiceAgentRunMetadata(runMetadataSessionId, {
-                accountLifetime,
-                runId: started.voiceAgentId,
-                backendTarget: resolvedBackendTarget,
-                resumeHandle,
-            });
+            await persistCurrentRunMetadata(started.voiceAgentId, resumeHandle);
         } catch {
             // best-effort; persistence should not block voice usage
         }

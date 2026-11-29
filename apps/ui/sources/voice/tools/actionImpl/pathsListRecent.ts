@@ -78,34 +78,27 @@ export async function listRecentPathsForVoiceTool(params: Readonly<{ machineId?:
   const limitedRecentPaths = recentPaths.slice(0, limit);
   const safeLabels = shareFilePaths ? null : buildSafeWorkspaceLabels({ machineLabel, paths: limitedRecentPaths });
 
+  const maxUpdatedAtByPath = new Map<string, number>();
+  for (const session of sessions) {
+    const displayIdentity = readDisplayIdentityForSession({
+      sessionId: session.id,
+      serverId: session.serverId ?? activeServerId,
+      metadata: session.metadata,
+      preferProvidedMetadata: true,
+    });
+    const machineId = displayIdentity.machineId || normalizeNonEmptyString(session.metadata?.machineId);
+    if (machineId !== targetMachineId) continue;
+    const path = displayIdentity.basePath || normalizeNonEmptyString(session.metadata?.path);
+    if (!path) continue;
+    const updatedAtRaw = Number(session.updatedAt ?? 0);
+    const updatedAt = Number.isFinite(updatedAtRaw) ? Math.floor(updatedAtRaw) : 0;
+    maxUpdatedAtByPath.set(path, Math.max(maxUpdatedAtByPath.get(path) ?? 0, updatedAt));
+  }
+
   const items: Array<{ label: string; lastUsedAt: number; machineId?: string; path?: string }> = [];
   for (const path of limitedRecentPaths) {
     const label = shareFilePaths ? path : (safeLabels?.get(path) ?? buildSafeWorkspaceLabel({ machineLabel, path }));
-    const lastUsedAt = (() => {
-      let best = 0;
-      for (const s of sessions as any[]) {
-        if (!s || typeof s !== 'object') continue;
-        const sessionId = typeof s.id === 'string' ? s.id : '';
-        const ownerMetadata = readVoiceSessionOwnerMetadataFromState(
-          state,
-          normalizeSessionAddress(s.serverId ?? activeServerId, sessionId) ?? sessionId,
-        );
-        const displayIdentity = readDisplayIdentityForSession({
-          sessionId,
-          serverId: s.serverId ?? activeServerId,
-          metadata: ownerMetadata,
-          preferProvidedMetadata: true,
-        });
-        const sessionMachineId = displayIdentity.machineId || normalizeNonEmptyString(ownerMetadata?.machineId);
-        if (sessionMachineId !== targetMachineId) continue;
-        const sessionPath = displayIdentity.basePath || normalizeNonEmptyString(ownerMetadata?.path);
-        if (sessionPath !== path) continue;
-        const updatedAtRaw = Number(s?.updatedAt ?? 0);
-        const updatedAt = Number.isFinite(updatedAtRaw) ? Math.floor(updatedAtRaw) : 0;
-        if (updatedAt > best) best = updatedAt;
-      }
-      return best;
-    })();
+    const lastUsedAt = maxUpdatedAtByPath.get(path) ?? 0;
     items.push({
       label,
       lastUsedAt,

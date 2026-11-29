@@ -239,19 +239,22 @@ export function summarizeAssistantMessagesForVoiceHuman(
     prefs?: VoiceContextFormatterPrefs,
 ): string | null {
     const resolved = resolvePrefs(prefs);
-    const latestAssistantMessage = [...messages]
-        .filter((message): message is Extract<Message, { kind: 'agent-text' }> => message?.kind === 'agent-text'
-            && !message.peer && isAgentThreadTextConversationTurnMeta(message.meta))
-        .sort((left, right) => left.createdAt - right.createdAt)
-        .at(-1);
+    let latestAssistantMessage: Extract<Message, { kind: 'agent-text' }> | undefined;
+    for (const message of messages) {
+        if (message?.kind === 'agent-text' && !message.peer && isAgentThreadTextConversationTurnMeta(message.meta)
+            && (!latestAssistantMessage || message.createdAt >= latestAssistantMessage.createdAt)) {
+            latestAssistantMessage = message;
+        }
+    }
 
     if (!latestAssistantMessage) return null;
+    const latestAssistantCreatedAt = latestAssistantMessage.createdAt;
     // A Ready observation can contain no new text (for example after Stop).
     // Earlier progress is not an outcome of the later command or user turn.
     const hasLaterWork = messages.some(message => isAgentThreadTextConversationTurnMeta(message.meta)
-        && (message.kind === 'user-text' ? message.createdAt > latestAssistantMessage.createdAt
+        && (message.kind === 'user-text' ? message.createdAt > latestAssistantCreatedAt
             : message.kind === 'tool-call'
-                && Math.max(message.createdAt, message.tool.completedAt ?? message.createdAt) > latestAssistantMessage.createdAt));
+                && Math.max(message.createdAt, message.tool.completedAt ?? message.createdAt) > latestAssistantCreatedAt));
     if (hasLaterWork) return null;
     return resolved.voiceShareFilePaths
         ? latestAssistantMessage.text
@@ -266,10 +269,12 @@ export function summarizeMessagesForVoiceHuman(
     if (assistantSummary) return assistantSummary;
 
     const resolved = resolvePrefs(prefs);
-    const latestToolCall = [...messages]
-        .filter((message): message is Extract<Message, { kind: 'tool-call' }> => message?.kind === 'tool-call')
-        .sort((left, right) => left.createdAt - right.createdAt)
-        .at(-1);
+    let latestToolCall: Extract<Message, { kind: 'tool-call' }> | undefined;
+    for (const message of messages) {
+        if (message?.kind === 'tool-call' && (!latestToolCall || message.createdAt >= latestToolCall.createdAt)) {
+            latestToolCall = message;
+        }
+    }
     if (!latestToolCall) return null;
 
     return resolveToolResultVoiceSummary(
@@ -434,7 +439,13 @@ function formatRecentMessages(sessionId: SessionAddress | string, messages: Mess
     if (!resolved.voiceShareRecentMessages) return null;
     if (resolved.voiceRecentMessagesCount <= 0) return null;
 
-    const sorted = [...messages].sort((a, b) => a.createdAt - b.createdAt);
+    let sorted = messages;
+    for (let index = 1; index < messages.length; index++) {
+        if (messages[index].createdAt < messages[index - 1].createdAt) {
+            sorted = [...messages].sort((a, b) => a.createdAt - b.createdAt);
+            break;
+        }
+    }
     const recent = sorted.slice(Math.max(0, sorted.length - resolved.voiceRecentMessagesCount));
     const formatted = recent.map((m) => formatMessageWithPrefs(m, prefs)).filter(Boolean);
     if (formatted.length === 0) return null;
