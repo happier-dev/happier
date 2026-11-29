@@ -75,6 +75,7 @@ const grantedProjectWorkspaces = defineProtocolArray(defineProtocolObject({
 const port = defineProtocolNumber({ integer: true, minimum: 1, maximum: 65535 });
 const tcpProxies = defineProtocolArray(defineProtocolObject({ domain: text, proxyPort: port, applicationPort: port }, open));
 const connectionFields = 'edges { node { id name } } pageInfo { hasNextPage endCursor }';
+const serviceConnectionFields = 'edges { node { id name templateId } } pageInfo { hasNextPage endCursor }';
 const volumeAttachmentFields = 'edges { node { environmentId serviceId volumeId deletedAt isPendingDeletion volume { id name } } } pageInfo { hasNextPage endCursor }';
 const deleteService = `mutation DeleteServiceInstance($id: String!, $environmentId: String!) {
   serviceDelete(id: $id, environmentId: $environmentId)
@@ -169,15 +170,14 @@ export function createRailwayProjectOperations(request: typeof fetch, signal?: A
     return { id, name };
   }
 
-  async function listPages<T>(readPage: (after: string | null) => Promise<Page<T>>): Promise<T[]> {
-    const choices: T[] = [];
-    let after: string | null = null;
-    for (;;) {
-      const page = await readPage(after);
+  async function listPages<T>(readPage: (after: string | null) => Promise<Page<T>>, first?: Page<T>): Promise<T[]> {
+    let page = first ?? await readPage(null);
+    const choices = [...page.choices];
+    while (page.nextCursor !== null) {
+      page = await readPage(page.nextCursor);
       choices.push(...page.choices);
-      if (page.nextCursor === null) return choices;
-      after = page.nextCursor;
     }
+    return choices;
   }
 
   async function readProjectsPage(after: string | null, workspaceId?: string) {
@@ -228,7 +228,7 @@ export function createRailwayProjectOperations(request: typeof fetch, signal?: A
 
   async function readProjectPage(projectId: string, field: 'environments' | 'services' | 'volumes', after: string | null,
     includeServiceTemplate = false): Promise<Page<ServiceChoice>> {
-    const fields = includeServiceTemplate ? 'edges { node { id name templateId } } pageInfo { hasNextPage endCursor }' : connectionFields;
+    const fields = includeServiceTemplate ? serviceConnectionFields : connectionFields;
     const data = await graphql(
       `query($projectId: String!, $after: String) { project(id: $projectId) { ${field}(after: $after) { ${fields} } } }`,
       { projectId, after },
@@ -387,8 +387,11 @@ export function createRailwayProjectOperations(request: typeof fetch, signal?: A
     const { projectId, environmentId } = selection;
     const templates = includeInventory ? databaseTemplates : '';
     if (environmentId === undefined) {
+      const inventory = includeInventory
+        ? `environments { ${connectionFields} } services { ${serviceConnectionFields} } volumes { ${connectionFields} }`
+        : '';
       const response = await graphql(`query($projectId: String!) {
-        project(id: $projectId) { id name } ${templates}
+        project(id: $projectId) { id name ${inventory} } ${templates}
       }`, { projectId });
       if (response.project === null) return null;
       const scope = choice.safeParse(response.project);
@@ -415,9 +418,9 @@ export function createRailwayProjectOperations(request: typeof fetch, signal?: A
     const templates = new Set(databaseTemplateCodes.flatMap(code => response[code] == null ? [] : [requireTemplateIdentity(response[code]).id]));
     const [environments, services, volumes] = environmentId === undefined
       ? await Promise.all([
-        listPages(after => readProjectPage(projectId, 'environments', after)),
-        listPages(after => readProjectPage(projectId, 'services', after, true)),
-        listPages(after => readProjectPage(projectId, 'volumes', after)),
+        listPages(after => readProjectPage(projectId, 'environments', after), readChoicePage(child(response.project, 'environments'), null)),
+        listPages(after => readProjectPage(projectId, 'services', after, true), readChoicePage(child(response.project, 'services'), null)),
+        listPages(after => readProjectPage(projectId, 'volumes', after), readChoicePage(child(response.project, 'volumes'), null)),
       ])
       : await Promise.all([
         [],

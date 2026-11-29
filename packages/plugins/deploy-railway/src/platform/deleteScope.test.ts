@@ -143,6 +143,7 @@ it.each(['absent', 'present', 'read failed', 'lost acknowledgement', 'vendor ref
       expect(review).toMatchObject({ scope: project, environments: [environment], services: [checkout, expectedDatabase],
         databases: [expectedDatabase], volumes: [volume], happierLinks: 'not-checked' });
       const previewRequests = requests.length;
+      expect(previewRequests).toBe(1);
       const result = kit.invokeAction('project-delete', { ...credentials, projectId: project.id,
         ...(review as typeof environmentReview) });
       if (outcome === 'vendor refused') {
@@ -156,3 +157,21 @@ it.each(['absent', 'present', 'read failed', 'lost acknowledgement', 'vendor ref
     });
   },
 );
+
+it('reads only the project inventory connection that has another page', () => withVendor(
+  request => {
+    if (request.variables.after === 'service-next') return { data: {
+      project: { services: connection([checkout]) },
+    } };
+    const inventory = vendorInventory(request, [database]);
+    if (!inventory.project) throw new Error('Expected the exact project');
+    return { data: { ...inventory, project: { ...inventory.project,
+      services: { ...inventory.project.services, pageInfo: { hasNextPage: true, endCursor: 'service-next' } } } } };
+  },
+  async (kit, requests) => {
+    await expect(kit.invokeAction('project-delete-preview', { ...credentials, projectId: project.id }, { accountScope }))
+      .resolves.toMatchObject({ scope: project, environments: [environment], services: [database, checkout].map(({ id, name }) => ({ id, name })),
+        databases: [expectedDatabase], volumes: [volume] });
+    expect(requests.map(request => request.variables.after)).toEqual([undefined, 'service-next']);
+  },
+));
