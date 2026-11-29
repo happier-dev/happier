@@ -1,4 +1,4 @@
-import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, type ChangeEntry } from '@happier-dev/protocol/changes';
+import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
@@ -87,6 +87,7 @@ export type HomeAccountChangeEvent = Readonly<{
     entityRevisions?: Readonly<Record<string, number>>;
     /** The focused change applier has already published these exact Run summaries to the shared store. */
     workflowRunsMaterialized?: true;
+    workflowRunChanges?: ReadonlyMap<string, WorkflowRunChangeHintV1>;
     /** The focused applier has already fenced material and owns its awaited refresh. */
     savedSecretResourcesRefreshStarted?: true;
     /** Present when the publisher knows the changed domains; omitted wakes remain conservative. */
@@ -173,6 +174,7 @@ type HomeAccountChangeDetails = Readonly<{
     entityRevisions?: Readonly<Record<string, number>>;
     sessionFollowSourceIds?: readonly string[];
     workflowRunsMaterialized?: true;
+    workflowRunChanges?: ReadonlyMap<string, WorkflowRunChangeHintV1>;
     savedSecretResourcesRefreshStarted?: true;
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
     changesCatchUp?: true;
@@ -632,6 +634,7 @@ export function publishHomeAccountChangeForRouting(
         ...(details?.reviewCommentChanges !== undefined
             ? { reviewCommentChanges: Object.freeze([...details.reviewCommentChanges]) } : {}),
         ...(details?.workflowRunsMaterialized ? { workflowRunsMaterialized: true as const } : {}),
+        ...(!coarse && details?.workflowRunChanges ? { workflowRunChanges: details.workflowRunChanges } : {}),
         ...(details?.savedSecretResourcesRefreshStarted ? { savedSecretResourcesRefreshStarted: true as const } : {}),
         ...(changeKinds ? { changeKinds: Object.freeze([...new Set(changeKinds)]) } : {}),
         ...(!coarse && details?.artifactKinds !== undefined

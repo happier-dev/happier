@@ -1,6 +1,6 @@
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { buildAutomationRunSummaryChangeEntityIdV1, isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { buildAutomationRunSummaryChangeEntityIdV1, isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
 import {
@@ -20,6 +20,9 @@ export type WorkflowRunListInvalidation = Readonly<{
     summaryCurrent: boolean;
     runIds?: readonly string[];
     sourceArtifactIds?: readonly string[];
+    /** An empty list is a known summary-neutral wake. Absence retains recovery. */
+    summaryTargets?: readonly NonNullable<WorkflowRunChangeHintV1['summary']>[];
+    attentionUnchanged?: true;
 }>;
 
 /**
@@ -85,9 +88,17 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
             ? event.entityIds.filter(id => id.startsWith('workflow-run:')).map(id => id.slice('workflow-run:'.length))
                 .filter(id => params.runId === undefined || params.runId === id)
                 .filter(id => params.runIds === undefined || params.runIds.includes(id)) : undefined;
+        const impacts = event.workflowRunChanges;
+        const exactImpacts = !accessChanged && !occurrenceChanged && impacts && runIds?.length
+            ? runIds.map(id => impacts.get(`workflow-run:${id}`)) : [];
+        const allKnown = exactImpacts.length > 0 && exactImpacts.every(impact => impact !== undefined);
         params.invalidate({ summaryCurrent: !accessChanged && event.workflowRunsMaterialized === true,
             ...(runIds?.length ? { runIds } : {}),
             ...(changedSources.length ? { sourceArtifactIds: changedSources } : {}),
+            ...(allKnown ? {
+                summaryTargets: exactImpacts.flatMap(impact => impact?.summary ? [impact.summary] : []),
+                ...(exactImpacts.every(impact => impact?.attentionChanged === false) ? { attentionUnchanged: true as const } : {}),
+            } : {}),
         });
     }, { reconnect: readNotCurrent ? { readNotCurrent } : 'refresh' });
     const retirement = params.lifetime.onRetire(unsubscribe);

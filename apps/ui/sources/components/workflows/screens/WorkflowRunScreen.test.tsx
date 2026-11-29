@@ -4266,6 +4266,41 @@ describe('WorkflowRunScreen', () => {
         expect(detailActions.listInvocations.mock.calls.length).toBe(callsBefore + 2);
     });
 
+    it.each([false, true, undefined] as const)('replays expanded Attention only on relevant or unknown wakes (%s)', async attentionChanged => {
+        const runId = '11111111-1111-4111-8111-111111111111';
+        const attentionRow = createWorkflowInvocationIndexFixture({ runId, lifecycle: 'waiting_for_approval' });
+        await renderPagedRunScreen({ attention: [attentionRow], attentionNextCursor: 'attention-2' });
+        detailActions.listInvocations.mockImplementation(async (input: Readonly<{ cursor?: string; lifecycles?: readonly string[] }>) => {
+            if (!input.lifecycles) return invocationPage([]);
+            if (!input.cursor) return { ...invocationPage([attentionRow]), nextCursor: 'attention-2' };
+            return { ...invocationPage([]), nextCursor: input.cursor === 'attention-2' ? 'attention-3' : undefined };
+        });
+        for (let index = 0; index < 2; index++) {
+            await act(async () => { await readContentProps()?.onLoadMoreAttention?.(); });
+        }
+        detailActions.listInvocations.mockClear();
+        const { applyPlannedChangeActions } = await import('@/sync/runtime/orchestration/changesApplier');
+        const { planSyncActionsFromChanges } = await import('@/sync/runtime/orchestration/changesPlanner');
+        const changes = [{
+            cursor: 2, changedAt: 1, kind: 'account' as const, entityId: `workflow-run:${runId}`,
+            hint: attentionChanged === undefined ? undefined : { workflowRun: { summary: null, attentionChanged, previousCursor: 1 } },
+        }];
+        await act(async () => {
+            await applyPlannedChangeActions({
+                planned: planSyncActionsFromChanges(changes, { afterCursor: 1 }), credentials: { token: 'fixture' },
+                refreshWorkflowRuns: async () => {}, isSessionMessagesLoaded: () => false, invalidate: {},
+                publishAccountChanges: (page, options) => publishHomeAccountChange('server-a', page.map(change => change.entityId), options),
+                invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
+                applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
+            });
+        });
+        await vi.waitFor(() => expect(detailActions.listInvocations).toHaveBeenCalled());
+        const attentionCursors = detailActions.listInvocations.mock.calls
+            .filter(([request]) => request.lifecycles).map(([request]) => request.cursor);
+        expect(attentionCursors).toEqual(attentionChanged === false ? [] : [undefined, 'attention-2', 'attention-3']);
+        expect(detailActions.listInvocations.mock.calls.filter(([request]) => !request.lifecycles)).toHaveLength(1);
+    });
+
     it('retires a continuation failure and its late response when this mounted screen changes Runs', async () => {
         const first = createWorkflowInvocationIndexFixture({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', memberOrdinal: '0', sequence: '0' });
         const screen = await renderPagedRunScreen({ history: [first], historyNextCursor: 'history-2' });

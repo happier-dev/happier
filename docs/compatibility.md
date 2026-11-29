@@ -9632,6 +9632,16 @@ retries the same cursor with the original projection if a development Home
 rejects the new field with `400 invalid-params`. Older clients continue to
 receive the full projection. The omission hint stays out of persisted state.
 
+Home can attach an optional `workflowRun` hint to the existing
+`account/workflow-run:<runId>` change row. It identifies the source and
+Automation summaries affected by the write and whether the loaded Attention
+span may have changed. A summary of `null` identifies a summary-neutral write.
+The Home records the cursor of any replaced row. Readers use the hint after
+materialization when their existing catch-up checkpoint covers that cursor.
+Missing hints, unconsumed predecessors and access changes retain recovery.
+Older clients continue to consume the Run key and refresh as before. The
+socket wake and database schema keep their existing shapes.
+
 Automation Runs use `automation-run-summary:<automationId>:<runId>` on the
 existing `automation` Account changes feed. Each Run coalesces independently.
 Addressed Run readers use the Run ID, while older coalesced

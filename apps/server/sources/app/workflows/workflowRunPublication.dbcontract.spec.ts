@@ -256,10 +256,13 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                 parentRecordId: null, memberOrdinal: 0n, attempt: 0n, lifecycle: "running", contentEnvelope: progress(rootId, 0n, null) } });
             if (operation !== "allocate") await db.workflowRunInvocation.create({ data: {
                 id: leafId, runId: source.run.id, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n, attempt: 0n,
-                lifecycle: operation === "recover" ? "failed" : operation === "review" ? "waiting_for_review" : operation === "withdraw" ? "admitting" : "running",
+                lifecycle: operation === "recover" ? "failed" : operation === "review" || operation === "publish" ? "waiting_for_review"
+                    : operation === "withdraw" ? "admitting" : "running",
                 contentEnvelope: progress(leafId, 1n, rootId),
             } });
         }
+        const runChange = { accountId: source.owner.id, kind: "account" as const, entityId: `workflow-run:${source.run.id}` };
+        if (operation === "publish") await inTx(tx => markAccountChanged(tx, runChange));
         if (operation === "automation-cancel") {
             const automation = await db.automation.create({ data: { accountId: source.owner.id, name: "Cancellation under publication",
                 enabled: true, templateCiphertext: f.watcher.templateCiphertext, templateVersion: 1 } });
@@ -319,11 +322,16 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                                 blockKind: "step", attempt: "0", logicalInvocationRecordId: id } })) };
                 }) })).toMatchObject({ disposition: "created", invocations: [{ sequence: "1" }, { sequence: "2" }] });
                 break;
-            case "publish":
+            case "publish": {
+                const previous = await db.accountChange.findFirstOrThrow({ where: runChange });
                 expect(await workflowStorage.publishWorkflowInvocationDraft({ ...review,
                     contentEnvelope: progress(leafId, 1n, rootId, 0n, "Updated role result") }))
                     .toMatchObject({ invocation: { index: { contentRevision: "1" } } });
+                expect(await db.accountChange.findFirstOrThrow({ where: runChange })).toMatchObject({
+                    hint: { workflowRun: { summary: null, attentionChanged: true, previousCursor: previous.cursor } },
+                });
                 break;
+            }
             case "review":
                 expect(await workflowStorage.completeWorkflowInvocationReview({ ...review, mode: "use_result" }))
                     .toMatchObject({ disposition: "completed", invocation: { index: { lifecycle: "completed" } } });

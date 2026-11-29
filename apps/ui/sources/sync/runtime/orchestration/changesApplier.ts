@@ -15,7 +15,7 @@ import { runTasksWithLimit } from './runTasksWithLimit';
 import { materializeProjectAccountRowPage } from './projectAccountRowPage';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { canonicalSessionDraftAddressV2, type SessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { readSessionUpdatedMessageChangeHintV1, isMachineProjectionChangeKindV1 } from '@happier-dev/protocol/changes';
+import { readSessionUpdatedMessageChangeHintV1, isMachineProjectionChangeKindV1, readWorkflowRunChangeHintV1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { log } from '@/log';
 
 export type TodoSocketUpdate = Readonly<{
@@ -87,6 +87,7 @@ export async function applyPlannedChangeActions(params: {
      */
     publishAccountChanges?: (changes: readonly ApiChangeEntry[], options?: Readonly<{
         workflowRunsMaterialized?: true;
+        workflowRunChanges?: ReadonlyMap<string, WorkflowRunChangeHintV1>;
         savedSecretResourcesRefreshStarted?: true;
     }>) => void;
     invalidateMessagesForSession: (sessionId: string) => Promise<void>;
@@ -158,7 +159,21 @@ export async function applyPlannedChangeActions(params: {
                 await params.refreshWorkflowRuns(runIds);
                 for (const runId of runIds) completedWorkflowRunIds.add(runId);
                 if (params.shouldContinue?.() !== false && workflowRunChanges.length > 0) {
-                    params.publishAccountChanges?.(workflowRunChanges, { workflowRunsMaterialized: true });
+                    const impacts = new Map<string, WorkflowRunChangeHintV1>();
+                    const afterCursor = planned.afterCursor;
+                    if (afterCursor !== undefined) for (const change of workflowRunChanges) {
+                        const impact = readWorkflowRunChangeHintV1(change.hint);
+                        // A replaced row may have affected either projection. Narrow
+                        // only when the existing Account checkpoint covered that write.
+                        if (impact && (impact.previousCursor === null
+                            || (impact.previousCursor < change.cursor && impact.previousCursor <= afterCursor))) {
+                            impacts.set(change.entityId, impact);
+                        }
+                    }
+                    params.publishAccountChanges?.(workflowRunChanges, {
+                        workflowRunsMaterialized: true,
+                        ...(impacts.size > 0 ? { workflowRunChanges: impacts } : {}),
+                    });
                 }
             } catch {
                 for (const runId of runIds) failedWorkflowRunIds.add(runId);

@@ -1,10 +1,10 @@
 import { afterTx, getTransactionContext, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { getDbProviderFromEnv } from "@/storage/prisma";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { buildAccountChangeWakeUpdate, buildAccountSettingsChangedUpdate } from "@/app/events/eventPayloadBuilders";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { ChangeKindSchema, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, type ChangeKind } from '@happier-dev/protocol/changes';
+import { ChangeKindSchema, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, type ChangeKind } from '@happier-dev/protocol/changes';
 import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { AccountKvChangeHintV1Schema } from '@happier-dev/protocol/changes/accountKv';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
@@ -564,6 +564,8 @@ async function publishAccountProjectionChanges(
                 "changedAt" = EXCLUDED."changedAt",
                 "hint" = CASE WHEN EXCLUDED."kind" = 'session' THEN
                     ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"')}
+                    WHEN EXCLUDED."kind" = 'account' AND EXCLUDED."hint" ? 'workflowRun' THEN
+                        jsonb_set(EXCLUDED."hint", '{workflowRun,previousCursor}', to_jsonb("AccountChange"."cursor"))
                     ELSE EXCLUDED."hint" END,
                 "sessionId" = EXCLUDED."sessionId",
                 "machineId" = EXCLUDED."machineId",
@@ -613,13 +615,14 @@ async function publishAccountProjectionChanges(
     // The point writer's Prisma upsert omits an undefined hint on update.
     // Preserve retained Session/Machine hints after taking the same Account fence.
     const identities = requests.map(({ accountId, entityId }) => ({ accountId, kind, entityId }));
-    const retainedEntityHints = kind === "session" || (kind === "machine" && hint === undefined)
+    const workflowRunHint = kind === "account" ? readWorkflowRunChangeHintV1(hint) : null;
+    const retainedEntityHints = kind === "session" || (kind === "machine" && hint === undefined) || workflowRunHint !== null
         ? await tx.accountChange.findMany({
             where: { OR: identities },
-            select: { accountId: true, entityId: true, hint: true },
+            select: { accountId: true, entityId: true, hint: true, cursor: true },
         })
         : [];
-    const hintByIdentity = new Map(retainedEntityHints.map(row => [JSON.stringify([row.accountId, row.entityId]), row.hint]));
+    const retainedByIdentity = new Map(retainedEntityHints.map(row => [JSON.stringify([row.accountId, row.entityId]), row]));
     await tx.accountChange.deleteMany({
         where: { OR: identities },
     });
@@ -633,15 +636,17 @@ async function publishAccountProjectionChanges(
     const changes = requests.map(({ accountId, entityId }) => {
         const cursor = nextCursorByAccountId.get(accountId)! + 1;
         nextCursorByAccountId.set(accountId, cursor);
-        return { accountId, kind, entityId, cursor, changedAt, hint,
+        const retained = retainedByIdentity.get(JSON.stringify([accountId, entityId]));
+        return { accountId, kind, entityId, cursor, changedAt,
+            hint: workflowRunHint === null ? hint : { workflowRun: { ...workflowRunHint, previousCursor: retained?.cursor ?? null } },
             ...(kind === "session" ? { sessionId: retainedSessionIds.has(entityId) ? entityId : null } : {}),
             ...(kind === "machine" ? { machineId: retainedMachineIds.has(entityId) ? entityId : null } : {}),
             ...(kind === "session" || kind === "machine" ? {
                 hint: kind === 'session'
-                    ? mergeSessionCoalescedHint(hintByIdentity.get(JSON.stringify([accountId, entityId])),
-                        hint === undefined ? { ...sessionChangeHint(retainSessionSourceChangeHint(hintByIdentity.get(JSON.stringify([accountId, entityId])))),
+                    ? mergeSessionCoalescedHint(retained?.hint,
+                        hint === undefined ? { ...sessionChangeHint(retainSessionSourceChangeHint(retained?.hint)),
                             followReceiverAvailabilityChanged: false } : hint, cursor)
-                    : hint === undefined ? hintByIdentity.get(JSON.stringify([accountId, entityId])) ?? undefined : hint,
+                    : hint === undefined ? retained?.hint ?? undefined : hint,
             } : {}),
         };
     });
@@ -987,7 +992,9 @@ async function publishAccountChanged(
             ...fk,
             cursor,
             changedAt: now,
-            hint: persistedHint,
+            // An unclassified point write replaces any precise Run hint.
+            hint: persistedHint === undefined && kind === 'account' && entityId.startsWith('workflow-run:')
+                ? getActivePrismaRuntime().DbNull : persistedHint,
         },
     });
 

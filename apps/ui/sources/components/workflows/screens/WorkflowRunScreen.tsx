@@ -458,6 +458,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     });
     /** How many attention pages produced the loaded span; bounds the background refresh. */
     const attentionPageCountRef = React.useRef(0);
+    const attentionRefreshNeededRef = React.useRef(true);
     // Private content and its row token are one exact observation, never
     // separately refreshed maps that could arm a new row with an old blob.
     const storedInvocations = getStorage()((state) => (activelyViewed && runId ? state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId, activeAccountScope)] ?? null : null));
@@ -663,8 +664,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
             // Detail is demanded even while its first read is in flight. A
             // row wake must retire that read rather than publish stale facts.
             isVisibleWindowLoaded: () => true,
-            invalidate: ({ summaryCurrent }) => {
+            invalidate: ({ summaryCurrent, attentionUnchanged }) => {
                 summaryInvalidationRef.current = summaryCurrent ? 'materialized' : 'refresh';
+                if (!attentionUnchanged) attentionRefreshNeededRef.current = true;
                 setInvocationInvalidationToken((token) => token + 1);
             },
         });
@@ -682,6 +684,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         // transition acknowledges the load; it is not another read request.
         if (summaryInvalidation === null && pendingRefreshRevision === null
             && loadedDetail?.contentIdentity === contentIdentity) return;
+        if (summaryInvalidation !== 'materialized' || pendingRefreshRevision !== null) attentionRefreshNeededRef.current = true;
         const requestScopeKey = contentIdentity;
         /**
          * A background invalidation restates what changed; it does not reopen
@@ -812,15 +815,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 // Awaited after the Run's pages land; a rejection before then is still handled there.
                 failedPromise.catch(() => undefined);
                 if (isBackgroundRefresh) {
-                    // Refresh the complete loaded filtered span, not only its
-                    // first page. The helper replays the traversal the reader
-                    // paid for through the existing pagination API, bounded by
-                    // its loaded page count, so a settled tail beyond page one
-                    // leaves and the continuation reflects current truth.
-                    const [page, failedPage, refreshedAttention] = await Promise.all([
-                        historyPromise,
-                        failedPromise,
-                        refreshLoadedAttentionSpan({
+                    // Keep structural invalidation pending until a successful
+                    // replay. A neutral wake can supersede an in-flight pass.
+                    const attentionRead = attentionRefreshNeededRef.current
+                        ? refreshLoadedAttentionSpan({
                             listPage: ({ cursor }) => workflowRunDetailActions.listInvocations({
                                 runId,
                                 ...(cursor === undefined ? {} : { cursor }),
@@ -830,8 +828,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                             }, controller.signal),
                             previousPageCount: Math.max(1, attentionPageCountRef.current),
                             signal: controller.signal,
-                        }),
-                    ]);
+                        }) : null;
+                    const [page, failedPage, refreshedAttention] = await Promise.all([historyPromise, failedPromise, attentionRead]);
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                     const store = getStorage().getState();
                     store.applyWorkflowRunInvocationPage({
@@ -842,15 +840,18 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         parentRevision: page.parentRevision,
                         mode: 'refresh',
                     });
-                    store.applyWorkflowRunInvocationPage({
-                        runId, scope: lifetime.scope,
-                        window: 'attention',
-                        invocations: refreshedAttention.invocations,
-                        invocationDetails: refreshedAttention.invocationDetails,
-                        nextCursor: refreshedAttention.nextCursor,
-                        parentRevision: refreshedAttention.parentRevision ?? page.parentRevision,
-                        mode: 'refresh',
-                    });
+                    if (refreshedAttention) {
+                        store.applyWorkflowRunInvocationPage({
+                            runId, scope: lifetime.scope,
+                            window: 'attention',
+                            invocations: refreshedAttention.invocations,
+                            invocationDetails: refreshedAttention.invocationDetails,
+                            nextCursor: refreshedAttention.nextCursor,
+                            parentRevision: refreshedAttention.parentRevision ?? page.parentRevision,
+                            mode: 'refresh',
+                        });
+                        attentionRefreshNeededRef.current = false;
+                    }
                     store.setWorkflowRunFirstFailedInvocation({ runId, scope: lifetime.scope, invocation: failedPage });
                     setFirstFailedInvocationResolution('resolved');
                     loadedDetailRef.current = {
@@ -858,7 +859,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         revision: observedState.revision,
                         terminal: observedState.terminal,
                     };
-                    setPagingFailure(null);
+                    setPagingFailure(previous => !refreshedAttention && previous?.window === 'attention' ? previous : null);
                     setLoadState('ready');
                     return;
                 }
@@ -889,6 +890,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     mode: 'replace',
                 });
                 attentionPageCountRef.current = 1;
+                attentionRefreshNeededRef.current = false;
                 const failedPage = await failedPromise;
                 if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 getStorage().getState().setWorkflowRunFirstFailedInvocation({ runId, scope: lifetime.scope, invocation: failedPage });

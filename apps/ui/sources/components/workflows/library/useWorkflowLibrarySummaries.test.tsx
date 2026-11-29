@@ -67,6 +67,56 @@ describe('workflow library run summaries', () => {
     const item = { sourceArtifactId, lastRun: null, recent: [], needsYouCount: 1, needsYouRunId: 'private-run-a' };
     const reply = { ok: true, result: { summaries: [item], remainingSourceArtifactIds: [] } };
 
+    it.each([
+        ['invocation draft', null, 12, [0, 0]],
+        ['one source', { sourceArtifactId, automationId: null }, 12, [1, 0]],
+        ['one Automation', { sourceArtifactId: null, automationId: 'automation-1' }, 12, [0, 1]],
+        ['unconsumed predecessor', null, 11, [64, 48]],
+        ['legacy Run wake', undefined, 12, [64, 48]],
+        ['Team revocation', null, 12, [64, 48]],
+        ['reconnect', null, 12, [64, 48]],
+    ] as const)('reads the exact Library demand for %s', async (scenario, summary, afterCursor, [sourceReads, automationReads]) => {
+        const sources = [sourceArtifactId, ...Array.from({ length: 63 }, (_, i) =>
+            `00000000-0000-4000-8000-${String(i + 2).padStart(12, '0')}`)];
+        const automations = Array.from({ length: 48 }, (_, i) => `automation-${i}`);
+        executeMock.mockImplementation(async (_action, input) => ({ ok: true, result: input.sourceArtifactIds
+            ? { summaries: input.sourceArtifactIds.map((id: string) => ({ ...item, sourceArtifactId: id })), remainingSourceArtifactIds: [] }
+            : { automationSummaries: input.automationIds.map((automationId: string) => ({ automationId, lastRun: null })), remainingAutomationIds: [] },
+        }));
+        const hook = await renderHook(() => [useWorkflowLibrarySummaries(sources), useWorkflowAutomationSummaries(automations)] as const);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().map(read => read.summaries?.size)).toEqual([64, 48]));
+        executeMock.mockClear();
+
+        const { applyPlannedChangeActions } = await import('@/sync/runtime/orchestration/changesApplier');
+        const { planSyncActionsFromChanges } = await import('@/sync/runtime/orchestration/changesPlanner');
+        const changes = [{
+            cursor: 13, changedAt: 1, kind: 'account' as const, entityId: 'workflow-run:changed',
+            hint: summary === undefined ? undefined : { workflowRun: { summary, attentionChanged: true, previousCursor: 12 } },
+        }];
+        await act(async () => {
+            if (scenario === 'reconnect') {
+                publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true });
+            } else if (scenario === 'Team revocation') {
+                publishHomeAccountChange(serverId, ['teams'], { changeKinds: ['account'] });
+            } else {
+                await applyPlannedChangeActions({
+                    planned: planSyncActionsFromChanges(changes, { afterCursor }), credentials: { token: 'fixture' },
+                    refreshWorkflowRuns: async () => {}, isSessionMessagesLoaded: () => false, invalidate: {},
+                    publishAccountChanges: (page, options) => publishHomeAccountChange(serverId, page.map(change => change.entityId), {
+                        ...options, changeKinds: ['account'],
+                    }),
+                    invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
+                    applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
+                });
+            }
+        });
+        await flushHookEffects({ cycles: 10 });
+        expect(executeMock.mock.calls.map(([, input]) => input.sourceArtifactIds ?? input.automationIds)).toEqual([
+            ...(sourceReads ? [sources.slice(0, sourceReads)] : []),
+            ...(automationReads ? [automationReads === 1 ? ['automation-1'] : automations] : []),
+        ]);
+    });
+
     it('reads the editor Home summaries without borrowing the focused Home', async () => {
         const serverB = await home.addHome({ name: 'B summaries', serverUrl: 'https://workflow-summaries-b.test',
             accountId: 'account-b', active: false, currentAccount: true });

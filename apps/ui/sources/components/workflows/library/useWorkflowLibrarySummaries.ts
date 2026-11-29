@@ -36,7 +36,7 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
     let summaries: SummaryMap<Summary> = EMPTY_SUMMARIES;
     const failed = new Set<string>();
     const listeners = new Set<() => void>();
-    const demands = new Set<readonly string[]>();
+    const demands = new Map<string, number>();
     const pending = new Set<string>();
     const inFlight = new Map<string, AbortController>();
     let queued = false;
@@ -122,35 +122,52 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
                 const controller = inFlight.get(key);
                 return controller ? [controller] : [];
             }));
-            const demanded = new Set([...demands].flat());
             for (const [key, controller] of inFlight) {
                 if (!superseded.has(controller)) continue;
                 controller.abort();
                 inFlight.delete(key);
                 // Cancelling one shared batch also releases its other current borrowers.
-                if (demanded.has(key)) pending.add(key);
+                if (demands.has(key)) pending.add(key);
             }
             for (const key of keys) pending.add(key);
             schedule();
         },
         demand(keys: readonly string[]) {
-            const activeKeys = new Set([...demands].flat());
-            demands.add(keys);
+            for (const key of keys) {
+                const borrowers = demands.get(key) ?? 0;
+                demands.set(key, borrowers + 1);
+                // New demand may have missed wakes even if a sibling stayed visible.
+                if (borrowers === 0) pending.add(key);
+            }
             if (!unsubscribeWake) unsubscribeWake = subscribeVisibleWorkflowRunListInvalidation({
                 lifetime, isVisibleWindowLoaded: () => true,
-                sourceArtifactIds: () => [...demands].flatMap(keys => keys.flatMap(key => key.startsWith('source:') ? [key.slice('source:'.length)] : [])),
+                sourceArtifactIds: () => [...demands.keys()].flatMap(key => key.startsWith('source:') ? [key.slice('source:'.length)] : []),
                 invalidate: change => {
-                    if (change.sourceArtifactIds) for (const id of change.sourceArtifactIds) pending.add(`source:${id}`);
-                    else for (const demand of demands) for (const id of demand) pending.add(id);
-                    schedule();
+                    const demandTarget = (kind: SummaryKind, id: string | null) => {
+                        if (id === null) return;
+                        const key = `${kind}:${id}`;
+                        if (demands.has(key)) pending.add(key);
+                    };
+                    if (change.summaryTargets !== undefined) {
+                        for (const target of change.summaryTargets) {
+                            demandTarget('source', target.sourceArtifactId);
+                            demandTarget('automation', target.automationId);
+                        }
+                    } else if (change.sourceArtifactIds) {
+                        for (const id of change.sourceArtifactIds) demandTarget('source', id);
+                    } else {
+                        for (const key of demands.keys()) pending.add(key);
+                    }
+                    if (pending.size > 0) schedule();
                 },
             });
-            // An id may miss wakes while hidden even if a sibling remains visible. Keep its
-            // last-known row, but refresh new demand after any older in-flight reply.
-            for (const key of keys) if (!activeKeys.has(key)) pending.add(key);
             schedule();
             return () => {
-                demands.delete(keys);
+                for (const key of keys) {
+                    const borrowers = demands.get(key);
+                    if (borrowers === undefined || borrowers === 1) demands.delete(key);
+                    else demands.set(key, borrowers - 1);
+                }
                 if (demands.size === 0) {
                     unsubscribeWake?.(); unsubscribeWake = null; pending.clear();
                     for (const controller of inFlight.values()) controller.abort();

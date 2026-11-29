@@ -1706,6 +1706,10 @@ describe("workflowRunService (integration)", () => {
     it("publishes a draft through ordinary authenticated Account storage without releasing the invocation", async () => {
         const seeded = await seedPendingAdmission();
         await commitWorkflowInvocationFact(seeded.fact);
+        const entityId = `workflow-run:${seeded.runId}`;
+        const changeWhere = { accountId: seeded.accountId, kind: "account", entityId };
+        await inTx(tx => markAccountChanged(tx, changeWhere));
+        const predecessor = await db.accountChange.findFirstOrThrow({ where: changeWhere });
         const { app, headers } = await createReviewStorageApp(seeded.accountId);
         try {
             const contentEnvelope = progressEnvelope({ ...seeded, id: seeded.invocationId, sequence: 1n,
@@ -1719,6 +1723,12 @@ describe("workflowRunService (integration)", () => {
             expect(response.statusCode).toBe(200);
             expect(response.json()).toMatchObject({ invocation: { index: { lifecycle: "admitting", contentRevision: "2" }, contentEnvelope }, parentRevision: 2 });
             expect((await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } })).revision).toBe(2);
+            expect(await db.accountChange.findFirstOrThrow({ where: changeWhere })).toMatchObject({
+                hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: predecessor.cursor } },
+            });
+            // A legacy point writer can replace a precise row on portable databases.
+            await inTx(tx => markAccountChanged(tx, changeWhere));
+            expect((await db.accountChange.findFirstOrThrow({ where: changeWhere })).hint).toBeNull();
         } finally {
             await app.close();
         }

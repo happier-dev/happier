@@ -13990,6 +13990,7 @@ class Sync {
                                     reviewCommentChanges: plannedReviewCommentChanges(publishedPlan),
                                     sessionReadinessChanges: plannedSessionReadinessChanges(publishedPlan),
                                     ...(materialization?.workflowRunsMaterialized ? { workflowRunsMaterialized: true as const } : {}),
+                                    workflowRunChanges: materialization?.workflowRunChanges,
                                     ...(materialization?.savedSecretResourcesRefreshStarted ? { savedSecretResourcesRefreshStarted: true as const } : {}),
                                     sessionListQueryAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectSessionListQuery(publishedPlan),
                                     sessionListRowFacets: plannedSessionListRowMembershipFacets(publishedPlan),

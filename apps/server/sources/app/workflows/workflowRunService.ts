@@ -15,7 +15,8 @@ import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1
     type WorkflowRunSourceSummariesResultV1, type WorkflowRunAutomationSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { Prisma } from "@prisma/client";
 import { WorkflowDirectRunAdmissionIdV1Schema, WorkflowInvocationRecordIdSchema } from '@happier-dev/protocol/workflows/workflowIdsV1';
-import { isWorkflowDraftPublicationLifecycleV1, type WorkflowInvocationFactResultV1Schema, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowDraftPublicationLifecycleV1, type WorkflowInvocationFactResultV1Schema, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { type WorkflowRunRecipientKeyEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { type WorkflowRunWaitConditionV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowRunAdmissionVisibilityInTx, storeWorkflowRunInitialKeyEnvelopesInTx, resolveWorkflowRunRecipientAccountIdsInTx, assertWorkflowDiscussionAdmissionInTx, workflowInvocationObservationRunWhere, workflowRunConsentSourceSelect, readWorkflowRunConsentFor } from "./workflowRunAccess";
@@ -29,7 +30,7 @@ import { publishQueuedAutomationRuleMachineWakesInTx, publishWorkflowRunMachineW
 import { occupiesAutomationRuleSlot } from '@/app/automations/automationRunClaimEligibility';
 import { readWorkflowRunFrontierContinuationsInTx } from './workflowRunFrontierContinuation';
 
-import { markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireWorkflowPublicationLocksInTx, acquireWorkflowRunOwnerPublicationLocksInTx } from "./acquireWorkflowPublicationLocksInTx";
 import { invalidateRunFollowDestinationsInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { markAccountChangesForSessionAccounts } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
@@ -328,14 +329,31 @@ async function reconcileWorkflowRunAttentionAndHintTx(tx: Tx, accountId: string,
     }
 }
 
-async function markWorkflowRunChangedTx(tx: Tx, accountId: string, runId: string, deliveryBefore?: OriginDeliverySignal | null, inputDeliverable = false): Promise<AccountChangePublication> {
+const workflowRunSummaryTargetSelect = { sourceArtifactId: true, automationId: true, originKind: true } satisfies Prisma.AutomationRunSelect;
+
+function workflowRunSummaryTarget(run: Prisma.AutomationRunGetPayload<{ select: typeof workflowRunSummaryTargetSelect }>) {
+    return { sourceArtifactId: run.sourceArtifactId, automationId: run.originKind === "automation" ? run.automationId : null };
+}
+
+function publishWorkflowRunChangeTx(tx: Tx, accountIds: readonly string[], runId: string,
+    impact?: Omit<WorkflowRunChangeHintV1, "previousCursor">) {
+    return markAccountProjectionChanges(tx, "account", new Map([[`workflow-run:${runId}`, accountIds]]),
+        impact === undefined ? undefined : { workflowRun: { ...impact, previousCursor: null } });
+}
+
+async function markWorkflowRunChangedTx(tx: Tx, accountId: string, runId: string, deliveryBefore?: OriginDeliverySignal | null,
+    inputDeliverable = false, invocationChange?: Readonly<{ summaryChanged: boolean; attentionChanged: boolean }>): Promise<AccountChangePublication> {
     const recipients = await resolveWorkflowRunRecipientAccountIdsInTx(tx, runId);
-    const cursors = await markAccountsChanged(tx, { accountIds: [accountId, ...recipients], kind: "account", entityId: `workflow-run:${runId}` });
+    const run = await tx.automationRun.findUnique({ where: { id: runId }, select: { ...workflowRunSummaryTargetSelect,
+        state: true, workflowCustodyState: true, managedCreationId: true, finishedAt: true } });
+    const cursors = await publishWorkflowRunChangeTx(tx, [accountId, ...recipients], runId, run === null ? undefined : {
+        summary: invocationChange?.summaryChanged === false ? null : workflowRunSummaryTarget(run),
+        attentionChanged: invocationChange?.attentionChanged ?? true,
+    });
     const ownerCursor = cursors.find(cursor => cursor.accountId === accountId);
     if (!ownerCursor) throw new Error("Workflow owner is missing from its publication audience");
     if (deliveryBefore !== undefined) await reconcileWorkflowRunAttentionAndHintTx(tx, accountId, runId, deliveryBefore, inputDeliverable);
     await admitWorkflowRunLifecycleAutomationRunsTx(tx, runId);
-    const run = await tx.automationRun.findUnique({ where: { id: runId }, select: { state: true, workflowCustodyState: true, managedCreationId: true, finishedAt: true } });
     if (run?.workflowCustodyState !== null && run && AUTOMATION_RUN_TERMINAL_STATES.some(state => state === run.state)) {
         await applyManagedCreationScopeEndInTx(tx, { managedId: run.managedCreationId, accountId,
             source: { kind: 'run', source: { kind: 'workflow_run', runId } }, endedAt: (run.finishedAt ?? new Date()).getTime() });
@@ -1082,7 +1100,7 @@ export async function setWorkflowRunReadState(params: Readonly<{ accountId: stri
         if (access.ownerAccountId !== params.accountId) throw new WorkflowRunServiceError('run_access_denied');
         await acquireWorkflowRunOwnerPublicationLocksInTx(tx, params);
         const row = await tx.automationRun.findFirst({ where: workflowRunIdentityWhere(params),
-            select: { state: true, revision: true, finishedAt: true, attentionSeenFailureAt: true, updatedAt: true } });
+            select: { ...workflowRunSummaryTargetSelect, state: true, revision: true, finishedAt: true, attentionSeenFailureAt: true, updatedAt: true } });
         if (!row) throw new WorkflowRunServiceError('run_not_found');
         if (row.state !== 'failed' || row.finishedAt === null || row.finishedAt.toISOString() !== params.failedAt) {
             throw new WorkflowRunServiceError('currentness_conflict');
@@ -1098,7 +1116,9 @@ export async function setWorkflowRunReadState(params: Readonly<{ accountId: stri
         if (changed.count !== 1) throw new WorkflowRunServiceError('currentness_conflict');
         // Seen changes only this owner's notice. The operational publication path also
         // admits lifecycle Automations and changes delivery revisions, so it does not own this write.
-        await markAccountsChanged(tx, { accountIds: [params.accountId], kind: 'account', entityId: `workflow-run:${params.runId}` });
+        await publishWorkflowRunChangeTx(tx, [params.accountId], params.runId, {
+            summary: workflowRunSummaryTarget(row), attentionChanged: false,
+        });
         return { runId: params.runId, attentionSeenFailureAt: row.finishedAt.toISOString() };
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-run-read-state' });
 }
@@ -2012,7 +2032,9 @@ export async function publishWorkflowInvocationDraft(input: WorkflowReviewMutati
             data: { contentEnvelope: input.contentEnvelope, contentRevision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         const row = await tx.workflowRunInvocation.findUniqueOrThrow({ where: { id: current.row.id }, select: invocationSelect }) as InvocationRow;
-        await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore);
+        await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore, false, {
+            summaryChanged: false, attentionChanged: WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === row.lifecycle),
+        });
         return { invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope }, parentRevision: current.run.revision };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
@@ -2518,7 +2540,12 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             // Input delivery still owns its existing Session hint and wake.
             await reconcileWorkflowRunAttentionAndHintTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable);
         } else {
-            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable);
+            const wasInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === current.lifecycle);
+            const isInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === params.lifecycle);
+            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, {
+                summaryChanged: wasInAttention !== isInAttention,
+                attentionChanged: wasInAttention || isInAttention,
+            });
         }
         const signal = frontierCommitted ? await readOriginDeliverySignalTx(tx, params.accountId, params.runId) : null;
         return { ...await acknowledge(updated), ...(signal ? { frontierCommitted: {

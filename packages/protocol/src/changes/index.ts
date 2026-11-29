@@ -30,6 +30,24 @@ export function readArtifactKindsChangeHintV1(hint: unknown): readonly string[] 
     ? readArtifactKindsV1(hint.artifactKinds) : null;
 }
 
+/** Run-local impact of the latest write. The coalescing writer supplies the replaced cursor. */
+const workflowRunChangeHintV1Schema = lazyZodSchema(() => z.object({
+  summary: z.nullable(z.object({
+    sourceArtifactId: z.nullable(z.string().check(z.minLength(1))),
+    automationId: z.nullable(z.string().check(z.minLength(1))),
+  })),
+  attentionChanged: z.boolean(),
+  previousCursor: z.nullable(z.int().check(z.minimum(0))),
+}));
+
+export type WorkflowRunChangeHintV1 = z.infer<typeof workflowRunChangeHintV1Schema>;
+
+export function readWorkflowRunChangeHintV1(hint: unknown): WorkflowRunChangeHintV1 | null {
+  if (hint === null || typeof hint !== 'object' || !('workflowRun' in hint)) return null;
+  const result = workflowRunChangeHintV1Schema.safeParse(hint.workflowRun);
+  return result.success ? result.data : null;
+}
+
 /** Exact content-free hints exclude unrelated kinds; coarse/unknown hints retain recovery. */
 export function artifactKindsMayIncludeKindV1(value: unknown, selectedKinds: readonly string[]): boolean {
   const kinds = readArtifactKindsV1(value);
