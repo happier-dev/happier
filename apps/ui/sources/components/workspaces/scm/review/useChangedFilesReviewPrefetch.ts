@@ -58,9 +58,9 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
     );
 
     const prefetchConcurrency = React.useMemo(() => {
-        if (!prefetchEnabled) return 0;
-        return Math.max(1, Math.floor(prefetchConcurrencySetting as number));
-    }, [prefetchConcurrencySetting, prefetchEnabled]);
+        if (typeof prefetchConcurrencySetting !== 'number' || !Number.isFinite(prefetchConcurrencySetting)) return 1;
+        return Math.max(1, Math.floor(prefetchConcurrencySetting));
+    }, [prefetchConcurrencySetting]);
 
     const viewability = useViewableItemIndices({
         enabled: viewabilityEnabled,
@@ -187,6 +187,6 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
         // runs when the buffer demand changes, using the latest snapshot then.
     }, [input.diffArea, input.sessionId, prefetchEnabled, prefetchPathsKey, prefetchScheduler, fetchUnifiedDiffForPath]);
 
-    const maxDiffLoadConcurrency = prefetchEnabled ? prefetchConcurrency : 1;
+    const maxDiffLoadConcurrency = prefetchEnabled || fetchUnifiedDiffForPath ? prefetchConcurrency : 1;
     return { prefetchEnabled, requestedPaths, prefetchWindowPaths, onViewableItemsChanged, viewableRowIndices, maxDiffLoadConcurrency };
 }

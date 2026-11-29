@@ -65,7 +65,7 @@ export function resolveCodeLineAnchor(params: Readonly<{
             ? selected : null;
     };
 
-    const exact = candidates.find((line) => lineNumber(line) === target);
+    const exact = lineByNumber.get(target);
     if (exact) {
         const selected = matchSelection(exact);
         if (selected) {

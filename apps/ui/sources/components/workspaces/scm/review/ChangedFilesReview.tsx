@@ -591,7 +591,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const suppliedFileViewed = props.fileViewed === undefined ? props.hunkReview?.fileViewed : props.fileViewed;
     const ownedFileViewed = useScmFileViewed({ comparison: capturedComparison, host: props.hunkReview?.host ?? null,
         serverId: props.hunkReview?.serverId ?? null, enabled: suppliedFileViewed === undefined && reviewEnabled,
-        active: reviewEnabled && fileViewedActive, refreshToken: capturedComparison });
+        active: reviewEnabled && fileViewedActive, refreshToken: capturedComparison?.id ?? null });
     const fileViewed = suppliedFileViewed === undefined ? ownedFileViewed : suppliedFileViewed;
     const filterViewed = props.hideViewed && fileViewedActive && fileViewed?.getViewedPathsRevision ? fileViewed : null;
     const localViewedPaths = props.hideViewed && fileViewedActive ? props.localViewedPaths : undefined;

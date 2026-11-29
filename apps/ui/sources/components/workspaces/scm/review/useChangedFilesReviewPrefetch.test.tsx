@@ -10,6 +10,8 @@ import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
 import { useChangedFilesReviewPrefetch } from './useChangedFilesReviewPrefetch';
 import type { ChangedFilesReviewRow } from './buildChangedFilesReviewRows';
+import { useChangedFilesReviewDiffLoading } from './useChangedFilesReviewDiffLoading';
+import type { ScmReviewUnifiedDiffFetcher } from './scmReviewDiffFetcher';
 
 // Network transport is the boundary; viewport demand, scheduling, acquisition,
 // workspace routing, and cache freshness all execute their real implementations.
@@ -29,6 +31,44 @@ afterEach(() => {
     storage.setState({ settings: original.settings, sessions: original.sessions, machines: original.machines });
     scmDiffCache.invalidateSession(cacheSessionId);
     vi.clearAllMocks();
+});
+
+it('loads captured diffs with the configured concurrency without Session background reads', async () => {
+    storage.setState({ settings: { ...original.settings, scmReviewPrefetchConcurrency: 3,
+        scmReviewPrefetchAheadCountWeb: 4, scmReviewPrefetchAheadCountNative: 4,
+        scmReviewPrefetchDebounceMs: 0 } });
+    const files: ScmFileStatus[] = Array.from({ length: 4 }, (_, index) => ({
+        fullPath: `captured-${index}.ts`, filePath: '', fileName: `captured-${index}.ts`,
+        status: 'modified', isIncluded: false, linesAdded: 1, linesRemoved: 1,
+    }));
+    const rows: ChangedFilesReviewRow[] = files.map((file, fileIndex) => ({
+        kind: 'file', key: file.fullPath, sectionKey: 'pending', indexInSection: fileIndex, fileIndex, file,
+    }));
+    const started: string[] = [];
+    const finish = new Map<string, () => void>();
+    const fetchUnifiedDiffForPath: ScmReviewUnifiedDiffFetcher = ({ path }) => {
+        started.push(path);
+        return new Promise(resolve => finish.set(path, () => resolve({ success: true, diff: `diff ${path}` })));
+    };
+    const requestedPaths = files.map(file => file.fullPath);
+    const hook = await renderHook(() => {
+        const prefetch = useChangedFilesReviewPrefetch({ sessionId: '', snapshotSignature: 'capture',
+            diffArea: 'pending', rows, reviewFiles: files, isCollapsed: () => false,
+            normalizeError: String, fallbackError: 'failed', fetchUnifiedDiffForPath });
+        const loading = useChangedFilesReviewDiffLoading({ sessionId: '', isRepo: true, reviewFiles: files,
+            diffArea: 'pending', snapshotSignature: 'capture', requestedPaths, tooLarge: false, selectedPath: '',
+            maxConcurrency: prefetch.maxDiffLoadConcurrency, fetchUnifiedDiffForPath,
+            normalizeError: String, fallbackError: 'failed' });
+        return { prefetch, loading };
+    });
+    try {
+        await vi.waitFor(() => expect(started).toHaveLength(3));
+        await act(async () => finish.get(started[0]!)?.());
+        await vi.waitFor(() => expect(started).toHaveLength(4));
+        await act(async () => { for (const complete of finish.values()) complete(); });
+        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(hook.getCurrent().loading.diffStateSource.getDiffState(files[3]!.fullPath)).toMatchObject({ status: 'loaded' });
+    } finally { await hook.unmount(); }
 });
 
 it('prefetches on viewport demand, without rereading its unmounted buffer on a snapshot-only return', async () => {

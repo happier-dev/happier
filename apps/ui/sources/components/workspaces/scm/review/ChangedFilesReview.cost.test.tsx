@@ -31,6 +31,65 @@ describe('Review work follows file and control demand', () => {
     beforeAll(prepareSessionFilesViewTestkit);
     afterEach(async () => { standardCleanup(); await fixture?.dispose(); fixture = undefined; });
 
+    it('does no forge Viewed reads when captured diffs hydrate in either review caller, and refreshes a new capture', async () => {
+        fixture = await createSessionFilesViewFixture();
+        const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { acquireScmFileViewedSource } = await import('@/sync/ops/scmDiffSummary/fileViewedSources');
+        const { useHunkReviewController } = await import('./hunkReview/useHunkReviewController');
+        const { ChangedFilesReview } = await import('./ChangedFilesReview');
+        const binding = await resolveServerCredentialAccountScope(fixture.scope.serverId);
+        if (binding.kind !== 'bound') throw new Error('Fixture Account did not bind');
+        const actions = { read: { action: { pluginId: 'example.forge', localId: 'read-viewed' } },
+            set: { action: { pluginId: 'example.forge', localId: 'set-viewed' } } };
+        const patch = '@@ -1 +1 @@\n-old\n+new\n';
+        const original = ScmComparisonSchema.parse({ id: 'viewed-hydration', source: { kind: 'pullRequest', locator: {
+            providerId: 'example.forge', repository: 'example/repo', number: 17, fileViewedActions: actions,
+        } }, repository: { rootPath: '/repo' }, endpoints: { after: 'head' }, freshness: 'current',
+        inventory: { state: 'complete', reasons: [], files: [{ path: 'a.ts', changeKind: 'modified', binary: false,
+            generated: false, lockfile: false, evidence: { state: 'available', unifiedDiff: patch },
+            occurrences: [{ id: 'first', alias: 'first', path: 'a.ts', position: 0,
+                before: { startLine: 1, lineCount: 1 }, after: { startLine: 1, lineCount: 1 } }] }] } });
+        let comparison = original;
+        let reads = 0;
+        const seed = acquireScmFileViewedSource({ actions, scopeKey: JSON.stringify([binding.scope, binding.credentialKey]),
+            isCurrent: () => true, execute: async () => {
+                reads += 1;
+                return { kind: 'ready', headOid: 'head', files: [{ path: 'a.ts', state: 'unviewed' }] };
+            } });
+        seed.setActive(true);
+        await seed.source.refresh();
+        const marks = { record: null, pending: false, unavailableReason: null, setReviewed() {}, setReviewedKeys() {}, clear() {} };
+        const files = [scmFileStatusFromChange({ path: 'a.ts', changeKind: 'modified', added: 1, removed: 1 })];
+        const props = { sessionId: fixture.session.id, workspaceScope: fixture.scope, theme: createThemeFixture(),
+            snapshot: fileViewSnapshot(), changedFilesViewMode: 'repository' as const,
+            allRepositoryChangedFiles: files, sessionAttributedFiles: [], repositoryOnlyFiles: [],
+            maxFiles: 1, maxChangedLines: 1, onFilePress() {}, evidenceOnly: true, initialCollapsedPaths: ['a.ts'],
+            providerDiffByPath: new Map([['a.ts', patch]]) };
+        let controller!: ReturnType<typeof useHunkReviewController>;
+        function Review() {
+            controller = useHunkReviewController({ source: { kind: 'captured', comparison },
+                path: 'a.ts', unifiedDiff: comparison.inventory.files[0]!.evidence.unifiedDiff ?? '',
+                host: null, serverId: fixture!.scope.serverId, marks });
+            return <ChangedFilesReview {...props} comparisonFiles={comparison.inventory.files}
+                hunkReview={{ source: { kind: 'captured', comparison }, host: null, serverId: fixture!.scope.serverId, marks }} />;
+        }
+        try {
+            const screen = await renderScreen(<Review />);
+            await vi.waitFor(() => expect(controller.fileViewedState).toMatchObject({ state: 'unviewed' }));
+            const before = reads;
+            expect(before).toBe(1);
+            for (let index = 0; index < 3; index += 1) {
+                comparison = { ...comparison, inventory: { ...comparison.inventory,
+                    files: [{ ...comparison.inventory.files[0]!, evidence: { state: 'available', unifiedDiff: patch.replace('+new', `+new-${index}`) } }] } };
+                await screen.update(<Review />);
+            }
+            expect(reads).toBe(before);
+            comparison = { ...comparison, id: 'new-capture' };
+            await screen.update(<Review />);
+            await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
+        } finally { seed.release(); }
+    });
+
     it('returns held rows without scanning the inventory for restored focus or renderer changes', async () => {
         fixture = await createSessionFilesViewFixture();
         const { ChangedFilesReview } = await import('./ChangedFilesReview');

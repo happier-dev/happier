@@ -10,7 +10,8 @@ export function buildCapturedComparisonFiles(comparison: ScmComparison) {
         const diff = file.evidence.unifiedDiff;
         if (file.evidence.state !== 'deferred') diffByPath.set(file.path, diff ?? null);
         if (file.evidence.state === 'unavailable') unavailableByPath.set(file.path, file.evidence.reason);
-        const lines = parseUnifiedDiffHunks(diff ?? '').flatMap((hunk) => hunk.lines);
+        const lines = file.linesAdded == null || file.linesRemoved == null
+            ? parseUnifiedDiffHunks(diff ?? '').flatMap((hunk) => hunk.lines) : [];
         const segments = file.path.split('/');
         const kind = file.changeKind;
         const status: ScmFileStatus['status'] = kind === 'added' || kind === 'deleted' || kind === 'renamed'

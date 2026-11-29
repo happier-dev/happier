@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/scm/reviewedMarks';
 import type { ScmReviewedMarksRecord } from '@happier-dev/protocol/scm/reviewedMarks';
 import { buildReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import * as comparisonOccurrences from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import * as scmComparison from '@happier-dev/protocol/scm/comparison';
 import type { ScmWorkingEntry } from '@happier-dev/protocol/scm';
@@ -44,6 +45,46 @@ afterEach(() => {
 const patch = '@@ -1,3 +1,3 @@\n-old\n+new\n middle\n-before\n+after\n';
 
 describe('hunk review through the shared keyboard and Account port', () => {
+  it('reuses unchanged captured file units through hydration and cursor moves while refreshing changed evidence', async () => {
+    let comparison = ScmComparisonSchema.parse({ id: 'hydration-cost', source: { kind: 'session', sessionId: 's1' },
+      repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', reasons: [],
+        files: ['a.ts', 'b.ts', 'c.ts'].map(path => ({ path, changeKind: 'modified', binary: false,
+          generated: false, lockfile: false, evidence: { state: 'available', unifiedDiff: patch },
+          occurrences: [{ id: `${path}:first`, alias: `${path}:first`, path, position: 0,
+            before: { startLine: 1, lineCount: 3 }, after: { startLine: 1, lineCount: 3 } }] })) } });
+    const marks = { record: null, pending: false, unavailableReason: null, setReviewed() {}, setReviewedKeys() {}, clear() {} };
+    let path = 'a.ts';
+    let controller!: ReturnType<typeof useHunkReviewController>;
+    function Review() {
+      controller = useHunkReviewController({ source: { kind: 'captured', comparison }, path,
+        unifiedDiff: comparison.inventory.files.find(file => file.path === path)?.evidence.unifiedDiff ?? '',
+        host: null, serverId: null, fileViewed: null, marks });
+      return null;
+    }
+    const builds = vi.spyOn(comparisonOccurrences, 'buildScmFileReviewUnits');
+    try {
+      const screen = await renderScreen(<Review />);
+      const firstUnits = controller.reviewUnits;
+      builds.mockClear();
+      path = 'b.ts';
+      await screen.update(<Review />);
+      expect(builds).not.toHaveBeenCalled();
+      const changed = { ...comparison.inventory.files[1]!, evidence: { state: 'available' as const,
+        unifiedDiff: patch.replace('+new', '+changed') } };
+      const previousKey = controller.reviewUnits[0]!.key;
+      comparison = { ...comparison, inventory: { ...comparison.inventory,
+        files: [comparison.inventory.files[0]!, changed, comparison.inventory.files[2]!] } };
+      await screen.update(<Review />);
+      expect(builds.mock.calls.map(([file]) => file)).toEqual([changed]);
+      expect(controller.reviewUnits[0]!.key).not.toBe(previousKey);
+      builds.mockClear();
+      path = 'a.ts';
+      await screen.update(<Review />);
+      expect(controller.reviewUnits).toBe(firstUnits);
+      expect(builds).not.toHaveBeenCalled();
+    } finally { builds.mockRestore(); }
+  });
+
   it('marks and unmarks only the displayed file units through the existing Account record', async () => {
     const aKeys = buildReviewUnits('a.ts', undefined, patch).map(unit => unit.key);
     const bKeys = buildReviewUnits('b.ts', undefined, patch).map(unit => unit.key);

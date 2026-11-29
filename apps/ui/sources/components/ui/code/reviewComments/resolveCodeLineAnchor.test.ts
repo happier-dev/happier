@@ -7,6 +7,17 @@ import { computeLineContentHash } from '@/utils/text/lineContentHash';
 import { resolveCodeLineAnchor } from './resolveCodeLineAnchor';
 
 describe('resolveCodeLineAnchor', () => {
+    it('indexes coordinates once for an exact target instead of scanning them a second time', () => {
+        let coordinateReads = 0;
+        const lines = buildCodeLinesFromFile({ text: 'first\nsecond\nlast' }).map(line => ({
+            ...line, get newLine() { coordinateReads += 1; return line.newLine; },
+        }));
+        const result = resolveCodeLineAnchor({ filePath: 'a.ts', source: 'file', lines,
+            anchor: { kind: 'fileLine', startLine: 3 } });
+        expect(result).toEqual({ status: 'context', lines: [lines[2]] });
+        expect(coordinateReads).toBe(lines.length);
+    });
+
     it('resolves a raw deleted line and before context against their own coordinates', () => {
         const lines = buildCodeLinesFromUnifiedDiff({ unifiedDiff: '@@ -5,2 +8,2 @@\n-same();  \n+replacement();\n context();' });
         const deleted = resolveCodeLineAnchor({ filePath: 'a.ts', source: 'diff', lines, anchor: { kind: 'line', filePath: 'a.ts', side: 'before', line: 5, lineHash: computeLineContentHash('same();  ') } });

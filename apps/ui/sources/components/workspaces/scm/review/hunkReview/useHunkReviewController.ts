@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { getScmComparisonDiscardRestriction, type ScmWorkingEntry, type ScmComparisonDiscardReason } from '@happier-dev/protocol/scm';
-import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
+import type { ScmComparison, ScmComparisonFile } from '@happier-dev/protocol/scm/comparison';
 import { buildReviewUnits, buildScmFileReviewUnits, buildScmReviewScopeId, type ReviewUnit } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { formatHunk } from '@happier-dev/protocol/diff/hunks';
 import { useScmReviewedMarks, type ScmReviewedMarks } from '@/components/sessions/files/comparison/useScmReviewedMarks';
@@ -83,6 +83,8 @@ export type HunkReviewControllerParams = Readonly<{
 }>;
 
 const EMPTY_UNITS: readonly ReviewUnit[] = [];
+// Hydration replaces only the loaded file; unchanged immutable evidence keeps its parsed units.
+const capturedReviewUnits = new WeakMap<ScmComparisonFile, readonly ReviewUnit[]>();
 type PublishedHunks = Readonly<{ facts: readonly unknown[]; hunks: DiffViewerHunks }>;
 
 /**
@@ -121,7 +123,7 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
     const captured = params.source.kind === 'captured' ? params.source.comparison : null;
     const active = params.enabled !== false && params.active !== false;
     const ownedFileViewed = useScmFileViewed({ comparison: captured, host: params.host, serverId: params.serverId,
-        enabled: params.fileViewed === undefined && params.enabled !== false, active, refreshToken: captured });
+        enabled: params.fileViewed === undefined && params.enabled !== false, active, refreshToken: captured?.id ?? null });
     const fileViewed = params.fileViewed === undefined ? ownedFileViewed : params.fileViewed;
     const fileViewedState = useScmFileViewedFile(fileViewed, params.path, active);
     const fileViewedStatus = useScmFileViewedStatus(fileViewed, active);
@@ -138,20 +140,33 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
     [params.fileIndex, liveBase, captured?.inventory.files, singlePath]);
     const openLiveUnits = React.useMemo(() => !captured ? buildReviewUnits(params.path, undefined, params.unifiedDiff) : null,
         [captured, params.path, params.unifiedDiff]);
-    const unitsByPath = React.useMemo<UnitsByPath>(() => {
-        if (liveBase) return { get: path => path === params.path ? openLiveUnits! : liveBase.unitsByPath.get(path) };
+    const capturedFileByPath = useCapturedFileByPath(captured, params.capturedFileByPath);
+    const capturedUnitsByPath = React.useMemo(() => {
+        if (!captured) return null;
         const result = new Map<string, readonly ReviewUnit[]>();
-        if (captured) {
-            for (const file of captured.inventory.files) result.set(file.path, buildScmFileReviewUnits(file.path === params.path
-                ? { ...file, evidence: { state: 'available', unifiedDiff: params.unifiedDiff } } : file));
-        } else {
-            result.set(params.path, openLiveUnits!);
+        for (const file of captured.inventory.files) {
+            let units = capturedReviewUnits.get(file);
+            if (!units) {
+                units = buildScmFileReviewUnits(file);
+                capturedReviewUnits.set(file, units);
+            }
+            result.set(file.path, units);
         }
         return result;
-    }, [liveBase, captured?.inventory.files, params.path, params.unifiedDiff, openLiveUnits]);
+    }, [captured?.inventory.files]);
+    const openCapturedFile = capturedFileByPath?.get(params.path);
+    const openCapturedUnits = React.useMemo(() => {
+        if (!openCapturedFile) return EMPTY_UNITS;
+        if (openCapturedFile.evidence.unifiedDiff === params.unifiedDiff) return capturedUnitsByPath?.get(params.path) ?? EMPTY_UNITS;
+        return buildScmFileReviewUnits({ ...openCapturedFile, evidence: { state: 'available', unifiedDiff: params.unifiedDiff } });
+    }, [openCapturedFile, capturedUnitsByPath, params.path, params.unifiedDiff]);
+    const unitsByPath = React.useMemo<UnitsByPath>(() => {
+        if (liveBase) return { get: path => path === params.path ? openLiveUnits! : liveBase.unitsByPath.get(path) };
+        if (capturedUnitsByPath) return { get: path => path === params.path ? openCapturedUnits : capturedUnitsByPath.get(path) };
+        return { get: path => path === params.path ? openLiveUnits! : undefined };
+    }, [liveBase, capturedUnitsByPath, params.path, openLiveUnits, openCapturedUnits]);
     const units = unitsByPath.get(params.path) ?? [];
     // Discard authority is decided per mounted row and per render; resolve its file by path, not by scanning.
-    const capturedFileByPath = useCapturedFileByPath(captured, params.capturedFileByPath);
     const liveEntryByPath = React.useMemo(() => params.liveEntries ? new Map(params.liveEntries.map(entry => [entry.path, entry])) : null,
         [params.liveEntries]);
     const files = React.useMemo<readonly HunkReviewFile[]>(() => {

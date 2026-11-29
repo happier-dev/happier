@@ -1,8 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as diffHunks from '@happier-dev/protocol/diff/hunks';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm';
 import { buildCapturedComparisonFiles } from './capturedComparisonFiles';
 
 describe('captured Files evidence projection', () => {
+    it('parses only files missing line counts and preserves supplied zero counts', () => {
+        const comparison = ScmComparisonSchema.parse({ id: 'counts', source: { kind: 'commit', commit: 'oid' },
+            repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', reasons: [],
+                files: ['known.ts', 'missing.ts'].map(path => ({ path, changeKind: 'modified', binary: false,
+                    generated: false, lockfile: false, ...(path === 'known.ts' ? { linesAdded: 0, linesRemoved: 7 } : { linesAdded: 3 }),
+                    evidence: { state: 'available', unifiedDiff: '@@ -1 +1 @@\n-old\n+new\n' }, occurrences: [] })) } });
+        const parse = vi.spyOn(diffHunks, 'parseUnifiedDiffHunks');
+        try {
+            const result = buildCapturedComparisonFiles(comparison);
+            expect(result.files.map(file => [file.linesAdded, file.linesRemoved])).toEqual([[0, 7], [3, 1]]);
+            expect(parse).toHaveBeenCalledTimes(1);
+        } finally { parse.mockRestore(); }
+    });
+
     it('keeps renamed paths, every missing file and supplied partial bytes without mutable capabilities', () => {
         const comparison = ScmComparisonSchema.parse({ id: 'captured', source: { kind: 'commit', commit: 'oid' },
             repository: { rootPath: '/repo' }, endpoints: { before: 'before', after: 'after' },
