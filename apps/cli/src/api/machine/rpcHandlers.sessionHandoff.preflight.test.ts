@@ -6,6 +6,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineRpcHandlers } from './rpcHandlers';
+import { registerMachineSessionHandoffRpcHandlers } from './sessionHandoff/handlers';
 import { createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import axios from 'axios';
@@ -34,6 +35,30 @@ vi.mock('@/persistence', async importOriginal => {
 afterEach(async () => { vi.restoreAllMocks(); if (filesystem.root) await rm(filesystem.root, { recursive: true, force: true }); });
 
 describe('installed source handoff preflight', () => {
+  it('refuses to probe custodian native state for a Use handoff on the receiver', async () => {
+    filesystem.root = await mkdtemp(join(tmpdir(), 'happier-receiver-handoff-preflight-'));
+    const loadLocalSessionMetadata = vi.fn(async () => null);
+    const manager = new RpcHandlerManager({ scopePrefix: 'target', localMachineId: 'target', encryptionMode: 'plain',
+      // Home delivery is the transport boundary. The real receiver owns native-state lookup.
+      authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
+    registerMachineSessionHandoffRpcHandlers({
+      rpcHandlerManager: manager, localMachineId: 'target', loadLocalSessionMetadata,
+      loadSessionMetadata: async () => null,
+      admitExistingSessionState: async () => null,
+      requesterBootstrapBoundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.invalid',
+        happyHomeDir: filesystem.root, getObservedServerIdentityId: () => 'home' },
+      runtimeConfig: { activeServerDir: filesystem.root },
+    });
+    const result = await manager.handleRequest({ method: `target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3}`,
+      callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'requester',
+        custodianAccountId: 'custodian', machineId: 'target', installationId: 'target-install',
+        role: 'use', encryptionMode: 'plain' },
+      params: { sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target',
+        targetPath: '/home/custodian', sourceSessionStorageMode: 'persisted' } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'existing_session_state_unavailable' });
+    expect(loadLocalSessionMetadata).not.toHaveBeenCalled();
+  });
+
   it('negotiates both V3 peers and returns missing target state before source stop', async () => {
     filesystem.root = await mkdtemp(join(tmpdir(), 'happier-installed-handoff-preflight-'));
     let stopped = false;

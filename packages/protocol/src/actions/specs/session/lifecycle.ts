@@ -503,7 +503,7 @@ function createSessionLifecycleActionSpecs() {
     inputSchema: SessionRestoreRequestV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: SESSION_HANDOFF_ACTION_ID_V1, executionPlacement: 'session', originalExecution: { accountRoot: 'allowed' }, approval: {result: 'optional',flow: 'deferred'},
+    id: SESSION_HANDOFF_ACTION_ID_V1, executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     sideEffectClass: 'write',
     operation: {
@@ -560,7 +560,7 @@ function createSessionLifecycleActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.handoff.prepare_target', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.handoff.prepare_target', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
     title: 'Prepare session handoff target',
     description: 'Prepare a target machine to receive an in-progress session handoff.',
@@ -592,7 +592,7 @@ function createSessionLifecycleActionSpecs() {
     inputSchema: SessionHandoffPrepareTargetRequestSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.handoff.prepare_target_result.get', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed' }, approval: {result: 'required'},
+    id: 'session.handoff.prepare_target_result.get', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'required'},
     title: 'Get session handoff target preparation result',
     description: 'Read the prepared-target result for an in-progress session handoff.',
     safety: 'safe',
@@ -618,7 +618,7 @@ function createSessionLifecycleActionSpecs() {
     inputSchema: SessionHandoffPrepareTargetResultGetRequestSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.handoff.prepare_target.resume', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.handoff.prepare_target.resume', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
     title: 'Resume interrupted session handoff target preparation',
     description: 'Explicitly continue one interrupted prepare-target job at its current durable revision.',
@@ -647,7 +647,7 @@ function createSessionLifecycleActionSpecs() {
     inputSchema: SessionHandoffPrepareTargetResumeRequestSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.handoff.commit', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.handoff.commit', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
     title: 'Commit session handoff',
     description: 'Finalize a prepared session handoff.',
@@ -674,7 +674,7 @@ function createSessionLifecycleActionSpecs() {
     inputSchema: SessionHandoffCommitRequestSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.handoff.abort', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.handoff.abort', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
     title: 'Abort session handoff',
     description: 'Cancel an in-progress session handoff.',
@@ -704,7 +704,7 @@ function createSessionLifecycleActionSpecs() {
     inputSchema: SessionHandoffAbortRequestSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.handoff.status.get', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed' }, approval: {result: 'required'},
+    id: 'session.handoff.status.get', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'required'},
     title: 'Get session handoff status',
     description: 'Read scalar status for an in-progress session handoff.',
     safety: 'safe',

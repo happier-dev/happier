@@ -9969,6 +9969,14 @@ Workspace Sync Actions return `workspace_sync_update_required` when the
 selected controller explicitly lacks the requested RPC method. A routing miss
 keeps `RPC_METHOD_NOT_AVAILABLE` in the approved conflict resolution result.
 
+Signed Session handoff on the development line admits a Machine Use member for
+their own Session and preserves the requester Account through each signed phase.
+Raw handoff lifecycle RPCs remain custodian-only. The receiving daemon stages and
+imports a Use member's handoff under that member's separate OS identity and guest
+workspace. A destination without that isolation refuses the handoff. Use members
+must select **Transfer session data** because the existing native-state path uses
+the host's Agent state.
+
 Workspace handoff is operation-scoped across UI, daemon, and Machine RPC versions. A current
 client may send the canonical `none`, `copy_once`, `create_relationship`, or existing
 `relationship`, or `linked_workspace` action only to a daemon that understands that exact action. A predecessor daemon

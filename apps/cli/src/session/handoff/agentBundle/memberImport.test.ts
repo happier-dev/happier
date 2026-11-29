@@ -15,6 +15,7 @@ function deps(
     identity: {
       home: '/home/hpm-member',
       workspaceRoot: '/srv/happier/members/member-a',
+      agentUid: 1001,
     },
   }));
   return {
@@ -52,7 +53,7 @@ function context(
   };
 }
 
-it('keeps host import for the custodian, Manage and Machines without separate users', async () => {
+it('keeps host import for the custodian and Manage, and refuses guest import without separate users', async () => {
   const separate = deps({ enabled: true, memberProvisioning: 'linuxUsersV1' });
   expect(
     await prepareMemberSessionHandoffImport(
@@ -75,8 +76,8 @@ it('keeps host import for the custodian, Manage and Machines without separate us
     ),
   ).toBeUndefined();
   const shared = deps({ enabled: true });
-  expect(
-    await prepareMemberSessionHandoffImport(
+  await expect(
+    prepareMemberSessionHandoffImport(
       context({
         actorAccountId: 'member-a',
         custodianAccountId: 'host',
@@ -84,7 +85,7 @@ it('keeps host import for the custodian, Manage and Machines without separate us
       }),
       shared.deps,
     ),
-  ).toBeUndefined();
+  ).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
   expect(separate.readMember).not.toHaveBeenCalled();
 });
 

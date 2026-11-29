@@ -96,6 +96,7 @@ import { resolveProcessOwnership } from '../processes/ownership/resolveProcessOw
 import { resolveProcessOwnerRequester } from '../processes/ownership/resolveProcessOwnerRequester';
 import { projectMachineProcesses } from '../processes/view/projectMachineProcesses';
 import * as requesterCredentialOwner from './requesterSessionCredentials';
+import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { projectRunnerDaemonPluginServicesFailure } from '../agentRuntime/runnerDaemonPluginServicesHost';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
@@ -1846,7 +1847,7 @@ describe('requester Session lifecycle custody', () => {
     expect(await verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary })).toBe(true);
   });
-  it('admits the handoff private carrier before the existing target workflow without borrowing destination Account credentials', async () => {
+  it.each(['own handoff', 'foreign handoff'] as const)('binds target prepare to the requester Account (%s)', async handoff => {
     const host = await home({ creationMachineId: 'source-machine' });
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary });
@@ -1858,21 +1859,59 @@ describe('requester Session lifecycle custody', () => {
       requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
         getObservedServerIdentityId: () => 'srv_requester_home' } };
     registerMachineSessionHandoffRpcHandlers(registration);
+    const sourceExports = createSessionHandoffSourceExportStore({ activeServerDir: directory! });
+    if (handoff === 'foreign handoff') {
+      await sourceExports.save({ handoffId: 'handoff', sessionId: 'other-session', sourceMachineId: 'other-source',
+        targetMachineId: 'machine', exportedAtMs: 1 });
+    }
     const before = host.requests.length;
+    const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice',
+      machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' } as const;
     const result = await rpc.handleRequest({ method: `machine:${RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3}`,
-      callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice',
-        machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+      callerAuthority: 'present_user', machineAdmission,
       params: { kind: 'requester_session_handoff_bootstrap_v1', input: { handoffId: 'handoff', operationId: 'prepare',
         sessionId: 'session', sourceMachineId: 'source-machine', targetMachineId: 'machine',
         negotiatedTransportStrategy: 'direct_peer', sourceSessionStorageMode: 'persisted', targetPath: '/destination',
         handoffMetadataV2: { agentBundleTransferPublication: { transferId: 'session-handoff:handoff:agent-bundle-file',
           sizeBytes: 0, manifestHash: `sha256:${'0'.repeat(64)}` } } },
       requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials({ ...credentials }) } } });
-    // The existing workflow owns the transport refusal; admission must not replace it with ambient auth failure.
-    expect(result).toMatchObject({ ok: false, errorCode: 'direct_peer_transfer_unavailable' });
+    if (handoff === 'foreign handoff') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      expect(await sourceExports.load('handoff')).toMatchObject({ sessionId: 'other-session', sourceMachineId: 'other-source' });
+    } else {
+      // The existing workflow owns the transport refusal after requester custody is bound.
+      expect(result).toMatchObject({ ok: false, errorCode: 'direct_peer_transfer_unavailable' });
+    }
     const reads = host.requests.slice(before).filter(request => request.path !== '/v1/machines/machine/admission/verify');
     expect(reads.some(request => request.path.startsWith('/v2/sessions/session'))).toBe(true);
     expect(reads.every(request => request.bearer === `Bearer ${credentials.token}`)).toBe(true);
+
+    const custody = await admitRequesterSessionBootstrap({
+      bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(credentials) },
+      boundary: registration.requesterBootstrapBoundary,
+      context: { signal: new AbortController().signal, machineAdmission, verifyMachineAdmissionCurrent: current },
+      existingSessionId: 'session',
+    });
+    if (!custody || !await custody.admitted.bindExistingSession('session')) throw new Error('Missing guest Session custody');
+    try {
+      // Home signature verification is the ingress boundary here. The receiving RPC and persisted job are real.
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-handoff-continuation', binding: {
+        accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId: 'srv_requester_home', machineId: 'machine', installationId: 'installation',
+        actionId: 'session.handoff.status.get', requestId: 'root-request', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: 'machine' },
+        handoffAdmission: { sessionId: 'session', sourceMachineId: 'source-machine', targetMachineId: 'machine',
+          sourceInstallationId: 'source-installation', targetInstallationId: 'installation' },
+        handoffContinuation: { handoffId: 'handoff', rootRequestId: 'root-request', rootRequestEnvelopeDigest: 'b'.repeat(43) },
+      } });
+      const status = await rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3, { handoffId: 'handoff' }, {
+        admissionResult: { ok: true }, rpcContext: { callerAuthority: 'present_user', machineAdmission,
+          verifyMachineAdmissionCurrent: current, callerInputAuthorization: authorization,
+          requesterSessionBootstrap: custody.admitted },
+      });
+      if (handoff === 'foreign handoff') expect(status).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      else expect(status).toMatchObject({ handoffId: 'handoff', status: { status: 'pending' } });
+    } finally { await custody.cleanupOnFailure(); }
   });
   it('uses admitted requester credentials at the source handoff coordinator instead of the daemon sign-in', async () => {
     const sessionId = `c${'b'.repeat(24)}`;

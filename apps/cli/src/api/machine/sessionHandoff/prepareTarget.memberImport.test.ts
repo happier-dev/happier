@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
-import type { MemberSessionHandoffImport } from '@/session/handoff/agentBundle/memberImport';
+import { prepareMemberSessionHandoffImport, type MemberSessionHandoffImport } from '@/session/handoff/agentBundle/memberImport';
 import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget';
 
 // HANDOFF-MEMBER-CAPTURE-1114 V2 (owner ruling 2026-11-15): a requester without Manage
@@ -22,7 +22,7 @@ it('imports a Can use handoff through the member, inside the member folder, and 
     const sourceExportStore = createSessionHandoffSourceExportStore({
       activeServerDir,
     });
-    for (const handoffId of ['outside', 'inside']) {
+    for (const handoffId of ['outside', 'foreign-root', 'no-isolation', 'inside']) {
       const agentBundle = await sourceExportStore.writeAgentBundleFile({
         handoffId,
         agentBundle: {
@@ -44,6 +44,7 @@ it('imports a Can use handoff through the member, inside the member folder, and 
     > = [];
     const memberImport: MemberSessionHandoffImport = {
       workspaceRoot: memberRoot,
+      agentUid: 1001,
       import: async (input) => {
         memberImports.push(input);
         return {
@@ -82,7 +83,8 @@ it('imports a Can use handoff through the member, inside the member folder, and 
         },
       },
       importSessionBundle: hostImport,
-      prepareMemberImport: async () => memberImport,
+      prepareMemberImport: async (context) => context?.machineAdmission
+        ? prepareMemberSessionHandoffImport(context, { platform: 'linux' }) : memberImport,
     });
     const request = (handoffId: string, targetPath: string) => ({
       handoffId,
@@ -100,6 +102,22 @@ it('imports a Can use handoff through the member, inside the member folder, and 
     expect(await prepareJobStore.read('prepare_outside')).toBeNull();
 
     const targetPath = join(memberRoot, 'workspace');
+    expect(await handler.handle({
+      ...request('foreign-root', targetPath),
+      workspaceRootPath: join(activeServerDir, 'custodian'),
+      workspaceSessionRelativeCwd: 'workspace',
+    }, context)).toMatchObject({ ok: false, errorCode: 'workspace_private_checkout_review_required' });
+    expect(await prepareJobStore.read('prepare_foreign-root')).toBeNull();
+
+    expect(await handler.handle(request('no-isolation', join(activeServerDir, 'custodian')), {
+      ...context,
+      machineAdmission: {
+        actorAccountId: 'guest', custodianAccountId: 'owner',
+        machineId: 'source', installationId: 'receiver', role: 'use', encryptionMode: 'plain',
+      },
+    })).toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
+    expect(await prepareJobStore.read('prepare_no-isolation')).toBeNull();
+
     await handler.handle(request('inside', targetPath), context);
     await Promise.all(activePrepareJobs.values());
     const job = await prepareJobStore.read('prepare_inside');

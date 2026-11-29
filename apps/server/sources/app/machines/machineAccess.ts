@@ -17,7 +17,7 @@ import { isRequesterProjectExecutionActionV1 } from '@happier-dev/protocol/actio
 import { isProjectWorkerCopyInspectActionIdV1, PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec, SignedRootActionIdSchema, PluginPublicationActionOutputSchemas } from '@happier-dev/protocol/actions/actionSpecs';
-import { isMachineAgentInventoryReadActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isMachineAgentInventoryReadActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor/browser';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
@@ -654,7 +654,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
     // the requester's own MCP server Test) is admitted with Use under the owner ruling of
     // 2026-11-23 ~15:10Z; its domain owner and the receiving daemon's placement owner decide
     // whose Session or server it is and where it may run. Its private raw RPC stays custodian-only.
-    const operationAction = operationActionId === undefined ? null : SignedRootActionIdSchema.safeParse(operationActionId);
+    // Read admission for catalog Actions, including private phases reached only by a verified continuation.
+    const operationAction = operationActionId === undefined ? null : ActionIdSchema.safeParse(operationActionId);
     const requesterOwnWork = operationAction?.success === true
         && getActionSpec(operationAction.data).originalExecution?.machineAdmission === 'requester_own_work';
     // Requester own work (Project definitions included, by their spec declaration), worker status

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -16,7 +16,9 @@ describe('existing native state target acquisition', () => {
       const nativePath = join(activeServerDir, 'native-state'); await writeFile(nativePath, 'native bytes');
       const pendingStatus = { handoffId, jobId, status: 'pending' as const, phase: 'staging_target' as const, recoveryActions: [] };
       await prepareJobStore.write(buildPrepareJobRecord({ handoffId, jobId, createdAtMs: 1, status: pendingStatus }));
-      const request = { handoffId, sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target', targetPath: '/target',
+      const targetPath = join(activeServerDir, 'absent-cwd');
+      const request = { handoffId, sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target', targetPath,
+        workspaceRootPath: activeServerDir, workspaceSessionRelativeCwd: 'absent-cwd',
         stateTransfer: 'existing' as const, sourceSessionStorageMode: 'persisted' as const, negotiatedTransportStrategy: 'direct_peer' as const, endpointCandidates: [] };
       await runSessionHandoffPrepareTargetJob({ activeServerDir, runtimeConfig: { activeServerDir }, handoffId, jobId, createdAtMs: 1,
         request, pendingStatus, actualTransportStrategy: 'direct_peer', prepareJobStore,
@@ -42,6 +44,8 @@ describe('existing native state target acquisition', () => {
         expect(record?.status.status).toBe(outcome === 'cancelled' ? 'aborted' : 'failed');
         if (outcome === 'missing') expect(record?.lastErrorCode).toBe('existing_session_state_unavailable');
       }
+      if (outcome === 'missing') await expect(access(targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      if (outcome === 'ready') await expect(access(targetPath)).resolves.toBeUndefined();
       expect(await readFile(nativePath, 'utf8')).toBe('native bytes');
     } finally { await rm(activeServerDir, { recursive: true, force: true }); }
   });

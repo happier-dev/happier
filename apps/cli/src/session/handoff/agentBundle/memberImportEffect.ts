@@ -5,6 +5,8 @@ import type { HandoffImportResultV1 } from '@happier-dev/agents';
 import { loadAdmittedPluginProcessRegistrations } from '@/plugins/runtime/lifecycle/activation/admittedProcessPlugins';
 import type { AdmittedBackgroundServicePlugin } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessSource';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { privateProjectCheckoutRefusal } from '@/workspaces/activation/privateProjectCheckout';
+import { getPathRemainderWithinBase } from '../paths/sessionHandoffPathNormalization';
 import { ensureSessionHandoffWorkspaceCwd } from '../paths/sessionHandoffWorkspaceCwd';
 import type { SessionHandoffAgentBundle } from '../types';
 
@@ -42,12 +44,21 @@ async function importAsMember(
   request: MemberSessionImportEffect,
   signal: AbortSignal,
 ): Promise<HandoffImportResultV1> {
-  if (request.workspace) {
+  const refusal = () => privateProjectCheckoutRefusal('workspace_private_checkout_review_required');
+  const sessionRelativeCwd = request.workspace?.sessionRelativeCwd
+    ?? getPathRemainderWithinBase(request.targetDirectory, request.workspaceRoot);
+  if (sessionRelativeCwd === null) throw refusal();
+  try {
     await ensureSessionHandoffWorkspaceCwd({
-      workspaceRootPath: request.workspace.rootPath,
-      sessionRelativeCwd: request.workspace.sessionRelativeCwd,
+      workspaceRootPath: request.workspace?.rootPath ?? request.workspaceRoot,
+      sessionRelativeCwd,
       targetPath: request.targetDirectory,
+      confinementRootPath: request.workspaceRoot,
+      ...(request.workspace ? {} : { createIfMissing: false }),
     });
+  } catch (error) {
+    if (readCode(error) === 'workspace_root_unsafe') throw refusal();
+    throw error;
   }
   signal.throwIfAborted();
   // Host services stay with the daemon; the import runs with the member's own process authority.

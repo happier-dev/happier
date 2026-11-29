@@ -39,6 +39,7 @@ export type MemberSessionHandoffImportDeps = Readonly<{
 export type MemberSessionHandoffImport = Readonly<{
   /** The member's own folder; the handoff directory must be inside it. */
   workspaceRoot: string;
+  agentUid: number;
   import(
     input: Readonly<{
       bundle: SessionHandoffAgentBundle;
@@ -53,8 +54,8 @@ export type MemberSessionHandoffImport = Readonly<{
 /**
  * Session import and cwd creation on another person's separate-users Machine run as
  * the requester's member OS user with the member's HOME (owner ruling 2026-11-15).
- * The same capture decision as the workspace copy decides it; the custodian, Manage
- * grantees and Machines without separate users keep today's import.
+ * The workspace capture policy selects guest placement. A guest needs a
+ * separate member identity before the target can import or create a directory.
  */
 export async function prepareMemberSessionHandoffImport(
   context: RpcHandlerContext | undefined,
@@ -67,13 +68,12 @@ export async function prepareMemberSessionHandoffImport(
     policy: deps.agentIsolation?.read() ?? { enabled: false },
     platform: deps.platform ?? process.platform,
   });
-  if (placement !== 'member') return undefined;
   const unavailable = () =>
     Object.assign(new Error('Member execution setup is unavailable'), {
       code: 'agent_isolation_unavailable',
     });
   const agentIsolation = deps.agentIsolation;
-  if (!agentIsolation?.readMember) throw unavailable();
+  if (placement !== 'member' || !agentIsolation?.readMember) throw unavailable();
   const homeServerIdentityId =
     (await deps.resolveHostHomeServerIdentityId?.()) ??
     context.requesterSessionBootstrap?.homeServerIdentityId ??
@@ -98,6 +98,7 @@ export async function prepareMemberSessionHandoffImport(
   const workspaceRoot = observed.identity.workspaceRoot;
   return {
     workspaceRoot,
+    agentUid: observed.identity.agentUid,
     import: async (input) => {
       const inside = (path: string) =>
         isCanonicalAbsolutePathInsideRoot(workspaceRoot, path);

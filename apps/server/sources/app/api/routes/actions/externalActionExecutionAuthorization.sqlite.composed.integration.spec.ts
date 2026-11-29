@@ -1,6 +1,7 @@
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import Fastify from "fastify";
 import axios from 'axios';
@@ -12887,13 +12888,13 @@ describe("external Action execution authorization", () => {
                 input: { handoffId }, handoffAdmission: admission };
             const path = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
             const body = { v: 1, machineId: destination.id, envelope, handoffContinuation: { authorization: root, handoffId } };
-            const issueChild = (payload: unknown = body) => app.inject({ method: 'POST', url: path, payload,
+            const issueChild = (payload: unknown = body, childPath = path) => app.inject({ method: 'POST', url: childPath, payload,
                 headers: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
                     [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.handoff',
                     [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
                     [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
                         effectActionId: 'session.handoff', target: root.binding.target, installationId: root.binding.installationId,
-                        requestId: root.binding.requestId, method: 'POST', path, body: payload, privateKey: fixture.keyPair.secretKey }) } });
+                        requestId: root.binding.requestId, method: 'POST', path: childPath, body: payload, privateKey: fixture.keyPair.secretKey }) } });
             const childResponse = await issueChild();
             expect(childResponse.statusCode, childResponse.body).toBe(200);
             const child = ExternalActionExecutionAuthorizationV1Schema.parse(childResponse.json());
@@ -12915,7 +12916,28 @@ describe("external Action execution authorization", () => {
             expect(await verifyExternalActionMachineRpcExecution(execution, { method: rpcMethod, requestId: rpcRequestId,
                 params: rpcParams, resolveCurrentSessionMachine: resolvePublisher })).toMatchObject({
                 principal: { accountId: fixture.account.id, authority: 'account_automation', sessionActionOrigin: origin },
-                binding: { machineId: destination.id, handoffContinuation: { handoffId } } });
+                binding: { machineId: destination.id, admittedMachineRole: 'use', handoffContinuation: { handoffId } } });
+            for (const phase of SESSION_LIFECYCLE_ACTION_SPECS) {
+                if (!phase.id.startsWith('session.handoff.') || phase.id === actionId) continue;
+                if (!('bindings' in phase) || !phase.bindings || !('rpcMethod' in phase.bindings)) {
+                    throw new Error(`Missing RPC binding for ${phase.id}`);
+                }
+                const response = await issueChild({ ...body, envelope: { ...envelope, input: { handoffId, ...admission } } },
+                    bindExternalActionExecutionAuthorizationHttpPathV1(phase.id));
+                expect(response.statusCode, `${phase.id}: ${response.body}`).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                const method = `${destination.id}:${phase.bindings.rpcMethod}`;
+                const params = `sealed-${phase.id}`;
+                const phaseExecution = { ...execution, authorization, effectActionId: phase.id,
+                    machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: phase.id, target: authorization.binding.target, installationId: authorization.binding.installationId,
+                        event: SOCKET_RPC_EVENTS.CALL, method, requestId: rpcRequestId, params, privateKey: fixture.keyPair.secretKey }) };
+                expect(await verifyExternalActionMachineRpcExecution(phaseExecution, { method, requestId: rpcRequestId,
+                    params, resolveCurrentSessionMachine: resolvePublisher }), phase.id).toMatchObject({
+                    principal: { accountId: fixture.account.id, authority: 'account_automation', sessionActionOrigin: origin },
+                    binding: { machineId: destination.id, custodianAccountId: custodian.id, admittedMachineRole: 'use',
+                        handoffContinuation: { handoffId }, handoffAdmission: root.binding.handoffAdmission } });
+            }
             // Before delivery the SOURCE reads its bound receiver's content codec with this same continuation.
             const continuationHttp = (method: string, path: string, body?: unknown, privateKey = fixture.keyPair.secretKey,
                 authorization = child, effectActionId = actionId) => verifyExternalActionDomainExecutionRequest({

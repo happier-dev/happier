@@ -63,7 +63,7 @@ export type ResolvePrepareTargetBootstrapInput = Readonly<{
   importSessionBundle: SessionHandoffPrepareTargetJobInput['importSessionBundle'];
   resolveExistingSessionState?: SessionHandoffPrepareTargetJobInput['resolveExistingSessionState'];
   prepareManagedDirectoryPlacement?: (request: SessionHandoffPrepareTargetRequest) => Promise<SessionHandoffPrepareTargetJobInput['managedDirectoryPayloadPlacement']>;
-  /** Ingress-bound member import for a requester without Manage; undefined keeps host import. */
+  /** Ingress-bound member import. The placement owner refuses a guest without a member identity. */
   prepareMemberImport?: () => Promise<SessionHandoffPrepareTargetJobInput['memberImport']>;
 }>;
 
@@ -159,16 +159,6 @@ export async function resolvePrepareTargetBootstrap(
   const existingActiveJob = input.activePrepareJobs.get(jobId);
   // Consume ingress custody before returning. The delayed job holds only its
   // admitted placement, never a bootstrap whose ingress lifetime has ended.
-  let managedDirectoryPayloadPlacement: SessionHandoffPrepareTargetJobInput['managedDirectoryPayloadPlacement'];
-  if (!existingActiveJob && input.request.targetDirectory?.kind === 'managed') {
-    try {
-      managedDirectoryPayloadPlacement = await input.prepareManagedDirectoryPlacement?.(input.request);
-    } catch (error) {
-      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'agent_isolation_unavailable') throw error;
-      return { kind: 'response', response: { ok: false, errorCode: 'agent_isolation_unavailable',
-        error: 'Choose an accepted Workspace or path for this Session' } };
-    }
-  }
   let memberImport: SessionHandoffPrepareTargetJobInput['memberImport'];
   if (!existingActiveJob && input.request.stateTransfer !== 'existing') {
     try {
@@ -178,11 +168,24 @@ export async function resolvePrepareTargetBootstrap(
       return { kind: 'response', response: { ok: false, errorCode: 'agent_isolation_unavailable',
         error: 'Member execution setup is unavailable' } };
     }
-    // Only the requester's own member folder is reachable without Manage; the checkout owner names the refusal.
-    if (memberImport && input.request.targetDirectory?.kind !== 'managed' && input.request.targetPath
-      && !isCanonicalAbsolutePathInsideRoot(memberImport.workspaceRoot, input.request.targetPath)) {
+    const { targetDirectory, targetPath, workspaceRootPath } = input.request;
+    if (memberImport && targetDirectory?.kind !== 'managed'
+      && (!isCanonicalAbsolutePathInsideRoot(memberImport.workspaceRoot, targetPath)
+        || (workspaceRootPath !== undefined && !isCanonicalAbsolutePathInsideRoot(memberImport.workspaceRoot, workspaceRootPath)))) {
       const refusal = privateProjectCheckoutRefusal('workspace_private_checkout_review_required');
       return { kind: 'response', response: { ok: false, errorCode: refusal.code, error: refusal.message } };
+    }
+  }
+  let managedDirectoryPayloadPlacement: SessionHandoffPrepareTargetJobInput['managedDirectoryPayloadPlacement'];
+  if (!existingActiveJob && input.request.targetDirectory?.kind === 'managed') {
+    try {
+      managedDirectoryPayloadPlacement = memberImport
+        ? { root: memberImport.workspaceRoot, agentUid: memberImport.agentUid }
+        : await input.prepareManagedDirectoryPlacement?.(input.request);
+    } catch (error) {
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'agent_isolation_unavailable') throw error;
+      return { kind: 'response', response: { ok: false, errorCode: 'agent_isolation_unavailable',
+        error: 'Choose an accepted Workspace or path for this Session' } };
     }
   }
   const pendingUpdatedAtMs = Date.now();

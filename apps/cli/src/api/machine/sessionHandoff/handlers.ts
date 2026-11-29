@@ -18,6 +18,7 @@ import { importSessionHandoffAgentBundle, resolveExistingSessionHandoffState } f
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { resolveSessionSpawnIsolation } from '@/session/creation/resolveSessionSpawnManagedDefaults';
+import { sessionControlUnavailable } from '@/session/shared/sessionControlFailure';
 import { requiresRequesterWorkspaceCapture } from '../machineRpcAuthorization';
 import { SessionHandoffExistingStateCheckRequestV3Schema, type SessionHandoffExistingStateCheckRequestV3 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { SessionHandoffWorkspaceCaptureRequestV3Schema, SessionHandoffWorkspaceCaptureResultV3Schema,
@@ -27,7 +28,7 @@ import {
   resolveSessionHandoffExportMetadata,
   type SessionHandoffLocalMetadataSource,
 } from '../../../session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
-import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
+import { createSessionHandoffSourceExportStore, type SessionHandoffSourceExportRecord } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import {
   parseSessionHandoffAgentBundleTransferId,
   parseSessionHandoffWorkspaceSeedTransferId,
@@ -257,6 +258,11 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
 
   const resolveExistingSessionState = async (request: SessionHandoffExistingStateCheckRequestV3, targetPath: string, context?: RpcHandlerContext) => {
     context?.signal.throwIfAborted();
+    if (context?.machineAdmission && requiresRequesterWorkspaceCapture(context.machineAdmission)) {
+      throw Object.assign(new Error('Turn on Transfer session data to hand off into your guest workspace'), {
+        code: 'existing_session_state_unavailable',
+      });
+    }
     if (!existingStateSupported) {
       throw Object.assign(new Error('handoff_existing_state_update_required'), { code: 'handoff_existing_state_update_required' });
     }
@@ -459,11 +465,31 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     'session.handoff.abort': abortHandler,
     'session.handoff.status.get': statusGetHandler,
   });
+  function matchesHandoffOwner(record: SessionHandoffSourceExportRecord,
+    handoff: Readonly<{ sessionId: string; sourceMachineId: string; targetMachineId: string }>, accountId: string): boolean {
+    const recordedAccountId = record.requesterSessionCredentialBinding?.attribution.accountId
+      ?? record.acceptedHandoffAuthorization?.binding.accountId;
+    return record.sessionId === handoff.sessionId && record.sourceMachineId === handoff.sourceMachineId
+      && record.targetMachineId === handoff.targetMachineId && (!recordedAccountId || recordedAccountId === accountId);
+  }
   registerSessionLifecycleRpcHandlers({
     rpcHandlerManager: {
       registerHandler(method, handler) {
         if (!UNSUPPORTED_SESSION_HANDOFF_RPC_METHODS.has(method)) {
-          rpcHandlerManager.registerHandler(method, handler);
+          rpcHandlerManager.registerHandler(method, async (input, context) => {
+            const admission = context?.machineAdmission;
+            const binding = context?.callerInputAuthorization?.binding;
+            if (admission && requiresRequesterWorkspaceCapture(admission) && binding?.handoffContinuation
+              && !(input && typeof input === 'object' && Reflect.get(input, 'kind') === 'requester_session_handoff_bootstrap_v1')) {
+              // Phase inputs can contain only the ID. Match it to the locally admitted Session before reading or mutating the job.
+              const record = await sourceExportStore.load(binding.handoffContinuation.handoffId);
+              if (!binding.handoffAdmission || !record
+                || !matchesHandoffOwner(record, binding.handoffAdmission, admission.actorAccountId)) {
+                return sessionControlUnavailable('session.handoff.requester.binding');
+              }
+            }
+            return handler(input, context);
+          });
         }
       },
     },
@@ -473,8 +499,13 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
         // Called only after exact target admission and same-Session credential binding.
         if (bootstrap.getBoundSessionId() !== request.sessionId || bootstrap.attribution.machineId !== request.targetMachineId
           || !await bootstrap.isCurrent()) throw new Error('Requester handoff custody unavailable');
-        await sourceExportStore.save({ handoffId: request.handoffId, sessionId: request.sessionId,
-          sourceMachineId: request.sourceMachineId, targetMachineId: request.targetMachineId, exportedAtMs: Date.now(),
+        const previous = await sourceExportStore.load(request.handoffId);
+        if (previous ? !matchesHandoffOwner(previous, request, bootstrap.attribution.accountId)
+          : await readPersistedPrepareJob({ handoffId: request.handoffId, jobStore: prepareJobStore })) {
+          throw Object.assign(new Error('Requester handoff custody unavailable'), { code: 'target_unavailable' });
+        }
+        await sourceExportStore.save({ ...previous, handoffId: request.handoffId, sessionId: request.sessionId,
+          sourceMachineId: request.sourceMachineId, targetMachineId: request.targetMachineId, exportedAtMs: previous?.exportedAtMs ?? Date.now(),
           requesterSessionCredentialBinding: { sessionId: request.sessionId, attribution: bootstrap.attribution } });
       },
     } } : {}),

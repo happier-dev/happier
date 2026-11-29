@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -19,7 +19,7 @@ const AGENT_ID = 'member-handoff-agent';
 
 // The member Workspace effect child: its frame pipe, service bridge, plugin admission and
 // activation stay real. The OS identity switch belongs to the exec launch owner's suites.
-it.each([false, true])('imports or retains the native cause in the member Workspace effect child (refused=%s)', async (refused) => {
+it.each(['imported', 'native refusal', 'outside member workspace'] as const)('settles the member Workspace effect child (%s)', async (outcome) => {
   const directory = await mkdtemp(join(tmpdir(), 'handoff-member-effect-'));
   const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
     plugins: [
@@ -56,7 +56,7 @@ it.each([false, true])('imports or retains the native cause in the member Worksp
             surfaces: { handoff: {
               exportBundle: async () => ({ ok: false, code: 'unsupported' }),
               importBundle: async (request) => {
-                if (${refused}) return { ok: false, code: 'target_identity_conflict', diagnostics: [{ code: 'transcript_content_mismatch', details: { pathKind: 'transcript_file' } }, { code: 'not_directory', details: { pathKind: 'session_dir', path: '/private/member' } }, { code: '/private/member', details: { pathKind: 'session_dir' } }] };
+                if (${outcome === 'native refusal'}) return { ok: false, code: 'target_identity_conflict', diagnostics: [{ code: 'transcript_content_mismatch', details: { pathKind: 'transcript_file' } }, { code: 'not_directory', details: { pathKind: 'session_dir', path: '/private/member' } }, { code: '/private/member', details: { pathKind: 'session_dir' } }] };
                 await writeFile(join(request.targetDirectory, 'imported.txt'), String(request.bundle.transcriptBase64));
                 return { ok: true, value: { providerSessionId: String(request.bundle.remoteSessionId),
                   launch: { directory: request.targetDirectory, environmentVariables: {} } } };
@@ -124,7 +124,13 @@ it.each([false, true])('imports or retains the native cause in the member Worksp
       (agent) => agent.identity?.pluginId === PLUGIN_ID,
     )?.id;
     if (!agentId) throw new Error('Authored fixture has no Agent declaration');
-    const targetDirectory = join(workspaceRoot, 'packages', 'app');
+    const custodianRoot = join(directory, 'custodian');
+    const escaped = outcome === 'outside member workspace';
+    const targetDirectory = escaped ? join(workspaceRoot, 'linked') : join(workspaceRoot, 'packages', 'app');
+    if (escaped) {
+      await mkdir(custodianRoot);
+      await symlink(custodianRoot, targetDirectory, 'junction');
+    }
     stdin.write(
       encodeBackgroundServiceProcessFrame({
         kind: 'run',
@@ -141,17 +147,22 @@ it.each([false, true])('imports or retains the native cause in the member Worksp
             transcriptBase64: 'e30K',
           },
           targetDirectory,
-          workspace: {
+          ...(!escaped ? { workspace: {
             rootPath: workspaceRoot,
             sessionRelativeCwd: 'packages/app',
-          },
+          } } : {}),
         },
         services: services.description,
       }),
     );
     await settled;
     expect(failure).toBeUndefined();
-    if (refused) {
+    if (escaped) {
+      expect(record).toMatchObject({ t: 'failed', code: 'workspace_private_checkout_review_required' });
+      await expect(stat(join(custodianRoot, 'imported.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+      return;
+    }
+    if (outcome === 'native refusal') {
       expect(record).toMatchObject({ t: 'failed', code: 'target_identity_conflict', failureCause: {
         phase: 'session_handoff.target_import', errorCode: 'target_identity_conflict', nativeErrorCode: 'transcript_content_mismatch' } });
       expect(record).toHaveProperty('diagnostics', [{ code: 'transcript_content_mismatch', details: { pathKind: 'transcript_file' } }]);

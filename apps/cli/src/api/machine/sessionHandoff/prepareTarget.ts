@@ -62,7 +62,9 @@ export function createSessionHandoffPrepareTargetActionHandler(
   const createWorkflow = (context?: RpcHandlerContext) => createSessionHandoffPrepareTargetWorkflow({ ...params,
     ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: request => params.prepareManagedDirectoryPlacement!(request, context) } : {}),
     ...(params.resolveExistingSessionState ? { resolveExistingSessionState: (request, targetPath) => params.resolveExistingSessionState!(request, targetPath, context) } : {}),
-    ...(params.prepareMemberImport ? { prepareMemberImport: () => params.prepareMemberImport!(context) } : {}),
+    prepareMemberImport: params.prepareMemberImport
+      ? () => params.prepareMemberImport!(context)
+      : async () => (await import('@/session/handoff/agentBundle/memberImport')).prepareMemberSessionHandoffImport(context),
   });
 
   return {

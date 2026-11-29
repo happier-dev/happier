@@ -90,7 +90,8 @@ function resolveTypedImportFailureMessage(
 }
 
 function resolvePrepareTargetFailureCode(message: string, error: unknown): string | undefined {
-  if (error && typeof error === 'object' && 'code' in error && error.code === 'handoff_existing_state_update_required') {
+  if (error && typeof error === 'object' && 'code' in error
+    && (error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required')) {
     return error.code;
   }
   if (message === directPeerTransferUnavailable().error) {
@@ -332,6 +333,11 @@ export async function runSessionHandoffPrepareTargetJob(
       }
       const workspace = !managedIdentity && request.workspaceRootPath !== undefined && request.workspaceSessionRelativeCwd !== undefined
         ? { rootPath: request.workspaceRootPath, sessionRelativeCwd: request.workspaceSessionRelativeCwd } : undefined;
+      const sessionStorageMode = request.targetSessionStorageMode ?? request.sourceSessionStorageMode;
+      const existingState = request.stateTransfer === 'existing' ? await (() => {
+        if (!params.resolveExistingSessionState) throw Object.assign(new Error('Existing native session resolver is unavailable'), { code: 'existing_session_state_unsupported' });
+        return params.resolveExistingSessionState(request, targetPath);
+      })() : undefined;
       if (workspace && !params.memberImport) {
         await ensureSessionHandoffWorkspaceCwd({
           workspaceRootPath: workspace.rootPath,
@@ -339,16 +345,10 @@ export async function runSessionHandoffPrepareTargetJob(
           targetPath,
         });
       }
-      const sessionStorageMode = request.targetSessionStorageMode ?? request.sourceSessionStorageMode;
-      const imported = request.stateTransfer === 'existing'
-        ? await (() => {
-            if (!params.resolveExistingSessionState) throw Object.assign(new Error('Existing native session resolver is unavailable'), { code: 'existing_session_state_unsupported' });
-            return params.resolveExistingSessionState(request, targetPath);
-          })()
-        : params.memberImport
+      const imported = existingState ?? (params.memberImport
           ? await params.memberImport.import({ bundle: agentBundle!, targetPath, sessionStorageMode,
             ...(workspace ? { workspace } : {}), signal: new AbortController().signal })
-          : await importSessionBundle(agentBundle!, targetPath, sessionStorageMode);
+          : await importSessionBundle(agentBundle!, targetPath, sessionStorageMode));
       const directSource = ExternalSessionsSourceSchema.parse(imported.directSource);
       const readyForCutoverStatusBase: SessionHandoffStatus = {
         ...pendingStatus,

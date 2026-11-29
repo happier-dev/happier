@@ -35,6 +35,7 @@ import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/a
 import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1, DATABASE_CELL_READ_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_RELATIONS_LIST_ACTION_ID_V1,
@@ -70,6 +71,30 @@ describe('Machine current access (real SQLite)', () => {
         await makeShareEligibleForTest(actorAccountId, accountId);
         return inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId, machineId, principal: { kind: 'account', accountId }, level }));
     };
+
+    it.each(SESSION_LIFECYCLE_ACTION_SPECS.filter(spec => spec.id === 'session.handoff' || spec.id.startsWith('session.handoff.')))(
+        'admits signed handoff Action $id at Use while refusing non-members and raw RPCs',
+        async spec => {
+            const { owner, machine } = await fixture();
+            const requester = await account();
+            const outsider = await account();
+            await grant(owner.id, machine.id, requester.id);
+            if (!spec.bindings || !('rpcMethod' in spec.bindings) || !spec.bindings.rpcMethod) {
+                throw new Error(`Handoff Action ${spec.id} has no RPC binding`);
+            }
+            const selection = { machineId: machine.id, actionId: spec.id };
+            await expect(access.resolveMachineAdmission({ ...selection, actorAccountId: requester.id }))
+                .resolves.toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: requester.id, custodianAccountId: owner.id });
+            await expect(access.resolveMachineAdmission({ ...selection, actorAccountId: outsider.id }))
+                .resolves.toMatchObject({ kind: 'denied', code: 'access_denied' });
+            const aliases = 'rpcMethodAliases' in spec.bindings ? spec.bindings.rpcMethodAliases : [];
+            for (const rpcMethod of [spec.bindings.rpcMethod, ...aliases]) {
+                await expect(access.resolveMachineAdmission({
+                    machineId: machine.id, actorAccountId: requester.id, rpcMethod,
+                }), rpcMethod).resolves.toMatchObject({ kind: 'denied', code: 'custodian_only' });
+            }
+        },
+    );
 
     it('decodes stored content once per selected Machine field across repeated placement targets', async () => {
         const { owner, machine } = await fixture();
