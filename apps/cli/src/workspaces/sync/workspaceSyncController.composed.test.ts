@@ -516,13 +516,41 @@ describe('WorkspaceSyncController', () => {
     const asidePath = deriveWorkspaceSyncConflictAsidePaths('value.bin', original)[0];
     const events: string[] = [];
     const releasedCaptures: string[] = [];
+    const published: WorkspaceSyncStatusV1[] = [];
+    let nativeSession: MutagenSessionSummaryV1 = {
+      identifier: 'native-r1', name: 'r1',
+      labels: {
+        'external.owner': 'happier-workspace-sync', 'external.relationship_id': 'r1',
+        'external.endpoint_role': 'alpha|beta', 'external.schema': 'workspace-sync-v1',
+        'external.policy_digest': definition.contentPolicy.policyDigest,
+        'external.alpha_workspace_ref_id': 'a', 'external.beta_workspace_ref_id': 'b',
+        'external.controller_machine_id': 'm1', 'external.operation_kind': 'relationship', 'external.policy_selection': 'all_files',
+      },
+      alpha: { protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'alpha'), path: '', state: status.endpointStates.alpha },
+      beta: { protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'beta'), path: '', state: status.endpointStates.beta },
+      mode: 'one-way-safe', paused: false, status: 'watching', successfulCycles: 1, conflictCount: 0,
+    };
     const controller = new WorkspaceSyncController({
-      adapter: completeAdapter({
-        ensure: vi.fn(async () => status), get: vi.fn(async () => status),
-        pause: vi.fn(async () => { events.push('pause'); return { ...status, state: 'paused' as const }; }),
-        resume: vi.fn(async () => status), flush: vi.fn(async () => status),
-        diagnoseSelection: vi.fn(async () => ({ status: 'included' as const })),
+      adapter: createWorkspaceSyncMutagenAdapter({
+        resolveWorkspaceRef: id => ({ machineId: id === 'a' ? 'm1' : 'm2', rootPath: id === 'a' ? hubRoot : '/remote/b' }),
+        // Replace only the native-command boundary; projection stays real.
+        send: async command => {
+          if (command.t === 'list') return { sessions: [nativeSession], nextCursor: null };
+          if (command.t === 'get') return nativeSession;
+          if (command.t === 'diagnose_selection') return { status: 'included' };
+          if (command.t === 'pause') {
+            events.push('pause');
+            nativeSession = { ...nativeSession, paused: true };
+            return nativeSession;
+          }
+          if (command.t === 'resume' || command.t === 'flush') {
+            nativeSession = { ...nativeSession, paused: false };
+            return nativeSession;
+          }
+          throw new Error(`Unexpected native command: ${command.t}`);
+        },
       }),
+      onStatusPublished: row => published.push(row),
       lifecycle: lifecycle(),
       rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
       localMachineId: 'm1',
@@ -544,6 +572,7 @@ describe('WorkspaceSyncController', () => {
     });
     try {
       await controller.ensure(definition);
+      published.length = 0;
       const result = await controller.resolveConflict({
         controllerMachineId: 'm1', hubWorkspaceRefId: 'a', path: 'value.bin',
         source: { workspaceRefId: 'b', expected: chosen },
@@ -564,6 +593,8 @@ describe('WorkspaceSyncController', () => {
       });
       expect(events).toEqual(['stage:0', 'stage:selected', 'pause', 'apply:0', 'apply:selected']);
       expect(releasedCaptures).toEqual(['a', 'b']);
+      expect(published).toContainEqual(expect.objectContaining({ state: 'paused' }));
+      expect(published.at(-1)).toMatchObject({ state: 'watching', lastCleanSyncAtMs: expect.any(Number) });
     } finally {
       await controller.shutdown();
       await rm(fixture, { recursive: true, force: true });
@@ -3555,9 +3586,9 @@ describe('WorkspaceSyncController', () => {
 
   it('observes engine-only status changes while subscribed and stops observing after abort', async () => {
     let observedStatus = status;
-    const get = vi.fn(async () => observedStatus);
+    const list = vi.fn(async () => [observedStatus]);
     const controller = new WorkspaceSyncController({
-      adapter: completeAdapter({ get }),
+      adapter: completeAdapter({ list }),
       lifecycle: lifecycle(),
       rootOwnershipManager: rootOwnership(),
       localMachineId: 'm1',
@@ -3580,10 +3611,267 @@ describe('WorkspaceSyncController', () => {
     const waiting = iterator.next();
     abort.abort();
     await expect(waiting).resolves.toEqual({ done: true, value: undefined });
-    const callsAfterAbort = get.mock.calls.length;
+    const callsAfterAbort = list.mock.calls.length;
     await new Promise((resolve) => setTimeout(resolve, 1_100));
-    expect(get).toHaveBeenCalledTimes(callsAfterAbort);
+    expect(list).toHaveBeenCalledTimes(callsAfterAbort);
     await controller.shutdown();
+  });
+
+  it('shares one native observer and bulk read across relationships, applying each cursor before rearming', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const definitions = Array.from({ length: 4 }, (_, index) => ({
+      ...definition, relationshipId: `r${index}`, alphaWorkspaceRefId: `a${index}`, betaWorkspaceRefId: `b${index}`,
+    }));
+    let sessions: MutagenSessionSummaryV1[] = definitions.map(row => ({
+      identifier: `native-${row.relationshipId}`, name: row.relationshipId,
+      labels: {
+        'external.owner': 'happier-workspace-sync', 'external.relationship_id': row.relationshipId,
+        'external.endpoint_role': 'alpha|beta', 'external.schema': 'workspace-sync-v1',
+        'external.policy_digest': row.contentPolicy.policyDigest,
+        'external.alpha_workspace_ref_id': row.alphaWorkspaceRefId, 'external.beta_workspace_ref_id': row.betaWorkspaceRefId,
+        'external.controller_machine_id': 'm1', 'external.operation_kind': 'relationship', 'external.policy_selection': 'all_files',
+      },
+      alpha: { protocol: 'external', host: deriveWorkspaceSyncEndpointId(row.relationshipId, 'alpha'), path: '', state: status.endpointStates.alpha },
+      beta: { protocol: 'external', host: deriveWorkspaceSyncEndpointId(row.relationshipId, 'beta'), path: '', state: status.endpointStates.beta },
+      mode: 'one-way-safe', paused: false, status: 'watching', successfulCycles: 1, conflictCount: 0,
+    }));
+    const changes = createMutagenChangeWaitBoundary();
+    let pendingWaits = 0;
+    let releaseList: (() => void) | undefined;
+    let listGate: Promise<void> | undefined;
+    const resolveWorkspaceRef = (id: string) => ({ machineId: id.startsWith('a') ? 'm1' : 'm2', rootPath: `/${id}` });
+    const send = vi.fn(async (command: MutagenControlCommandV1, signal?: AbortSignal) => {
+      // Only the native process boundary is replaced; controller and adapter are real.
+      if (command.t === 'wait_for_change') {
+        if (!signal) throw new Error('Missing native cancellation');
+        pendingWaits += 1;
+        try { return { stateIndex: await changes.waitForChange(command.previousStateIndex, signal) }; }
+        finally { pendingWaits -= 1; }
+      }
+      if (command.t === 'list') {
+        const captured = sessions;
+        await listGate;
+        return { sessions: captured, nextCursor: null };
+      }
+      if (command.t === 'get') return sessions.find(row => row.identifier === command.sessionIdentifier) ?? null;
+      throw new Error(`Unexpected native command: ${command.t}`);
+    });
+    const published: WorkspaceSyncStatusV1[] = [];
+    const controller = new WorkspaceSyncController({
+      adapter: createWorkspaceSyncMutagenAdapter({ send, resolveWorkspaceRef }), lifecycle: lifecycle(),
+      rootOwnershipManager: rootOwnership(), localMachineId: 'm1', resolveWorkspaceRef,
+      onStatusPublished: row => published.push(row),
+    });
+    const abort = new AbortController();
+    let observing: Promise<void> | undefined;
+    try {
+      for (const row of definitions) await controller.ensure(row);
+      const first = await controller.watchStatuses({});
+      if (!first.changed) throw new Error('Missing initial snapshot');
+      let latest = first.snapshot;
+      observing = (async () => {
+        while (!abort.signal.aborted) {
+          const reply = await controller.watchStatuses({ sinceRevision: latest.revision }, abort.signal);
+          if (reply.changed) latest = reply.snapshot;
+        }
+      })();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingWaits).toBe(1);
+      const unchanged = latest.statuses.find(row => row.relationshipId === 'r1');
+      for (let advance = 1; advance <= 3; advance += 1) {
+        send.mockClear();
+        published.length = 0;
+        listGate = new Promise<void>(resolve => { releaseList = resolve; });
+        sessions = sessions.map(row => row.name === 'r0' ? { ...row, conflictCount: advance } : row);
+        changes.change();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send.mock.calls.filter(([command]) => command.t === 'list')).toHaveLength(1);
+        expect(send.mock.calls.filter(([command]) => command.t === 'get')).toHaveLength(0);
+        expect(send.mock.calls.filter(([command]) => command.t === 'wait_for_change')).toHaveLength(0);
+        expect(published).toHaveLength(0);
+        listGate = undefined;
+        releaseList?.();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(latest.statuses.find(row => row.relationshipId === 'r0')).toMatchObject({ conflictCount: advance });
+        expect(latest.statuses.find(row => row.relationshipId === 'r1')).toBe(unchanged);
+        expect(published.map(row => row.relationshipId)).toEqual(['r0']);
+        expect(send.mock.calls.filter(([command]) => command.t === 'list')).toHaveLength(1);
+        // Watch renewal can cancel and replace a parked native wait. Every
+        // replacement consumes the applied cursor without another bulk read.
+        const waits = send.mock.calls.map(([command]) => command).filter(command => command.t === 'wait_for_change');
+        expect(waits.length).toBeGreaterThan(0);
+        expect(waits.every(command => command.previousStateIndex === String(advance + 1))).toBe(true);
+        expect(pendingWaits).toBe(1);
+      }
+      send.mockClear();
+      published.length = 0;
+      listGate = new Promise<void>(resolve => { releaseList = resolve; });
+      sessions = sessions.map(row => row.name === 'r0' ? { ...row, conflictCount: 9 } : row);
+      changes.change();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send.mock.calls.filter(([command]) => command.t === 'list')).toHaveLength(1);
+      abort.abort();
+      await observing;
+      listGate = undefined;
+      releaseList?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(published).toHaveLength(0);
+      send.mockClear();
+      const resumedAbort = new AbortController();
+      try {
+        const resumed = controller.watchStatuses({ sinceRevision: latest.revision }, resumedAbort.signal);
+        await vi.advanceTimersByTimeAsync(0);
+        // The cancelled list saw cursor 5 but never applied it; resume must
+        // still consume cursor 4 or the changed row would remain invisible.
+        expect(send.mock.calls.find(([command]) => command.t === 'wait_for_change')?.[0])
+          .toMatchObject({ previousStateIndex: '4' });
+        expect(await resumed).toMatchObject({ changed: true, snapshot: { statuses: expect.arrayContaining([
+          expect.objectContaining({ relationshipId: 'r0', conflictCount: 9 }),
+        ]) } });
+      } finally { resumedAbort.abort(); }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingWaits).toBe(0);
+      send.mockClear();
+      changes.change();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(send).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      releaseList?.();
+      abort.abort();
+      await observing;
+      await controller.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['mid-list mutation freshness', 'skipped mutation-owned row publishes on completion without another native change'] as const)('%s', async scenario => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const definitions = Array.from({ length: 2 }, (_, index) => ({
+      ...definition, relationshipId: `r${index}`, alphaWorkspaceRefId: `a${index}`, betaWorkspaceRefId: `b${index}`,
+    }));
+    let sessions: MutagenSessionSummaryV1[] = definitions.map(row => ({
+      identifier: `native-${row.relationshipId}`, name: row.relationshipId,
+      labels: {
+        'external.owner': 'happier-workspace-sync', 'external.relationship_id': row.relationshipId,
+        'external.endpoint_role': 'alpha|beta', 'external.schema': 'workspace-sync-v1',
+        'external.policy_digest': row.contentPolicy.policyDigest,
+        'external.alpha_workspace_ref_id': row.alphaWorkspaceRefId, 'external.beta_workspace_ref_id': row.betaWorkspaceRefId,
+        'external.controller_machine_id': 'm1', 'external.operation_kind': 'relationship', 'external.policy_selection': 'all_files',
+      },
+      alpha: { protocol: 'external', host: deriveWorkspaceSyncEndpointId(row.relationshipId, 'alpha'), path: '', state: status.endpointStates.alpha },
+      beta: { protocol: 'external', host: deriveWorkspaceSyncEndpointId(row.relationshipId, 'beta'), path: '', state: status.endpointStates.beta },
+      mode: 'one-way-safe', paused: false, status: 'watching', successfulCycles: 1, conflictCount: 0,
+    }));
+    const changes = createMutagenChangeWaitBoundary();
+    let listGate: Promise<void> | undefined;
+    let releaseList: (() => void) | undefined;
+    let mutationGate: Promise<void> | undefined;
+    let releaseMutation: (() => void) | undefined;
+    const resolveWorkspaceRef = (id: string) => ({ machineId: id.startsWith('a') ? 'm1' : 'm2', rootPath: `/${id}` });
+    const send = vi.fn(async (command: MutagenControlCommandV1, signal?: AbortSignal) => {
+      // The native process is the only replaced boundary.
+      if (command.t === 'wait_for_change') {
+        if (!signal) throw new Error('Missing native cancellation');
+        return { stateIndex: await changes.waitForChange(command.previousStateIndex, signal) };
+      }
+      if (command.t === 'list') {
+        const captured = sessions;
+        await listGate;
+        return { sessions: captured, nextCursor: null };
+      }
+      if (command.t === 'get') return sessions.find(row => row.identifier === command.sessionIdentifier) ?? null;
+      if (command.t === 'resume') {
+        await mutationGate;
+        return sessions.find(row => row.identifier === command.sessionIdentifier);
+      }
+      throw new Error(`Unexpected native command: ${command.t}`);
+    });
+    const published: WorkspaceSyncStatusV1[] = [];
+    const controller = new WorkspaceSyncController({
+      adapter: createWorkspaceSyncMutagenAdapter({ send, resolveWorkspaceRef }), lifecycle: lifecycle(),
+      rootOwnershipManager: rootOwnership(), localMachineId: 'm1', resolveWorkspaceRef,
+      onStatusPublished: row => published.push(row),
+    });
+    const observationAbort = new AbortController();
+    let observing: Promise<void> | undefined;
+    let mutation: Promise<WorkspaceSyncStatusV1> | undefined;
+    try {
+      for (const row of definitions) await controller.ensure(row);
+      // Establish an equal mutation result before observing; equality must not
+      // make a later admitted mutation invisible to read ordering.
+      await controller.resume('r0');
+      const first = await controller.watchStatuses({});
+      if (!first.changed) throw new Error('Missing initial snapshot');
+      let latest = first.snapshot;
+      observing = (async () => {
+        while (!observationAbort.signal.aborted) {
+          const reply = await controller.watchStatuses({ sinceRevision: latest.revision }, observationAbort.signal);
+          if (reply.changed) latest = reply.snapshot;
+        }
+      })();
+      await vi.advanceTimersByTimeAsync(0);
+      published.length = 0;
+      send.mockClear();
+      if (scenario === 'mid-list mutation freshness') {
+        sessions = sessions.map(row => ({ ...row, conflictCount: 3 }));
+        listGate = new Promise<void>(resolve => { releaseList = resolve; });
+        changes.change();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send.mock.calls.some(([command]) => command.t === 'list')).toBe(true);
+        sessions = sessions.map(row => row.name === 'r0' ? { ...row, conflictCount: 0 } : row);
+        expect(await controller.resume('r0')).toMatchObject({ conflictCount: 0 });
+        releaseList?.();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(published.filter(row => row.relationshipId === 'r0')).toEqual([]);
+      } else {
+        mutationGate = new Promise<void>(resolve => { releaseMutation = resolve; });
+        mutation = controller.resume('r0');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send.mock.calls.some(([command]) => command.t === 'resume')).toBe(true);
+        let mutationSettled = false;
+        void mutation.then(() => { mutationSettled = true; });
+        listGate = new Promise<void>(resolve => { releaseList = resolve; });
+        sessions = sessions.map(row => ({ ...row, conflictCount: 3 }));
+        changes.change();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send.mock.calls.filter(([command]) => command.t === 'list')).toHaveLength(1);
+        expect(mutationSettled).toBe(false);
+        releaseList?.();
+        await vi.advanceTimersByTimeAsync(0);
+        // The bulk result applies r1, skips mutation-owned r0, and checkpoints
+        // cursor 2 before the command completes. It will not replay this list.
+        expect(published.filter(row => row.relationshipId === 'r0')).toEqual([]);
+        expect(latest.statuses.find(row => row.relationshipId === 'r0')).toMatchObject({ conflictCount: 0 });
+        expect(latest.statuses.find(row => row.relationshipId === 'r1')).toMatchObject({ conflictCount: 3 });
+        expect(send.mock.calls.map(([command]) => command).filter(command => command.t === 'wait_for_change').at(-1))
+          .toMatchObject({ previousStateIndex: '2' });
+        expect(mutationSettled).toBe(false);
+        send.mockClear();
+        // Complete with a distinct command result, deliberately without calling
+        // changes.change(): only command publication can update the projection.
+        sessions = sessions.map(row => row.name === 'r0' ? { ...row, conflictCount: 1 } : row);
+        releaseMutation?.();
+        expect(await mutation).toMatchObject({ relationshipId: 'r0', conflictCount: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(latest.statuses.find(row => row.relationshipId === 'r0')).toMatchObject({ conflictCount: 1 });
+        expect(published.filter(row => row.relationshipId === 'r0')).toEqual([
+          expect.objectContaining({ conflictCount: 1 }),
+        ]);
+        expect(send.mock.calls.filter(([command]) => command.t === 'list' || command.t === 'get')).toHaveLength(0);
+        expect(send.mock.calls.map(([command]) => command).filter(command => command.t === 'wait_for_change')
+          .every(command => command.previousStateIndex === '2')).toBe(true);
+      }
+      expect(published.find(row => row.relationshipId === 'r1')).toMatchObject({ conflictCount: 3 });
+    } finally {
+      releaseList?.();
+      releaseMutation?.();
+      await mutation;
+      observationAbort.abort();
+      await observing;
+      await controller.shutdown();
+      vi.useRealTimers();
+    }
   });
 
   it('does no status observation work for ten settled minutes without a subscriber, even with a publication callback', async () => {
@@ -3646,7 +3934,8 @@ describe('WorkspaceSyncController', () => {
       const abort = new AbortController();
       const iterator = controller.subscribe('r1', abort.signal)[Symbol.asyncIterator]();
       await expect(iterator.next()).resolves.toMatchObject({ done: false, value: { state: 'disconnected' } });
-      expect(send.mock.calls.filter(([command]) => command.t === 'get')).toHaveLength(1);
+      expect(send.mock.calls.filter(([command]) => command.t === 'get')).toHaveLength(0);
+      expect(send.mock.calls.filter(([command]) => command.t === 'list')).toHaveLength(1);
       abort.abort();
       await iterator.next();
       send.mockClear();
@@ -3704,7 +3993,8 @@ describe('WorkspaceSyncController', () => {
         nativeChanges.change();
         await vi.advanceTimersByTimeAsync(0);
         expect(latest.statuses[0]?.state).toBe('watching');
-        await vi.advanceTimersByTimeAsync(1_000);
+        // Follow the owner's jittered recovery timer, not a guessed delay.
+        await vi.runOnlyPendingTimersAsync();
         expect(latest.statuses[0]).toMatchObject({ state: 'conflicted', conflictCount: 1 });
         const secondAbort = new AbortController();
         const secondWatch = watch({ sinceRevision: revision }, { signal: secondAbort.signal });
@@ -3768,11 +4058,11 @@ describe('WorkspaceSyncController', () => {
 
   it('preserves the last known status across a transient observation failure and publishes recovery', async () => {
     const recovered = { ...status, state: 'conflicted' as const, conflictCount: 1 };
-    const get = vi.fn()
+    const list = vi.fn()
       .mockRejectedValueOnce(new Error('manager temporarily unavailable'))
-      .mockResolvedValue(recovered);
+      .mockResolvedValue([recovered]);
     const controller = new WorkspaceSyncController({
-      adapter: completeAdapter({ get }),
+      adapter: completeAdapter({ list }),
       lifecycle: lifecycle(),
       rootOwnershipManager: rootOwnership(),
       localMachineId: 'm1',
@@ -3783,7 +4073,7 @@ describe('WorkspaceSyncController', () => {
     const abort = new AbortController();
     const iterator = controller.subscribe('r1', abort.signal)[Symbol.asyncIterator]();
     await expect(iterator.next()).resolves.toEqual({ done: false, value: recovered });
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(2);
 
     abort.abort();
     await iterator.next();
@@ -3819,50 +4109,6 @@ describe('WorkspaceSyncController', () => {
       await controller.shutdown();
     }
   });
-
-  it('serializes status observation behind an in-flight relationship command', async () => {
-    let releasePause!: () => void;
-    const pauseGate = new Promise<void>((resolve) => { releasePause = resolve; });
-    let pauseStarted!: () => void;
-    const pauseDidStart = new Promise<void>((resolve) => { pauseStarted = resolve; });
-    const pause = vi.fn(async () => {
-      pauseStarted();
-      await pauseGate;
-      return { ...status, state: 'paused' as const };
-    });
-    const get = vi.fn(async () => ({ ...status, state: 'conflicted' as const, conflictCount: 1 }));
-    const controller = new WorkspaceSyncController({
-      adapter: completeAdapter({ pause, get }),
-      lifecycle: lifecycle(),
-      rootOwnershipManager: rootOwnership(),
-      localMachineId: 'm1',
-      resolveWorkspaceRef: fixtureWorkspaceRef,
-    });
-    await controller.ensure(definition);
-
-    const pausing = controller.pause('r1');
-    await pauseDidStart;
-    const abort = new AbortController();
-    const iterator = controller.subscribe('r1', abort.signal)[Symbol.asyncIterator]();
-    const observing = iterator.next();
-    await Promise.resolve();
-    expect(get).not.toHaveBeenCalled();
-
-    releasePause();
-    await expect(pausing).resolves.toMatchObject({ state: 'paused' });
-    await expect(observing).resolves.toMatchObject({
-      done: false,
-      value: { state: 'paused' },
-    });
-    await expect(iterator.next()).resolves.toMatchObject({
-      done: false,
-      value: { state: 'conflicted', conflictCount: 1 },
-    });
-    abort.abort();
-    await iterator.next();
-    await controller.shutdown();
-  });
-
 
   it('routes bounded file reads to the selected authenticated WorkspaceRef without sending a root path', async () => {
     const readFileAtTarget = vi.fn(async () => ({

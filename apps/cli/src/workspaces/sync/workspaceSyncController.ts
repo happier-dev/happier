@@ -422,16 +422,14 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   private statusRevision = 0;
   private readonly statusWatchListeners = new Set<() => void>();
   private readonly statusWatches = createParkWatch({
-    onWatcherCountChanged: () => {
-      for (const id of new Set([...this.statuses.keys(), ...this.definitions.keys(), ...this.statusObservations.keys()])) {
-        this.reconcileStatusObservation(id);
-      }
-    },
+    onWatcherCountChanged: () => this.reconcileStatusObservation(),
   });
-  private readonly statusObservations = new Map<string, Readonly<{
+  private statusObservation: Readonly<{
     abort: AbortController;
     task: Promise<void>;
-  }>>();
+  }> | undefined;
+  private statusObservationStateIndex = '0';
+  private readonly statusReadMutations = new Set<Set<string>>();
   private shuttingDown = false;
 
   readonly activity: LiveWorkProducerV1 = Object.freeze({
@@ -582,6 +580,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   private enqueue<T>(id: string, signal: AbortSignal | undefined, action: () => Promise<T>, material = true): Promise<T> {
     return timeWebLatencyPhase('workspaceSync.controller.enqueue', () => {
       abortIfRequested(signal);
+      // A list that overlaps this admission must retain the command's fact,
+      // even if equality suppresses its publication after completion.
+      if (material) for (const mutations of this.statusReadMutations) mutations.add(id);
       const prior = this.queues.get(id);
       const transfer: { admission?: Promise<void> } = prior?.transfer ?? {};
       const run = (): Promise<T> => Promise.resolve().then(() => {
@@ -659,7 +660,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     this.notifyActivity();
     for (const listener of this.listeners.get(status.relationshipId) ?? []) listener(status);
     this.onStatusPublished(status);
-    this.reconcileStatusObservation(status.relationshipId);
+    this.reconcileStatusObservation();
     return status;
   }
 
@@ -674,9 +675,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     return observed ? { ...observed, state: 'paused', errorCode: held.errorCode } : held;
   }
 
-  private shouldObserveStatus(id: string): boolean {
+  private shouldObserveStatus(): boolean {
     // Publication forwards our own commands; it is not a status consumer.
-    return !this.shuttingDown && ((this.listeners.get(id)?.size ?? 0) > 0 || this.statusWatches.watcherCount() > 0);
+    return !this.shuttingDown && (this.listeners.size > 0 || this.statusWatches.watcherCount() > 0);
   }
 
   private notifyStatusWatch(): void {
@@ -685,9 +686,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     for (const listener of this.statusWatchListeners) listener();
   }
 
-  private reconcileStatusObservation(id: string): void {
-    const current = this.statusObservations.get(id);
-    if (!this.shouldObserveStatus(id)) {
+  private reconcileStatusObservation(): void {
+    const current = this.statusObservation;
+    if (!this.shouldObserveStatus()) {
       current?.abort.abort();
       return;
     }
@@ -695,40 +696,35 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     const abort = new AbortController();
     const observation = {
       abort,
-      task: this.observeStatus(id, abort.signal),
+      task: this.observeStatus(abort.signal),
     };
-    this.statusObservations.set(id, observation);
+    this.statusObservation = observation;
     void observation.task.finally(() => {
-      if (this.statusObservations.get(id) !== observation) return;
-      this.statusObservations.delete(id);
-      this.reconcileStatusObservation(id);
+      if (this.statusObservation !== observation) return;
+      this.statusObservation = undefined;
+      this.reconcileStatusObservation();
     }).catch(() => undefined);
   }
 
-  private async observeStatus(id: string, signal: AbortSignal): Promise<void> {
-    let stateIndex = '0';
+  private async observeStatus(signal: AbortSignal): Promise<void> {
     let failedAttempts = 0;
-    while (!signal.aborted && this.shouldObserveStatus(id)) {
+    while (!signal.aborted && this.shouldObserveStatus()) {
       try {
         await this.lifecycle.start();
-        // A native wait must not hold the relationship mutation queue. Capture
-        // its index before reading so a change during the GET is never missed.
-        const nextStateIndex = await this.adapter.waitForChange(stateIndex, signal);
-        const observed = await this.enqueue(id, signal, async () => {
-          if (!this.shouldObserveStatus(id)) return null;
-          return this.projectObservedStatus(id, await this.adapter.get(id, signal));
-        }, false);
-        if (!signal.aborted && this.shouldObserveStatus(id)) {
-          if (observed) this.publish(observed);
-          else if (this.statuses.delete(id)) this.notifyStatusWatch();
-          stateIndex = nextStateIndex;
-        }
+        // The native cursor covers the whole engine. Read once without
+        // making unrelated rows wait for another relationship's mutation.
+        const nextStateIndex = await this.adapter.waitForChange(this.statusObservationStateIndex, signal);
+        abortIfRequested(signal);
+        await this.refreshStatusProjection(signal);
+        // Keep the applied cursor across watch renewals. A cancelled/failed
+        // list never checkpoints data that has not reached the projection.
+        this.statusObservationStateIndex = nextStateIndex;
         failedAttempts = 0;
       } catch (error) {
         if (signal.aborted || this.shuttingDown || (error instanceof Error && error.name === 'AbortError')) return;
         // Runtime readiness owns engine availability errors. Preserve the
         // last known relationship projection and retry while demand remains.
-        stateIndex = '0';
+        this.statusObservationStateIndex = '0';
         failedAttempts += 1;
         await waitForStatusRecovery(signal, failedAttempts);
       }
@@ -736,9 +732,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   }
 
   private async stopAllStatusObservations(): Promise<void> {
-    const observations = [...this.statusObservations.values()];
-    for (const observation of observations) observation.abort.abort();
-    await Promise.all(observations.map(async ({ task }) => await task));
+    const observation = this.statusObservation;
+    observation?.abort.abort();
+    await observation?.task;
   }
   private async acquireRoots(
     definition: WorkspaceSyncRelationshipV1,
@@ -1319,19 +1315,27 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   }
   private async refreshStatusProjection(signal?: AbortSignal): Promise<readonly WorkspaceSyncStatusV1[]> {
     const previous = new Map(this.statuses);
-    const statuses = await this.list(signal);
-    abortIfRequested(signal);
-    const ids = new Set(statuses.map(status => status.relationshipId));
-    for (const [id, status] of previous) {
-      if (!ids.has(id) && this.statuses.get(id) === status && this.statuses.delete(id)) this.notifyStatusWatch();
+    // Track only mutations overlapping this read. Queued/in-flight commands
+    // already own their row; admissions during the read mark it above.
+    const mutations = new Set([...this.queues].filter(([, queued]) => queued.material).map(([id]) => id));
+    this.statusReadMutations.add(mutations);
+    try {
+      const statuses = await this.list(signal);
+      abortIfRequested(signal);
+      const ids = new Set(statuses.map(status => status.relationshipId));
+      for (const [id, status] of previous) {
+        if (!mutations.has(id) && !ids.has(id) && this.statuses.get(id) === status && this.statuses.delete(id)) this.notifyStatusWatch();
+      }
+      for (const status of statuses) {
+        const id = status.relationshipId;
+        if (!mutations.has(id) && this.statuses.get(id) === previous.get(id)) this.publish(status);
+      }
+      return statuses;
+    } finally {
+      this.statusReadMutations.delete(mutations);
     }
-    // A lifecycle command can publish while the native read is in flight.
-    // Preserve its newer fact rather than overwriting it with that read.
-    for (const status of statuses) {
-      if (this.statuses.get(status.relationshipId) === previous.get(status.relationshipId)) this.publish(status);
-    }
-    return statuses;
   }
+
   async watchStatuses(request: WorkspaceSyncStatusWatchRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusWatchResultV1> {
     if (signal?.aborted) return { changed: false };
     if (this.shuttingDown) throw Object.assign(new Error('Workspace sync runtime is unavailable'), { code: 'workspace_sync_unavailable' });
@@ -2321,11 +2325,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           for (const relationship of set.relationships) {
             const prior = priorById.get(relationship.relationshipId)!;
             if (prior.state === 'paused' || prior.state === 'stopped') continue;
-            await this.adapter.pause(relationship.relationshipId, signal);
+            this.publish(await this.adapter.pause(relationship.relationshipId, signal));
             pausedByResolution.add(relationship.relationshipId);
           }
         } catch (error) {
-          for (const id of pausedByResolution) await this.adapter.resume(id, signal).catch(() => undefined);
+          for (const id of pausedByResolution) await this.adapter.resume(id, signal).then(status => this.publish(status)).catch(() => undefined);
           const code = readErrorCode(error) ?? 'engine_unavailable';
           for (const plan of staged) outcomes.set(plan.target.workspaceRefId, {
             workspaceRefId: plan.target.workspaceRefId, status: 'failed', errorCode: code,
@@ -2335,7 +2339,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         try {
           for (const relationship of set.relationships) await this.assertRelationshipOwnershipCurrent(relationship.relationshipId);
         } catch (error) {
-          for (const id of pausedByResolution) await this.adapter.resume(id, signal).catch(() => undefined);
+          for (const id of pausedByResolution) await this.adapter.resume(id, signal).then(status => this.publish(status)).catch(() => undefined);
           throw error;
         }
         const blocked = new Set<string>();
@@ -2443,8 +2447,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           try {
             await this.recoverConflictResolutionForRelationship(relationship, signal);
             await this.assertRelationshipOwnershipCurrent(id);
-            await this.adapter.resume(id, signal);
-            if (installed.has(id) && prior.state !== 'stopped') await this.adapter.flush(id, signal);
+            this.publish(await this.adapter.resume(id, signal));
+            if (installed.has(id) && prior.state !== 'stopped') this.publish(await this.adapter.flush(id, signal));
           } catch {
             for (const plan of staged.filter((candidate) => candidate.relationship.relationshipId === id)) {
               const current = outcomes.get(plan.target.workspaceRefId);
@@ -2956,7 +2960,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         this.transientDefinitions.delete(id);
         this.preparedEndpoints.delete(id);
         if (this.statuses.delete(id)) this.notifyStatusWatch();
-        this.reconcileStatusObservation(id);
+        this.reconcileStatusObservation();
       }
       const publishFallback = async (
         relationship: WorkspaceSyncRelationshipV1,
@@ -3140,7 +3144,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       const listeners = self.listeners.get(id) ?? new Set();
       listeners.add(listener);
       self.listeners.set(id, listeners);
-      self.reconcileStatusObservation(id);
+      self.reconcileStatusObservation();
       let cleaned = false;
       const cleanup = () => {
         if (cleaned) return;
@@ -3148,7 +3152,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         signal.removeEventListener('abort', abortAndWake);
         listeners.delete(listener);
         if (listeners.size === 0) self.listeners.delete(id);
-        self.reconcileStatusObservation(id);
+        self.reconcileStatusObservation();
       };
       const abortAndWake = () => {
         cleanup();
