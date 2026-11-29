@@ -24,7 +24,7 @@ import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceS
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
 import { readStoredSessionMessages, type Message } from '@happier-dev/session-core/messages';
-import { readMountedSessionRealtimeTranscriptConsumerSessionIds } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
+import { subscribeSessionTranscriptConsumerReleases, readMountedSessionRealtimeTranscriptConsumerSessionIds } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 import { createVoicePlaybackController } from '@/voice/runtime/playback/VoicePlaybackController';
 import { readCanonicalVoiceTranscriptSnapshot } from '@/voice/transcript/voiceConversationTranscript';
 import { createRetainedVoiceAgentActionHttpBoundaries, createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
@@ -711,6 +711,8 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     speech.speak.mockReset();
     speech.speak.mockImplementation((_text, options) => { options.onStart?.(); options.onDone?.(); });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const releases: string[] = [];
+    const unsubscribeReleases = subscribeSessionTranscriptConsumerReleases(id => { releases.push(id); });
     let settled = false;
     const turn = sendVoiceTextTurn({
       sessionId: 's1', userText: 'slow spoken reply', signal: controller.signal,
@@ -727,6 +729,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       const { localId } = sessionSends[0]!;
       await submission.mock.results[0]!.value;
       await vi.advanceTimersByTimeAsync(65_000);
+      expect(releases.filter(id => id === 's1')).toHaveLength(0);
       expect(readMountedSessionRealtimeTranscriptConsumerSessionIds(account.homes.voice!.id)).toContain('s1');
       if (outcome === 'cancel') controller.abort();
       if (outcome === 'remote_cancel') {
@@ -785,6 +788,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       controller.abort();
       await turn;
       vi.useRealTimers();
+      unsubscribeReleases();
       submission.mockRestore();
     }
   });

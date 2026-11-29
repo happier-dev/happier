@@ -7,7 +7,7 @@ import { presentVoiceUsageLimitMessage } from '@/voice/runtime/machine/voiceMach
 import { classifyVoiceMachineError, createVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
-import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
+import { type Settings } from '@/sync/domains/settings/settings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, type RpcErrorCarrier } from '@/sync/runtime/rpcErrors';
 import { createDeviceSttController } from '@/voice/input/DeviceSttController';
@@ -217,7 +217,7 @@ function resolveLocalVoiceCaptureAttempt(
   lease: VoiceCaptureAdmissionLease,
 ): LocalVoiceCaptureAttempt {
   const state = storage.getState();
-  const settings = settingsParse(state.settings);
+  const settings = state.settings;
   const capturePlan = resolveVoiceSttCapturePlan(settings);
   const { config } = resolveLocalVoiceAdapterSettings(settings);
   return Object.freeze({
@@ -1598,7 +1598,7 @@ export async function toggleLocalVoiceTurn(
   }
 
   const current = getCurrentLocalRuntimeCompatState();
-  const startLocalVoiceAgentOnConnect = (params: Readonly<{ settings: any; config: any }>): void => {
+  const startLocalVoiceAgentOnConnect = (params: Readonly<{ settings: any; config: any; captureReady: Promise<void> }>): void => {
     const { config } = params;
     if (config?.conversationMode !== 'agent') return;
     const admission = readCaptureAdmission(controlSessionId);
@@ -1617,6 +1617,7 @@ export async function toggleLocalVoiceTurn(
         const networkTimeoutMs = resolveVoiceNetworkTimeoutMs(config?.networkTimeoutMs, 15_000);
         if (shouldWelcome) {
           const assistantText = await voiceAgentSessions.ensureRunningAndMaybeWelcome(controlSessionId);
+          await params.captureReady;
           if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
           beginAutomaticCurrentUiContextUpdates(controlSessionId);
           const text = typeof assistantText === 'string' ? assistantText.trim() : '';
@@ -1647,6 +1648,7 @@ export async function toggleLocalVoiceTurn(
         }
 
         await voiceAgentSessions.ensureRunning(controlSessionId);
+        await params.captureReady;
         if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
         beginAutomaticCurrentUiContextUpdates(controlSessionId);
       })().catch(async error => {
@@ -1722,10 +1724,10 @@ export async function toggleLocalVoiceTurn(
       await inFlight.catch(() => {});
     }
 
+    prewarmDaemonVoiceInferenceOnConnect({ settings });
     if (!await ensureLocalConversationBindingForSession(settings, sessionId, requestedTargetSessionAddress, conversationSelection, onConversationSelection, onAgentSelection)) {
       return;
     }
-    prewarmDaemonVoiceInferenceOnConnect({ settings });
     const operation = startLocalVoiceCapture({
       sessionId: resolveLocalConversationControlSessionId(settings, bargeInDecision.sessionId),
       interrupted: true,
@@ -1734,8 +1736,8 @@ export async function toggleLocalVoiceTurn(
       if (inFlight === operation) inFlight = null;
     });
     inFlight = operation;
+    startLocalVoiceAgentOnConnect({ settings, config, captureReady: operation });
     await operation;
-    startLocalVoiceAgentOnConnect({ settings, config });
     return;
   }
 
@@ -1744,10 +1746,10 @@ export async function toggleLocalVoiceTurn(
     const precedingTurn = inFlight;
     const settings = storage.getState().settings as any;
     const { config } = resolveLocalVoiceAdapterSettings(settings);
+    prewarmDaemonVoiceInferenceOnConnect({ settings });
     if (!await ensureLocalConversationBindingForSession(settings, sessionId, requestedTargetSessionAddress, conversationSelection, onConversationSelection, onAgentSelection)) {
       return;
     }
-    prewarmDaemonVoiceInferenceOnConnect({ settings });
     const operation = startLocalVoiceCapture({
       sessionId: controlSessionId,
       ...(currentUiContext ? { currentUiContext } : {}),
@@ -1755,8 +1757,8 @@ export async function toggleLocalVoiceTurn(
       if (inFlight === operation) inFlight = null;
     });
     if (!precedingTurn) inFlight = operation;
+    startLocalVoiceAgentOnConnect({ settings, config, captureReady: operation });
     await operation;
-    startLocalVoiceAgentOnConnect({ settings, config });
     return;
   }
 

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as voiceSettings from '@/sync/domains/settings/voiceSettings';
 
 import {
   isHandsFreeDeviceSttEnabled,
@@ -7,11 +8,30 @@ import {
   resolveLocalSttProvider,
   resolveLocalVoiceAdapterSettings,
   resolveLocalVoiceAdapterSettingsFromVoice,
+  resolveLocalVoiceRecognitionLanguage,
 } from './localVoiceSettings';
 import { createVoiceDictationRuntimeSettingsSnapshot } from '@/voice/dictation/voiceDictationRuntimeSettings';
 import { voiceSettingsDefaults, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 
 describe('localVoiceSettings', () => {
+  it('normalizes Voice once for each recognition and hands-free projection', () => {
+    const parse = vi.spyOn(voiceSettings, 'voiceSettingsParse');
+    try {
+      const settings = { voice: { providerId: 'local_conversation', providers: {
+        local_conversation: { schemaVersion: 1, config: {
+          stt: { provider: 'local_neural', localNeural: { language: 'fr' } },
+          handsFree: { enabled: true },
+        } },
+      } } };
+      expect(resolveLocalVoiceRecognitionLanguage(settings)).toBe('fr');
+      const recognitionParses = parse.mock.calls.length;
+      parse.mockClear();
+      settings.voice.providers.local_conversation.config.stt.provider = 'device';
+      expect(isHandsFreeDeviceSttEnabled(settings)).toBe(true);
+      expect([recognitionParses, parse.mock.calls.length]).toEqual([1, 1]);
+    } finally { parse.mockRestore(); }
+  });
+
   it('keeps provider config validation for normalized Voice inputs', () => {
     const voice = { ...voiceSettingsDefaults, providerId: 'local_conversation', providers: {
       ...voiceSettingsDefaults.providers,

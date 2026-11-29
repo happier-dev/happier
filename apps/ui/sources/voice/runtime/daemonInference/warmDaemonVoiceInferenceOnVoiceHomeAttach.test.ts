@@ -5,6 +5,7 @@ import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePres
 
 const network = await installSessionOpsNetworkBoundary();
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as featureDecisionInputs from '@/sync/domains/features/featureDecisionInputs';
 const { createMachineFixture } = await import("@/dev/testkit");
 const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
 const { storage } = await import("@/sync/domains/state/storage");
@@ -64,6 +65,28 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         await account?.dispose();
         storage.setState({ settings: initialSettings, machines: initialMachines, machineListByServerId: initialLists });
         resetServerFeaturesClientForTests();
+    });
+
+    it('admits both warm packs with one feature probe and keeps a later attempt fail closed', async () => {
+        const probe = vi.spyOn(featureDecisionInputs, 'isRuntimeFeatureEnabled');
+        try {
+            const { warmDaemonVoiceInferenceOnVoiceHomeAttach } = await import('./warmDaemonVoiceInferenceOnVoiceHomeAttach');
+            const settings = { voice: { providerId: 'local_conversation', providers: {
+                local_conversation: { schemaVersion: 1, config: {
+                    stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId: 'stt-pack' } },
+                    tts: { provider: 'local_neural', localNeural: { execution: 'daemon', model: 'kokoro' } },
+                } },
+            } } };
+            const warmModels = vi.fn(async (_packIds: readonly string[]) => {});
+            await warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings, warmModels });
+            expect(warmModels).toHaveBeenCalledWith(expect.arrayContaining(['stt-pack']), undefined);
+            expect(warmModels.mock.calls[0]?.[0]).toHaveLength(2);
+            expect(probe).toHaveBeenCalledTimes(1);
+            storage.getState().applySettingsLocal({ featureToggles: { 'voice.daemonInference': false } });
+            await expect(warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings, warmModels }))
+                .rejects.toMatchObject({ code: 'feature_disabled' });
+            expect(warmModels).toHaveBeenCalledTimes(1);
+        } finally { probe.mockRestore(); }
     });
 
     it('warms local Voice models on the selected daemon without spawning an unrelated agent session', async () => {

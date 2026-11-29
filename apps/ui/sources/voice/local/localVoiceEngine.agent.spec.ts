@@ -14,6 +14,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import {
+    nativeMicRequestPermissionsAsync,
     emitSpeechRecEvent,
     expoSpeechSpeak,
     flushMicrotasks,
@@ -243,6 +244,31 @@ describe('local voice engine agent behavior', () => {
 
 
 
+
+    it('starts the admitted agent while microphone permission is still pending', async () => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation', welcome: { ...voice.welcome, enabled: false },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'agent',
+                stt: { ...config.stt, provider: 'happier.voice.openai-compat/stt' },
+                tts: { ...config.tts, autoSpeakReplies: false },
+            } } },
+        } } });
+        const entered = createDeferred<void>();
+        const permission = createDeferred<{ granted: boolean; canAskAgain: boolean }>();
+        nativeMicRequestPermissionsAsync.mockImplementation(() => { entered.resolve(); return permission.promise; });
+        const starting = localVoiceEngine.toggleLocalVoiceTurn('s1');
+        try {
+            await entered.promise;
+            await vi.waitFor(() => expect(ensureAgentRpc).toHaveBeenCalledTimes(1));
+        } finally {
+            permission.resolve({ granted: true, canAskAgain: true });
+            await starting;
+        }
+    });
 
     it('keeps the selected daemon owner retryable when its execution run is unsupported', async () => {
         const storage = await getStorage();

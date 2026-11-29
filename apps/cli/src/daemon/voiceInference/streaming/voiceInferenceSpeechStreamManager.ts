@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT, DaemonVoiceInferenceSttAppendDiagnosticSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { MACHINE_STREAM_KEY_BYTES_V1, createMachineStreamKeyAadV1, createMachineStreamKeyNonceV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 import { createSpeechTranscriptionApplicationAuthorityDigestV1 } from '@happier-dev/protocol/machines/peer/mediation/voiceMediaV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import type { DaemonVoiceInferenceError, DaemonVoiceInferenceSttStreamCancelRequest, DaemonVoiceInferenceSttStreamCancelResponse, DaemonVoiceInferenceSttStreamChunkRequest, DaemonVoiceInferenceSttStreamChunkResponse, DaemonVoiceInferenceSttStreamEvent, DaemonVoiceInferenceSttStreamFinishRequest, DaemonVoiceInferenceSttStreamFinishResponse, DaemonVoiceInferenceSttStreamStartRequest, DaemonVoiceInferenceSttStreamStartResponse, VoiceSpeechDiagnosticsCaptureContextV1, VoiceMediaApplicationAuthorityV1 } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
@@ -16,6 +16,8 @@ import type { VoiceInferenceWorkerStreamingTranscriptionSession } from '@/daemon
 import type { VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
 import { recordVoiceEndpointDecision } from '@/daemon/voiceDiagnostics/voiceLatencyTrace';
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@happier-dev/transfers/node';
+
+const textEncoder = new TextEncoder();
 
 /** Issued only inside an E2EE Machine RPC start response; plain Accounts have none. */
 type StreamKeySession = {
@@ -32,7 +34,8 @@ type CompatibilityChunk = Readonly<{
 }>;
 
 type BaseStreamSession = {
-  requestId: string;
+  readonly requestId: string;
+  readonly applicationAuthorityDigest: string;
   streamId: string;
   generation: number;
   packId: string | null;
@@ -186,26 +189,22 @@ function encodeWavHeader(dataBytes: number): Buffer {
 }
 
 function decodePcm16Base64(value: string): Buffer | null {
-  const normalized = value.trim();
-  if (normalized.length === 0) {
+  // Compatibility ingress accepts omitted or extra trailing padding. Restore
+  // standard padding for the canonical validator without re-encoding the PCM.
+  const unpadded = value.trim().replace(/=+$/u, '');
+  const padded = unpadded.padEnd(Math.ceil(unpadded.length / 4) * 4, '=');
+  const decodedLength = readCanonicalPaddedBase64DecodedLength(padded);
+  if (decodedLength === null || decodedLength === 0 || decodedLength % 2 !== 0) {
     return null;
   }
-  const decoded = Buffer.from(normalized, 'base64');
-  if (decoded.byteLength === 0 || decoded.byteLength % 2 !== 0) {
-    return null;
-  }
-  const canonical = decoded.toString('base64').replace(/=+$/u, '');
-  if (canonical !== normalized.replace(/=+$/u, '')) {
-    return null;
-  }
-  return decoded;
+  return Buffer.from(padded, 'base64');
 }
 
 function normalizePcm16Bytes(bytes: Uint8Array): Buffer | null {
   if (bytes.byteLength === 0 || bytes.byteLength % 2 !== 0) {
     return null;
   }
-  return Buffer.from(bytes);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -411,6 +410,7 @@ export function createVoiceInferenceSpeechStreamManager(
         pendingStarts.set(input.requestId, {
           requestId: input.requestId, streamId, generation: 0, abortController, streamKey,
         });
+        const applicationAuthorityDigest = createSpeechTranscriptionApplicationAuthorityDigestV1(input.requestId);
         if (mode === 'runtime') {
           if (typeof options.voiceInferenceWorker.createStreamingTranscriptionSession !== 'function') {
             throw Object.assign(new Error('voice_inference_streaming_stt_unavailable'), { code: 'runtime_unavailable' });
@@ -428,6 +428,7 @@ export function createVoiceInferenceSpeechStreamManager(
           session = {
             mode: 'runtime',
             requestId: input.requestId,
+            applicationAuthorityDigest,
             streamId,
             generation: 0,
             packId: input.packId,
@@ -459,6 +460,7 @@ export function createVoiceInferenceSpeechStreamManager(
           session = {
             mode: 'upload_bridge',
             requestId: input.requestId,
+            applicationAuthorityDigest,
             streamId,
             generation: 0,
             packId: input.packId,
@@ -568,7 +570,7 @@ export function createVoiceInferenceSpeechStreamManager(
           key: responseKey,
           nonce: createMachineStreamKeyNonceV1('daemon_to_client', input.seq),
           aad: streamKey.aad,
-          plaintext: new TextEncoder().encode(JSON.stringify(response)),
+          plaintext: textEncoder.encode(JSON.stringify(response)),
         });
       } finally {
         responseKey.fill(0);
@@ -636,7 +638,7 @@ export function createVoiceInferenceSpeechStreamManager(
           input.voiceMediaApplicationAuthority.applicationKind !== 'speech_transcription'
           || input.voiceMediaApplicationAuthority.applicationAttemptId !== session.requestId
           || input.voiceMediaApplicationAuthority.applicationAuthorityDigest
-            !== createSpeechTranscriptionApplicationAuthorityDigestV1(session.requestId)
+            !== session.applicationAuthorityDigest
         )
       ) {
         return streamError('invalid_stream_state', 'daemon_voice_inference_stream_application_authority_mismatch');

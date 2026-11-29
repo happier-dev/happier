@@ -86,9 +86,7 @@ export function registerMachineVoiceInferenceRpcHandlers(params: Readonly<{
     }
     try {
       const packIds = [...new Set(parsed.data.packIds)];
-      for (const packId of packIds) {
-        await worker.warmModelPack(packId, context?.signal ?? null);
-      }
+      await Promise.all(packIds.map((packId) => worker.warmModelPack(packId, context?.signal ?? null)));
       return parseVoiceInferenceResponse(DaemonVoiceInferenceModelsWarmResponseSchema, {
         ok: true,
         models: await worker.getModelsStatus(packIds),

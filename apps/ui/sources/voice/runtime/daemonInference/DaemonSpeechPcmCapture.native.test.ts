@@ -93,16 +93,25 @@ describe('daemon native PCM through the shared capture owner', () => {
   });
   it('decodes real native frames and publishes the audio-start edge once', async () => {
     const { capture, options } = createCapture();
-    await capture.start(); emitNativeFrame(); emitNativeFrame(); await harness.capture.waitForDrain();
+    await capture.start();
+    const regexScan = vi.spyOn(RegExp.prototype, 'test');
+    let frameValidationScans: number;
+    try {
+      emitNativeFrame(); emitNativeFrame(); await harness.capture.waitForDrain();
+      frameValidationScans = regexScan.mock.calls.filter(([value]) => value === 'AAABAA==').length;
+    } finally { regexScan.mockRestore(); }
     expect(vi.mocked(options.onChunk).mock.calls.map(([bytes]) => bytes)).toEqual([new Uint8Array([0, 0, 1, 0]), new Uint8Array([0, 0, 1, 0])]);
     expect(options.onAudioStarted).toHaveBeenCalledTimes(1);
+    expect(frameValidationScans).toBe(0);
   });
   it('drops muted, malformed and non-canonical native frames', async () => {
     const { capture, options } = createCapture();
     await capture.start(); options.micSession.setMuted(true); emitNativeFrame();
     await harness.capture.waitForDrain(); options.micSession.setMuted(false);
     emitNativeFrame({ sampleRate: 48_000 }); emitNativeFrame({ channels: 2 });
-    emitNativeFrame({ pcm16leBase64: '!!!' }); await harness.capture.waitForDrain();
+    emitNativeFrame({ pcm16leBase64: '!!!' });
+    emitNativeFrame({ pcm16leBase64: 'AA==' }); // An incomplete PCM16 sample is still rejected.
+    await harness.capture.waitForDrain();
     expect(options.onChunk).not.toHaveBeenCalled(); expect(options.onAudioStarted).not.toHaveBeenCalled();
   });
   it('releases native capture once on abort and leaves microphone teardown with its owner', async () => {

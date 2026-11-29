@@ -34,7 +34,6 @@ const FRAME_MS = 20;
 const DEFAULT_MAX_QUEUED_CHUNKS = 8;
 const TARGET_SAMPLE_RATE = VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz;
 const TARGET_CHANNELS = VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.channelCount;
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 function normalizePositiveInteger(value: number | null | undefined, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -44,7 +43,8 @@ function normalizePositiveInteger(value: number | null | undefined, fallback: nu
 function decodePcm16Base64(value: unknown): Uint8Array | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim();
-  if (normalized.length === 0 || normalized.length % 4 !== 0 || !BASE64_PATTERN.test(normalized)) return null;
+  // Native capture produces base64; its decoder owns alphabet handling.
+  if (normalized.length === 0 || normalized.length % 4 !== 0) return null;
   const padding = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0;
   const byteLength = normalized.length / 4 * 3 - padding;
   if (byteLength <= 0 || byteLength % 2 !== 0) return null;

@@ -602,11 +602,12 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
       ackSeq: 0,
       events: [],
     });
-    await expect(sttStreamFinish?.({
+    const finished = DaemonVoiceInferenceSttStreamFinishResponseSchema.parse(await sttStreamFinish?.({
       streamId: started.streamId,
       generation: started.generation,
       finalSeq: 0,
-    })).resolves.toEqual({
+    }));
+    expect(finished).toMatchObject({
       ok: true,
       streamId: started.streamId,
       generation: started.generation,

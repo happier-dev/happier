@@ -13,7 +13,7 @@ import { resolveKokoroDaemonTtsPackId } from '@/voice/kokoro/assets/resolveKokor
 import { captureDaemonVoiceModelCatalogObservation } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
 
 import { createDaemonVoiceInferenceClientError } from './daemonVoiceInferenceErrors';
-import { resolveDaemonVoiceInferenceExecution } from './daemonVoiceInferencePolicy';
+import { resolveDaemonVoiceInferenceExecution, resolveLocalNeuralExecutionPolicy } from './daemonVoiceInferencePolicy';
 
 export type WarmDaemonVoiceInferenceOnVoiceHomeAttachDeps = Readonly<{
     warmModels: (packIds: readonly string[], signal?: AbortSignal | null) => Promise<void>;
@@ -68,30 +68,23 @@ async function resolveWarmPackIds(params: Readonly<{
     const packIds: string[] = [];
 
     const tts = parseLocalVoiceTtsSettings(config?.tts);
-    if (tts.provider === 'local_neural' && tts.localNeural.model === 'kokoro') {
-        const execution = await resolveDaemonVoiceInferenceExecution({
-            requestedExecution: tts.localNeural.execution,
-            sessionId: params.sessionId ?? null,
-            surface: 'tts',
-        });
-        if (execution === 'daemon') {
-            packIds.push(resolveKokoroDaemonTtsPackId(tts.localNeural.assetId));
-        }
-    }
-
     const stt = parseLocalVoiceSttSettings(config?.stt);
-    if (stt.provider === 'local_neural') {
-        const execution = await resolveDaemonVoiceInferenceExecution({
-            requestedExecution: stt.localNeural.execution,
-            sessionId: params.sessionId ?? null,
-            surface: 'stt',
-        });
-        if (execution === 'daemon') {
-            const packId = typeof stt.localNeural.assetId === 'string' ? stt.localNeural.assetId.trim() : '';
-            if (packId) {
-                packIds.push(packId);
-            }
-        }
+    const warmTts = tts.provider === 'local_neural' && tts.localNeural.model === 'kokoro'
+        && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution }).preferredExecution === 'daemon';
+    const warmStt = stt.provider === 'local_neural'
+        && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution }).preferredExecution === 'daemon';
+    if (!warmTts && !warmStt) return packIds;
+
+    await resolveDaemonVoiceInferenceExecution({
+        requestedExecution: 'daemon',
+        sessionId: params.sessionId ?? null,
+    });
+    if (warmTts) {
+        packIds.push(resolveKokoroDaemonTtsPackId(tts.localNeural.assetId));
+    }
+    if (warmStt) {
+        const packId = typeof stt.localNeural.assetId === 'string' ? stt.localNeural.assetId.trim() : '';
+        if (packId) packIds.push(packId);
     }
 
     return [...new Set(packIds)];

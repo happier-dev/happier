@@ -92,7 +92,7 @@ export function resolveLocalVoiceRecognitionLanguage(
   const voice = voiceSettingsParse(settings && typeof settings === 'object' && 'voice' in settings ? settings.voice : undefined);
   // Null explicitly requests this engine's default, not the conversation's language.
   if (capturePurpose === 'dictation') return normalizeNonEmptyString(voice.dictation.language);
-  const { config } = resolveLocalVoiceAdapterSettings({ voice });
+  const { config } = resolveLocalVoiceAdapterSettingsFromVoice(voice);
   const stt = parseLocalVoiceSttSettings(config?.stt);
   if (stt.provider === 'device') return null;
   const language = stt.provider === 'local_neural'
@@ -103,7 +103,7 @@ export function resolveLocalVoiceRecognitionLanguage(
 
 export function isHandsFreeDeviceSttEnabled(settings: any): boolean {
   const { config } = resolveLocalVoiceAdapterSettings(settings);
-  return resolveLocalSttProvider(settings) === 'device' && config?.handsFree?.enabled === true;
+  return config.stt.provider === 'device' && config.handsFree.enabled === true;
 }
 
 export function isVoiceBargeInEnabled(settings: any): boolean {

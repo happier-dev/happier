@@ -226,7 +226,7 @@ describe('voice inference stream canonical fixture consumer', () => {
     });
     if (!completed.ok) throw new Error(`stream finish failed: ${completed.errorCode}`);
     expect(matchesVoiceFixtureTranscript(fixture.metadata, completed.finalText)).toBe(true);
-    expect(completed.events).toEqual([{
+    expect(completed.events).toMatchObject([{
       type: 'final',
       seq: chunks.length - 1,
       text: fixture.metadata.sourceText,

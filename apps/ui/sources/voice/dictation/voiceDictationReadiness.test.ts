@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as voiceSettings from '@/sync/domains/settings/voiceSettings';
 
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { createVoiceProviderRegistry } from '@/voice/registry/providerRegistry';
@@ -86,6 +87,19 @@ describe('resolveVoiceDictationReadiness', () => {
     daemonModelState: 'ready',
     daemonRuntimeState: 'available',
     daemonPcmCapture: 'available',
+  });
+
+  it('consumes the normalized Dictation snapshot without another root Voice parse', () => {
+    const parse = vi.spyOn(voiceSettings, 'voiceSettingsParse');
+    try {
+      expect(resolveVoiceDictationNativeLocalNeuralPackId({ registry, platform: 'ios', settings: { voice: {
+        dictation: { sttBinding: 'explicit', stt: { provider: 'local_neural', localNeural: {
+          execution: 'device', assetId: 'dictation-pack',
+        } } },
+      } } })).toBe('dictation-pack');
+      // The snapshot producer currently owns two parses; readiness adds none.
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally { parse.mockRestore(); }
   });
 
   it('keeps an unobserved daemon target retryable ahead of stale runtime and model facts', () => {

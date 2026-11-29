@@ -5,9 +5,7 @@ import type {
 } from '@happier-dev/protocol/voice/realtime/capabilities';
 
 import {
-  parseLocalVoiceSttSettings,
-  resolveLocalSttProvider,
-  resolveLocalVoiceAdapterSettings,
+  resolveLocalVoiceAdapterSettingsFromVoice,
 } from '@/voice/local/localVoiceSettings';
 import {
   projectVoiceProviderRequirements,
@@ -61,10 +59,8 @@ function projectVoiceDictationProvider(input: Readonly<{
   platform: VoiceRuntimePlatform | 'unknown';
 }>): VoiceDictationProviderProjection {
   const runtimeSettings = createVoiceDictationRuntimeSettingsSnapshot(input.settings);
-  const providerId = resolveLocalSttProvider(runtimeSettings);
-  const localStt = parseLocalVoiceSttSettings(
-    resolveLocalVoiceAdapterSettings(runtimeSettings).config.stt,
-  );
+  const localStt = resolveLocalVoiceAdapterSettingsFromVoice(runtimeSettings.voice).config.stt;
+  const providerId = localStt.provider;
   const providerEnvelope = runtimeSettings.voice.providers[providerId] ?? null;
   const entry = input.registry.get(providerId);
   const settingsProjection = entry

@@ -549,7 +549,7 @@ async function dispatchVoiceTextTurn(
   // The provider may reply before enqueue's HTTP acknowledgement. Demand its
   // transcript before submission so Sync retains that real reply for playback.
   const releaseReplyConsumer = autoSpeak ? registerSessionRealtimeTranscriptConsumer(sessionId) : null;
-  let submittedUserLocalId: string | undefined;
+  let assistantEntry: Awaited<ReturnType<typeof waitForNextAssistantTextMessageEntry>>;
   if (params.playbackController.isEpochCurrent(playbackEpoch)) {
     voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
   }
@@ -564,23 +564,20 @@ async function dispatchVoiceTextTurn(
       forceImmediate: true,
       hostAdmissionOrigin: 'voice',
     });
-    submittedUserLocalId = submission.localId;
+    if (!autoSpeak) {
+      transitionVoiceRuntimeToIdleIfCurrent({ controlSessionId: sessionId });
+      return;
+    }
+    assistantEntry = await waitForNextAssistantTextMessageEntry(
+      sessionId,
+      baselineIds,
+      baselineCount,
+      params.signal,
+      submission.localId,
+    );
   } finally {
     releaseReplyConsumer?.();
   }
-
-  if (!autoSpeak) {
-    transitionVoiceRuntimeToIdleIfCurrent({ controlSessionId: sessionId });
-    return;
-  }
-
-  const assistantEntry = await waitForNextAssistantTextMessageEntry(
-    sessionId,
-    baselineIds,
-    baselineCount,
-    params.signal,
-    submittedUserLocalId,
-  );
   if (params.signal?.aborted) {
     transitionVoiceRuntimeToIdleIfCurrent({ controlSessionId: sessionId });
     return;

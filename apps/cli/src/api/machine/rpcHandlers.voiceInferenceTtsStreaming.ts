@@ -1,4 +1,4 @@
-import { DaemonVoiceInferenceTtsStreamAckRequestSchema, DaemonVoiceInferenceTtsStreamAckResponseSchema, DaemonVoiceInferenceTtsStreamCancelRequestSchema, DaemonVoiceInferenceTtsStreamCancelResponseSchema, DaemonVoiceInferenceTtsStreamNextRequestSchema, DaemonVoiceInferenceTtsStreamNextResponseSchema, DaemonVoiceInferenceTtsStreamStartRequestSchema, DaemonVoiceInferenceTtsStreamStartResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
+import { DaemonVoiceInferenceTtsStreamAckRequestSchema, DaemonVoiceInferenceTtsStreamCancelRequestSchema, DaemonVoiceInferenceTtsStreamNextRequestSchema, DaemonVoiceInferenceTtsStreamStartRequestSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -12,14 +12,10 @@ import {
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
 
-import {
-  parseVoiceInferenceResponse,
-  toVoiceInferenceError,
-  type VoiceInferenceSchemaParser,
-} from './voiceInferenceRpcResponses';
+import { toVoiceInferenceError } from './voiceInferenceRpcResponses';
 
-function invalidParameters<T>(schema: VoiceInferenceSchemaParser<T>): T {
-  return parseVoiceInferenceResponse(schema, toVoiceInferenceError(new Error('invalid_parameters')));
+function invalidParameters() {
+  return toVoiceInferenceError(new Error('invalid_parameters'));
 }
 
 export type MachineVoiceInferenceTtsStreamingRpcRegistration = Readonly<{
@@ -118,12 +114,9 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START, async (raw: unknown) => {
     const parsed = DaemonVoiceInferenceTtsStreamStartRequestSchema.safeParse(raw);
     if (!parsed.success) {
-      return invalidParameters(DaemonVoiceInferenceTtsStreamStartResponseSchema);
+      return invalidParameters();
     }
-    const response = parseVoiceInferenceResponse(
-      DaemonVoiceInferenceTtsStreamStartResponseSchema,
-      await manager.start(parsed.data),
-    );
+    const response = await manager.start(parsed.data);
     if (response.ok && parsed.data.diagnostics?.captureAllowed === true) {
       diagnosticContextByStreamId.set(response.streamId, {
         sessionId: parsed.data.diagnostics.sessionId,
@@ -141,12 +134,9 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT, async (raw: unknown) => {
     const parsed = DaemonVoiceInferenceTtsStreamNextRequestSchema.safeParse(raw);
     if (!parsed.success) {
-      return invalidParameters(DaemonVoiceInferenceTtsStreamNextResponseSchema);
+      return invalidParameters();
     }
-    const response = parseVoiceInferenceResponse(
-      DaemonVoiceInferenceTtsStreamNextResponseSchema,
-      await manager.next(parsed.data),
-    );
+    const response = await manager.next(parsed.data);
     if (response.ok && response.event.type === 'segment') {
       const context = diagnosticContextByStreamId.get(response.streamId);
       if (context && !context.stagedSegmentPaths.has(response.event.segmentId)) {
@@ -159,23 +149,17 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK, async (raw: unknown) => {
     const parsed = DaemonVoiceInferenceTtsStreamAckRequestSchema.safeParse(raw);
     if (!parsed.success) {
-      return invalidParameters(DaemonVoiceInferenceTtsStreamAckResponseSchema);
+      return invalidParameters();
     }
-    return parseVoiceInferenceResponse(
-      DaemonVoiceInferenceTtsStreamAckResponseSchema,
-      await manager.ack(parsed.data),
-    );
+    return await manager.ack(parsed.data);
   });
 
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_CANCEL, async (raw: unknown) => {
     const parsed = DaemonVoiceInferenceTtsStreamCancelRequestSchema.safeParse(raw);
     if (!parsed.success) {
-      return invalidParameters(DaemonVoiceInferenceTtsStreamCancelResponseSchema);
+      return invalidParameters();
     }
-    return parseVoiceInferenceResponse(
-      DaemonVoiceInferenceTtsStreamCancelResponseSchema,
-      await manager.cancel(parsed.data),
-    );
+    return await manager.cancel(parsed.data);
   });
 
   return {

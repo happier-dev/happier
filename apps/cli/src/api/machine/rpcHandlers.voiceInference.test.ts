@@ -579,13 +579,16 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     await registration.dispose();
   });
 
-  it('deduplicates warm RPC pack ids and returns refreshed model status from the worker', async () => {
+  it('starts distinct warm RPC packs concurrently and returns refreshed status after all finish', async () => {
     const warmCalls: string[] = [];
     const warmSignals: AbortSignal[] = [];
+    let releaseWarm!: () => void;
+    const warming = new Promise<void>((resolve) => { releaseWarm = resolve; });
     const worker = await createWorker({
       warmModel: async ({ packId, signal }) => {
         warmCalls.push(packId);
         warmSignals.push(signal!);
+        await warming;
       }
     });
     const mgr = createRpcHandlerManager();
@@ -598,9 +601,15 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     expect(warm).toBeDefined();
 
     const requestLifetime = new AbortController();
-    await expect(warm?.({
+    const response = warm?.({
       packIds: ['kokoro-82m-v1.0-onnx-q8-wasm', sttPackId, 'kokoro-82m-v1.0-onnx-q8-wasm'],
-    }, { signal: requestLifetime.signal })).resolves.toMatchObject({
+    }, { signal: requestLifetime.signal });
+    try {
+      await vi.waitFor(() => expect(warmCalls).toHaveLength(2));
+    } finally {
+      releaseWarm();
+    }
+    await expect(response).resolves.toMatchObject({
       ok: true,
       models: [
         { packId: ttsPackId, installState: 'installed', runtimeState: 'ready' },
