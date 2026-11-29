@@ -120,7 +120,7 @@ export function readSessionAwarenessWorkStatusV1(input: Readonly<{
   return { ...status, actionRequiredReason: blocked && !request ? 'blocked_input' : 'request' };
 }
 
-function readSessionPresentationStateWorkStatusV1(
+export function readSessionPresentationStateWorkStatusV1(
   state: SessionAwarenessPresentationStateV1,
   settled?: boolean,
 ): ReturnType<typeof readSessionAwarenessWorkStatusV1> {

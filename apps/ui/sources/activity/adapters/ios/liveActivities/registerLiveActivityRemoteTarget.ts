@@ -3,6 +3,7 @@ import type {
     LiveActivityRemoteUpdateCapabilityReason,
     LiveActivityRemoteUpdateMode,
 } from '@happier-dev/protocol';
+import type { AttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 
 import type {
     LiveActivityTargetRegistrationInput,
@@ -146,6 +147,7 @@ export async function registerLiveActivityRemoteTargetFromTokenEvent(params: Rea
         bundleId,
         environment,
         clientServerUrl: normalizeNonEmpty(params.clientMetadata.clientServerUrl) ?? undefined,
+        ...(params.snapshot.previewCeiling && { previewCeiling: params.snapshot.previewCeiling }),
     });
 
     return {
@@ -220,6 +222,7 @@ export async function registerLiveActivityBackgroundWakeTarget(params: Readonly<
         tokenKind: 'expo_push_token',
         expoPushToken,
         clientServerUrl: normalizeNonEmpty(params.clientMetadata.clientServerUrl) ?? undefined,
+        ...(params.snapshot.previewCeiling && { previewCeiling: params.snapshot.previewCeiling }),
     });
 
     return {
@@ -236,10 +239,14 @@ export type LiveActivityRemoteTargetRegistry = Readonly<{
         targetId: string;
         mode: LiveActivityRemoteTransportMode;
         serverId?: string | null;
+        activityId?: string;
+        previewCeiling?: AttentionPreviewBehavior;
     }>) => void;
     getTarget: (activityInstanceKey: string) => Readonly<{
         targetId: string;
         mode: LiveActivityRemoteTransportMode;
+        activityId?: string;
+        previewCeiling?: AttentionPreviewBehavior;
     }> | null;
     getTargetId: (activityInstanceKey: string) => string | null;
     /** Snapshot for the incumbent reconciler; this is the same in-memory registry, not an outbox. */
@@ -248,6 +255,7 @@ export type LiveActivityRemoteTargetRegistry = Readonly<{
         targetId: string;
         mode: LiveActivityRemoteTransportMode;
         serverId: string | null;
+        previewCeiling?: AttentionPreviewBehavior;
     }>[];
     /** Retries only superseded targets; the current target remains registered and discoverable. */
     retryPendingEnds: (params: Readonly<{
@@ -272,6 +280,8 @@ export function createLiveActivityRemoteTargetRegistry(): LiveActivityRemoteTarg
         targetId: string;
         mode: LiveActivityRemoteTransportMode;
         serverId: string | null;
+        activityId?: string;
+        previewCeiling?: AttentionPreviewBehavior;
     }>;
     const targetsByActivityKey = new Map<string, RegisteredTarget>();
     const pendingEndsByActivityKey = new Map<string, Map<string, RegisteredTarget>>();
@@ -298,6 +308,8 @@ export function createLiveActivityRemoteTargetRegistry(): LiveActivityRemoteTarg
                 targetId,
                 mode: target.mode,
                 serverId: normalizeNonEmpty(target.serverId),
+                ...(target.activityId && { activityId: target.activityId }),
+                ...(target.previewCeiling && { previewCeiling: target.previewCeiling }),
             };
             const pendingForKey = pendingEndsByActivityKey.get(activityInstanceKey);
             pendingForKey?.delete(targetId);
@@ -315,7 +327,12 @@ export function createLiveActivityRemoteTargetRegistry(): LiveActivityRemoteTarg
         },
         getTarget(activityInstanceKey) {
             const target = targetsByActivityKey.get(activityInstanceKey);
-            return target ? { targetId: target.targetId, mode: target.mode } : null;
+            return target ? {
+                targetId: target.targetId,
+                mode: target.mode,
+                ...(target.activityId && { activityId: target.activityId }),
+                ...(target.previewCeiling && { previewCeiling: target.previewCeiling }),
+            } : null;
         },
         getTargetId(activityInstanceKey) {
             return targetsByActivityKey.get(activityInstanceKey)?.targetId ?? null;

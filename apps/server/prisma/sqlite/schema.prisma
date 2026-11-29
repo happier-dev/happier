@@ -1523,6 +1523,7 @@ model AccountLiveActivityTarget {
     rawTokenEncrypted   Bytes?
     expoPushToken       String?
     clientServerUrl     String?
+    previewCeiling      String?
     createdAt           DateTime @default(now())
     updatedAt           DateTime @updatedAt
     endedAt             DateTime?

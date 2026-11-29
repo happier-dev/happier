@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import type { AttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -33,6 +34,7 @@ export type LiveActivityTargetRegistrationInput = Readonly<{
     rawToken?: string;
     expoPushToken?: string;
     clientServerUrl?: string;
+    previewCeiling?: AttentionPreviewBehavior;
 }>;
 
 export type LiveActivityTargetRegistrationResult = Readonly<{

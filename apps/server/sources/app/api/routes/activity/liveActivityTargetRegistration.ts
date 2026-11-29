@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, LiveActivityRemoteTargetKindSchema, LiveActivityRemoteTransportModeSchema } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { AttentionPreviewBehaviorSchema } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { z } from "zod/mini";
 
 export const LiveActivityTargetRegistrationSchema = z.strictObject({
@@ -17,6 +18,7 @@ export const LiveActivityTargetRegistrationSchema = z.strictObject({
         rawToken: z.optional(z.string().check(z.trim(), z.minLength(1))),
         expoPushToken: z.optional(z.string().check(z.trim(), z.minLength(1))),
         clientServerUrl: z.optional(z.string().check(z.trim(), z.minLength(1))),
+        previewCeiling: z.optional(AttentionPreviewBehaviorSchema),
     });
 
 export type LiveActivityTargetRegistration = z.infer<typeof LiveActivityTargetRegistrationSchema>;

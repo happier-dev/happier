@@ -15289,11 +15289,19 @@ adapter. Webhook request content defaults on unless the destination sets
 `requestIncludeMessageText: false`. Disabling either disclosure decision omits
 request details from the body and `request.toolDetails`.
 
+iOS registers the Live Activity's effective preview ceiling with each remote
+target. The receiving Home applies that ceiling before direct APNs, hosted relay,
+or Expo background-wake delivery. Missing ceilings on retained targets resolve to
+`status_only`. A title-only target receives the permitted Session title and a
+status-only target receives a generic title. Both omit the preview, contextual
+subtitle, and request details. An interruptive APNs alert uses generic text. The new app
+sends the ceiling on registration, so a Home running the older strict wire
+schema refuses that registration and the phone continues with its local activity.
+
 Device-local ready and request preview overrides are separate fields under the
 existing `attentionDeviceOverridesV1.localNotifications` owner. The request
 override defaults to `account`, delegating to the shared policy. Notification
-routing and permission-response schemas are unchanged; richer content uses the
-existing text fields, with no new server operation or migration.
+routing and permission responses use the existing schemas and text fields.
 
 The released 0.2 notification editor at `98ea8fb76733b1dd785d38c31360179cafa84824`
 (`ui-mobile-v0.2.11`, `ui-web-v0.2.11-preview.186`) rebuilds nested legacy

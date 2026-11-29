@@ -2,7 +2,11 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { PUSH_NOTIFICATION_BUNDLED_SOUND_FILES } from '../../push/pushNotificationActions.js';
-import { SessionAwarenessPresentationStateV1Schema } from '../../sessions/awareness/presentationV1.js';
+import type { AttentionPreviewBehavior } from '../../account/settings/attentionDeliveryPolicy.js';
+import {
+  readSessionPresentationStateWorkStatusV1,
+  SessionAwarenessPresentationStateV1Schema,
+} from '../../sessions/awareness/presentationV1.js';
 
 export const HAPPIER_FOCUS_LIVE_ACTIVITY_NAME = 'HappierFocusLiveActivity';
 
@@ -228,3 +232,34 @@ export const LiveActivityRemoteUpdateRequestV1Schema = lazyZodSchema(() => z
   })));
 export type LiveActivityRemoteUpdateRequestV1 =
   z.infer<typeof LiveActivityRemoteUpdateRequestV1Schema>;
+
+/** The Home applies the registered device ceiling before any remote transport sees content. */
+export function projectLiveActivityRemoteUpdateForPreview(
+  request: LiveActivityRemoteUpdateRequestV1,
+  ceiling: AttentionPreviewBehavior,
+): LiveActivityRemoteUpdateRequestV1 {
+  if (ceiling === 'include_preview' || !request.contentState) return request;
+  const { contentState } = request;
+  const { bucket } = readSessionPresentationStateWorkStatusV1(contentState.attentionState);
+  const status = bucket === 'needs_you' ? 'A Session needs you' : bucket === 'working'
+    ? 'Working' : HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title;
+  const projected = {
+    ...contentState,
+    title: ceiling === 'status_only' ? status : contentState.title,
+    subtitle: null,
+    previewText: null,
+    statusText: null,
+    allowActionButtons: false,
+    labels: HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS,
+    defaultTarget: 'open-inbox',
+    sessionTarget: createActivityLiveSessionTarget(request.activityKey.sessionId, request.activityKey.serverId),
+  };
+  if (request.event === 'end') return { ...request, contentState: projected };
+  return {
+    ...request,
+    contentState: projected,
+    ...(request.interruptiveAlert && {
+      interruptiveAlert: { title: HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title, body: status, sound: request.interruptiveAlert.sound },
+    }),
+  };
+}

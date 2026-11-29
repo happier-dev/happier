@@ -9,6 +9,7 @@ import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
+import { liveActivityTargetsRoutes } from "./liveActivityTargetsRoutes";
 
 const sendPushNotificationsAsyncSpy = vi.hoisted(() => vi.fn(async (_messages: unknown[]) => [{ status: "ok" }]));
 const sendApnsLiveActivityHttp2RequestSpy = vi.hoisted(() => vi.fn(async () => ({
@@ -60,6 +61,7 @@ async function createTestApp() {
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     routes.liveActivityRemoteUpdateRoutes(typed);
+    liveActivityTargetsRoutes(typed);
     return trackApp(typed);
 }
 
@@ -126,6 +128,7 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
             apnsId: "apns-route-direct",
         });
         await getLiveActivityTargetDelegate()?.deleteMany();
+        await db.accountPushToken.deleteMany();
         await db.session.deleteMany();
         await db.account.deleteMany();
     });
@@ -349,6 +352,7 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
                 activityId: "activity-1",
                 activityName: "HappierFocusLiveActivity",
                 targetIdentityHash: "target-hash-route-hosted-dedupe",
+                previewCeiling: "include_preview",
                 transportMode: "hosted_happier_relay",
                 bundleId: "dev.happier.app",
                 environment: "sandbox",
@@ -421,6 +425,7 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
                 activityId: "activity-1",
                 activityName: "HappierFocusLiveActivity",
                 targetIdentityHash: "target-hash-route-direct-dedupe",
+                previewCeiling: "include_preview",
                 transportMode: "direct_apns",
                 bundleId: "dev.happier.custom",
                 environment: "sandbox",
@@ -469,6 +474,62 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
         expect(updated.lastPushedAt).toBeTruthy();
     });
 
+    it("limits Expo background-wake content to each registered device ceiling", async () => {
+        harness.resetEnv({
+            HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: "1",
+            HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATE_MODE: "background_wake_best_effort",
+            HAPPIER_LIVE_ACTIVITY_BACKGROUND_WAKE_ENABLED: "1",
+        });
+        const app = await createTestApp();
+        const account = await db.account.create({ data: { publicKey: "pk_live_activity_preview_ceiling" } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${token}` };
+        await db.session.create({ data: {
+            id: "session-1", tag: "session-1", accountId: account.id, metadata: "{}", metadataVersion: 1,
+            agentState: null, agentStateVersion: 0,
+        } });
+        const devices = [
+            { deviceId: "strict", expoPushToken: "ExponentPushToken[strict]", previewCeiling: "status_only" },
+            { deviceId: "open", expoPushToken: "ExponentPushToken[open]", previewCeiling: "include_preview" },
+            { deviceId: "legacy", expoPushToken: "ExponentPushToken[legacy]" },
+        ];
+        for (const device of devices) {
+            await db.accountPushToken.create({ data: { accountId: account.id, token: device.expoPushToken } });
+            const registration = await app.inject({
+                method: "POST", url: "/v1/live-activity-targets", headers,
+                payload: {
+                    ...device, serverId: "server-1", sessionId: "session-1",
+                    activityInstanceKey: "server-1:HappierFocusLiveActivity:session-1", activityId: "activity-1",
+                    activityName: "HappierFocusLiveActivity", transportMode: "background_wake_best_effort", tokenKind: "expo_push_token",
+                },
+            });
+            expect(registration.statusCode).toBe(200);
+        }
+
+        const payload = createPayload({ transportMode: "background_wake_best_effort" });
+        payload.contentState.title = "PRIVATE-TITLE";
+        payload.contentState.subtitle = "PRIVATE-SUBTITLE";
+        payload.contentState.previewText = "PRIVATE-MESSAGE";
+        payload.contentState.statusText = "PRIVATE-STATUS";
+        const response = await app.inject({ method: "POST", url: "/v1/live-activity-remote-updates", headers, payload });
+        expect(response.statusCode).toBe(200);
+        expect(response.json().deliveries).toEqual(devices.map(() => expect.objectContaining({ status: "sent_best_effort" })));
+
+        const messages = sendPushNotificationsAsyncSpy.mock.calls.flatMap(([chunk]) => chunk);
+        expect(messages).toHaveLength(devices.length);
+        expect(messages).toContainEqual(expect.objectContaining({
+            to: devices[0].expoPushToken,
+            data: expect.objectContaining({
+                contentState: expect.objectContaining({ title: "Working", subtitle: null, previewText: null, statusText: null }),
+            }),
+        }));
+        const messageFor = (index: number) => messages.find(message =>
+            (message as Readonly<{ to: string }>).to === devices[index].expoPushToken);
+        expect(JSON.stringify(messageFor(0))).not.toContain("PRIVATE-");
+        expect(JSON.stringify(messageFor(1))).toContain("PRIVATE-MESSAGE");
+        expect(JSON.stringify(messageFor(2))).not.toContain("PRIVATE-");
+    });
+
     it("persists background wake fingerprints and coalesces duplicate selected-server updates", async () => {
         harness.resetEnv({
             HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: "1",
@@ -489,6 +550,7 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
                 activityId: "activity-1",
                 activityName: "HappierFocusLiveActivity",
                 targetIdentityHash: "target-hash-route-bg-dedupe",
+                previewCeiling: "include_preview",
                 transportMode: "background_wake_best_effort",
                 tokenKind: "expo_push_token",
                 expoPushToken: "ExponentPushToken[wake]",

@@ -1,4 +1,6 @@
-import { LiveActivityRemoteUpdateRequestV1Schema } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { createHash } from 'node:crypto';
+import { LiveActivityRemoteUpdateRequestV1Schema, projectLiveActivityRemoteUpdateForPreview } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { AttentionPreviewBehaviorSchema } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 
 import { resolveLiveActivityRemoteTransportConfig } from "@/app/activity/liveActivities/resolveLiveActivityRemoteTransport";
 import { sendDirectApnsLiveActivityUpdate } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
@@ -134,14 +136,14 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
             return reply.code(400).send({ code: "live_activity_remote_update_invalid" });
         }
 
-        const updateRequest = parsed.data;
+        const sourceRequest = parsed.data;
         const targets = await db.accountLiveActivityTarget.findMany({
             where: {
                 accountId: request.userId,
-                serverId: updateRequest.activityKey.serverId,
-                sessionId: updateRequest.activityKey.sessionId,
-                activityName: updateRequest.activityKey.activityName,
-                transportMode: updateRequest.transportMode,
+                serverId: sourceRequest.activityKey.serverId,
+                sessionId: sourceRequest.activityKey.sessionId,
+                activityName: sourceRequest.activityKey.activityName,
+                transportMode: sourceRequest.transportMode,
                 endedAt: null,
             },
         });
@@ -149,8 +151,24 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
         const deliveries = [];
         const dedupeWindowMs = resolveRemoteUpdateDedupeWindowMs(requestHomeEnv);
         const backgroundWakeMinIntervalMs = resolveBackgroundWakeMinIntervalMs(requestHomeEnv);
+        const updatesByCeiling = new Map<string, typeof sourceRequest>();
 
         for (const target of targets) {
+            const ceiling = AttentionPreviewBehaviorSchema.safeParse(target.previewCeiling).data ?? 'status_only';
+            let updateRequest = updatesByCeiling.get(ceiling);
+            if (!updateRequest) {
+                const projected = projectLiveActivityRemoteUpdateForPreview(sourceRequest, ceiling);
+                updateRequest = projected;
+                if (projected !== sourceRequest) {
+                    updateRequest = {
+                        ...projected,
+                        snapshotFingerprint: createHash('sha256')
+                            .update(JSON.stringify([ceiling, sourceRequest.snapshotFingerprint]))
+                            .digest('hex'),
+                    };
+                }
+                updatesByCeiling.set(ceiling, updateRequest);
+            }
             if (updateRequest.transportMode === "direct_apns") {
                 if (config.modeResolution.mode !== "direct_apns") {
                     deliveries.push({

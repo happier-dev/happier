@@ -268,10 +268,12 @@ describe('liveActivityRemoteTargetRuntime', () => {
         expect(registry.getTarget(homeAKey)).toEqual({
             targetId: 'target-home-a-current',
             mode: 'direct_apns',
+            activityId: 'native-home-a-current',
         });
         expect(registry.getTarget(homeBKey)).toEqual({
             targetId: 'target-home-b',
             mode: 'direct_apns',
+            activityId: 'native-home-b',
         });
         expect(registry.listTargets()).toEqual(expect.arrayContaining([
             expect.objectContaining({ activityInstanceKey: homeAKey, targetId: 'target-home-a-old', serverId: homeA }),

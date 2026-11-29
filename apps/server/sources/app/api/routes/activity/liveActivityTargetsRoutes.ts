@@ -256,6 +256,7 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                 rawTokenEncrypted: transportData.data.rawTokenEncrypted,
                 expoPushToken: transportData.data.expoPushToken,
                 clientServerUrl: input.clientServerUrl ?? null,
+                previewCeiling: input.previewCeiling ?? null,
                 endedAt: null,
                 lastFailureCode: null,
             },
@@ -275,6 +276,7 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                 rawTokenEncrypted: transportData.data.rawTokenEncrypted,
                 expoPushToken: transportData.data.expoPushToken,
                 clientServerUrl: input.clientServerUrl ?? null,
+                previewCeiling: input.previewCeiling ?? null,
             },
         });
 
