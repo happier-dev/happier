@@ -247,7 +247,7 @@ import type { ApiTokenDeploymentAuthoringHost } from '@happier-dev/protocol/acti
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { completeUiProjectOpenResult } from './projectOpenResult';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from './actionResult';
-import { executeOriginalAccountMachineAction, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountMachineAction, projectSessionSpawnHome, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { readDeploymentRolloutSemanticInput } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { createUiLanguageIntelligenceApplyAction, createUiWorkspaceFileReplaceAction } from './workspaceFileReplaceAction';
@@ -1292,15 +1292,16 @@ type VoiceActionExecutorBinding = Readonly<{
     const relayInput = sessionId ? { ...readRecord(args.input), sessionId } : args.input;
     const addressedContext = { ...args.context, externalActionTarget: externalTarget && !(sessionId && externalTarget.kind === 'session')
       ? externalTarget : { kind: 'machine' as const, machineId } };
-    const context = args.confirmInFlow ? bindPresentUserActionConfirmation(ActionIdSchema.parse(args.actionId), relayInput, addressedContext,
+    const spawnInput = isSessionSpawnNewActionIdV1(args.actionId) ? SessionSpawnNewActionInputV2Schema.safeParse(args.input) : null;
+    if (spawnInput && !spawnInput.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    // The reviewed Setup travels with portable Home placement. Bind the confirmation to that same wire operand.
+    const confirmationInput = args.confirmInFlow && spawnInput?.data.machineSetupPlanInput && accountContext.serverIdentityId
+      ? projectSessionSpawnHome(spawnInput.data, { serverId: accountContext.serverIdentityId, machineId }) : relayInput;
+    const context = args.confirmInFlow ? bindPresentUserActionConfirmation(ActionIdSchema.parse(args.actionId), confirmationInput, addressedContext,
       args.reviewDigest, args.reviewedDeploymentInput) : addressedContext;
-    if (isSessionSpawnNewActionIdV1(args.actionId)) {
-      const input = SessionSpawnNewActionInputV2Schema.safeParse(args.input);
-      if (!input.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-      if (!input.data.machineSetupPlanInput) {
-        const result = completeSpawnActionResult(await forwardSessionSpawnNew(projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2(input.data)), context));
-        return result.ok ? result.result : result;
-      }
+    if (spawnInput && !spawnInput.data.machineSetupPlanInput) {
+      const result = completeSpawnActionResult(await forwardSessionSpawnNew(projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2(spawnInput.data)), context));
+      return result.ok ? result.result : result;
     }
     const confirmation = context.presentUserConfirmation?.inputDigest === undefined ? undefined : context.presentUserConfirmation;
     const reviewedParent = readHostReviewedParentV1(context);
@@ -5661,6 +5662,7 @@ type VoiceActionExecutorBinding = Readonly<{
       input = home.input;
     }
     let originalDeploymentAuthorization: string | undefined;
+    let preparedSpawnInput: SessionSpawnNewActionInputV2 | undefined;
     return executeMachineActionAtDaemon(actionId, input, context, async (actionInput, reviewDigest, reviewedDeploymentInput) => {
       // The relay's boundary has admitted the caller and parsed authoring input.
       // Settle omissions once; a carried review reuses these same captured facts.
@@ -5672,11 +5674,11 @@ type VoiceActionExecutorBinding = Readonly<{
             const named = await prepareVoiceNamedModelSpawn(authoring, authoring.spokenModelName,
               context, prepare, (options, optionContext) => executor.execute('action.options.resolve', options, optionContext));
             if (!named.ok) return named;
-            actionInput = named.input;
+            preparedSpawnInput = named.input;
             context = named.context;
           } else if (prepare) {
             const prepared = await prepare(authoring, context);
-            actionInput = prepared.input;
+            preparedSpawnInput = prepared.input;
             context = { ...context, sessionCreationDefaults: prepared.defaults };
           }
         } catch (error) {
@@ -5685,7 +5687,8 @@ type VoiceActionExecutorBinding = Readonly<{
           throw error;
         }
       }
-      if (!reviewDigest) return executeMachineOwnedAction({ actionId, input: actionInput, context, confirmInFlow,
+      const dispatchedInput = preparedSpawnInput ?? actionInput;
+      if (!reviewDigest) return executeMachineOwnedAction({ actionId, input: dispatchedInput, context, confirmInFlow,
         ...(actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && context.rollbackResponseRecovery
           ? { responseRecovery: context.rollbackResponseRecovery } : {}),
         ...(isDeploymentMembershipActionIdV1(actionId) ? {
@@ -5695,7 +5698,7 @@ type VoiceActionExecutorBinding = Readonly<{
       if (candidate && !originalDeploymentAuthorization) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
       }
-      return executeMachineOwnedAction({ actionId, input: actionInput, context: confirmationRequest(actionId, context), confirmInFlow: true,
+      return executeMachineOwnedAction({ actionId, input: dispatchedInput, context: confirmationRequest(actionId, context), confirmInFlow: true,
         reviewDigest, reviewedDeploymentInput,
         ...(candidate && originalDeploymentAuthorization ? { deploymentReview: { candidate,
           originalAuthorizationToken: originalDeploymentAuthorization } } : {}) });

@@ -88,7 +88,7 @@ type DeploymentReviewTransport = Readonly<{
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
 /** Portable transport placement keeps the prepared Machine selection on the same Home as its target. */
-function projectSessionSpawnHome(input: Parameters<typeof admitSessionSpawnNewActionInputV2>[0],
+export function projectSessionSpawnHome(input: Parameters<typeof admitSessionSpawnNewActionInputV2>[0],
     executionTarget: { serverId: string; machineId: string }) {
     return { ...input, executionTarget,
         ...(input.sessionPlacement?.kind === 'machine'

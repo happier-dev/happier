@@ -144,7 +144,9 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
       content: mode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
         kind: 'account_settings', material: { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes }) } } };
     if (path.endsWith(`/v2/sessions/${sourceSession.id}`)) return { status: 200, data: { session: sourceSession } };
-    if (path === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false } };
+    if (path === '/v1/artifacts') return { status: 200, data: {
+      items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 },
+    } };
     if (path.endsWith('/v1/machines/controller')) return { status: 200, data: { machine: {
       id: controller.machineId, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
       access: { custodian: { accountId: controllerAccountId, displayName: 'Controller custodian' },

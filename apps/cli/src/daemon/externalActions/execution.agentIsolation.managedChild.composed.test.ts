@@ -33,6 +33,9 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionDaemonDispatchReque
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The control listener, Home transport and native OS are boundaries. The
@@ -46,16 +49,34 @@ it.each([
     { entry: 'root Action with outer Machine', outerSelector: true },
     { entry: 'root Action with input Machine', outerSelector: false },
 ])('executes confirmed This Machine isolation and roles through the public CLI factory ($entry)', async ({ outerSelector }) => {
-    onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
+    resetServerFeaturesClientForTests();
+    onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; resetServerFeaturesClientForTests(); });
     const homeId = 'srv_own_local_confirmation', serverId = 'own-local-confirmation', serverUrl = 'https://session-home.test';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
-        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
         encryption: null, credentialProvenance: 'stored_session' as const };
     const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
         ordinaryAccountSession: true, accountActionCredentials: credentials,
         externalActionAccountId: 'requester', serverId, homeServerIdentityId: homeId,
         machineAccess: { custodianAccountId: 'requester', role: 'manage' },
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }),
+    });
+    const fetchHome = globalThis.fetch;
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+        const input = args[0];
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.origin === serverUrl && url.pathname === '/v1/features') {
+            return Response.json(FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+        }
+        return fetchHome(...args);
+    });
+    const requestHome = axios.request.bind(axios);
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+        if (request.method === 'GET' && request.url === `${serverUrl}${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`) {
+            return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+        }
+        return requestHome(request);
     });
     await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [serverId]: {
         ...settings.servers?.[serverId], id: serverId, name: 'This Machine', serverUrl, webappUrl: serverUrl,
@@ -106,7 +127,7 @@ it.each([
             const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `home-${body.envelope.requestId}`, binding: {
                 serverIdentityId: homeId, accountId: 'requester', custodianAccountId: 'requester', accountEncryptionMode: 'plain',
-                authentication: { kind: 'account', tokenEpoch: 0 }, actionId, requestId: body.envelope.requestId,
+                authentication: { kind: 'terminal', tokenEpoch: 0 }, actionId, requestId: body.envelope.requestId,
                 machineId: 'machine', installationId: target.installationId, admittedMachineRole: 'manage',
                 target: body.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope) } });
             roots.set(root.token, root); return { status: 200, data: root };
@@ -118,7 +139,7 @@ it.each([
             expect(body.executionAuthorization).toMatchObject(roots.get(body.executionAuthorization?.token ?? '')!);
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse({ actionId, envelope: body.envelope,
                 executionAuthorization: body.executionAuthorization,
-                principal: { accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'present_user' },
+                principal: { accountId: 'requester', authentication: { kind: 'terminal', tokenEpoch: 0 }, authority: 'account_automation' },
                 placement: { machineId: 'machine', target: body.envelope.target } });
             const received = parseExternalActionDaemonDispatchResultV1(await manager.handleRequest({
                 method: `machine:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`, params: dispatch,

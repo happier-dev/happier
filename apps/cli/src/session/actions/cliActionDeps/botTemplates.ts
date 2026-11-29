@@ -57,7 +57,11 @@ export function createCliBotTemplateActionDeps(
       const isPatExecution = root && 'credentialId' in root.binding;
       const accountContext = isPatExecution ? caller : ordinaryContext(caller) ?? refuseArtifactAuthorization();
       const requesterStore = readRequesterDeploymentArtifactStore(root);
-      if (!requesterStore && isPatExecution && root.binding.accountEncryptionMode === 'e2ee') return refuse('content_unavailable');
+      if (!requesterStore && isPatExecution && root.binding.accountEncryptionMode === 'e2ee') {
+        throw createActionExecuteFailureError({
+          ok: false, errorCode: 'content_unavailable', error: 'content_unavailable', effectAttempted: false,
+        });
+      }
       const store = requesterStore ?? host.roleArtifactStore ?? refuse('not_authenticated');
       // The admitted Artifact store holds the original requester's credential.
       const requester = requesterStore && !isPatExecution

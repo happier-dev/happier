@@ -1,4 +1,6 @@
 import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readHostAdmittedReviewedChildRoleV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readSessionSpawnConfigurationSource, readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
@@ -167,10 +169,14 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       ? await resolveSessionSpawnConnectedServices({ connectedServicesAuthIntent }, resolvedAgent.agentId,
         args => inventory.spawnConnectedServicesList(args, context), resolvedAgent.connectedAccountServiceIds)
       : null;
+    // The reviewed child already names this Machine in executionTarget. Keep
+    // its operand intact when defaults only repeat that same explicit choice.
+    const retainsReviewedMachineTarget = selected.placement.source === 'explicit' && !input.sessionPlacement
+      && readHostAdmittedReviewedChildRoleV1(context, SESSION_SPAWN_NEW_ACTION_ID_V1, input) !== null;
     const exactInput = admitSessionSpawnNewActionInputV2({ ...authoredInput, executionTarget, agentTarget,
       ...(selected.placement.source === 'explicit' && input.sessionPlacement
         ? { sessionPlacement: input.sessionPlacement }
-        : selected.placement.value ? { sessionPlacement: selected.placement.value } : {}),
+        : selected.placement.value && !retainsReviewedMachineTarget ? { sessionPlacement: selected.placement.value } : {}),
       // A signed Machine request must carry the requester's resolved model
       // choice just as it carries its resolved Agent and placement. Leaving a
       // Team resource model in the private defaults context makes the receiver
