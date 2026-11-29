@@ -723,6 +723,8 @@ export function RelationData(
     </Row>
   );
   return (
+    <RowsExport page={page} selection={selection} filtered={location.conditions !== undefined}>
+    {({ trigger, selectionBar }) => (
     <Collection
       accessibilityLabel={props.relation.name}
       model={model}
@@ -765,12 +767,12 @@ export function RelationData(
                 <NewRow key={JSON.stringify([location.targetKey, props.relation])}
                   columns={page.insertColumns} targetKey={location.targetKey} relation={props.relation} />
               ) : null}
-              <RowsExport page={page} selection={selection} filtered={location.conditions !== undefined} />
+              {trigger}
             </Row>
           }
         />
       }
-      footer={footer}
+      footer={<Stack gap="small">{selectionBar}{footer}</Stack>}
       minListWidth={360}
       minDetailWidth={320}
       preferredListRatio={0.66}
@@ -796,5 +798,7 @@ export function RelationData(
         ) : null
       }
     />
+    )}
+    </RowsExport>
   );
 }

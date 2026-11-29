@@ -2,6 +2,7 @@
 
 import { act, Profiler, useEffect, useSyncExternalStore } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
     DATABASE_ACCESS_READ_ACTION_ID_V1,
     DATABASE_ACCESS_SET_ACTION_ID_V1,
@@ -348,6 +349,60 @@ async function settle(rounds = 10) {
 }
 
 describe('Database workbench surfaces', () => {
+  it('opens the existing export chooser from the selection bar and saves only the selected loaded rows', async () => {
+    const daemon = daemonAnswers([descriptor]);
+    const executeAction: NonNullable<PluginUiTestkitHostHandlers['executeAction']> = async request => {
+      const response = await daemon(request);
+      if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return response;
+      const result = DatabaseOperationResultV1Schema.parse(response);
+      if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected loaded rows');
+      return projectNativeJsonValueForTransport({ ...result, result: { ...result.result, rows: [...result.result.rows, {
+        cells: [{ type: 'integer', value: '48213' }, { type: 'text', value: 'INV-2026-04813' }, { type: 'text', value: 'paid' }],
+      }] } });
+    };
+    const downloadFile = vi.fn<NonNullable<PluginUiTestkitHostHandlers['downloadFile']>>(async () => ({
+      success: true, status: 'completed', transferId: 'export', destinationId: 'downloads', name: 'invoices.csv',
+      sizeBytes: 32, sha256: 'a'.repeat(64),
+    }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'selected-export', mountNonce: 'selected-export' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+          renderPopover: input => input.open ? phoneSheet(input, 240) : null,
+        }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(), executeAction, downloadFile },
+    });
+    try {
+      await settle(20);
+      await fixture.findByRole('button', { name: '48212' });
+      const row = Array.from(document.querySelectorAll<HTMLElement>('[role="option"], [role="row"]'))
+        .find((node) => node.textContent?.includes('INV-2026-04812'));
+      expect(row).toBeTruthy();
+      const rowAction = document.querySelector('[role="button"][aria-label="48212"]');
+      await act(async () => { rowAction?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); });
+      expect(row?.getAttribute('aria-selected')).toBe('true');
+      const toolbar = document.querySelector('[role="toolbar"][aria-label="Selection actions"]');
+      expect(toolbar).toBeTruthy();
+      const exportSelected = toolbar?.querySelector<HTMLElement>('[aria-label="Export selected…"]');
+      expect(exportSelected).toBeTruthy();
+      await act(async () => { exportSelected?.click(); });
+      expect(await fixture.getByText('1 selected rows · every column')).toBeTruthy();
+      await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
+      expect(downloadFile).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({
+        input: expect.objectContaining({ format: 'csv', result: expect.objectContaining({
+          rows: [expect.objectContaining({ cells: expect.arrayContaining([{ type: 'text', value: 'INV-2026-04812' }]) })],
+        }) }),
+      }) }));
+    } finally { await fixture.dispose(); }
+  });
+
   it('retries a refused own-server read after the host finishes setting up the read login', async () => {
     const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
       deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;

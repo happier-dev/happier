@@ -2,6 +2,7 @@ import * as React from 'react';
 import {
   Action,
   Button,
+  List,
   Row,
   Popover,
   Select,
@@ -29,6 +30,8 @@ export function RowsExport(
     selection: ListMultiSelectionStore;
     /** A filter narrows the rows: the estimate is then of the rows that match, not of the table. */
     filtered: boolean;
+    /** Both placements consume this one chooser and export operation. */
+    children: (controls: Readonly<{ trigger: React.ReactNode; selectionBar: React.ReactNode }>) => React.ReactNode;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -60,7 +63,7 @@ export function RowsExport(
       () => setSaving('failed'),
     );
   };
-  if (page.rows.length === 0 || !page.exportInput) return null;
+  if (page.rows.length === 0 || !page.exportInput) return props.children({ trigger: null, selectionBar: null });
   const label =
     selectedKeys.length > 0
       ? translate('plugins.database.export.titleSelected', 'Export {count} selected…', { count: String(selectedKeys.length) })
@@ -77,7 +80,7 @@ export function RowsExport(
           ? translate('plugins.database.export.partialOf', '{count} loaded rows · not the whole table: ~{total} rows match', { count, total: countLabel(total) })
           : translate('plugins.database.export.partialOfTable', '{count} loaded rows · not the whole table of ~{total}', { count, total: countLabel(total) })
         : translate('plugins.database.export.partial', '{count} loaded rows · not the whole table', { count });
-  return (
+  const trigger = (
     <Popover open={open} onOpenChange={setOpen} trigger={label} triggerAccessibilityLabel={label} triggerAppearance="control" triggerSize="small">
       <Stack gap="small">
         <Select
@@ -137,4 +140,16 @@ export function RowsExport(
       </Stack>
     </Popover>
   );
+  return props.children({
+    trigger,
+    selectionBar: <List.SelectionActionBar
+      actions={[{
+        id: 'export',
+        label: translate('plugins.database.export.selectedAction', 'Export selected…'),
+        emphasis: 'primary',
+        busy: saving === 'saving',
+      }]}
+      onAction={() => { setScope('selected'); setOpen(true); }}
+    />,
+  });
 }
