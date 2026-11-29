@@ -24,6 +24,11 @@ const { mockGet, mockPost } = vi.hoisted(() => ({
     mockPost: vi.fn(),
 }));
 
+// The file logger keeps its own unref'd flush timer; keep it out of the timer-count assertions.
+vi.mock('@/ui/logger', () => ({
+    logger: new Proxy({}, { get: () => () => undefined }),
+}));
+
 vi.mock('axios', () => ({
     default: {
         get: mockGet,
