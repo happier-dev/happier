@@ -155,10 +155,16 @@ describe('codexAppServerUsageLimitRecoveryControlAdapter', () => {
       },
     };
 
-    await expect(adapter.checkNow?.(createParams(metadata))).resolves.toMatchObject({ ok: true, status: 'ready' });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(42_000);
+    try {
+      await expect(adapter.checkNow?.(createParams(metadata))).resolves.toMatchObject({ ok: true, status: 'ready' });
+    } finally {
+      clock.mockRestore();
+    }
     expect(reportRateLimitSnapshot).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sess_1',
       rawSnapshot,
+      nowMs: 42_000,
     }));
     const reportInput = reportRateLimitSnapshot.mock.calls[0]?.[0];
     expect(reportInput?.env.CODEX_HOME).toBe('/native-codex-home');
