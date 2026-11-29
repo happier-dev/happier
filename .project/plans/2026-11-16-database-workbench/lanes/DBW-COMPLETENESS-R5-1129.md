@@ -8,7 +8,7 @@ Audited all 336 rows against HEAD `042a5ec210e8`, the November 27–29 lane verd
 
 | Row | Missing check and blocker | Holder | Proposed lane |
 | --- | --- | --- | --- |
-| R035 | Run §9 in one carrying E2EE journey from mounted Worktree Send through that same Session’s 3→1 repair and Stats, then deployed editor success, observer denial and Agent Read ceiling. Signed-start measurement, mounted Send, and deployed tail ran separately. The carrying E2EE retry had started the service and had no terminal §9 result at the audit boundary. | DBW-P1-R3-1129 | DBW-P1-SHIP |
+| R035 | VERIFIED in continuation. The same mounted E2EE Session carried its receipt, 3→1 repair and Stats through deployed editor Apply, observer denial and Agent Read ceiling. [Cut 62 joined replay](DBW-P1-SHIP-1129.md#completed-joined-cut-62-replay) | DBW-P1-SHIP-1129 | Closed |
 | R041 | Run the saved Workflow from the mounted exact Worktree finding through terminal settlement. Same-mount finding and Event admission worked; the separate Workflow failed after five admission attempts. | Unowned | DBW-P4-INSIGHTS |
 | R042 | Judge U5 at 1440/390 in both themes, including Connect Review’s selected name, primary submit and correct extension-view labels. Cut 59 proved Forget and the resting form; submit/Review was not exercised and Cut 61 reload has started and the recapture has no verdict. | DBW-VISUAL-CUT61-1129 | DBW-VISUAL |
 | R044 | Confirm URL or Saved Secret Connect through the standalone host’s real gesture review and native readback. The borrowed App passed; the standalone run timed out before review. | Unowned | DBW-P2-CONNECT |
@@ -59,7 +59,7 @@ Audited all 336 rows against HEAD `042a5ec210e8`, the November 27–29 lane verd
 | Q075 | Recapture populated widths and widening at 1440/390 in both themes, then validate selected Environment open/back with stable row. Functional replay passed; earlier frames still showed overlap and lacked the final both-theme review. | Unowned | DBW-P7-MONITORING |
 | Q076 | Capture the real populated byline with large text and keyboard at 1440/390 and verify visible, restored focus and the complete readout. Cut 58 keyboard navigated but focus failed and large text was not captured. | Unowned | DBW-P7-MONITORING |
 | Q079 | At the same 100-Environment/1,000-series load, Hide Requests then prove native watch release and zero updates for one accepted selected write. The mounted scale run timed out clicking Hide after 40→50 and one selected publication; the follow-up failed owner claim before mounting. | Unowned | DBW-P7-MONITORING |
-| Q081 | Run the complete PROGRAM §9 journey in one carrying E2EE replay. The cut 59c deployed editor/Agent tail passed, but used prior separate Worktree Session and captured repair evidence. The carrying E2EE retry had started the service and had no terminal §9 result at the audit boundary. | DBW-P1-R3-1129 | DBW-P1-SHIP |
+| Q081 | VERIFIED in continuation. One controller-browser E2EE journey carried mounted discovery through deployed PostgreSQL access checks and fixture retirement. [Cut 62 joined replay](DBW-P1-SHIP-1129.md#completed-joined-cut-62-replay) | DBW-P1-SHIP-1129 | Closed |
 
 ## Proposed lane ownership
 
