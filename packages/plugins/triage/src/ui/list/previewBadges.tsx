@@ -73,8 +73,17 @@ export function TriageListPreviewBadges({ items, serverId, children }: React.Pro
   items: readonly TriageListItemV1[];
   serverId: string | null;
 }>>) {
+  const previousRef = React.useRef<Readonly<{
+    serverId: string;
+    signature: string;
+    signaturesByRepo: ReadonlyMap<string, string>;
+    queries: ReadonlyMap<string, Query>;
+  }> | null>(null);
   const queries = React.useMemo(() => {
-    if (serverId === null) return null;
+    if (serverId === null) {
+      previousRef.current = null;
+      return null;
+    }
     const repositories = new Map<string, { repository: Repository; ids: Set<string> }>();
     for (const { row: { preview } } of items) {
       if (preview === undefined) continue;
@@ -83,9 +92,31 @@ export function TriageListPreviewBadges({ items, serverId, children }: React.Pro
       if (group) group.ids.add(preview.key);
       else repositories.set(key, { repository: preview.repository, ids: new Set([preview.key]) });
     }
-    return new Map([...repositories].map(([key, { repository, ids }]): [string, Query] => [
-      key, { hostRead: 'deployments.environments.list', input: buildDeploymentPreviewEnvironmentQueryV1(serverId, repository, [...ids].sort()) },
-    ]));
+    const entries = [...repositories]
+      .map(([key, { repository, ids }]) => {
+        const sortedIds = [...ids].sort();
+        return [key, repository, sortedIds, sortedIds.join('\u001f')] as const;
+      })
+      .sort((left, right) => left[0].localeCompare(right[0]));
+    const signature = entries.map(([key, , , idsSignature]) => `${key}\u001e${idsSignature}`).join('\u001d');
+    const previous = previousRef.current;
+    if (previous !== null && previous.serverId === serverId && previous.signature === signature) {
+      return previous.queries;
+    }
+    const signaturesByRepo = new Map<string, string>();
+    const next = new Map<string, Query>();
+    for (const [key, repository, sortedIds, idsSignature] of entries) {
+      signaturesByRepo.set(key, idsSignature);
+      const retained = previous !== null && previous.serverId === serverId && previous.signaturesByRepo.get(key) === idsSignature
+        ? previous.queries.get(key)
+        : undefined;
+      next.set(key, retained ?? {
+        hostRead: 'deployments.environments.list',
+        input: buildDeploymentPreviewEnvironmentQueryV1(serverId, repository, sortedIds),
+      });
+    }
+    previousRef.current = { serverId, signature, signaturesByRepo, queries: next };
+    return next;
   }, [items, serverId]);
   return (
     <QueryContext.Provider value={queries}>

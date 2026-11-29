@@ -300,13 +300,68 @@ export function planTriageListItemsV1(input: Readonly<{
       ? prior.row : item.row;
     if (row === prior.row && item.group === prior.group && item.statusGroup === prior.statusGroup && item.summary === prior.summary
       && item.locator === prior.locator
-      && JSON.stringify(item.task) === JSON.stringify(prior.task)
-      && JSON.stringify(item.signal) === JSON.stringify(prior.signal)
-      && JSON.stringify(item.agent) === JSON.stringify(prior.agent)) return prior;
+      && sameTaskFacts(item.task, prior.task)
+      && sameSignal(item.signal, prior.signal)
+      && sameAgentStatus(item.agent, prior.agent)) return prior;
     return row === item.row ? item : Object.freeze({ ...item, row });
   });
   return retained.length === previous.length && retained.every((item, index) => item === previous[index])
     ? previous : Object.freeze(retained);
+}
+
+function samePlainValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+      if (!samePlainValue(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftObj);
+  const rightKeys = Object.keys(rightObj);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key) || !samePlainValue(leftObj[key], rightObj[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameSignal(left: TriageListRowSignalV1 | null, right: TriageListRowSignalV1 | null): boolean {
+  return left === right || (left !== null && right !== null && left.label === right.label && left.tone === right.tone);
+}
+
+function sameAgentStatus(left: TriageAgentStatusV1 | null, right: TriageAgentStatusV1 | null): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return left.kind === right.kind
+    && left.labelKey === right.labelKey
+    && left.label === right.label
+    && left.tone === right.tone
+    && left.live === right.live
+    && left.sessionTitle === right.sessionTitle
+    && samePlainValue(left.labelParams, right.labelParams)
+    && samePlainValue(left.agent, right.agent);
+}
+
+function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: TriageListTaskFactsV1 | null | undefined): boolean {
+  if (left === right) return true;
+  if (left == null || right == null) return false;
+  return left.category === right.category
+    && left.statusLabel === right.statusLabel
+    && left.assigneeLabel === right.assigneeLabel
+    && left.assignedToViewer === right.assignedToViewer
+    && samePlainValue(left.readiness, right.readiness)
+    && left.dueDate === right.dueDate
+    && left.completedAtMs === right.completedAtMs
+    && left.completingTransitionId === right.completingTransitionId
+    && samePlainValue(left.relations, right.relations)
+    && samePlainValue(left.transitions, right.transitions);
 }
 
 /**

@@ -333,12 +333,49 @@ export type TriageListShellProps = Readonly<{
   pageLaunch?: RenderContext['launch'];
 }>;
 
-function indexTriageListItems(items: readonly TriageListItemV1[]): TriageRouteRowIndexV1 {
+export function indexTriageListItems(items: readonly TriageListItemV1[]): TriageRouteRowIndexV1 {
+  const byGroup = new Map<string, TriageListItemV1[]>();
+  for (const item of items) {
+    let bucket = byGroup.get(item.group);
+    if (bucket === undefined) {
+      bucket = [];
+      byGroup.set(item.group, bucket);
+    }
+    bucket.push(item);
+  }
   const index = new Map<string, Readonly<{ sectionId: string; row: TriageListDisplayRowV1 }>>();
   for (const group of TRIAGE_LIST_GROUPS_V1) {
-    for (const item of items) if (item.group === group) index.set(item.key, { sectionId: group, row: item.row });
+    const bucket = byGroup.get(group);
+    if (bucket === undefined) continue;
+    for (const item of bucket) index.set(item.key, { sectionId: group, row: item.row });
   }
   return index;
+}
+
+export function resolveEffectiveConfiguredSourcesV1(input: Readonly<{
+  configuredSourcesReady: boolean | undefined;
+  snapshotConfiguredSources: TriageListWindowSnapshotV1['configuredSources'];
+  loaded: boolean;
+  sources: readonly Readonly<{
+    sourceInstanceId: string;
+    configurationRowId: string;
+    configured: Readonly<{ instance: Readonly<{ source: PluginContributionIdentity }> }>;
+    displayLabel: string;
+  }>[];
+  targetedContributions: ReturnType<typeof useSurfaceContext>['targetedContributions'];
+  readSourceDescriptor: (source: PluginContributionIdentity) => Readonly<{ kinds: readonly unknown[] }> | undefined;
+}>): TriageListWindowSnapshotV1['configuredSources'] {
+  if (input.configuredSourcesReady) return input.snapshotConfiguredSources;
+  if (!input.loaded) return input.snapshotConfiguredSources;
+  return input.sources.map((source) => ({
+    sourceInstanceId: source.sourceInstanceId,
+    configurationRowId: source.configurationRowId,
+    source: source.configured.instance.source,
+    displayLabel: source.displayLabel,
+    available: input.targetedContributions === undefined
+      ? true
+      : (input.readSourceDescriptor(source.configured.instance.source)?.kinds.length ?? 0) > 0,
+  }));
 }
 
 const TriageEntryPublicationContext = React.createContext<Readonly<{
@@ -964,18 +1001,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   }, [applyLensEdit, readRowActivation]);
 
   const effectiveConfiguredSources = React.useMemo<TriageListWindowSnapshotV1['configuredSources']>(() => (
-    window.snapshot.configuredSourcesReady
-      ? window.snapshot.configuredSources
-      : configuredSources.loaded
-        ? configuredSources.sources.map((source) => ({
-            sourceInstanceId: source.sourceInstanceId,
-            configurationRowId: source.configurationRowId,
-            source: source.configured.instance.source,
-            displayLabel: source.displayLabel,
-            available: true,
-          }))
-        : window.snapshot.configuredSources
-  ), [configuredSources.loaded, configuredSources.sources, window.snapshot.configuredSources, window.snapshot.configuredSourcesReady]);
+    resolveEffectiveConfiguredSourcesV1({
+      configuredSourcesReady: window.snapshot.configuredSourcesReady,
+      snapshotConfiguredSources: window.snapshot.configuredSources,
+      loaded: configuredSources.loaded,
+      sources: configuredSources.sources,
+      targetedContributions: surfaceContext.targetedContributions,
+      readSourceDescriptor,
+    })
+  ), [configuredSources.loaded, configuredSources.sources, readSourceDescriptor, surfaceContext.targetedContributions, window.snapshot.configuredSources, window.snapshot.configuredSourcesReady]);
   const configuredSourcesReady = window.snapshot.configuredSourcesReady || configuredSources.loaded;
   const readRoutedEntryActivation = React.useCallback((entryRef: TriageEntryRefV1, windowSettled: boolean) => {
     if (!configuredSourcesReady) return null;
@@ -2061,7 +2095,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     sharedGroupReasons,
     tasks: taskAudience !== undefined,
     taskAudience,
-    taskItems: items,
+    taskItems: taskAudience !== undefined ? items : undefined,
     taskGroupOf: collectionView === 'board' ? collectionGroups.groupOf : undefined,
     readBlockerName: listPublication.getBlockerName,
     personalTaskOrder: personalTaskOrder.available ? personalTaskOrder.value : null,
@@ -2666,7 +2700,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     linkedSessionsHasMore: false,
     text,
   });
-  const detailHeader = (key: string) => {
+  const detailHeader = React.useCallback((key: string) => {
     if (key === TRIAGE_TASK_DRAFT_KEY_V1) return { title: text('plugins.triage.tasks.new', 'New task') };
     if (selectedHeader === null) return openEntry === null
       ? { title: text('plugins.triage.surface.entryNotLoaded.heading', 'These details are not loaded') }
@@ -2674,25 +2708,25 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const pinRow = selectedRow === null ? lastKnownPinRow : projectTriageWindowRow(selectedRow, pinsByEntry, { text });
     return renderTriageDetailHeaderV1({ header: selectedHeader, text, locale: surfaceContext.locale, nowMs: Date.now(),
       ...(pinRow === null ? {} : { pin: { row: pinRow, handlers: pinHandlers } }) });
-  };
+  }, [lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text]);
   const entryPublication = React.useMemo(() => ({
     store: window.readOwner,
     readItem: listPublication.getItem,
     projectPin: (row: TriageListRowV1) => projectTriageWindowRow(row, pinsByEntry, { text }),
   }), [window.readOwner, listPublication, pinsByEntry, text]);
-  const readPublishedHeader = (key: string, row: TriageListRowV1 | null) => {
-      if (row === null || key === TRIAGE_TASK_DRAFT_KEY_V1) return detailHeader(key);
-      const selected = selectedWindowRow?.selected;
-      const detail = selected?.kind === 'selected' && selected.reason === 'override' ? { ...row, selected } : row;
-      const header = projectTriageDetailHeaderV1({ row: detail,
-        lanes: window.readOwner?.getSnapshot().window?.lanes ?? listWindow?.window.lanes ?? [],
-        connectionLabel: selectedConnectionLabel,
-        sourceDescriptor: readSourceDescriptor(detail.entryRef.source),
-        linkedSessions: [], linkedSessionsHasMore: false, text,
-      });
-      return renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(),
-        pin: { row: projectTriageWindowRow(detail, pinsByEntry, { text }), handlers: pinHandlers } });
-  };
+  const readPublishedHeader = React.useCallback((key: string, row: TriageListRowV1 | null) => {
+    if (row === null || key === TRIAGE_TASK_DRAFT_KEY_V1) return detailHeader(key);
+    const selected = selectedWindowRow?.selected;
+    const detail = selected?.kind === 'selected' && selected.reason === 'override' ? { ...row, selected } : row;
+    const header = projectTriageDetailHeaderV1({ row: detail,
+      lanes: window.readOwner?.getSnapshot().window?.lanes ?? listWindow?.window.lanes ?? [],
+      connectionLabel: selectedConnectionLabel,
+      sourceDescriptor: readSourceDescriptor(detail.entryRef.source),
+      linkedSessions: [], linkedSessionsHasMore: false, text,
+    });
+    return renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(),
+      pin: { row: projectTriageWindowRow(detail, pinsByEntry, { text }), handlers: pinHandlers } });
+  }, [detailHeader, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, text, window.readOwner]);
   /** The window-honesty line (COLLECTION.md §2): how many rows are loaded and which connections have more. */
   const windowStatement = readTriageWindowStatementV1({
     loadedCount: rowCount,

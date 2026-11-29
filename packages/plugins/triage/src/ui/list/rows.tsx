@@ -575,12 +575,29 @@ export function useTriageListAnatomyV1(input: Readonly<{
   const { locale, targetedContributions } = useSurfaceContext();
   // Row facts read these serialized contributions and the locale. Other
   // host-context pushes must not replace every row's anatomy and callbacks.
-  const contributionSnapshotJson = JSON.stringify(targetedContributions);
+  const contributionSnapshotJson = React.useMemo(() => JSON.stringify(targetedContributions), [targetedContributions]);
   // A column no listed entry fills is not drawn: an all-dash Agent column is noise, like an all-dash Signal one.
   const { withAgent = true, organizing = false, sharedGroupReasons = NO_SHARED_GROUP_REASONS, tasks = false, onTaskApplied = NO_TASK_REREAD, pinMarks = false } = input;
   const withSignal = input.withSignal && !tasks;
   const withReason = (input.withReason ?? true) && !tasks;
   const { sortFields, taskItems, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine' } = input;
+  const taskItemsRef = React.useRef(taskItems);
+  taskItemsRef.current = taskItems;
+  const orderByGroup = React.useMemo(() => {
+    const grouped = new Map<string | null, string[]>();
+    if (!tasks || taskItems === undefined || taskItems.length === 0) return grouped;
+    const unfinished = new Set(personalTaskOrder?.undoneOrder ?? []);
+    const groupOf = taskGroupOf ?? ((item: TriageListItemV1) => item.group);
+    for (const item of taskItems) {
+      if (!isPersonalTaskReferenceV1(item.row.entryRef, personalTaskOrder?.scope.accountId) || !unfinished.has(item.row.entryRef.entryId)) continue;
+      const groupId = groupOf(item);
+      const group = grouped.get(groupId) ?? [];
+      group.push(item.row.entryRef.entryId); grouped.set(groupId, group);
+    }
+    return grouped;
+  }, [tasks, taskItems, taskGroupOf, personalTaskOrder?.undoneOrder, personalTaskOrder?.scope.accountId]);
+  const orderByGroupRef = React.useRef(orderByGroup);
+  orderByGroupRef.current = orderByGroup;
   return React.useMemo<CollectionAnatomy<TriageListItemV1>>(() => {
     const readDescriptor = readSourceDescriptor ?? projectTriageSourceDescriptorsV1(targetedContributions);
     const descriptorOf = (item: TriageListItemV1) => readDescriptor(item.row.entryRef.source);
@@ -593,16 +610,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
     };
     // A blocker the list holds is named by its designation, else its title; one it does not hold stays unnamed.
     const blockerName = readBlockerName ?? ((blocker: TriageListItemV1['row']['entryRef']) =>
-      readTriageTaskBlockerNameV1(taskItems?.find(item => item.key === triageEntryRowKey(blocker))));
-    const unfinished = new Set(personalTaskOrder?.undoneOrder ?? []);
+      readTriageTaskBlockerNameV1(taskItemsRef.current?.find(item => item.key === triageEntryRowKey(blocker))));
     const groupOf = taskGroupOf ?? ((item: TriageListItemV1) => item.group);
-    const orderByGroup = new Map<string | null, string[]>();
-    for (const item of taskItems ?? []) {
-      if (!isPersonalTaskReferenceV1(item.row.entryRef, personalTaskOrder?.scope.accountId) || !unfinished.has(item.row.entryRef.entryId)) continue;
-      const groupId = groupOf(item);
-      const group = orderByGroup.get(groupId) ?? [];
-      group.push(item.row.entryRef.entryId); orderByGroup.set(groupId, group);
-    }
     return {
       wrapItem: (item, children) => {
         const { row, locator } = item;
@@ -634,7 +643,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
           >
             {tasks ? <DropTarget targetId={TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1}
               input={{ ...(personalTaskOrder == null ? {} : { scope: personalTaskOrder.scope }),
-                targetId: row.entryRef.entryId, orderedIds: personal ? orderByGroup.get(groupOf(item)) ?? [] : [],
+                targetId: row.entryRef.entryId, orderedIds: personal ? orderByGroupRef.current.get(groupOf(item)) ?? [] : [],
                 preview: { before: text('plugins.triage.tasks.order.before', 'Move before'), after: text('plugins.triage.tasks.order.after', 'Move after'), target: row.title },
                 unavailableReason,
               }} testID={`triage-task-order-drop:${encodeURIComponent(row.key)}`}>{sessionTarget}</DropTarget> : sessionTarget}
@@ -779,5 +788,5 @@ export function useTriageListAnatomyV1(input: Readonly<{
         age: text('plugins.triage.surface.column.age', 'Age'),
       },
     };
-  }, [sortFields, contributionSnapshotJson, locale, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withAgent, withReason, withSignal, taskItems, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor]);
+  }, [sortFields, contributionSnapshotJson, locale, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withAgent, withReason, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor]);
 }
