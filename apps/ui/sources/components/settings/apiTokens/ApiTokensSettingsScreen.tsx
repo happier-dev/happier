@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RefreshControl, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -153,6 +155,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     const styles = stylesheet;
     const controller = props.controller;
     const state = useApiTokenSettingsControllerState(controller);
+    const selection = useApiTokenListSelection(state.tokens);
     const presentation = resolveApiTokenListPresentation(state);
     const hostActivelyViewed = useHostActivelyViewed();
     const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
@@ -189,6 +192,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     }, [router]);
 
     return (
+        <CollectionRowSelectionScope store={selection}>
         <ItemList
             style={{ paddingTop: 0 }}
             refreshControl={(
@@ -256,6 +260,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                                 <ApiTokenRow
                                     key={token.tokenId}
                                     token={token}
+                                    multiSelection={selection}
                                     names={names}
                                     nowMs={nowMs}
                                     variant="page"
@@ -322,5 +327,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                 </ItemGroup>
             ) : null}
         </ItemList>
+        <ApiTokenListSelection controller={controller} store={selection} tokens={state.tokens} testID="settings-api-tokens-selection" />
+        </CollectionRowSelectionScope>
     );
 });

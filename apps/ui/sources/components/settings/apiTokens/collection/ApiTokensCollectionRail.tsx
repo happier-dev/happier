@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -27,6 +29,7 @@ import { useApiTokenSettingsScopeController } from './ApiTokenSettingsScope';
 export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRail() {
     const controller = useApiTokenSettingsScopeController();
     const state = useApiTokenSettingsControllerState(controller);
+    const selection = useApiTokenListSelection(state.tokens);
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
     const selectedId = resolveSelectedApiTokenId(pathname);
@@ -43,6 +46,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
     }, [router]);
 
     return (
+        <CollectionRowSelectionScope store={selection}>
         <CollectionList
             testID="settings-api-tokens-rail"
             title={t('settingsApiTokens.title')}
@@ -84,6 +88,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
                 <ApiTokenRow
                     key={token.tokenId}
                     token={token}
+                                    multiSelection={selection}
                     names={names}
                     nowMs={nowMs}
                     variant="rail"
@@ -92,5 +97,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
                 />
             ))}
         </CollectionList>
+        <ApiTokenListSelection controller={controller} store={selection} tokens={state.tokens} testID="settings-api-tokens-selection" />
+        </CollectionRowSelectionScope>
     );
 });

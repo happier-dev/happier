@@ -215,7 +215,10 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('API token fixture requires an active Account scope');
     const controller = createApiTokenSettingsController({
-        execute: createDefaultActionExecutor().execute,
+        execute: (() => {
+            const executor = createDefaultActionExecutor();
+            return Object.assign(executor.execute, { confirmed: executor.executeConfirmed });
+        })(),
         captureActiveAccountScopeLifetime: captureActiveServerAccountScopeLifetime,
         now: Date.now,
     });

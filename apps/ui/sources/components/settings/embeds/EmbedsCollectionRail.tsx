@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
 import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
@@ -23,6 +25,7 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
     const controller = useApiTokenSettingsScopeController();
     const state = useApiTokenSettingsControllerState(controller);
     const embeds = React.useMemo(() => state.tokens.filter(isEmbedToken), [state.tokens]);
+    const selection = useApiTokenListSelection(embeds);
     const presentation = resolveApiTokenListPresentation({ ...state, tokens: embeds });
     const stale = presentation === 'listWithRetry' || presentation === 'emptyWithRetry';
     const router = useRouter();
@@ -37,6 +40,7 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
     const open = React.useCallback((token: ApiTokenSettingsToken) => navigate(embedDetailPath(token.tokenId), 'EmbedsCollectionRail.open'), [navigate]);
 
     return (
+        <CollectionRowSelectionScope store={selection}>
         <CollectionList
             testID="settings-embeds-rail"
             title={t('settingsEmbeds.title')}
@@ -63,7 +67,7 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
             {embeds.map((token) => (
                 <EmbedRow
                     key={token.tokenId}
-                    token={token}
+                    token={token} multiSelection={selection}
                     names={names}
                     nowMs={nowMs}
                     variant="rail"
@@ -72,5 +76,7 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
                 />
             ))}
         </CollectionList>
+        <ApiTokenListSelection controller={controller} store={selection} tokens={embeds} testID="settings-embeds-selection" />
+        </CollectionRowSelectionScope>
     );
 });

@@ -52,7 +52,9 @@ export type ApiTokenSettingsErrorCode =
     | 'grant_incomplete'
     | 'unavailable';
 
-export type ApiTokenSettingsExecute = ReturnType<typeof createDefaultActionExecutor>['execute'];
+export type ApiTokenSettingsExecute = ReturnType<typeof createDefaultActionExecutor>['execute'] & Partial<Readonly<{
+    confirmed: ReturnType<typeof createDefaultActionExecutor>['execute'];
+}>>;
 
 export type ApiTokenSettingsDestructiveTarget = ActiveServerAccountScopeLifetime;
 
@@ -154,7 +156,8 @@ export type ApiTokenSettingsController = Readonly<{
      * rather than act on whichever Account is active by the time the person confirms.
      */
     captureDestructiveTarget(): ApiTokenSettingsDestructiveTarget | null;
-    revokeToken(tokenId: string, target?: ApiTokenSettingsDestructiveTarget): Promise<boolean>;
+    /** Confirmed dispatch reuses a surface's counted confirmation; Action authorization still runs. */
+    revokeToken(tokenId: string, target?: ApiTokenSettingsDestructiveTarget, confirmation?: Readonly<{ confirmed: true }>): Promise<boolean>;
     revokeAllTokens(target?: ApiTokenSettingsDestructiveTarget): Promise<number | null>;
     signOutEverywhere(target?: ApiTokenSettingsDestructiveTarget, revokeApiTokens?: boolean): Promise<boolean>;
     /** Starts editing a listed token's access from its current grant; false when it is not listed. */
@@ -317,6 +320,7 @@ export function createApiTokenSettingsController(
         input: unknown;
         parse(result: ActionExecuteResult): T | null;
         target?: ApiTokenSettingsDestructiveTarget;
+        confirmed?: true;
     }>): Promise<Readonly<{ value: T | null; error: ApiTokenSettingsErrorCode | 'scope_retired' | null }>> => {
         if (retired) return { value: null, error: 'scope_retired' };
         const lifetime = captureLifetime();
@@ -328,7 +332,9 @@ export function createApiTokenSettingsController(
         const controller = new AbortController();
         activeRequest = controller;
         try {
-            const result = await dependencies.execute(params.actionId, params.input, {
+            const execute = params.confirmed ? dependencies.execute.confirmed : dependencies.execute;
+            if (!execute) throw new Error('Confirmed Action dispatch unavailable');
+            const result = await execute(params.actionId, params.input, {
                 surface: 'ui',
                 authority: 'present_user',
                 actionCaller: { kind: 'host' },
@@ -753,13 +759,14 @@ export function createApiTokenSettingsController(
         captureDestructiveTarget() {
             return retired ? null : captureLifetime();
         },
-        async revokeToken(tokenId, target) {
+        async revokeToken(tokenId, target, confirmation) {
             if (retired || activeRequest) return false;
             publish({ ...state, operation: 'revoke', operationTokenId: tokenId, operationError: null, operationNotice: null });
             const result = await run({
                 actionId: 'account.apiTokens.revoke',
                 input: { tokenId },
                 target,
+                confirmed: confirmation?.confirmed,
                 parse: parseWith(AccountApiTokensRevokeActionOutputV1Schema),
             });
             if (result.error === 'scope_retired' || retired) return false;

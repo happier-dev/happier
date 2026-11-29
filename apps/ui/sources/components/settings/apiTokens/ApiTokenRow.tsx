@@ -1,4 +1,7 @@
 import * as React from 'react';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
@@ -26,6 +29,7 @@ export const ApiTokenRow = React.memo(function ApiTokenRow(props: Readonly<{
     nowMs: number;
     variant: 'rail' | 'page';
     selected?: boolean;
+    multiSelection?: ListMultiSelectionStore;
     disabled?: boolean;
     onPress: (token: ApiTokenSettingsToken) => void;
 }>) {
@@ -38,6 +42,7 @@ export const ApiTokenRow = React.memo(function ApiTokenRow(props: Readonly<{
     }));
     const statusLabel = resolveApiTokenStatusLabel(presentation);
     const rail = props.variant === 'rail';
+    const selection = useCollectionRowSelection(props.multiSelection, props.token.tokenId);
     const { onPress, token } = props;
     const press = React.useCallback(() => onPress(token), [onPress, token]);
 
@@ -55,13 +60,17 @@ export const ApiTokenRow = React.memo(function ApiTokenRow(props: Readonly<{
                 label: props.token.label,
                 state: [statusLabel ?? t('settingsApiTokens.status.active'), summary].join(', '),
             })}
-            accessibilityHint={presentation.embedBacked ? t('settingsApiTokens.embedRowHint') : undefined}
-            selected={rail ? props.selected === true : undefined}
+            accessibilityHint={!selection.isSelectionMode && presentation.embedBacked ? t('settingsApiTokens.embedRowHint') : undefined}
+            selected={selection.isSelectionMode ? selection.isSelected : rail ? props.selected === true : undefined}
+            leftElement={selection.isSelectionMode ? <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> : undefined}
+            {...(props.multiSelection ? { pressableRef: selection.pressableRef, onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
+                onLongPress: selection.onLongPress, accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
+                accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}
             density={rail ? 'compact' : undefined}
             showChevron={!rail}
             pressableStyle={rail ? collectionListStyles.row : undefined}
             disabled={props.disabled}
-            onPress={press}
+            onPress={event => { if (!selection.selectOnPress(event)) press(); }}
         />
     );
 });
