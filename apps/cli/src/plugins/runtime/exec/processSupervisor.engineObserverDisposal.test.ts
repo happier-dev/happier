@@ -1,7 +1,8 @@
 import { once } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { captureProcessTree } from '@/processes/terminate/terminateProcessTree';
+import { logger } from '@/ui/logger';
 import { spawnSupervisedPluginProcess } from './processSupervisor';
 
 function spawnEngineLikeTransport(exitCode?: number) {
@@ -47,11 +48,18 @@ describe('Engine-like transport disposal', () => {
     });
 
     it('settles live pipe disposal after first raw output without retaining bytes', async () => {
+        const log = vi.spyOn(logger, 'infoFile');
         const supervised = spawnEngineLikeTransport();
         try {
             await once(supervised.child.stdout, 'data');
             expect((await captureProcessTree({ pid: supervised.child.pid! })).status).toBe('ok');
             expect(supervised.child.exitCode).toBeNull();
+            expect(log.mock.calls.filter(([, fields]) => fields && typeof fields === 'object'
+                && 'phase' in fields && fields.phase === 'first_stdout_byte')).toEqual([
+                ['[PluginExec] Process launched', expect.objectContaining({
+                    phase: 'first_stdout_byte', pid: supervised.child.pid, durationMs: expect.any(Number),
+                })],
+            ]);
             await expect(supervised.handle.dispose()).resolves.toBeUndefined();
             await expect(supervised.waitForSettlement()).resolves.toEqual({ status: 'ended' });
             const result = await supervised.handle.wait();
@@ -59,6 +67,7 @@ describe('Engine-like transport disposal', () => {
             expect(result.stdout).toHaveLength(0);
             expect(result.stderr).toHaveLength(0);
         } finally {
+            log.mockRestore();
             supervised.child.kill('SIGKILL');
             await supervised.dispose().catch(() => undefined);
         }

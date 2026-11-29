@@ -35,6 +35,7 @@ export type SessionMcpRelayHost = Readonly<{
     /** One fresh request server for the current admitted catalog (the same owner HTTP requests use). */
     createRequestServer: (input: Readonly<{ kind: ForwardingMcpUpstreamKind; watchSession: McpWatchSession }>) => Promise<McpServer>;
     lifetimeSignal: AbortSignal;
+    sessionId?: string;
 }>;
 
 /** A relay upgrade no Session admits: a bare 401, never an MCP byte. */
@@ -83,15 +84,19 @@ export type SessionMcpRelayConnection = Readonly<{
 export async function serveSessionMcpRelayConnection(
     connection: SessionMcpRelayConnection,
     options: Readonly<{ toolNameMaxLength?: number }>,
-    host: Pick<SessionMcpRelayHost, 'createRequestServer' | 'lifetimeSignal'>,
+    host: Pick<SessionMcpRelayHost, 'createRequestServer' | 'lifetimeSignal' | 'sessionId'>,
 ): Promise<void> {
     const { toolNameMaxLength } = options;
     if (host.lifetimeSignal.aborted) { connection.close(); return; }
-    const [{ Client }, { InMemoryTransport }, { StdioServerTransport }, { createForwardingMcpServer }] = await Promise.all([
+    const sessionId = host.sessionId;
+    const acceptedAt = sessionId === undefined ? undefined : performance.now();
+    const [{ Client }, { InMemoryTransport }, { StdioServerTransport }, { createForwardingMcpServer },
+        { InitializeResultSchema, isJSONRPCResultResponse }] = await Promise.all([
         import('@modelcontextprotocol/sdk/client/index.js'),
         import('@modelcontextprotocol/sdk/inMemory.js'),
         import('@modelcontextprotocol/sdk/server/stdio.js'),
         import('@/mcp/bridges/forwardingMcpServer'),
+        import('@modelcontextprotocol/sdk/types.js'),
     ]);
     const watchSession = createMcpWatchSession();
     // Relay bytes arrive on the connection's socket, whose callbacks run outside the hosted Session
@@ -131,5 +136,20 @@ export async function serveSessionMcpRelayConnection(
     };
     connection.onClose(close);
     host.lifetimeSignal.addEventListener('abort', close, { once: true });
-    await server.connect(new StdioServerTransport(connection.input, connection.output));
+    const transport = new StdioServerTransport(connection.input, connection.output);
+    if (acceptedAt !== undefined) {
+        const send = transport.send.bind(transport);
+        transport.send = async message => {
+            await send(message);
+            if (transport.send !== send && isJSONRPCResultResponse(message) && InitializeResultSchema.safeParse(message.result).success) {
+                transport.send = send;
+                logger.infoFile('[happierMCP] Startup phase', {
+                    phase: 'relay_initialize_reply',
+                    sessionId,
+                    durationMs: Math.round(performance.now() - acceptedAt),
+                });
+            }
+        };
+    }
+    await server.connect(transport);
 }

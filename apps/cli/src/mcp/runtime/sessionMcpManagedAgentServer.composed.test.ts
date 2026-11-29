@@ -3,6 +3,7 @@ import { accountSettingsParse } from '@happier-dev/protocol';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createHappierMcpBridge } from '@/agent/runtime/createHappierMcpBridge';
+import { logger } from '@/ui/logger';
 import { SESSION_MCP_BEARER_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import {
   createStablePluginExecService,
@@ -117,6 +118,7 @@ describe('Session MCP from a Session-owned managed Agent server', () => {
           custody.dispose();
         }
       };
+      const log = vi.spyOn(logger, 'infoFile');
       try {
         expect(
           await runManaged({
@@ -128,7 +130,11 @@ describe('Session MCP from a Session-owned managed Agent server', () => {
         expect(
           await runManaged({ kind: 'service', serviceId: 'machine-service' }),
         ).toBe('refused');
+        expect(log.mock.calls.filter(([message]) => message === '[happierMCP] Startup phase')).toEqual([
+          ['[happierMCP] Startup phase', { phase: 'relay_initialize_reply', sessionId: 'session-managed-server', durationMs: expect.any(Number) }],
+        ]);
       } finally {
+        log.mockRestore();
         await bridge.happierMcpServer.stop();
       }
     },

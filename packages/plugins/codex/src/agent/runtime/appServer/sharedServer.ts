@@ -462,17 +462,24 @@ export async function createCodexSharedAppServer(params: Readonly<{
         params.logger?.debug('Codex startup phase', { phase: 'native_startup_admission', elapsedMs: Date.now() - lockStartedAt });
         try {
           const spawnStartedAt = Date.now();
-          serverProcess = await params.exec.withSpawnAdmission(admit, async exec => await exec.spawn(buildCodexSharedAppServerSpawnRequest({
-            executable: launch.executable,
-            processEnv: applyCodexRuntimeStoreEnvironment(request.processEnv, store),
-            startupConfigOverrides: configOverrides,
-            disableUserMcpServers: request.disableUserMcpServers,
-            enableRealtimeConversation: realtimeConversationAdvertised,
-            socketPath,
-          }), params.signal || params.nativeLaunch ? {
-            ...(params.signal ? { signal: params.signal } : {}),
-            ...(nativeDirectory?.nativeLaunch || params.nativeLaunch ? { nativeLaunch: nativeDirectory?.nativeLaunch ?? params.nativeLaunch } : {}),
-          } : undefined));
+          serverProcess = await params.exec.withSpawnAdmission(admit, async exec => {
+            const materializationStartedAt = performance.now();
+            const spawnRequest = buildCodexSharedAppServerSpawnRequest({
+              executable: launch.executable,
+              processEnv: applyCodexRuntimeStoreEnvironment(request.processEnv, store),
+              startupConfigOverrides: configOverrides,
+              disableUserMcpServers: request.disableUserMcpServers,
+              enableRealtimeConversation: realtimeConversationAdvertised,
+              socketPath,
+            });
+            params.logger?.debug('Codex startup phase', {
+              phase: 'config_env_materialization', elapsedMs: performance.now() - materializationStartedAt,
+            });
+            return await exec.spawn(spawnRequest, params.signal || params.nativeLaunch ? {
+              ...(params.signal ? { signal: params.signal } : {}),
+              ...(nativeDirectory?.nativeLaunch || params.nativeLaunch ? { nativeLaunch: nativeDirectory?.nativeLaunch ?? params.nativeLaunch } : {}),
+            } : undefined);
+          });
           params.logger?.debug('Codex startup phase', { phase: 'app_server_spawn', elapsedMs: Date.now() - spawnStartedAt });
           const socketStartedAt = Date.now();
           await dependencies.waitForSocket(

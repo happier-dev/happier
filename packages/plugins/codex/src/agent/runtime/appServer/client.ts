@@ -590,11 +590,13 @@ async function createUnlockedCodexNativeAppServerClient(params: CodexNativeAppSe
         params.onInitialize?.();
         const initializeStartedAt = Date.now();
         const initialized = await initializeCodexAppServerClient({
-            request: async (method, requestParams) => await client.request(
-                method,
-                requestParams,
-                initializeRequestOptions,
-            ),
+            request: async (method, requestParams) => {
+                const reply = await client.request(method, requestParams, initializeRequestOptions);
+                params.logger?.debug('Codex startup phase', {
+                    phase: 'initialize_reply', elapsedMs: Date.now() - initializeStartedAt,
+                });
+                return reply;
+            },
             notify: async (method) => await client.notify(method),
         });
         params.logger?.debug('Codex startup phase', { phase: 'initialize', elapsedMs: Date.now() - initializeStartedAt });

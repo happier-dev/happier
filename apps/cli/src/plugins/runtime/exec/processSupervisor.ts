@@ -415,7 +415,18 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         // The caller owns piped stdout: observing it here must not start the flow before the
         // caller reads, or output already delivered (an adopted Agent's replay) would reach
         // no consumer, and the holder client would acknowledge it as taken.
-        child.stdout.once('resume', () => { child.stdout.on('data', refreshRootExitCapture); });
+        child.stdout.once('resume', () => {
+            child.stdout.on('data', refreshRootExitCapture);
+            if (holder?.kind !== 'adopt') {
+                child.stdout.once('data', () => logger.infoFile('[PluginExec] Process launched', {
+                    phase: 'first_stdout_byte',
+                    pid: child.pid,
+                    holder: holder?.kind ?? 'direct',
+                    ...(processOwner ? { owner: processOwner } : {}),
+                    durationMs: Math.round(performance.now() - spawnStartedAt),
+                }));
+            }
+        });
     } else {
         child.stdout.on('data', (value: Buffer | Uint8Array | string) => {
             refreshRootExitCapture();

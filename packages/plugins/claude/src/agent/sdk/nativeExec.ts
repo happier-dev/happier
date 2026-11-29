@@ -1,5 +1,5 @@
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type LoggerService } from '@happier-dev/plugin-sdk';
 import type {
   ExecService,
   PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
@@ -51,9 +51,11 @@ export function createClaudeNativeSdkQueryContext(
   exec: ExecService,
   reportArtifactCleanupFailure?: (message: string) => void,
   nativeLaunch?: AgentNativeLaunchQualifier,
+  logger?: Pick<LoggerService, 'debug'>,
 ): ClaudeSdkQueryContext {
   return Object.freeze({
     reportArtifactCleanupFailure,
+    logger,
     async spawnClient(spec, options): Promise<ClaudeSdkExecClientHandle> {
       if (spec.launch.kind !== 'agent-cli' || spec.launch.agentId !== 'claude') {
         throw new Error('Claude native SDK execution requires the declared claude agent CLI.');

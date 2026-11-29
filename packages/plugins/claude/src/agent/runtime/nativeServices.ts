@@ -199,7 +199,7 @@ export function createClaudeNativeAgentSdkContext(
   return {
     logger: createClaudeRuntimeLogger(context),
     agentRuntime: {
-      exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch),
+      exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch, context.services.logger),
       sessionHooks: {
         async observeSessionHook(request) {
           await services.sessionHooks.observeSessionHook(request);
@@ -312,7 +312,7 @@ export function createClaudeNativeExecutionRunAgentSdkContext(
   return {
     logger: createClaudeRuntimeLogger(context),
     agentRuntime: {
-      exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch),
+      exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch, context.services.logger),
       fileFollow: services.fileFollow,
       hooks: services.hooks,
       toolExecution: services.toolExecution,

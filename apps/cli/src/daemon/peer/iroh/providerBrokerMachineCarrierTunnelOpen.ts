@@ -259,7 +259,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       handshake: firstHandshake ?? handshake,
       ...(payload.v === 1 && sessionConsumerId && input.beginSessionApplicationRequest ? {
         observedResponseHeaders: SESSION_BROKER_OBSERVED_RESPONSE_HEADERS,
-        httpObserver: createSessionBrokerHttpObserver({ resourceId: payload.resourceId,
+        httpObserver: createSessionBrokerHttpObserver({ resourceId: payload.resourceId, sessionId: sessionConsumerId,
           beginRequest: () => input.beginSessionApplicationRequest?.(sessionConsumerId),
         }),
       } : {}),

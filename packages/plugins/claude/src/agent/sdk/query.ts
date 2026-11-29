@@ -5,7 +5,7 @@ export type { ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
 import { buildClaudeSdkSessionHooks, CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID } from '../hooks/settings.js';
 
-import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { redactBugReportSensitiveText, type LoggerService } from '@happier-dev/plugin-sdk';
 import { createClaudeManagedMcpPolicyConflictError, createClaudeMcpConfigUnavailableError } from '../mcp/managedPolicy.js';
 
 import type {
@@ -76,6 +76,7 @@ export type ClaudeSdkJsonStreamClientSpec = Readonly<{
 }>;
 
 export type ClaudeSdkQueryContext = Readonly<{
+    logger?: Pick<LoggerService, 'debug'>;
     reportArtifactCleanupFailure?: (message: string) => void;
     spawnClient(
         spec: ClaudeSdkJsonStreamClientSpec,
@@ -591,6 +592,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     }
 
     private async start(): Promise<ClaudeSdkExecClientHandle> {
+        const recordPhase = (phase: string, startedAt: number): void => {
+            this.ctx.logger?.debug('Claude startup phase', { phase, elapsedMs: Math.round(performance.now() - startedAt) });
+        };
+        const materializationStartedAt = performance.now();
         const options = this.config.options ?? {};
         const env = options.getOAuthToken
             ? {
@@ -620,6 +625,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             await Promise.all([materializedMcpConfig.cleanup(), startup?.cleanup()]);
         };
         this.cleanupSpawnArtifacts = cleanup;
+        recordPhase('config_env_materialization', materializationStartedAt);
+        const clientStartedAt = performance.now();
         let handle: ClaudeSdkExecClientHandle;
         try {
             handle = await this.ctx.spawnClient({
@@ -645,6 +652,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             }
             throw error;
         }
+        recordPhase('sdk_client_ready', clientStartedAt);
         this.handle = handle;
         this.unsubscribe = handle.client.subscribe((record) => {
             void this.handleRecord(record);
@@ -674,7 +682,9 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             },
         );
         if (options.onSessionHook) {
+            const initializeStartedAt = performance.now();
             await this.requestControl({ subtype: 'initialize', hooks: buildClaudeSdkSessionHooks() }, handle);
+            recordPhase('sdk_initialize_reply', initializeStartedAt);
         }
         void this.pumpPrompt(handle.client, this.config.prompt, options.abort);
         return handle;

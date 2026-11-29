@@ -153,7 +153,8 @@ describe('Claude plugin SDK query', () => {
     it('initializes hooks before input and delivers callbacks', async () => {
         const { ctx, stream, spawnClient } = createContextFixture();
         const observed: unknown[] = [];
-        const running = query(ctx, { prompt: prompt(), options: {
+        const debug = vi.fn();
+        const running = query({ agentRuntime: { exec: { ...ctx.agentRuntime.exec, logger: { debug } } } }, { prompt: prompt(), options: {
             onSessionHook: async (input) => { observed.push(input); },
         } });
         try {
@@ -164,9 +165,14 @@ describe('Claude plugin SDK query', () => {
                 } },
             }));
             expect(stream.written).toHaveLength(1);
+            expect(debug.mock.calls.map(([, fields]) => fields.phase)).toEqual(['config_env_materialization', 'sdk_client_ready']);
             const initialization = stream.written[0] as { request_id: string };
             await stream.emit({ type: 'control_response', response: { subtype: 'success', request_id: initialization.request_id, response: {} } });
             await vi.waitFor(() => expect(stream.written).toContainEqual(expect.objectContaining({ type: 'user' })));
+            expect(debug.mock.calls.map(([, fields]) => fields.phase)).toEqual([
+                'config_env_materialization', 'sdk_client_ready', 'sdk_initialize_reply',
+            ]);
+            expect(debug.mock.calls.every(([, fields]) => Number.isFinite(fields.elapsedMs))).toBe(true);
             const submitted = stream.written.find((record): record is { type: 'user'; uuid: string } =>
                 !!record && typeof record === 'object' && 'type' in record && record.type === 'user' && 'uuid' in record && typeof record.uuid === 'string');
             expect(submitted).toBeDefined();

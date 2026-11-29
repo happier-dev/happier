@@ -552,6 +552,7 @@ export async function startHappyServer(
             admit: async () => !bridgeSignal.aborted,
             createRequestServer: createRelayRequestServer,
             lifetimeSignal: bridgeSignal,
+            sessionId: client.sessionId,
         }).catch(error => {
             logger.debug('[happierMCP] Session MCP relay failed', { error: error instanceof Error ? error.message : String(error) });
             socket.destroy();
@@ -566,7 +567,7 @@ export async function startHappyServer(
         void serveSessionMcpRelayConnection({ input: relay.stdout, output: relay.stdin,
             close: () => { if (!closed) { closed = true; relay.stdin.end(); } }, isClosed: () => closed,
             onClose: listener => relay.once('exit', listener) }, relayOptions,
-        { createRequestServer: createRelayRequestServer, lifetimeSignal: bridgeSignal }).catch(error => {
+        { createRequestServer: createRelayRequestServer, lifetimeSignal: bridgeSignal, sessionId: client.sessionId }).catch(error => {
             logger.debug('[happierMCP] Session MCP held relay failed', { error: error instanceof Error ? error.message : String(error) });
             relay.stdin.end();
         });

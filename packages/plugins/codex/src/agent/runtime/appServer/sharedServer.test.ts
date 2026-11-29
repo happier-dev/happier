@@ -421,9 +421,16 @@ describe('createCodexSharedAppServer', () => {
         clients.push(client);
         await expect(client.request('test/ping')).resolves.toEqual({ pong: true });
         await expect(client.readRuntimeSqliteHome?.()).resolves.toBe(runtimeRoot);
-        expect(logger.debug.mock.calls.filter(([message, fields]) => message === 'Codex startup phase' && fields?.phase === 'initialize')).toHaveLength(index + 1);
+        const phases = logger.debug.mock.calls.flatMap(([message, fields]) =>
+          message === 'Codex startup phase' && (fields?.phase === 'initialize_reply' || fields?.phase === 'initialize')
+            ? [fields.phase] : []);
+        expect(phases).toEqual(Array.from({ length: index + 1 }, () => ['initialize_reply', 'initialize']).flat());
       }
       expect(spawn).toHaveBeenCalledTimes(1);
+      const launchPhases = logger.debug.mock.calls.flatMap(([message, fields]) =>
+        message === 'Codex startup phase' && (fields?.phase === 'config_env_materialization' || fields?.phase === 'app_server_spawn')
+          ? [fields.phase] : []);
+      expect(launchPhases).toEqual(['config_env_materialization', 'app_server_spawn']);
     } finally {
       await Promise.all(clients.map(client => client.dispose()));
       await server.dispose();

@@ -148,6 +148,11 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
 
   it('attributes actual application HTTP refusals to each request turn after Home refresh succeeds', async () => {
     let turnId = 'first';
+    const log = vi.spyOn(logger, 'infoFile');
+    onTestFinished(() => log.mockRestore());
+    const firstResponsePhases = () => log.mock.calls.filter(([message, fields]) =>
+      message === '[provider-broker-application]' && fields && typeof fields === 'object'
+      && 'stage' in fields && fields.stage === 'first_response_headers');
     const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'session-1', pid: 123,
       readActiveTurnId: () => turnId, isCurrent: () => true });
     const openHttpTunnel = vi.fn<DaemonMachineIrohRuntime['openHttpTunnel']>(async () => ({
@@ -167,6 +172,7 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
     await observer?.({ kind: 'request', connectionId: '1', requestId: '1' });
     turnId = 'second';
     await observer?.({ kind: 'request', connectionId: '1', requestId: '2' });
+    expect(firstResponsePhases()).toEqual([]);
     const headers: Record<string, string> = {};
     writeProviderBrokerApplicationFailure({
       header: (name, value) => { headers[name] = value; }, code: () => ({ send: () => undefined }),
@@ -215,6 +221,10 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
     await observer?.({ kind: 'closed', connectionId: '1' });
     await observer?.({ kind: 'response', connectionId: '1', requestId: '6', status: 403, headers });
     await expect(evidence.readFailureEvidence('second')).resolves.toEqual({ denial: null });
+    expect(firstResponsePhases()).toEqual([
+      ['[provider-broker-application]', { stage: 'first_response_headers',
+        sessionId: 'session-1', durationMs: expect.any(Number), httpStatus: 403 }],
+    ]);
   });
 
   it('continues signed V2 Runs without Home opens until the existing stream-admission expiry', async () => {
