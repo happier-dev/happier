@@ -1,5 +1,5 @@
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
-import type { Message } from '@/sync/domains/messages/messageTypes';
+import { isThinkingTranscriptMessage, type Message } from '@/sync/domains/messages/messageTypes';
 import type { SessionActionDraft } from '@/sync/domains/sessionActions/sessionActionDraftTypes';
 import { isToolCallMessageGroupableInTranscript } from '@/components/sessions/transcript/toolCalls/isToolCallMessageGroupableInTranscript';
 import { filterVisibleContextCompactionLifecycleMessageIds } from '@/components/sessions/transcript/events/contextCompactionLifecycleProjection';
@@ -72,6 +72,7 @@ export type ChatListItemsBuildCache = Readonly<{
     groupConsecutiveToolCalls: boolean;
     forkBoundarySignature?: string;
     committedItems: readonly CommittedTranscriptItem[];
+    openToolCallsGroupIndex: number | null;
     localIdsInTranscript: ReadonlySet<string>;
     pendingMessagesRef: readonly PendingMessage[] | null | undefined;
     discardedMessagesRef: readonly DiscardedPendingMessage[] | null | undefined;
@@ -141,7 +142,8 @@ function buildMessageStructureKey(messageId: string, message: Message | undefine
         groupConsecutiveToolCalls && canGroupToolCallMessage(message)
             ? 'groupable'
             : 'standalone';
-    return `${message.id}:${message.kind}:${message.createdAt}:${seq ?? ''}:${localId}:${groupKey}`;
+    const thinkingKey = isThinkingTranscriptMessage(message) ? ':thinking' : '';
+    return `${message.id}:${message.kind}:${message.createdAt}:${seq ?? ''}:${localId}:${groupKey}${thinkingKey}`;
 }
 
 function buildMessageStructureKeys(
@@ -241,6 +243,7 @@ export function buildChatListItems(opts: {
     if (includeCommittedMessages) {
         const groupConsecutiveToolCalls = opts.groupConsecutiveToolCalls === true;
         const toolCallsGroupIdForFirstToolMessageId = (messageId: string) => `toolCalls:linear:${messageId}`;
+        let openToolCallsGroupIndex: number | null = null;
 
         for (const messageId of opts.messageIdsOldestFirst) {
             const m = opts.messagesById[messageId];
@@ -249,11 +252,12 @@ export function buildChatListItems(opts: {
             if (isCommittedTranscriptMessageHiddenByCrossover(m, crossover)) continue;
 
             if (groupConsecutiveToolCalls && canGroupToolCallMessage(m)) {
-                const prev = items[items.length - 1];
-                if (prev?.kind === 'tool-calls-group') {
-                    items[items.length - 1] = { ...prev, toolMessageIds: [...prev.toolMessageIds, m.id] };
+                const prev = openToolCallsGroupIndex == null ? null : items[openToolCallsGroupIndex];
+                if (openToolCallsGroupIndex != null && prev?.kind === 'tool-calls-group') {
+                    items[openToolCallsGroupIndex] = { ...prev, toolMessageIds: [...prev.toolMessageIds, m.id] };
                     continue;
                 }
+                openToolCallsGroupIndex = items.length;
                 items.push({
                     kind: 'tool-calls-group',
                     id: toolCallsGroupIdForFirstToolMessageId(m.id),
@@ -270,6 +274,9 @@ export function buildChatListItems(opts: {
                 createdAt: m.createdAt,
                 seq: typeof (m as any).seq === 'number' && Number.isFinite((m as any).seq) ? Math.trunc((m as any).seq) : null,
             });
+            if (!isThinkingTranscriptMessage(m)) {
+                openToolCallsGroupIndex = null;
+            }
         }
     }
 
@@ -327,11 +334,13 @@ export function buildChatListItemsCached(opts: {
 
     let committedItems: CommittedTranscriptItem[] = [];
     let localIdsInTranscript: Set<string> = new Set<string>();
+    let openToolCallsGroupIndex: number | null = null;
     const toolCallsGroupIdForFirstToolMessageId = (messageId: string) => `toolCalls:linear:${messageId}`;
 
     if (canReuse) {
         committedItems = opts.cache!.committedItems.slice();
         localIdsInTranscript = new Set(opts.cache!.localIdsInTranscript);
+        openToolCallsGroupIndex = opts.cache!.openToolCallsGroupIndex;
 
         for (let i = opts.cache!.messageIdsOldestFirst.length; i < opts.messageIdsOldestFirst.length; i += 1) {
             const messageId = opts.messageIdsOldestFirst[i]!;
@@ -344,11 +353,12 @@ export function buildChatListItemsCached(opts: {
             if (groupConsecutiveToolCalls && canGroupToolCallMessage(m)) {
                 const hasBoundaryBeforeMessage = forkBoundaryBeforeMessageIds?.has(messageId) === true;
                 const forkMetadata = readForkMetadata(opts.forkMetadataByMessageId, m.id);
-                const prev = committedItems[committedItems.length - 1];
-                if (!hasBoundaryBeforeMessage && prev?.kind === 'tool-calls-group' && hasSameForkMetadata(prev, forkMetadata)) {
-                    committedItems[committedItems.length - 1] = { ...prev, toolMessageIds: [...prev.toolMessageIds, m.id] };
+                const prev = openToolCallsGroupIndex == null ? null : committedItems[openToolCallsGroupIndex];
+                if (!hasBoundaryBeforeMessage && openToolCallsGroupIndex != null && prev?.kind === 'tool-calls-group' && hasSameForkMetadata(prev, forkMetadata)) {
+                    committedItems[openToolCallsGroupIndex] = { ...prev, toolMessageIds: [...prev.toolMessageIds, m.id] };
                     continue;
                 }
+                openToolCallsGroupIndex = committedItems.length;
                 committedItems.push({
                     kind: 'tool-calls-group',
                     id: toolCallsGroupIdForFirstToolMessageId(m.id),
@@ -372,6 +382,9 @@ export function buildChatListItemsCached(opts: {
                 createdAt: m.createdAt,
                 seq: normalizeSeq((m as any).seq),
             });
+            if (!isThinkingTranscriptMessage(m)) {
+                openToolCallsGroupIndex = null;
+            }
         }
     } else {
         committedItems = [];
@@ -386,11 +399,12 @@ export function buildChatListItemsCached(opts: {
             if (groupConsecutiveToolCalls && canGroupToolCallMessage(m)) {
                 const hasBoundaryBeforeMessage = forkBoundaryBeforeMessageIds?.has(messageId) === true;
                 const forkMetadata = readForkMetadata(opts.forkMetadataByMessageId, m.id);
-                const prev = committedItems[committedItems.length - 1];
-                if (!hasBoundaryBeforeMessage && prev?.kind === 'tool-calls-group' && hasSameForkMetadata(prev, forkMetadata)) {
-                    committedItems[committedItems.length - 1] = { ...prev, toolMessageIds: [...prev.toolMessageIds, m.id] };
+                const prev = openToolCallsGroupIndex == null ? null : committedItems[openToolCallsGroupIndex];
+                if (!hasBoundaryBeforeMessage && openToolCallsGroupIndex != null && prev?.kind === 'tool-calls-group' && hasSameForkMetadata(prev, forkMetadata)) {
+                    committedItems[openToolCallsGroupIndex] = { ...prev, toolMessageIds: [...prev.toolMessageIds, m.id] };
                     continue;
                 }
+                openToolCallsGroupIndex = committedItems.length;
                 committedItems.push({
                     kind: 'tool-calls-group',
                     id: toolCallsGroupIdForFirstToolMessageId(m.id),
@@ -414,6 +428,9 @@ export function buildChatListItemsCached(opts: {
                 createdAt: m.createdAt,
                 seq: normalizeSeq((m as any).seq),
             });
+            if (!isThinkingTranscriptMessage(m)) {
+                openToolCallsGroupIndex = null;
+            }
         }
     }
 
@@ -482,6 +499,7 @@ export function buildChatListItemsCached(opts: {
             groupConsecutiveToolCalls,
             forkBoundarySignature,
             committedItems,
+            openToolCallsGroupIndex,
             localIdsInTranscript,
             pendingMessagesRef: opts.pendingMessages,
             discardedMessagesRef: opts.discardedMessages,

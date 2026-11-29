@@ -25,6 +25,13 @@ function agentMessage(id: string, createdAt: number): AgentTextMessage {
     };
 }
 
+function thinkingMessage(id: string, createdAt: number): AgentTextMessage {
+    return {
+        ...agentMessage(id, createdAt),
+        isThinking: true,
+    };
+}
+
 function contextCompactionEventMessage(
     id: string,
     createdAt: number,
@@ -195,6 +202,34 @@ describe('buildTranscriptTurns', () => {
         expect(turn2?.content[0]?.kind).toBe('message');
         if (turn2?.content[0]?.kind === 'message') {
             expect(turn2.content[0].messageId).toBe('a3');
+        }
+    });
+
+    it('groups consecutive tools across thinking rows but not assistant text', () => {
+        const chronological: Message[] = [
+            userMessage('u1', 1),
+            toolMessage({ id: 't1', createdAt: 2, state: 'completed' }),
+            thinkingMessage('thinking-1', 3),
+            toolMessage({ id: 't2', createdAt: 4, state: 'completed' }),
+            agentMessage('a1', 5),
+            toolMessage({ id: 't3', createdAt: 6, state: 'completed' }),
+        ];
+        const messagesById = Object.fromEntries(chronological.map((m) => [m.id, m]));
+
+        const turns = buildTranscriptTurns({
+            messageIdsOldestFirst: chronological.map((m) => m.id),
+            messagesById,
+            groupToolCalls: true,
+            toolCallsGroupStrategy: 'consecutive_tools',
+        });
+
+        expect(turns).toHaveLength(1);
+        expect(turns[0]?.content.map((content) => content.kind)).toEqual(['tool_calls', 'message', 'message', 'tool_calls']);
+        if (turns[0]?.content[0]?.kind === 'tool_calls') {
+            expect(turns[0].content[0].toolMessageIds).toEqual(['t1', 't2']);
+        }
+        if (turns[0]?.content[3]?.kind === 'tool_calls') {
+            expect(turns[0].content[3].toolMessageIds).toEqual(['t3']);
         }
     });
 
