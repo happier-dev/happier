@@ -286,21 +286,23 @@ export function createMachineServicesRuntime(input: Readonly<{
         const references = adapter ? [adapter] : registry.contributes.activationTargets.flatMap(target =>
             target.manifest.contributes.projectNativeAdapters.filter(declaration => declaration.roles.includes('nativeServiceLifecycle'))
                 .map(declaration => ({ pluginId: target.pluginId, localId: declaration.id })));
-        const candidates: MachineServiceDiscoveryCandidateV1[] = [];
         const admittedRows = new Map((readIntent()?.watches.watches ?? [])
             .map(watch => [machineServiceNativeIdentityKeyV1(watch), rows.unknown(watch, target.machineId)] as const));
-        const failures: Extract<MachineServicesDiscoveryResultV1, { kind: 'snapshot' }>['failures'] = [];
-        for (const reference of references) {
+        // Captures own independent invocation lifetimes. Join every release before returning,
+        // including cancellation, then assemble results in declaration order.
+        const discoveries = await Promise.allSettled(references.map(async reference => {
+            const candidates: MachineServiceDiscoveryCandidateV1[] = [];
+            const failures: Extract<MachineServicesDiscoveryResultV1, { kind: 'snapshot' }>['failures'] = [];
             signal?.throwIfAborted();
             try {
                 const selected = await registry.resolveProjectNativeAdapter(reference, 'nativeServiceLifecycle');
-                if (selected.kind !== 'ready') { failures.push({ adapter: reference, code: selected.code }); continue; }
+                if (selected.kind !== 'ready') { failures.push({ adapter: reference, code: selected.code }); return { candidates, failures }; }
                 const captured = selected.lease.captureNativeServiceLifecycle(null, { machine: target, ...(signal ? { signal } : {}) });
-                if (captured.kind !== 'ready') { failures.push({ adapter: reference, code: captured.code }); continue; }
+                if (captured.kind !== 'ready') { failures.push({ adapter: reference, code: captured.code }); return { candidates, failures }; }
                 try {
-                    if (!captured.lifecycle.discover) { failures.push({ adapter: reference, code: 'native_adapter_unsupported' }); continue; }
+                    if (!captured.lifecycle.discover) { failures.push({ adapter: reference, code: 'native_adapter_unsupported' }); return { candidates, failures }; }
                     const result = await captured.lifecycle.discover(target, signal ? { signal } : undefined);
-                    if (result.kind !== 'ready' && result.kind !== 'partial') { failures.push({ adapter: reference, code: (result as Extract<typeof result, { code: string }>).code }); continue; }
+                    if (result.kind !== 'ready' && result.kind !== 'partial') { failures.push({ adapter: reference, code: (result as Extract<typeof result, { code: string }>).code }); return { candidates, failures }; }
                     for (const candidate of result.candidates) {
                         const incumbent = registry.projectManagedServices.resolveNativeService(candidate.instance, target);
                         if (incumbent && incumbent.authority !== 'machine') continue;
@@ -320,6 +322,14 @@ export function createMachineServicesRuntime(input: Readonly<{
                 logger.warnLocalFile('[Machine service] Discovery failed', projectActionFailureCauseV1(error, 'machine_service.discovery', { allowUnknownErrorCode: false }));
                 failures.push({ adapter: reference, code: 'native_adapter_unavailable' });
             }
+            return { candidates, failures };
+        }));
+        const candidates: MachineServiceDiscoveryCandidateV1[] = [];
+        const failures: Extract<MachineServicesDiscoveryResultV1, { kind: 'snapshot' }>['failures'] = [];
+        for (const discovery of discoveries) {
+            if (discovery.status === 'rejected') throw discovery.reason;
+            candidates.push(...discovery.value.candidates);
+            failures.push(...discovery.value.failures);
         }
         return { kind: 'snapshot', candidates, failures };
     }

@@ -104,8 +104,9 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     if (!primary) throw new ComputerDriverError('capture_unavailable');
     return primary.bounds;
   };
-  const screenshot = async (target: ComputerTargetV1, maxImageDimension?: number) => {
-    const bounds = await targetBounds(target);
+  const screenshotAtBounds = async (target: ComputerTargetV1, bounds: z.infer<typeof boundsSchema> | null | undefined, maxImageDimension?: number) => {
+    assertTarget(target);
+    if (!bounds) throw new ComputerDriverError('capture_unavailable');
     const image = z.object({ data: z.string(), format: z.literal('png'), width: z.number().check(z.int(), z.positive()),
       height: z.number().check(z.int(), z.positive()), scale_factor: z.number().check(z.positive()) }).parse(
       await read(target.kind === 'window' ? ['screenshot', '--window-id', String(target.windowId)] : ['screenshot', '--screen', '0']));
@@ -127,6 +128,8 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       crop: { x: 0, y: 0, width: bounds.width, height: bounds.height } });
     return { png, geometry };
   };
+  const screenshot = async (target: ComputerTargetV1, maxImageDimension?: number) =>
+    screenshotAtBounds(target, await targetBounds(target), maxImageDimension);
   const snapshot = async (target: ComputerTargetV1) => {
     const data = z.object({ complete: z.boolean(), window: z.object({ id: z.string(), title: z.string() }), tree: z.unknown() }).parse(await read([
       'snapshot', ...(target.kind === 'window' ? ['--window-id', String(target.windowId)] : ['--surface', 'focused']), '--include-bounds',
@@ -235,7 +238,8 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
   };
   return {
     async listTargets(options) {
-      const entries = (await windows()).map(window => ({ target: { kind: 'window' as const, displayId: params.displayId, pid: window.pid, windowId: window.id },
+      const listedWindows = await windows();
+      const entries = listedWindows.map(window => ({ target: { kind: 'window' as const, displayId: params.displayId, pid: window.pid, windowId: window.id },
         title: window.title, appName: window.app_name }));
       const displays = displaysSchema.parse(await read(['list-displays']));
       const primary = displays.find(display => display.is_primary) ?? displays[0];
@@ -243,8 +247,11 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
         ...(primary ? [{ target: { kind: 'display' as const, displayId: params.displayId }, title: 'primary', label: 'primary',
           width: primary.bounds.width, height: primary.bounds.height }] : [])];
       if (!options?.includeThumbnails) return targets;
-      return await Promise.all(targets.map(async entry => {
-        try { const frame = await screenshot(entry.target, 256); return { ...entry, thumbnail: { mimeType: 'image/png' as const,
+      return await Promise.all(targets.map(async (entry, index) => {
+        // This finite batch already owns the geometry. Native capture still refuses vanished windows;
+        // active captures use screenshot above to read current geometry on every frame.
+        const bounds = entry.target.kind === 'window' ? listedWindows[index]!.bounds : primary?.bounds;
+        try { const frame = await screenshotAtBounds(entry.target, bounds, 256); return { ...entry, thumbnail: { mimeType: 'image/png' as const,
           base64: frame.png.toString('base64'), width: frame.geometry.captureWidth, height: frame.geometry.captureHeight } }; }
         catch (error) { if (error instanceof ComputerDriverError && error.code !== 'driver_unavailable' && error.code !== 'driver_result_invalid') return entry; throw error; }
       }));

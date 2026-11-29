@@ -47,6 +47,36 @@ function setup(respond: (args: string[], input: string) => unknown = nativeRespo
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('agent-desktop native driver', () => {
+  it('enumerates geometry once per picker batch and refreshes it for live frames', async () => {
+    const windows = Array.from({ length: 8 }, (_, i) => ({ ...window, id: `${window.id}-${i}` }));
+    let moved = false;
+    setup(args => args.includes('list-windows')
+      ? windows.map(entry => ({ ...entry, bounds: { ...entry.bounds, x: moved ? 90 : 20 } })) : nativeResponse(args));
+    const driver = await createAgentDesktopComputerDriver({ executablePath: '/managed/agent-desktop', displayId: ':73' });
+    try {
+      const entries = await driver.listTargets({ includeThumbnails: true });
+      expect(entries).toHaveLength(windows.length + 1);
+      expect(entries.every(entry => entry.thumbnail?.width === 200)).toBe(true);
+      expect(boundary.calls.filter(args => args.includes('list-windows') || args.includes('list-displays'))).toHaveLength(2);
+      moved = true;
+      const frame = await driver.captureFrame(entries[0]!.target);
+      expect(frame.geometry.originX).toBe(90);
+      expect(boundary.calls.filter(args => args.includes('list-windows'))).toHaveLength(2);
+    } finally { await driver.close(); }
+  });
+  it('keeps a disappearing picker window without a thumbnail and refuses its live frame', async () => {
+    setup(args => args.includes('screenshot') && args.includes('--window-id')
+      ? { version: '2.5', ok: false, error: { code: 'WINDOW_NOT_FOUND', disposition: { delivery: 'not_delivered', retry: 'safe' } } }
+      : nativeResponse(args));
+    const driver = await createAgentDesktopComputerDriver({ executablePath: '/managed/agent-desktop', displayId: ':73' });
+    try {
+      const entries = await driver.listTargets({ includeThumbnails: true });
+      expect(entries[0]).toMatchObject({ target });
+      expect(entries[0]!.thumbnail).toBeUndefined();
+      expect(entries[1]!.thumbnail).toBeDefined();
+      await expect(driver.captureFrame(target)).rejects.toMatchObject({ code: 'target_not_found' });
+    } finally { await driver.close(); }
+  });
   it('skips accessibility subprocesses for vision-only captures while retaining default agent trees', async () => {
     setup();
     const driver = await createAgentDesktopComputerDriver({ executablePath: '/managed/agent-desktop', displayId: ':73' });
