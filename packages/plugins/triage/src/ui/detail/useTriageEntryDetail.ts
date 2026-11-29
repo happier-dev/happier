@@ -234,7 +234,7 @@ export function useTriageEntryDetail(
   const replaceLoadedLinkedSessionPages = useRef(false);
   const readPending = useRef(false);
   const refreshAfterRead = useRef(false);
-  const readObservation = useRef<Readonly<{ observedAtMs: number; sourceUpdatedAtMs?: number }> | undefined>(undefined);
+  const readObservation = useRef<Readonly<{ sourceUpdatedAtMs?: number; version?: number }> | undefined>(undefined);
 
   const selectedEntryRef = source?.selection.entryRef;
   const retainedEntryRef = useRef(selectedEntryRef);
@@ -250,7 +250,7 @@ export function useTriageEntryDetail(
   const currentObservation = useRef(observation);
   currentObservation.current = observation;
   const sourceUpdatedAtMs = observation?.sourceUpdatedAtMs;
-  const observedAtMs = observation?.observedAtMs;
+  const snapshotVersion = observation?.snapshot.version;
 
   const publish = useCallback((next: TriageEntryDetailStateV1 | null): void => {
     stateOwner.current = owner;
@@ -363,7 +363,9 @@ export function useTriageEntryDetail(
   useEffect(() => {
     readPending.current = false;
     refreshAfterRead.current = false;
-    readObservation.current = observation;
+    readObservation.current = observation === undefined
+      ? undefined
+      : { sourceUpdatedAtMs: observation.sourceUpdatedAtMs, version: observation.snapshot.version };
     if (entryRef === undefined || sourceInstanceId === undefined || observation === undefined) {
       generation.current += 1;
       linkedSessionsController.current?.abort();
@@ -433,13 +435,13 @@ export function useTriageEntryDetail(
 
   useEffect(() => {
     if (observation === undefined || readiness.pending || readiness.ready === false
-      || (readObservation.current?.observedAtMs === observedAtMs
-        && readObservation.current?.sourceUpdatedAtMs === sourceUpdatedAtMs)) return;
-    // A fresh observation also admits same-id connection metadata refreshes.
+      || (readObservation.current?.sourceUpdatedAtMs === sourceUpdatedAtMs
+        && readObservation.current?.version === snapshotVersion)) return;
+    // A genuine content or revision change also admits same-id connection metadata refreshes.
     // Finish the current Account read before acquiring that newer projection.
     if (readPending.current) refreshAfterRead.current = true;
     else setRetryGeneration((generation) => generation + 1);
-  }, [observedAtMs, sourceUpdatedAtMs, readiness.pending, readiness.ready]);
+  }, [sourceUpdatedAtMs, snapshotVersion, readiness.pending, readiness.ready]);
 
   return useMemo(() => {
     if (entryRef === undefined || sourceInstanceId === undefined || observation === undefined) return null;

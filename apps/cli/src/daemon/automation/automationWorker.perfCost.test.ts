@@ -1,0 +1,245 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
+import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/protocol';
+import { reloadConfiguration } from '@/configuration';
+import { createDeferred } from '@/testkit/async/deferred';
+import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
+import { startAutomationWorker } from './automationWorker';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  reloadConfiguration();
+});
+
+async function waitFor(check: () => boolean, label: string) {
+  const deadline = performance.now() + 5_000;
+  while (!check()) {
+    if (performance.now() >= deadline) throw new Error(`Timed out waiting for: ${label}`);
+    await pause(5);
+  }
+}
+
+const DIRECT_CLAIM = (runId: string) => ({
+  run: {
+    id: runId,
+    automationId: null,
+    leaseExpiresAt: Date.now() + 60_000,
+    attempt: 1,
+    revision: 1,
+    recipeKind: 'workflow-v2',
+    origin: { kind: 'direct' },
+    workflowAcceptedSnapshotEnvelope: '{}',
+    triggerId: null,
+    triggerRetired: false,
+  },
+  automation: null,
+  accountCurrentness: {
+    mode: 'plain',
+    version: 1,
+    contentKeyFingerprint: null,
+  },
+});
+
+const AUTOMATION_CLAIM = (runId: string, automationId: string) => ({
+  run: {
+    id: runId,
+    automationId,
+    leaseExpiresAt: Date.now() + 60_000,
+    triggerId: null,
+    triggerRetired: false,
+    attempt: 1,
+    revision: 1,
+    recipeKind: 'workflow-v2',
+    executionInputEnvelope: '{}',
+    automationEvidenceEnvelope: null,
+    workflowAcceptedSnapshotEnvelope: '{}',
+    cause: { kind: 'manual', invokedAt: Date.now() },
+    causeWorkDepth: 0,
+  },
+  automation: {
+    id: automationId,
+    name: 'Scheduled automation',
+    enabled: true,
+  },
+  accountCurrentness: {
+    mode: 'plain',
+    version: 1,
+    contentKeyFingerprint: null,
+  },
+});
+
+describe('F14: automationWorker perf cost contracts', () => {
+  it('F14a: skips refreshAssignments(run-settled) for direct runs (automationId === null) but still refreshes for scheduled automation runs', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'f14a-worker-'));
+    const assignmentReads: string[] = [];
+    const claimQueue: unknown[] = [DIRECT_CLAIM('direct-run-1')];
+
+    const server = createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url?.startsWith('/v3/automations/worker/assignments')) {
+        assignmentReads.push(req.url);
+        res.end(JSON.stringify({
+          assignments: [],
+          settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
+        }));
+        return;
+      }
+      if (req.url?.startsWith('/v3/automations/worker/run-lifecycle')) {
+        res.end(JSON.stringify({ sources: [] }));
+        return;
+      }
+      if (req.url === '/v3/automations/runs/claim') {
+        const next = claimQueue.shift() ?? { run: null, automation: null, accountCurrentness: null };
+        res.end(JSON.stringify(next));
+        return;
+      }
+      if (req.url?.includes('/runs/') && (req.url.endsWith('/succeed') || req.url.endsWith('/heartbeat') || req.url.endsWith('/fail'))) {
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected port');
+    const origin = `http://127.0.0.1:${address.port}`;
+    vi.stubEnv('HAPPIER_HOME_DIR', directory);
+    vi.stubEnv('HAPPIER_SERVER_URL', origin);
+    vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
+    reloadConfiguration();
+
+    const settledRuns: string[] = [];
+    const readsAtRunStart = new Map<string, number>();
+    const worker = startAutomationWorker({
+      token: 'test-token',
+      credentials: { token: 'test-token', encryption: null },
+      machineId: 'machine-f14a',
+      coordinateWorkflowRun: async (claim) => {
+        readsAtRunStart.set(claim.runId, assignmentReads.length);
+        settledRuns.push(claim.runId);
+        return { outcome: 'completed' } as never;
+      },
+    });
+
+    try {
+      await waitFor(() => assignmentReads.length >= 1, 'initial worker-start assignments read');
+
+      await worker.catchUp(['direct-run-1']);
+      await waitFor(() => settledRuns.includes('direct-run-1'), 'direct run settled');
+      await pause(50);
+
+      // Direct run (automationId === null) must cause 0 run-settled assignment refreshes after starting.
+      expect(assignmentReads.length).toBe(readsAtRunStart.get('direct-run-1'));
+
+      // Real-change control: an automation-owned run (automationId !== null) MUST refresh assignments on settle.
+      claimQueue.push(AUTOMATION_CLAIM('auto-run-1', 'auto-1'));
+      await worker.catchUp(['auto-run-1']);
+      await waitFor(() => settledRuns.includes('auto-run-1'), 'automation run settled');
+      const readsAtAutoStart = readsAtRunStart.get('auto-run-1')!;
+      await waitFor(() => assignmentReads.length > readsAtAutoStart, 'run-settled assignments refresh for automation run');
+      expect(assignmentReads.length).toBe(readsAtAutoStart + 1);
+    } finally {
+      await worker.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('F14b: liveWorkProducer.read() invokes active coordinatorWork.read() calls in parallel', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'f14b-worker-'));
+    const claimQueue: unknown[] = [DIRECT_CLAIM('par-run-1'), DIRECT_CLAIM('par-run-2')];
+
+    const server = createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url?.startsWith('/v3/automations/worker/assignments')) {
+        res.end(JSON.stringify({
+          assignments: [],
+          settings: { maxActiveRunsPerMachine: 4 },
+        }));
+        return;
+      }
+      if (req.url?.startsWith('/v3/automations/worker/run-lifecycle')) {
+        res.end(JSON.stringify({ sources: [] }));
+        return;
+      }
+      if (req.url === '/v3/automations/runs/claim') {
+        const next = claimQueue.shift() ?? { run: null, automation: null, accountCurrentness: null };
+        res.end(JSON.stringify(next));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected port');
+    const origin = `http://127.0.0.1:${address.port}`;
+    vi.stubEnv('HAPPIER_HOME_DIR', directory);
+    vi.stubEnv('HAPPIER_SERVER_URL', origin);
+    vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
+    reloadConfiguration();
+
+    const releaseRuns = createDeferred<void>();
+    const releaseFirstRead = createDeferred<void>();
+    const startedReads: string[] = [];
+    const registeredProducers: string[] = [];
+
+    const worker = startAutomationWorker({
+      token: 'test-token',
+      credentials: { token: 'test-token', encryption: null },
+      machineId: 'machine-f14b',
+      coordinateWorkflowRun: async (claim) => {
+        const producer: LiveWorkProducerV1 = {
+          read: async () => {
+            startedReads.push(claim.runId);
+            if (claim.runId === 'par-run-1') {
+              await releaseFirstRead.promise;
+            }
+            return {
+              coverage: 'complete',
+              items: [{ category: 'workflow_run', ownerRef: claim.runId, state: 'active' }],
+            };
+          },
+          subscribe: () => () => {},
+        };
+        const unregister = claim.registerLiveWorkProducer?.(producer);
+        registeredProducers.push(claim.runId);
+        try {
+          await releaseRuns.promise;
+          return { outcome: 'completed' } as never;
+        } finally {
+          unregister?.();
+        }
+      },
+    });
+
+    try {
+      await worker.catchUp(['par-run-1', 'par-run-2']);
+      await waitFor(() => registeredProducers.length === 2, 'both active executions registered coordinatorWork');
+
+      const readPromise = worker.liveWorkProducer.read();
+      // Before par-run-1's read resolves, par-run-2's read MUST already have started!
+      await waitFor(() => startedReads.length === 2, 'both coordinatorWork.read() calls started in parallel');
+      expect(startedReads).toEqual(['par-run-1', 'par-run-2']);
+
+      releaseFirstRead.resolve();
+      const observation = await readPromise;
+      expect(observation.coverage).toBe('complete');
+      expect(observation.items.map(item => item.ownerRef).sort()).toEqual(['par-run-1', 'par-run-2']);
+    } finally {
+      releaseFirstRead.resolve();
+      releaseRuns.resolve();
+      await worker.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

@@ -221,6 +221,7 @@ export function registerAutomationV3Routes(
                 ...(query.contextSubjects !== undefined ? { contextSubjects: query.contextSubjects } : {}),
                 limit: query.limit,
                 ...(query.cursor ? { cursor: query.cursor } : {}),
+                ...(query.automationIds !== undefined ? { automationIds: query.automationIds } : {}),
                 ...(query.workflowDefinitionId !== undefined ? { workflowDefinitionId: query.workflowDefinitionId } : {}),
                 ...(query.workflowDefinitionIds !== undefined ? { workflowDefinitionIds: query.workflowDefinitionIds } : {}),
                 ...(query.scopeSessionId !== undefined ? { scopeSessionId: query.scopeSessionId } : {}),
@@ -235,14 +236,14 @@ export function registerAutomationV3Routes(
             if (page.legacySessionLifecycleSelections !== undefined) return AutomationDefinitionDetailsResponseSchema.parse(page);
             if (page.attached !== undefined) return AutomationDefinitionListResponseSchema.parse(page);
             const rows = page.automations;
-            const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds] = await Promise.all([
+            const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, accountCurrentness] = await Promise.all([
                 loadAutomationEventStatusProjections({ automations: rows, ...('details' in query ? { includePayloadSchemas: true as const } : {}) }),
                 loadAutomationSessionLifecycleStatusProjections({ automations: rows }),
                 loadAutomationLastRunAtProjections(accountId, rows.map(row => row.id)),
                 'details' in query ? loadAutomationScheduleOccurrences(accountId, rows.map(row => row.id)) : undefined,
                 'details' in query ? loadAutomationScheduleHolds(accountId, rows) : undefined,
+                getCurrentAutomationAccountCurrentness(accountId),
             ]);
-            const accountCurrentness = await getCurrentAutomationAccountCurrentness(accountId);
             if (!accountCurrentness) return sendStoredContentFailure(reply);
             if ('details' in query) {
                 return AutomationDefinitionDetailsResponseSchema.parse({

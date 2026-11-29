@@ -24,13 +24,13 @@ afterEach(async () => { for (const fixture of mounted.splice(0)) await act(async
 type ExecuteAction = NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['executeAction']>;
 type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>;
 
-function detailInput(taskId = 'task-a', observedAtMs = 1, ownerAccountId?: string): TriageDetailSurfaceInputV1 {
+function detailInput(taskId = 'task-a', observedAtMs = 1, ownerAccountId?: string, sourceUpdatedAtMs = observedAtMs): TriageDetailSurfaceInputV1 {
   const basis = createTriageSourceV1Fixture().detailInput;
   return TriageDetailSurfaceInputV1Schema.parse({ ...basis,
     instance: { ...basis.instance, binding: INTERNAL_TASK_DRAFT_V1.binding,
       localInstanceKey: INTERNAL_TASK_DRAFT_V1.localInstanceKey, configuration: INTERNAL_TASK_DRAFT_V1.configuration,
       instance: { ...basis.instance.instance, source: INTERNAL_TASK_SOURCE_V1 } },
-    observation: { ...basis.observation, observedAtMs,
+    observation: { ...basis.observation, observedAtMs, sourceUpdatedAtMs,
       entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId),
         ...(ownerAccountId === undefined ? {} : { collisionScope: `account:${ownerAccountId}` }) } },
   });

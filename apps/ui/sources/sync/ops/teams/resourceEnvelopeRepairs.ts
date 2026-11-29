@@ -14,23 +14,32 @@ export async function repairTeamResourceEnvelopes(params: Readonly<{
     artifactDataKeys: ArtifactDataKeyCache;
 }>): Promise<void> {
     const { scope, credentials, encryption, isCurrent, artifactDataKeys } = params;
-    const { repairCustodiedSavedSecretResourceEnvelopesBestEffort } = await import('../settings/savedSecretResourceOperations');
     if (!isCurrent()) return;
-    await repairCustodiedSavedSecretResourceEnvelopesBestEffort({
-        scope, decryptDataKeyEnvelope: encryptedDataKey => encryption.decryptEncryptionKey(encryptedDataKey, scope),
-    }).catch((error: unknown) => log.log(`Saved Secret envelope repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
-
-    const { prepareOwedTaskKeys } = await import('@/sync/domains/todos/taskResourceTransport');
-    if (!isCurrent()) return;
-    await prepareOwedTaskKeys({ credentials, accountId: scope.accountId, serverId: scope.serverId, isCurrent })
-        .catch((error: unknown) => log.log(`Task key repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
-
-    if (!isCurrent()) return;
-    await prepareOwedArtifactRecipientKeys({
-        credentials, encryption, artifactDataKeys, request: createServerFetchForActiveServer(undefined, { credentials, isCurrent }),
-    }).catch((error: unknown) => log.log(`Artifact key repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
-
-    const { prepareOwedMachinePresetKeys } = await import('../machines/machinePresetRecipientRepair');
-    if (isCurrent()) await prepareOwedMachinePresetKeys(scope).catch((error: unknown) =>
-        log.log(`Preset key repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
+    await Promise.all([
+        (async () => {
+            const { repairCustodiedSavedSecretResourceEnvelopesBestEffort } = await import('../settings/savedSecretResourceOperations');
+            if (!isCurrent()) return;
+            await repairCustodiedSavedSecretResourceEnvelopesBestEffort({
+                scope, decryptDataKeyEnvelope: encryptedDataKey => encryption.decryptEncryptionKey(encryptedDataKey, scope),
+            }).catch((error: unknown) => log.log(`Saved Secret envelope repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
+        })(),
+        (async () => {
+            const { prepareOwedTaskKeys } = await import('@/sync/domains/todos/taskResourceTransport');
+            if (!isCurrent()) return;
+            await prepareOwedTaskKeys({ credentials, accountId: scope.accountId, serverId: scope.serverId, isCurrent })
+                .catch((error: unknown) => log.log(`Task key repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
+        })(),
+        (async () => {
+            if (!isCurrent()) return;
+            await prepareOwedArtifactRecipientKeys({
+                credentials, encryption, artifactDataKeys, request: createServerFetchForActiveServer(undefined, { credentials, isCurrent }),
+            }).catch((error: unknown) => log.log(`Artifact key repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
+        })(),
+        (async () => {
+            const { prepareOwedMachinePresetKeys } = await import('../machines/machinePresetRecipientRepair');
+            if (!isCurrent()) return;
+            await prepareOwedMachinePresetKeys(scope).catch((error: unknown) =>
+                log.log(`Preset key repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
+        })(),
+    ]);
 }

@@ -20,6 +20,17 @@ installSessionSubagentCommonModuleMocks({
     // The Work owner and all subordinate stores/selectors stay real beneath transport/platform mocks.
     storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
 });
+const getSessionWorkContextPartsSpy = vi.fn();
+vi.mock('@/utils/sessions/sessionUtils', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/sessions/sessionUtils')>();
+    return {
+        ...actual,
+        getSessionWorkContextParts: (...args: Parameters<typeof actual.getSessionWorkContextParts>) => {
+            getSessionWorkContextPartsSpy(...args);
+            return actual.getSessionWorkContextParts(...args);
+        },
+    };
+});
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
 const { readLockedSessionName } = await import('@/utils/sessions/sessionUtils');
@@ -514,5 +525,73 @@ describe('the Session Work source owner: own trigger runs (ORC R-09, INT §6 I4)
         });
         expect(projection.workflows.map((item) => item.key).sort()).toEqual(['run:account-automation', 'run:conversation', 'run:manual', 'run:ordinary', 'run:other-trigger', 'run:unknown-cause']);
         expect(projection.summary.runs).toBe(6);
+    });
+
+    it('skips report context recomputation on unrelated store mutations while still propagating machine label updates', async () => {
+        const initial = storage.getState();
+        const serverId = 'srv_work_context_cost';
+        const lead = createSessionFixture({ id: 'lead-cost', serverId, seq: 0,
+            metadata: { ...createSessionFixture().metadata!, name: 'Lead session' } });
+        const report = createSessionFixture({ id: 'report-cost', serverId, manager: { sessionId: 'lead-cost' },
+            metadata: { ...createSessionFixture().metadata!, machineId: 'work-mac', host: 'mac.local' } });
+        const machine = createMachineFixture({ id: 'work-mac',
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Studio Mac' } });
+
+        const idleAgentActivity = { entries: [] } as unknown as Parameters<typeof useSessionWorkSourcesOwner>[0]['agentActivity'];
+        const isReportContextCall = ([session]: readonly unknown[]) => {
+            const candidate = session as { id?: string; metadata?: { machineId?: string } } | undefined;
+            return candidate?.id === report.id || candidate?.metadata?.machineId === 'work-mac';
+        };
+        try {
+            // 1. With no report sessions (and when disabled), unrelated store mutations do 0 report context work.
+            storage.setState({ sessions: {}, sessionListRowsByServerId: {}, machineListByServerId: { [serverId]: [machine] } });
+            storage.getState().applySessions([lead]);
+            const emptyHook = await renderHook(() => useSessionWorkSourcesOwner({
+                sessionId: lead.id, serverId, ownerMetadata: null,
+                agentActivity: idleAgentActivity,
+            }));
+            const disabledHook = await renderHook(() => useSessionWorkSourcesOwner({
+                sessionId: lead.id, serverId, ownerMetadata: null, enabled: false,
+                agentActivity: idleAgentActivity,
+            }));
+            getSessionWorkContextPartsSpy.mockClear();
+            for (let i = 0; i < 3; i++) {
+                await act(async () => {
+                    storage.setState({ settings: { ...storage.getState().settings, analyticsOptOut: i % 2 === 0 } });
+                });
+            }
+            expect(getSessionWorkContextPartsSpy.mock.calls.filter(isReportContextCall)).toHaveLength(0);
+            await emptyHook.unmount();
+            await disabledHook.unmount();
+
+            // 2. With an active report session, unrelated store mutations do 0 report context work,
+            // while a real machine displayName update still propagates into the Work projection.
+            storage.getState().applySessions([lead, report]);
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({
+                sessionId: lead.id, serverId, ownerMetadata: null,
+                agentActivity: idleAgentActivity,
+            }));
+            expect(hook.getCurrent().projection.sessions[0]?.facts.join(' · ')).toContain('Studio Mac');
+
+            getSessionWorkContextPartsSpy.mockClear();
+            for (let i = 0; i < 5; i++) {
+                await act(async () => {
+                    storage.setState({ settings: { ...storage.getState().settings, analyticsOptOut: i % 2 === 0 } });
+                });
+            }
+            expect(getSessionWorkContextPartsSpy.mock.calls.filter(isReportContextCall)).toHaveLength(0);
+
+            await act(async () => {
+                storage.setState({
+                    machineListByServerId: {
+                        [serverId]: [{ ...machine, metadata: { ...machine.metadata!, displayName: 'Travel Mac' } }],
+                    },
+                });
+            });
+            expect(hook.getCurrent().projection.sessions[0]?.facts.join(' · ')).toContain('Travel Mac');
+            await hook.unmount();
+        } finally {
+            storage.setState(initial, true);
+        }
     });
 });

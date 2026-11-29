@@ -291,20 +291,61 @@ async function assertCurrentWorkflowAccountModeTx(
 
 type OriginDeliverySignal = Readonly<{ state: string; originSessionId: string | null; revision: number; originDeliveryAckRevision: number | null; attention: boolean }>;
 
-async function readOriginDeliverySignalTx(tx: Tx, accountId: string, runId: string): Promise<OriginDeliverySignal | null> {
-    const row = await tx.automationRun.findFirst({ where: { id: runId, accountId }, select: {
-        state: true, originSessionId: true, revision: true, originDeliveryAckRevision: true,
-    } });
-    if (!row) return null;
-    const attention = await tx.automationRun.findFirst({
-        where: { id: runId, accountId, AND: [workflowRunAttentionWhere(accountId)] }, select: { id: true },
-    }) !== null;
-    return { ...row, attention };
+const ORIGIN_DELIVERY_SIGNAL_ROW_SELECT = {
+    accountId: true,
+    state: true,
+    originSessionId: true,
+    revision: true,
+    originDeliveryAckRevision: true,
+    finishedAt: true,
+    attentionSeenFailureAt: true,
+} satisfies Prisma.AutomationRunSelect;
+
+type OriginDeliverySignalRow = Prisma.AutomationRunGetPayload<{ select: typeof ORIGIN_DELIVERY_SIGNAL_ROW_SELECT }>;
+
+async function resolveOriginDeliverySignalFromRowTx(
+    tx: Tx,
+    accountId: string,
+    runId: string,
+    row: OriginDeliverySignalRow,
+): Promise<OriginDeliverySignal> {
+    let attention = false;
+    if (row.state !== "cancelled") {
+        if (workflowRunFailureUnseen(row, accountId)) {
+            attention = true;
+        } else {
+            const held = await tx.workflowRunInvocation.findFirst({
+                where: { runId, lifecycle: { in: [...WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1] } },
+                select: { id: true },
+            });
+            attention = held !== null;
+        }
+    }
+    return {
+        state: row.state,
+        originSessionId: row.originSessionId,
+        revision: row.revision,
+        originDeliveryAckRevision: row.originDeliveryAckRevision,
+        attention,
+    };
 }
 
-async function reconcileWorkflowRunAttentionAndHintTx(tx: Tx, accountId: string, runId: string, before: OriginDeliverySignal | null, inputDeliverable = false): Promise<void> {
+async function readOriginDeliverySignalTx(tx: Tx, accountId: string, runId: string): Promise<OriginDeliverySignal | null> {
+    const row = await tx.automationRun.findFirst({ where: { id: runId, accountId }, select: ORIGIN_DELIVERY_SIGNAL_ROW_SELECT });
+    if (!row) return null;
+    return resolveOriginDeliverySignalFromRowTx(tx, accountId, runId, row);
+}
+
+async function reconcileWorkflowRunAttentionAndHintTx(
+    tx: Tx,
+    accountId: string,
+    runId: string,
+    before: OriginDeliverySignal | null,
+    inputDeliverable = false,
+    prefetchedAfter?: OriginDeliverySignal | null,
+): Promise<void> {
     if (!before) return;
-    let after = await readOriginDeliverySignalTx(tx, accountId, runId);
+    let after = prefetchedAfter !== undefined ? prefetchedAfter : await readOriginDeliverySignalTx(tx, accountId, runId);
     if (!after) return;
     const attentionChanged = before.attention !== after.attention;
     // Child writers hold the parent control lock. Ordinary facts stay row-local;
@@ -345,14 +386,19 @@ async function markWorkflowRunChangedTx(tx: Tx, accountId: string, runId: string
     inputDeliverable = false, invocationChange?: Readonly<{ summaryChanged: boolean; attentionChanged: boolean }>): Promise<AccountChangePublication> {
     const recipients = await resolveWorkflowRunRecipientAccountIdsInTx(tx, runId);
     const run = await tx.automationRun.findUnique({ where: { id: runId }, select: { ...workflowRunSummaryTargetSelect,
-        state: true, workflowCustodyState: true, managedCreationId: true, finishedAt: true } });
+        ...ORIGIN_DELIVERY_SIGNAL_ROW_SELECT, workflowCustodyState: true, managedCreationId: true } });
     const cursors = await publishWorkflowRunChangeTx(tx, [accountId, ...recipients], runId, run === null ? undefined : {
         summary: invocationChange?.summaryChanged === false ? null : workflowRunSummaryTarget(run),
         attentionChanged: invocationChange?.attentionChanged ?? true,
     });
     const ownerCursor = cursors.find(cursor => cursor.accountId === accountId);
     if (!ownerCursor) throw new Error("Workflow owner is missing from its publication audience");
-    if (deliveryBefore !== undefined) await reconcileWorkflowRunAttentionAndHintTx(tx, accountId, runId, deliveryBefore, inputDeliverable);
+    if (deliveryBefore !== undefined) {
+        const deliveryAfter = run !== null && run.accountId === accountId
+            ? await resolveOriginDeliverySignalFromRowTx(tx, accountId, runId, run)
+            : null;
+        await reconcileWorkflowRunAttentionAndHintTx(tx, accountId, runId, deliveryBefore, inputDeliverable, deliveryAfter);
+    }
     await admitWorkflowRunLifecycleAutomationRunsTx(tx, runId);
     if (run?.workflowCustodyState !== null && run && AUTOMATION_RUN_TERMINAL_STATES.some(state => state === run.state)) {
         await applyManagedCreationScopeEndInTx(tx, { managedId: run.managedCreationId, accountId,

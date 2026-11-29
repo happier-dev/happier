@@ -85,6 +85,30 @@ vi.mock('@/components/tools/shell/userActions/UserActionPromptCard', () => ({
     },
 }));
 
+const useSessionDisplayTitlesSpy = vi.fn();
+vi.mock('@/utils/sessions/sessionDisplayTitle', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/sessions/sessionDisplayTitle')>();
+    return {
+        ...actual,
+        useSessionDisplayTitles: (...args: Parameters<typeof actual.useSessionDisplayTitles>) => {
+            useSessionDisplayTitlesSpy(...args);
+            return actual.useSessionDisplayTitles(...args);
+        },
+    };
+});
+
+const useCurrentUiContextLocalCommandsSpy = vi.fn();
+vi.mock('@/components/appShell/currentUiContext/CurrentUiContextCommands', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/components/appShell/currentUiContext/CurrentUiContextCommands')>();
+    return {
+        ...actual,
+        useCurrentUiContextLocalCommands: (...args: Parameters<typeof actual.useCurrentUiContextLocalCommands>) => {
+            useCurrentUiContextLocalCommandsSpy(...args);
+            return actual.useCurrentUiContextLocalCommands(...args);
+        },
+    };
+});
+
 // Load the component graph before timed cases; a cold import is not a render deadline.
 const { AgentInputPermissionRequests } = await import('./AgentInputPermissionRequests');
 
@@ -464,5 +488,53 @@ describe('AgentInputPermissionRequests', () => {
             expect(screen.findAll((node) => String(node.type) === 'ApprovalPromptCard').map((node) => node.props.artifact.id)).toEqual(['failed-1', 'failed-2']);
             expect(screen.findByTestId(FOLD_TEST_ID)).toBeNull();
         });
+    });
+
+    it('returns null without running tray hooks when there are no active requests or when inactive with no approvals', async () => {
+        useSessionDisplayTitlesSpy.mockClear();
+        useCurrentUiContextLocalCommandsSpy.mockClear();
+
+        const emptyScreen = await renderScreen(React.createElement(AgentInputPermissionRequests, {
+            sessionId: 's1',
+            permissionRequests: [],
+            questionRequests: [],
+            approvalRequests: [],
+            permissionLocationsById: new Map(),
+            metadata: null,
+            canApprovePermissions: true,
+            maxHeightPx: 200,
+            onContentSizeChange: () => {},
+            onLayout: () => {},
+            onScroll: () => {},
+            fadeVisibility: { top: false, bottom: false },
+        } satisfies React.ComponentProps<typeof AgentInputPermissionRequestsComponent>));
+
+        expect(emptyScreen.findByTestId('agentInput.permissionRequests.chrome')).toBeNull();
+        expect(useSessionDisplayTitlesSpy).toHaveBeenCalledTimes(0);
+        expect(useCurrentUiContextLocalCommandsSpy).toHaveBeenCalledTimes(0);
+
+        const inactiveScreen = await renderScreen(React.createElement(AgentInputPermissionRequests, {
+            sessionId: 's1',
+            permissionRequests: [
+                { id: 'p1', kind: 'permission', tool: 'execute', arguments: { command: 'pwd' }, createdAt: null },
+            ],
+            questionRequests: [
+                { id: 'q1', kind: 'permission', tool: 'AskUserQuestion', arguments: {}, createdAt: null },
+            ],
+            approvalRequests: [],
+            permissionLocationsById: new Map(),
+            metadata: null,
+            canApprovePermissions: false,
+            disabledReason: 'inactive',
+            maxHeightPx: 200,
+            onContentSizeChange: () => {},
+            onLayout: () => {},
+            onScroll: () => {},
+            fadeVisibility: { top: false, bottom: false },
+        } satisfies React.ComponentProps<typeof AgentInputPermissionRequestsComponent>));
+
+        expect(inactiveScreen.findByTestId('agentInput.permissionRequests.chrome')).toBeNull();
+        expect(useSessionDisplayTitlesSpy).toHaveBeenCalledTimes(0);
+        expect(useCurrentUiContextLocalCommandsSpy).toHaveBeenCalledTimes(0);
     });
 });

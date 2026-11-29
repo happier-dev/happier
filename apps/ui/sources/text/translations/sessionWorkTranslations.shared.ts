@@ -71,6 +71,8 @@ export const en = {
     questions: {
         send: ({ count }: { count: number }) => `Send ${count} now`,
         sent: 'Sent',
+        sentAll: ({ count }: { count: number }) => count === 1 ? 'Sent 1 answer' : `Sent ${count} answers`,
+        sentSome: ({ sent, total }: { sent: number; total: number }) => `Sent ${sent} of ${total}`,
         replaced: 'Question changed. Your draft is held.',
         previousDraft: 'Previous draft',
         unconfirmed: 'Delivery unconfirmed',
@@ -201,6 +203,9 @@ export const en = {
         hideReports: ({ name }: { name: string }) => `Hide sessions under ${name}`,
         reportsWorking: ({ count }: { count: number }) => `${count} working`,
         botPaused: 'Paused · nothing new starts',
+        /** A Bot row's hover card (lab session-orchestration list-L1 hover): what runs now, and what is scheduled next. */
+        botCardNow: 'Now',
+        botCardNext: 'Next',
         asksTopic: ({ topic }: { topic: string }) => `Asks: ${topic}`,
         reportsNeedYou: ({ count }: { count: number }) => (count === 1 ? '1 sub-session needs you' : `${count} sub-sessions need you`),
         reportsDoneA11y: ({ finished, total }: { finished: number; total: number }) => `${finished} of ${total} sub-sessions done`,

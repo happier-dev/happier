@@ -180,24 +180,30 @@ export function startAutomationWorker(params: {
       // An unreadable claim may have acquired a Run. The existing retry owner
       // clears this marker only after a valid authoritative claim response.
       let coverage: 'complete' | 'unknown' = claimReadFailed || assignmentReadFailed ? 'unknown' : 'complete';
-      for (const active of activeExecutions.values()) {
-        if (active.materialWorkReleased) continue;
-        if (active.coordinatorWork) {
-          try {
-            const observation = await active.coordinatorWork.read();
-            items.push(...observation.items);
-            // Registration/closure borders the coordinator's owned lifetime;
-            // until the worker settles, preparation/commit custody still holds.
-            if (observation.items.length === 0 && !active.materialWorkReleased) {
-              items.push({ category: 'workflow_run', ownerRef: active.runId,
-                attribution, state: 'active' });
-            }
-            if (observation.coverage === 'unknown') coverage = 'unknown';
-          } catch { coverage = 'unknown'; }
-        } else {
-          items.push({ category: 'workflow_run', ownerRef: active.runId,
-            attribution, state: 'active' });
+      const activeEntries = [...activeExecutions.values()].filter(active => !active.materialWorkReleased);
+      const results = await Promise.all(activeEntries.map(async (active) => {
+        if (!active.coordinatorWork) {
+          return {
+            items: [{ category: 'workflow_run' as const, ownerRef: active.runId, attribution, state: 'active' as const }],
+            unknownCoverage: false,
+          };
         }
+        try {
+          const observation = await active.coordinatorWork.read();
+          const entryItems = [...observation.items];
+          // Registration/closure borders the coordinator's owned lifetime;
+          // until the worker settles, preparation/commit custody still holds.
+          if (entryItems.length === 0 && !active.materialWorkReleased) {
+            entryItems.push({ category: 'workflow_run', ownerRef: active.runId, attribution, state: 'active' });
+          }
+          return { items: entryItems, unknownCoverage: observation.coverage === 'unknown' };
+        } catch {
+          return { items: [] as LiveWorkItemV1[], unknownCoverage: true };
+        }
+      }));
+      for (const result of results) {
+        items.push(...result.items);
+        if (result.unknownCoverage) coverage = 'unknown';
       }
       return { items, coverage };
     },
@@ -728,14 +734,18 @@ export function startAutomationWorker(params: {
             publishActivity();
           }
 
-          // Pull a fresh assignments snapshot so we have an updated nextRunAt after the run transitions/enqueue.
-          await refreshAssignments('run-settled').catch((error) => {
-            logAutomationWarn('Failed to refresh automation assignments after run', error, {
-              machineId: params.machineId,
-              runId: claimed.run.id,
-              automationId: claimed.run.automationId,
+          // Direct/manual runs (automationId === null) do not belong to a scheduled automation assignment
+          // and cannot change scheduled nextRunAt; skip the trailing assignments refresh for them.
+          if (claimed.run.automationId !== null) {
+            // Pull a fresh assignments snapshot so we have an updated nextRunAt after the run transitions/enqueue.
+            await refreshAssignments('run-settled').catch((error) => {
+              logAutomationWarn('Failed to refresh automation assignments after run', error, {
+                machineId: params.machineId,
+                runId: claimed.run.id,
+                automationId: claimed.run.automationId,
+              });
             });
-          });
+          }
 
         } catch (error) {
           const errorClass = classifyAutomationWorkerError(error);

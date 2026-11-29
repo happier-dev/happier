@@ -214,7 +214,18 @@ export function projectInternalTaskScan(input: TriageScanInputV1, list: TaskList
 
 export async function getInternalTask(input: TriageGetInputV1, context: TriageDataActionContext): Promise<TriageGetResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'unresolved', localRef: input.localRef, failure: INVALID_ADDRESS };
-  const result = await readTask(input.localRef, context);
+  const knownOwner = input.localRef.collisionScope === 'personal'
+    ? context.accountScope?.accountId
+    : internalTaskOwnerAccountIdV1(input.localRef, '') ?? undefined;
+  const readChildren = (ownerAccountId: string, taskId: string) =>
+    readTasks(context, { parent: { ownerAccountId, taskId } }).catch(error => {
+      // Inverse children enrich the exact Task read; their absence does not hide its content.
+      if (context.signal.aborted) throw error;
+      return null;
+    });
+  const [result, prefetchedRelations] = knownOwner !== undefined
+    ? await Promise.all([readTask(input.localRef, context), readChildren(knownOwner, input.localRef.entryId)])
+    : [await readTask(input.localRef, context), undefined];
   if (result === null) return { kind: 'unresolved', localRef: input.localRef, failure: UNAVAILABLE };
   if (result.status === 'refused') return result.reason === 'task_not_found'
     ? { kind: 'absent', localRef: input.localRef }
@@ -222,11 +233,9 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
   const task = result.todo;
   const owner = ownerOf(task, result);
   // The exact read owns the Task. The same admitted list owner supplies only its children.
-  const relations = await readTasks(context, { parent: { ownerAccountId: owner, taskId: task.id } }).catch(error => {
-    // Inverse children enrich the exact Task read; their absence does not hide its content.
-    if (context.signal.aborted) throw error;
-    return null;
-  });
+  const relations = prefetchedRelations !== undefined && owner === knownOwner && task.id === input.localRef.entryId
+    ? prefetchedRelations
+    : await readChildren(owner, task.id);
   const children = relations === null || relations.unavailableTasks?.length ? undefined : relations.todos;
   return taskGetResult(task, result, input.localRef, children);
 }
@@ -242,6 +251,9 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     blockedBy: (task.blockedBy ?? []).map(blocker => blockerRef(blocker, owner, list.scope.accountId)),
   }, detailData: {
     state: task.state,
+    ...(task.notes === undefined ? {} : { notes: task.notes }),
+    ...(task.access === undefined ? {} : { access: task.access }),
+    ...(task.links === undefined ? {} : { links: task.links }),
     ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
     ...(task.attemptBinding === undefined ? {} : { claim: { attemptBinding: task.attemptBinding,
       ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) } }),

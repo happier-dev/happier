@@ -5,6 +5,7 @@ import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v
 import { defineUiSurface, ErrorState, LoadingState, Stack, Status, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, internalTaskOwnerAccountIdV1 } from './identity.js';
+import { readInternalTaskDetailDataV1 } from './detailData.js';
 import { presentInternalTaskReadFailure } from './readFailure.js';
 import { presentTriageMountedUiActionFailure } from '../ui/mountedActions.js';
 
@@ -27,10 +28,15 @@ function InternalTaskDetail(context: RenderContext): React.ReactElement {
   const taskKey = JSON.stringify([collisionScope, taskId]);
   const ownerAccountId = input === null || collisionScope === 'personal' ? undefined
     : internalTaskOwnerAccountIdV1(input.observation.entryRef, '') ?? undefined;
-  const observedAtMs = input?.observation.observedAtMs ?? null;
+  const admittedDetail = React.useMemo(() => {
+    const parsed = readInternalTaskDetailDataV1(input?.detailData);
+    return parsed?.state !== undefined ? parsed : null;
+  }, [input?.detailData]);
+  const sourceUpdatedAtMs = input?.observation.sourceUpdatedAtMs ?? null;
+  const snapshotVersion = input?.observation.snapshot.version ?? null;
   const [read, setRead] = React.useState<Readonly<{ host: typeof host; taskKey: string; task: Task | null; failed: boolean; reason?: string }> | null>(null);
   React.useEffect(() => {
-    if (taskId === null) return;
+    if (taskId === null || admittedDetail !== null) return;
     const controller = new AbortController();
     const fail = () => {
       setRead(previous => ({ host, taskKey, failed: true,
@@ -47,32 +53,34 @@ function InternalTaskDetail(context: RenderContext): React.ReactElement {
       await presentTriageMountedUiActionFailure(host, error, text);
     });
     return () => controller.abort();
-  }, [host, taskId, taskKey, ownerAccountId, observedAtMs, text]);
+  }, [admittedDetail, host, taskId, taskKey, ownerAccountId, sourceUpdatedAtMs, snapshotVersion, text]);
   // The Host API is Account-bound. Retained notes never cross a replacement authority.
   const currentRead = read?.host === host && read.taskKey === taskKey ? read : null;
-  if (taskId === null || (currentRead !== null && currentRead.task === null)) {
+  if (taskId === null || (admittedDetail === null && currentRead !== null && currentRead.task === null)) {
     // A shared task says which of its two refusals this is; missing and revoked look identical by design.
     const reason = ownerAccountId === undefined ? undefined : currentRead?.reason;
     return <ErrorState title={presentInternalTaskReadFailure(reason, text)
       ?? text('plugins.triage.internal.unavailable', 'This task could not be read')} />;
   }
-  if (!currentRead?.task) return <LoadingState title={text('plugins.triage.internal.loading', 'Reading task…')} />;
-  const access = currentRead.task.access;
+  const detail = admittedDetail ?? currentRead?.task ?? null;
+  if (!detail) return <LoadingState title={text('plugins.triage.internal.loading', 'Reading task…')} />;
+  const access = detail.access;
+  const failed = admittedDetail === null && currentRead?.failed === true;
   return <Stack gap="medium">
     {/* A recipient learns it is someone else's task and whether their edits land; the owner sees nothing extra. */}
     {access === 'view' ? <Text variant="meta" value={text('plugins.triage.internal.sharedViewOnly', 'Shared with you · View only')} />
       : access === 'edit' || access === 'admin'
         ? <Text variant="meta" value={text('plugins.triage.internal.sharedCanEdit', 'Shared with you · You can edit')} /> : null}
     {/* The last good read stays; a failed refresh over it is one quiet line, not an error card above the notes. */}
-    {currentRead.failed ? <Status tone="warning" label={text('plugins.triage.internal.unavailable', 'This task could not be read')} /> : null}
-    {currentRead.task.notes?.trim()
-      ? <Text variant="reading" value={currentRead.task.notes} />
+    {failed ? <Status tone="warning" label={text('plugins.triage.internal.unavailable', 'This task could not be read')} /> : null}
+    {detail.notes?.trim()
+      ? <Text variant="reading" value={detail.notes} />
       // No notes yet: one quiet line where they will go (the Notes pencil writes them), never an empty chapter. A
       // View-only reader cannot add any, so for them the chapter simply holds nothing.
       : access === 'view' ? null
         : <Text variant="reading" tone="muted" value={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes…')} />}
     {/* Labels are a typed property: the aggregate's PropertyList draws them once, above the notes. */}
-    {currentRead.task.links?.map(link => <Text key={link.url} variant="meta" value={link.title ? `${link.title} · ${link.url}` : link.url} />)}
+    {detail.links?.map(link => <Text key={link.url} variant="meta" value={link.title ? `${link.title} · ${link.url}` : link.url} />)}
   </Stack>;
 }
 

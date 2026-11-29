@@ -30,6 +30,7 @@ type AttentionRequest =
 
 const NO_ATTENTION_REQUESTS: readonly AttentionRequest[] = Object.freeze([]);
 const NO_PENDING_REQUESTS: readonly PendingPermissionRequest[] = Object.freeze([]);
+const NO_APPROVAL_REQUESTS: readonly OpenApprovalAttentionArtifactForSession[] = Object.freeze([]);
 const NO_COMMANDS: readonly CurrentUiContextLocalCommand[] = Object.freeze([]);
 const EARLIER_FAILURES_COMMAND = 'earlierFailures';
 
@@ -114,7 +115,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-export const AgentInputPermissionRequests = React.memo(function AgentInputPermissionRequests(props: Readonly<{
+type AgentInputPermissionRequestsProps = Readonly<{
     sessionId: string;
     serverId?: string;
     permissionRequests: readonly PendingPermissionRequest[];
@@ -138,13 +139,35 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
     onLayout: (event: LayoutChangeEvent) => void;
     onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
     fadeVisibility?: Readonly<{ top?: boolean; bottom?: boolean }>;
-}>) {
+}>;
+
+type AgentInputPermissionRequestsBodyProps = AgentInputPermissionRequestsProps & Readonly<{
+    questionRequests: readonly PendingPermissionRequest[];
+    approvalRequests: readonly OpenApprovalAttentionArtifactForSession[];
+}>;
+
+export const AgentInputPermissionRequests = React.memo(function AgentInputPermissionRequests(props: AgentInputPermissionRequestsProps) {
+    const permissionRequests = props.disabledReason === 'inactive' ? NO_PENDING_REQUESTS : props.permissionRequests;
+    const questionRequests = props.disabledReason === 'inactive' ? NO_PENDING_REQUESTS : (props.questionRequests ?? NO_PENDING_REQUESTS);
+    const approvalRequests = props.approvalRequests ?? NO_APPROVAL_REQUESTS;
+    if (permissionRequests.length === 0 && questionRequests.length === 0 && approvalRequests.length === 0) {
+        return null;
+    }
+    return (
+        <AgentInputPermissionRequestsBody
+            {...props}
+            permissionRequests={permissionRequests}
+            questionRequests={questionRequests}
+            approvalRequests={approvalRequests}
+        />
+    );
+});
+
+const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissionRequestsBody(props: AgentInputPermissionRequestsBodyProps) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
 
-    const permissionRequests = props.disabledReason === 'inactive' ? [] : props.permissionRequests;
-    const questionRequests = props.disabledReason === 'inactive' ? NO_PENDING_REQUESTS : props.questionRequests ?? NO_PENDING_REQUESTS;
-    const approvalRequests = props.approvalRequests ?? [];
+    const { permissionRequests, questionRequests, approvalRequests } = props;
     const attentionRequests = React.useMemo<AttentionRequest[]>(() => [
         ...questionRequests.map((request) => ({ kind: 'question' as const, request })),
         ...permissionRequests.map((request) => ({ kind: 'permission' as const, request })),

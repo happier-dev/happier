@@ -1,10 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HAPPIER_PAGE_METRICS, HAPPIER_WORK_PANE_METRICS, HappierProgress } from '@happier-dev/plugin-ui/presentation';
 
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { workTextStyle } from '@/components/work/workTextStyle';
 import { t } from '@/text';
 
 export type GroupedQuestionResult = 'sent' | 'replaced' | 'unconfirmed' | Readonly<{ failure: string }>;
@@ -15,11 +19,14 @@ type ReadyQuestion = Readonly<{
     send: () => Promise<GroupedQuestionResult>;
 }>;
 
-type QuestionGroupState = Readonly<{ ready: readonly ReadyQuestion[]; total: number }>;
+/** A question as the group holds it: who asked it travels beside the question, never inside its words. */
+type GroupedQuestion = ReadyQuestion & Readonly<{ asker: string | null }>;
+
+type QuestionGroupState = Readonly<{ ready: readonly GroupedQuestion[]; total: number }>;
 
 /** Every question in the group, answered or not, so its one Send can say how many are ready (lab W1 "3 of 3 answered"). */
 function createReadyQuestionGroup() {
-    const questions = new Map<object, Readonly<{ question: ReadyQuestion; ready: boolean }>>();
+    const questions = new Map<object, Readonly<{ question: GroupedQuestion; ready: boolean }>>();
     const listeners = new Set<() => void>();
     let state: QuestionGroupState = { ready: [], total: 0 };
     function publish() {
@@ -34,7 +41,7 @@ function createReadyQuestionGroup() {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        register(key: object, question: ReadyQuestion, ready: boolean) {
+        register(key: object, question: GroupedQuestion, ready: boolean) {
             questions.set(key, { question, ready });
             publish();
             return () => {
@@ -60,7 +67,7 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     const { id, label } = question;
     React.useLayoutEffect(() => {
         if (!group) return;
-        return group.register(ref, { id, label: asker ? `${asker} · ${label}` : label,
+        return group.register(ref, { id, label, asker,
             send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced') }, ready);
     }, [asker, group, id, label, ready]);
     return null;
@@ -71,21 +78,20 @@ export function QuestionSendGroup({ children }: React.PropsWithChildren) {
     return <QuestionGroup.Provider value={group}>{children}<QuestionSendGroupControls group={group} /></QuestionGroup.Provider>;
 }
 
+type QuestionOutcome = Readonly<{ id: string; label: string; asker: string | null; result: GroupedQuestionResult }>;
+
 function QuestionSendGroupControls({ group }: Readonly<{ group: ReturnType<typeof createReadyQuestionGroup> }>) {
     const { ready, total } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
-    const { theme } = useUnistyles();
     const sending = React.useRef(false);
     const [sendingCount, setSendingCount] = React.useState(0);
-    const [results, setResults] = React.useState<readonly Readonly<{
-        id: string; label: string; result: GroupedQuestionResult;
-    }>[]>([]);
+    const [results, setResults] = React.useState<readonly QuestionOutcome[]>([]);
     const send = async () => {
         const sendingNow = group.read();
         if (sending.current || sendingNow.length === 0) return;
         sending.current = true;
         setSendingCount(sendingNow.length);
         try {
-            setResults(await Promise.all(sendingNow.map(async ({ id, label, send }) => ({ id, label, result: await send() }))));
+            setResults(await Promise.all(sendingNow.map(async ({ id, label, asker, send }) => ({ id, label, asker, result: await send() }))));
         } finally {
             sending.current = false;
             setSendingCount(0);
@@ -93,71 +99,141 @@ function QuestionSendGroupControls({ group }: Readonly<{ group: ReturnType<typeo
     };
     const count = sendingCount || ready.length;
     return <>
-        {/* One Send for every ready answer, at the foot of the asks it sends (lab session-orchestration W1/W3): how many
-            of the group's questions are answered, then the one primary. */}
+        {/* One Send for every ready answer, a card at the foot of the asks it sends (lab session-orchestration W1/W3):
+            how many of the group's questions are answered, then the one primary. */}
         {count > 0 ? (
-            <View style={[styles.sendBar, { borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.elevated }]}>
-                <Text testID="question-group-progress" variant="meta" numberOfLines={1} style={[styles.progress, { color: theme.colors.text.secondary }]}>
-                    {t('sessionWork.needsYou.answered', { answered: count, total: Math.max(total, count) })}
-                </Text>
-                <RoundButton testID="question-group-send" size="small" display="default"
-                    title={t('sessionWork.questions.send', { count })} disabled={sendingCount > 0} onPress={() => { void send(); }} />
-            </View>
+            <QuestionSendBar answered={count} total={Math.max(total, count)} sending={sendingCount > 0} onSend={() => { void send(); }} />
         ) : null}
-        {results.length > 0 ? (
-            <View testID="question-group-results" style={styles.results}>
-                {results.map(({ id, label, result }) => <QuestionSendResult key={id} id={id} label={label} result={result} />)}
-            </View>
-        ) : null}
+        {results.length > 0 ? <QuestionSendResults results={results} /> : null}
     </>;
 }
 
-/** One answer's outcome: sent, refused because its question changed (the draft stays held), or unconfirmed. */
-function QuestionSendResult(props: Readonly<{ id: string; label: string; result: GroupedQuestionResult }>) {
+function QuestionSendBar(props: Readonly<{ answered: number; total: number; sending: boolean; onSend: () => void }>) {
     const { theme } = useUnistyles();
-    const { result } = props;
+    const presentationTheme = usePluginUiTheme(theme);
+    const { answered, total } = props;
+    const label = t('sessionWork.needsYou.answered', { answered, total });
+    // One dash per question, answered ones in the accent (lab W1 `.uws-send` meter).
+    const segments = React.useMemo(() => Array.from({ length: total }, (_, index) => ({
+        value: 1 / total,
+        color: index < answered ? theme.colors.accent.blue : theme.colors.border.default,
+    })), [answered, total, theme.colors.accent.blue, theme.colors.border.default]);
+    return (
+        <View style={styles.frame}>
+            <SurfaceCard tone="muted" padding="none">
+                <View style={styles.sendBar}>
+                    <HappierProgress label={label} theme={presentationTheme} semantics="image" segments={segments}
+                        segmentGap={theme.space.s2} trackColor="transparent" height={theme.space.s4} style={styles.meter} />
+                    <Text testID="question-group-progress" numberOfLines={1} style={styles.progress}>{label}</Text>
+                    <RoundButton testID="question-group-send" size="small" display="default" loading={props.sending}
+                        title={t('sessionWork.questions.send', { count: answered })} disabled={props.sending} onPress={props.onSend} />
+                </View>
+            </SurfaceCard>
+        </View>
+    );
+}
+
+/** What one Send did: a heading that says how many landed, then each answer's outcome (lab W3 sent/stale). */
+function QuestionSendResults({ results }: Readonly<{ results: readonly QuestionOutcome[] }>) {
+    const { theme } = useUnistyles();
+    const sent = results.filter(({ result }) => result === 'sent').length;
+    return (
+        <View testID="question-group-results" style={styles.frame}>
+            <SurfaceCard tone="muted" padding="none">
+                <View style={styles.resultsHead}>
+                    <Icon name="paper-plane-tilt" size={14} color={theme.colors.text.secondary} />
+                    <Text testID="question-group-summary" numberOfLines={1} style={styles.summary}>
+                        {sent === results.length
+                            ? t('sessionWork.questions.sentAll', { count: sent })
+                            : t('sessionWork.questions.sentSome', { sent, total: results.length })}
+                    </Text>
+                </View>
+                {results.map((outcome, index) => <QuestionSendResult key={outcome.id} outcome={outcome} first={index === 0} />)}
+            </SurfaceCard>
+        </View>
+    );
+}
+
+/** One answer's outcome: sent, refused because its question changed (the draft stays held), or unconfirmed. */
+function QuestionSendResult(props: Readonly<{ outcome: QuestionOutcome; first: boolean }>) {
+    const { theme } = useUnistyles();
+    const { id, label, asker, result } = props.outcome;
     const sent = result === 'sent';
     const statusColor = sent || result === 'unconfirmed' ? theme.colors.text.secondary
         : result === 'replaced' ? theme.colors.state.attention.textForeground : theme.colors.state.danger.textForeground;
     return (
-        <View testID={`question-group-result:${props.id}`} style={styles.result}>
-            <Icon name={sent ? 'check' : 'warning-circle'} size={14} color={sent ? theme.colors.text.secondary : statusColor} />
+        <View testID={`question-group-result:${id}`} style={[styles.result, props.first ? null : { borderTopColor: theme.colors.border.subtle, borderTopWidth: StyleSheet.hairlineWidth }]}>
+            <Icon name={sent ? 'check' : 'warning-circle'} size={14} color={statusColor} />
             <View style={styles.resultText}>
-                <Text variant="body" numberOfLines={2}>{props.label}</Text>
-                <Text variant="meta" style={{ color: statusColor }}>{typeof result === 'string' ? t(`sessionWork.questions.${result}`) : result.failure}</Text>
+                <Text numberOfLines={2} style={styles.resultTitle}>{label}</Text>
+                {asker ? <Text numberOfLines={1} style={styles.resultMeta}>{asker}</Text> : null}
+                {sent ? null : (
+                    <Text style={[styles.resultMeta, { color: statusColor }]}>
+                        {typeof result === 'string' ? t(`sessionWork.questions.${result}`) : result.failure}
+                    </Text>
+                )}
             </View>
+            {sent ? <Text numberOfLines={1} style={styles.resultMeta}>{t('sessionWork.questions.sent')}</Text> : null}
         </View>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
+    // On the worker cards' edges (WorkNeedsYouCard's frame), with the section's gap after the last one.
+    frame: {
+        marginTop: theme.space.s4,
+        marginBottom: theme.space.s16,
+        marginHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx,
+    },
     sendBar: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s12,
-        marginTop: theme.space.s12,
         paddingVertical: theme.space.s8,
-        paddingLeft: theme.space.s16,
+        paddingLeft: HAPPIER_PAGE_METRICS.cardPaddingPx,
         paddingRight: theme.space.s8,
-        borderRadius: theme.borderRadius.lg,
-        borderWidth: StyleSheet.hairlineWidth,
+    },
+    meter: {
+        width: theme.space.s40,
     },
     progress: {
+        ...workTextStyle('cardMeta'),
         flex: 1,
         minWidth: 0,
+        color: theme.colors.text.secondary,
     },
-    results: {
+    resultsHead: {
+        flexDirection: 'row',
+        alignItems: 'center',
         gap: theme.space.s8,
-        paddingTop: theme.space.s12,
+        paddingHorizontal: HAPPIER_PAGE_METRICS.cardPaddingPx,
+        paddingTop: HAPPIER_PAGE_METRICS.cardPaddingPx,
+        paddingBottom: theme.space.s4,
+    },
+    summary: {
+        ...workTextStyle('cardTitle'),
+        flex: 1,
+        minWidth: 0,
+        color: theme.colors.text.primary,
     },
     result: {
         flexDirection: 'row',
         alignItems: 'flex-start',
         gap: theme.space.s8,
+        marginHorizontal: HAPPIER_PAGE_METRICS.cardPaddingPx,
+        paddingVertical: theme.space.s12,
     },
     resultText: {
         flex: 1,
         minWidth: 0,
         gap: theme.space.s2,
+    },
+    resultTitle: {
+        ...workTextStyle('rowTitle'),
+        color: theme.colors.text.primary,
+    },
+    resultMeta: {
+        ...workTextStyle('cardMeta'),
+        color: theme.colors.text.secondary,
     },
 }));

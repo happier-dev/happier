@@ -334,7 +334,10 @@ describe('registered internal Happier task source', () => {
     for (const reason of ['not_found', 'permission_denied']) await withSource(async (kit, calls) => {
       expect(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef: sharedRef }))
         .toMatchObject({ kind: 'unresolved', localRef: sharedRef });
-      expect(calls).toEqual([{ id: 'tasks.internal.read', input: { taskId: predecessor.id, ownerAccountId: 'other' } }]);
+      expect(calls).toEqual([
+        { id: 'tasks.internal.read', input: { taskId: predecessor.id, ownerAccountId: 'other' } },
+        { id: 'tasks.internal.list', input: { parent: { ownerAccountId: 'other', taskId: predecessor.id } } },
+      ]);
     }, undefined, () => ({ status: 'refused', reason }));
   });
   it('keeps duplicate task ids distinct through scan pages, relations and requester Session links', async () => {
