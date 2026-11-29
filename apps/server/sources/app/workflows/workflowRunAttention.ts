@@ -95,19 +95,33 @@ export function workflowRunSqlIdentifier(name: string): Prisma.Sql {
     return prismaRuntime.raw(`${quote}${name}${quote}`);
 }
 
+export type WorkflowRunSqlEnumType =
+    | "AutomationRunState"
+    | "WorkflowInvocationLifecycle"
+    | "WorkflowRunCustodyState";
+
+/** Bind an enum parameter with its PostgreSQL type so btree index predicates stay sargable. */
+export function workflowRunSqlEnumValue(enumType: WorkflowRunSqlEnumType, value: string): Prisma.Sql {
+    return getDbProviderFromEnv(process.env, "postgres") === "postgres"
+        ? prismaRuntime.sql`CAST(${value} AS ${workflowRunSqlIdentifier(enumType)})`
+        : prismaRuntime.sql`${value}`;
+}
+
+export function workflowRunSqlEnumList(enumType: WorkflowRunSqlEnumType, values: readonly string[]): Prisma.Sql {
+    return prismaRuntime.join(values.map(value => workflowRunSqlEnumValue(enumType, value)));
+}
+
 /** SQL projection of the same facts for the single batched summary query. */
 export function workflowRunFailureUnseenSql(viewerAccountId: string): Prisma.Sql {
     const id = workflowRunSqlIdentifier;
-    const textType = prismaRuntime.raw(getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "CHAR" : "TEXT");
-    return prismaRuntime.sql`(r.${id("accountId")} = ${viewerAccountId} AND CAST(r.${id("state")} AS ${textType}) = ${attention.failed}
+    return prismaRuntime.sql`(r.${id("accountId")} = ${viewerAccountId} AND r.${id("state")} = ${workflowRunSqlEnumValue("AutomationRunState", attention.failed)}
         AND (r.${id("attentionSeenFailureAt")} IS NULL OR r.${id("finishedAt")} > r.${id("attentionSeenFailureAt")}))`;
 }
 
 export function workflowRunInvocationAttentionSql(): Prisma.Sql {
     const id = workflowRunSqlIdentifier;
-    const textType = prismaRuntime.raw(getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "CHAR" : "TEXT");
-    return prismaRuntime.sql`(CAST(r.${id("state")} AS ${textType}) <> ${attention.cancelled}
-        AND EXISTS (SELECT 1 FROM ${id("WorkflowRunInvocation")} i WHERE i.${id("runId")} = r.${id("id")} AND CAST(i.${id("lifecycle")} AS ${textType}) IN (${prismaRuntime.join([...attention.invocations])})))`;
+    return prismaRuntime.sql`(r.${id("state")} <> ${workflowRunSqlEnumValue("AutomationRunState", attention.cancelled)}
+        AND EXISTS (SELECT 1 FROM ${id("WorkflowRunInvocation")} i WHERE i.${id("runId")} = r.${id("id")} AND i.${id("lifecycle")} IN (${workflowRunSqlEnumList("WorkflowInvocationLifecycle", attention.invocations)})))`;
 }
 
 export function workflowRunAttentionSql(viewerAccountId: string): Prisma.Sql {

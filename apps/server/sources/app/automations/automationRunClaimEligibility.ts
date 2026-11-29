@@ -1,8 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
-import { prismaRuntime } from '@/storage/prisma';
-import { getDbProviderFromEnv } from '@/config/databaseProvider';
-import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
+import { AutomationRunState as StoredAutomationRunState, prismaRuntime } from '@/storage/prisma';
+import { workflowRunSqlEnumList, workflowRunSqlEnumValue, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { automationRunWithoutExecutionWhere } from './automationPersistenceSelect';
 import type { AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
 import { AUTOMATION_RUN_TERMINAL_STATES } from './automationTypes';
@@ -31,21 +30,25 @@ export function leasedAutomationRunClaimWhere(machineId: string): Prisma.Automat
 
 type ClaimExclusion = Readonly<{ kind: 'trigger' | 'rule'; id: string }>;
 
+const excludedClaimRunStates = new Set<string>(['queued', ...AUTOMATION_RUN_TERMINAL_STATES]);
+const activeClaimExclusionStates = Object.values(StoredAutomationRunState).filter(
+    state => !excludedClaimRunStates.has(state),
+);
+
 /** Read scoped-trigger and rule occupancy together. The claim transaction re-reads
  * after taking its existing Account publication lock, before changing a Run. */
 export function automationRunClaimExclusionsCte(accountId: string, automationId?: string): Prisma.Sql {
     const id = workflowRunSqlIdentifier;
-    const textType = prismaRuntime.raw(getDbProviderFromEnv(process.env, 'postgres') === 'mysql' ? 'CHAR' : 'TEXT');
     return prismaRuntime.sql`
         admitted AS (
             SELECT r.${id('automationId')} AS rule_id, r.${id('triggerId')} AS trigger_id,
                 a.${id('scopeSessionId')} AS scope_session_id, a.${id('maxConcurrentRuns')} AS run_cap,
-                CAST(r.${id('state')} AS ${textType}) AS run_state,
-                CAST(r.${id('workflowCustodyState')} AS ${textType}) AS custody_state
+                r.${id('state')} AS run_state,
+                r.${id('workflowCustodyState')} AS custody_state
             FROM ${id('AutomationRun')} r JOIN ${id('Automation')} a ON a.${id('id')} = r.${id('automationId')}
             WHERE r.${id('accountId')} = ${accountId}
                 ${automationId === undefined ? prismaRuntime.empty : prismaRuntime.sql`AND r.${id('automationId')} = ${automationId}`}
-                AND CAST(r.${id('state')} AS ${textType}) NOT IN (${prismaRuntime.join(['queued', ...AUTOMATION_RUN_TERMINAL_STATES])})
+                AND r.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', activeClaimExclusionStates)})
                 AND (a.${id('maxConcurrentRuns')} IS NOT NULL
                     OR (a.${id('scopeSessionId')} IS NOT NULL AND r.${id('triggerId')} IS NOT NULL))
         ), claim_exclusions AS (
@@ -53,8 +56,8 @@ export function automationRunClaimExclusionsCte(accountId: string, automationId?
                 WHERE scope_session_id IS NOT NULL AND trigger_id IS NOT NULL GROUP BY trigger_id
             UNION ALL
             SELECT 'rule' AS kind, rule_id AS id FROM admitted
-                WHERE run_cap IS NOT NULL AND (run_state IN (${prismaRuntime.join([...machineClaimStates])})
-                    OR (run_state = ${pendingPauseState} AND custody_state = 'pending'))
+                WHERE run_cap IS NOT NULL AND (run_state IN (${workflowRunSqlEnumList('AutomationRunState', machineClaimStates)})
+                    OR (run_state = ${workflowRunSqlEnumValue('AutomationRunState', pendingPauseState)} AND custody_state = ${workflowRunSqlEnumValue('WorkflowRunCustodyState', 'pending')}))
                 GROUP BY rule_id, run_cap HAVING COUNT(*) >= run_cap
         )`;
 }

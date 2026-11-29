@@ -3,8 +3,8 @@ import type { AutomationRun as StoredAutomationRun } from '@prisma/client';
 
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
-import { AutomationRunState as StoredAutomationRunState, getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
-import { workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
+import { AutomationRunState as StoredAutomationRunState, prismaRuntime } from "@/storage/prisma";
+import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
 import { AUTOMATION_SESSION_LIFECYCLE_TERMINAL_NO_RUN_ACTIONS } from "./automationSessionLifecycleTerminalTruth";
@@ -67,7 +67,6 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
         stored.definition.sourceSessionId ? [stored.definition.sourceSessionId] : []
     )))];
     const id = workflowRunSqlIdentifier;
-    const textType = prismaRuntime.raw(getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "CHAR" : "TEXT");
     const applicableRunStates = Object.values(StoredAutomationRunState)
         .filter((state) => projectAutomationOccurrenceState(state) !== null);
     const [sessionPages, turnPages, receiptPages, runPages] = await Promise.all([
@@ -116,7 +115,7 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
                         ORDER BY r.${id("createdAt")} DESC, r.${id("id")} DESC) AS ${id("lifecycleStatusRank")}
                 FROM ${id("AutomationRun")} r
                 WHERE r.${id("causeKind")} = 'trigger' AND r.${id("causeTriggerKind")} = 'sessionLifecycle'
-                    AND CAST(r.${id("state")} AS ${textType}) IN (${prismaRuntime.join(applicableRunStates)})
+                    AND r.${id("state")} IN (${workflowRunSqlEnumList("AutomationRunState", applicableRunStates)})
                     AND (${prismaRuntime.join(page.map(({ trigger, stored }) => (
                         stored.definition.policy.kind === "currentTurn"
                             ? prismaRuntime.sql`(r.${id("triggerId")} = ${trigger.id}

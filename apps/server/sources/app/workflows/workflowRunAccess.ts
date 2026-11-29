@@ -135,12 +135,14 @@ export async function resolveWorkflowRunVisibilityScopesInTx(tx: Tx, input: Read
         } }),
     } });
     const liveTeamIds = memberships.filter(membership => membership.effective).map(membership => membership.teamId);
+    if (liveTeamIds.length === 0) return [];
     // Discover from live grants even when the caller filters by Run, trigger,
     // lifecycle or no source at all. A source filter narrows this same audience.
     const grants = await tx.artifactGrant.findMany({ where: { principalKind: 'team',
         teamId: { in: liveTeamIds },
         ...(input.sourceArtifactIds === undefined ? {} : { artifactId: { in: [...input.sourceArtifactIds] } }),
     }, select: { artifactId: true, teamId: true } });
+    if (grants.length === 0) return [];
     const teamsBySource = new Map<string, string[]>();
     for (const grant of grants) {
         const teams = teamsBySource.get(grant.artifactId) ?? [];

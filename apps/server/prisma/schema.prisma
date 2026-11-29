@@ -3303,6 +3303,10 @@ model AutomationRun {
     @@index([sourceArtifactId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_source_created_id_idx")
     @@index([originSessionId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_originSession_created_id_idx")
     @@index([originDiscussionId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_originDiscussion_created_id_idx")
+    @@index([automationId, originKind, startedAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_automation_origin_started_id_idx")
+    @@index([triggerId, originKind, startedAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_trigger_origin_started_id_idx")
+    @@index([accountId, triggerId, state, finishedAt(sort: Desc), createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_account_trigger_state_finished_idx")
+    @@index([triggerId, causeKind, causeTriggerKind, createdAt(sort: Desc), id(sort: Desc), state], map: "AutomationRun_trigger_cause_created_id_state_idx")
 }
 
 model WorkflowRunDataKeyEnvelope {
