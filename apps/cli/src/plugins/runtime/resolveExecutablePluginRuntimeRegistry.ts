@@ -8010,6 +8010,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     eventDeclarationsByPluginId,
                     activePluginIds,
                     resources: retainedResources?.owner ?? null,
+                    retainedRunnerLifetime: agentParams.signal,
                     // Exact G HostAccess scopes and the live daemon turn
                     // authority fence the stable binary-safe transport.
                     // Request interception is installation-wide current-global
