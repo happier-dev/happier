@@ -201,7 +201,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       observedUnsettled = true;
       return;
     }
-    const signature = readLiveWorkNotificationSignature();
+    const signature = readLiveWorkNotificationSignature(opts.session.readRuntimeActivitySnapshotTail?.());
     if (signature === priorLiveWorkSignature) return;
     priorLiveWorkSignature = signature;
     for (const listener of liveWorkListeners) listener();
@@ -231,14 +231,10 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     || releasedInputBatch !== null || deferredContextOnlyBatch !== null
     || contextOnlyPreparation !== null
     || activeProviderInputDispatches > 0 || activePendingMaterializationCustodies > 0;
-  const readSessionLiveState = (): SessionInputLiveWork['session'] => {
-    const tail = opts.session.readRuntimeActivitySnapshotTail?.();
-    return tail && readExactIdleRuntimeActivityRevision(tail) !== undefined
+  const readLiveWorkFacts = (input: SessionInputLiveWork['input'], tail: RuntimeActivitySnapshotTail | undefined): SessionInputLiveWork => {
+    const session = tail && readExactIdleRuntimeActivityRevision(tail) !== undefined
       ? 'settled' : tail?.custody?.value.state === 'active'
         || tail?.settlement?.committedProjection.state === 'active' ? 'active' : 'unknown';
-  };
-  const readLiveWorkFacts = (input: SessionInputLiveWork['input']): SessionInputLiveWork => {
-    const session = readSessionLiveState();
     const nativeState = opts.session.readNativeRuntimeActivitySnapshot?.().state;
     const nativeRuntimeActivity = nativeState === 'idle' ? 'settled' : nativeState ?? 'unknown';
     const metadata = opts.session.getMetadataSnapshot?.();
@@ -266,7 +262,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       || sharedFlags.hasPendingPermissionRequests || sharedFlags.hasPendingUserActionRequests ? 'active'
       : !record || agentState == null || confirmations?.success === false ? 'unknown' : 'settled';
     if (session === 'settled' && input === 'settled' && agents === 'settled' && attention === 'settled') {
-      const observedAt = opts.session.readRuntimeActivitySnapshotTail?.().settlement?.committedProjection.observedAt;
+      const observedAt = tail?.settlement?.committedProjection.observedAt;
       if (typeof observedAt === 'number' && Number.isSafeInteger(observedAt) && observedAt >= 0) {
         settledAt = Math.max(settledAt ?? observedAt, observedAt, observedUnsettled ? Date.now() : 0);
         observedUnsettled = false;
@@ -280,14 +276,14 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     }
     return { session, input, nativeRuntimeActivity, agents, attention, agentsActiveCount, ...(settledAt !== undefined ? { settledAt } : {}) };
   };
-  const readLiveWorkNotificationSignature = (observedActivity?: SessionInputLiveWork): string => {
-    const pending = opts.session.getPendingQueueState?.();
+  const readLiveWorkNotificationSignature = (tail: RuntimeActivitySnapshotTail | undefined, observedActivity?: SessionInputLiveWork): string => {
+    const pending = observedActivity ? undefined : opts.session.getPendingQueueState?.();
     // `settledAt` is re-stamped with the clock by any read that could not prove a settled fact
     // (an observer's own re-read), so it is not a change. The host's committed settlement time is.
     const { settledAt: _restamped, ...facts } = observedActivity ?? readLiveWorkFacts(hasAcceptedInputCustody() || (pending?.known && countMaterializablePendingRows(pending) > 0)
-      ? 'active' : pending?.known ? 'settled' : 'unknown');
+      ? 'active' : pending?.known ? 'settled' : 'unknown', tail);
     return JSON.stringify({ ...facts,
-      settlementObservedAt: opts.session.readRuntimeActivitySnapshotTail?.().settlement?.committedProjection.observedAt });
+      settlementObservedAt: tail?.settlement?.committedProjection.observedAt });
   };
 
   const runPendingMaterializationExclusive = async <Value>(
@@ -519,11 +515,12 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       }
       const input = hasAcceptedInputCustody() || pendingActive
         ? 'active' : pendingKnown ? 'settled' : 'unknown';
-      const activity = readLiveWorkFacts(input);
+      const tail = opts.session.readRuntimeActivitySnapshotTail?.();
+      const activity = readLiveWorkFacts(input, tail);
       if (contextOnlyPreparation !== null && liveWorkListeners.size > 0) {
         // An observer can read an unannounced preparation as busy. Remember that
         // observation so even an empty result publishes the settlement it needs.
-        priorLiveWorkSignature = readLiveWorkNotificationSignature(activity);
+        priorLiveWorkSignature = readLiveWorkNotificationSignature(tail, activity);
       }
       return activity;
     },
@@ -532,7 +529,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       if (liveWorkObservation === null) {
         const controller = new AbortController();
         liveWorkObservation = controller;
-        priorLiveWorkSignature = readLiveWorkNotificationSignature();
+        priorLiveWorkSignature = readLiveWorkNotificationSignature(opts.session.readRuntimeActivitySnapshotTail?.());
         unsubscribeQueueLiveWork = opts.messageQueue.subscribeChanges(batch => {
           // Transfer custody synchronously with queue removal, before any asynchronous fresh read.
           if (batch) releasedInputBatch = batch;

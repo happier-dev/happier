@@ -58,14 +58,17 @@ describe('Session input live-work observation', () => {
   });
   it('does not retain a settlement anchor through a malformed idle observation', async () => {
     let tail = idleTail();
+    let tailReads = 0;
     const consumer = createSessionProviderInputConsumer({ messageQueue: new MessageQueue2<string>(() => 'mode'), session: {
       waitForMetadataUpdate: async () => false, getMetadataSnapshot: () => ({}), getAgentStateSnapshot: () => ({}),
-      readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }), readRuntimeActivitySnapshotTail: () => tail,
+      readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }),
+      readRuntimeActivitySnapshotTail: () => { tailReads++; return tail; },
       readPendingQueueStateForLiveWork: async () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 }),
     } });
     expect((await consumer.readLiveWork()).settledAt).toBe(1);
     tail = { ...tail, settlement: { ...tail.settlement!, committedProjection: { ...tail.settlement!.committedProjection, observedAt: NaN } } };
     expect((await consumer.readLiveWork()).settledAt).toBeUndefined();
+    expect(tailReads).toBe(2);
   });
   it('observes live host subagents, fails closed on malformed headlines, and releases the host subscription', async () => {
     const store = createHostSubagentStore({ maxListResults: 1 });
