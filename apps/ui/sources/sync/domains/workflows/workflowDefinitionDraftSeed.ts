@@ -34,6 +34,8 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     eventSeed?: WorkflowTriggerDraftSeedIntent['eventSeed'];
     /** Native source intent resolves after the author chooses a Runs-on controller. */
     nativeEvent?: WorkflowTriggerDraftSeedIntent['nativeEvent'];
+    deploymentEvent?: WorkflowTriggerDraftSeedIntent['deploymentEvent'];
+    deploymentEnvironmentName?: string;
     project?: WorkflowProjectTargetV1;
     /** Session lifetime is independent of the event's watched subject and execution placement. */
     lifetimeSession?: Extract<WorkflowTriggerAddRequestV1, { observationOnly?: never }>['lifetimeSession'];

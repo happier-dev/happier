@@ -243,6 +243,8 @@ export const SubjectTriggersSectionContent = React.memo(
         subject: legacy, deploymentEnvironment: props.deploymentEnvironment, serverId: lifetime.scope.serverId,
         controllerMachineId: props.controllerMachineId,
       });
+      const deploymentEvent = starter === 'deploymentFailed' && props.deploymentEnvironment
+        ? { environment: props.deploymentEnvironment, filter: null } : undefined;
       // An Action page starts from "Before each ⟨Action⟩" (it waits for the result); the sentence can switch to After.
       const actionWhen = actionId === null ? null : createWorkflowTriggerStartWhen('action:before');
       const trigger = starter === 'nightly' ? buildTriggerDefinition({
@@ -251,7 +253,8 @@ export const SubjectTriggersSectionContent = React.memo(
         when: { ...actionWhen, actionIds: [actionId!] }, enabled: true, sessionId: null,
       }) : null;
       const intent = session ? session.createSentenceIntent(options) : { name: props.subjectName,
-        ...(project ? { project } : {}), ...(eventSeed ? { eventSeed } : {}), ...(trigger ? { trigger } : {}) };
+        ...(project ? { project } : {}), ...(eventSeed ? { eventSeed } : {}), ...(trigger ? { trigger } : {}),
+        ...(deploymentEvent ? { deploymentEvent, deploymentEnvironmentName: props.subjectName } : {}) };
       if (!intent) return false;
       sentenceKey.current += 1;
       setOpening({ kind: 'sentence', anchor, lifetime, key: sentenceKey.current, intent });

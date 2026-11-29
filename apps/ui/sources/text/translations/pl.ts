@@ -19571,6 +19571,7 @@ settingsSession: {
           causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Odpowiada ${status}, oczekiwano ${expected}`,
           failureStreak: ({ count }: { count: number }) => `${count} sprawdzeń z rzędu`,
           editCheck: "Edytuj sprawdzenie",
+          deleteCheck: "Usuń sprawdzenie",
           uptime: ({ percent }: { percent: string }) => `${percent} dostępności w 30 dni`,
           sizeAbout: ({ size }: { size: string }) => `około ${size}`,
           sizeLabel: "Rozmiar",

@@ -35,7 +35,10 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { removeWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { Modal } from '@/modal';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappyError } from '@/utils/errors/errors';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -77,6 +80,8 @@ import { ServiceCheckKeyFlowSection } from './ServiceCheckKeyFlowSection';
 import { useEnvironmentName } from './useEnvironmentName';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { SERVICES_ROUTE } from './deploymentNavigation';
+import { removeCheckFromSharedHealthSource } from './useDeploymentSavedChecks';
 
 const k = 'projects.deployments.services' as const;
 const m = 'projects.deployments.monitoring' as const;
@@ -106,11 +111,12 @@ type SeedRead = Readonly<{
 }>;
 
 /**
- * The saved source behind this Check, read once while its detail is open, through the automation edit-seed owner.
+ * Read the saved Check source through the automation edit-seed owner, keeping the last opened settings during refresh.
  * A read that settles without a source says so (`unavailable`) and can be read again; it never reads as no settings.
  */
 function useCheckSeed(row: ManagedConfiguredCheckRow) {
-  const key = `${row.automationId}\n${row.triggerId}`;
+  const key = JSON.stringify([row.scope.serverId, row.scope.accountId, row.automationId, row.triggerId]);
+  const revision = row.native.triggers.find(trigger => trigger.id === row.triggerId)?.revision;
   const [read, setRead] = React.useState<SeedRead | null>(null);
   const [generation, setGeneration] = React.useState(0);
   React.useEffect(() => {
@@ -127,9 +133,8 @@ function useCheckSeed(row: ManagedConfiguredCheckRow) {
     return () => {
       alive = false;
     };
-  }, [generation, key, row.automationId, row.triggerId]);
+  }, [generation, key, row.automationId, row.triggerId, revision]);
   const retry = React.useCallback(() => {
-    setRead(null);
     setGeneration((value) => value + 1);
   }, []);
   const settled = read?.key === key ? read : null;
@@ -224,7 +229,10 @@ export function ServiceCheckDetail(
     settings?.observerMachineId ?? null,
   );
   const collectorLabel = useServerScopedMachineLabel(serverId, serviceCheckListFacts(row).collectorTrend?.collectorMachineId ?? null);
-  const [pausing, setPausing] = React.useState(false);
+  const [pendingPaused, setPendingPaused] = React.useState<boolean | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
+  const pausing = pendingPaused !== null;
+  const enabled = pendingPaused === null ? row.native.enabled : !pendingPaused;
   const addressRowKey = `${row.automationId}\n${row.triggerId}`;
   const [addressEditState, setAddressEdit] = React.useState<Readonly<{
     rowKey: string;
@@ -245,20 +253,14 @@ export function ServiceCheckDetail(
     if (!checkId) return;
     setAddressEdit({ rowKey: addressRowKey, checkId, field, lifetime: captureActiveServerAccountScopeLifetime() });
   };
-  const [savedRevision, setSavedRevision] = React.useState<Readonly<{ rowKey: string; revision: number }> | null>(null);
   const saveSource = (trigger: NonNullable<Parameters<typeof updateWorkflowTrigger>[0]['patch']['trigger']>) => {
     if (!seed || !addressEdit || !addressLifetime || !canEditAddress) return;
     const saving = { ...addressEdit, submission: { trigger } };
     setAddressEdit(saving);
-    const expectedRevision = savedRevision?.rowKey === addressRowKey
-      ? Math.max(row.native.templateVersion, savedRevision.revision) : row.native.templateVersion;
     void updateWorkflowTrigger({ automationId: seed.automationId, triggerId: seed.triggerId,
-      expectedRevision, patch: { trigger } }, { accountLifetime: addressLifetime })
-      .then(({ set }) => {
-        if (!addressLifetime.isCurrent()) return;
-        setSavedRevision({ rowKey: addressRowKey, revision: set.revision });
-        setAddressEdit(current => current === saving ? null : current);
-        retrySeed();
+      expectedRevision: row.native.templateVersion, patch: { trigger } }, { accountLifetime: addressLifetime })
+      .then(() => {
+        if (addressLifetime.isCurrent()) setAddressEdit(current => current === saving ? null : current);
       }, error => {
         if (addressLifetime.isCurrent()) setAddressEdit(current => current === saving
           ? { ...saving, submission: { trigger, error: resolveWorkflowProblemPresentation(error) } } : current);
@@ -270,30 +272,73 @@ export function ServiceCheckDetail(
     const { enabled: _enabled, ...trigger } = result.trigger;
     saveSource({ ...trigger, eventRef: seed.eventRef });
   };
-  const setPaused = React.useCallback(
-    async (paused: boolean) => {
-      setPausing(true);
-      try {
-        await updateWorkflowTrigger({
-          automationId: row.automationId,
-          expectedRevision: row.native.templateVersion,
-          patch: { enabled: !paused },
-        }, { context: { serverId: row.scope.serverId, expectedAccountId: row.scope.accountId } });
-      } finally {
-        setPausing(false);
+  const setPaused = async (paused: boolean) => {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (pausing || deleting || savingAddress || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
+    setPendingPaused(paused);
+    try {
+      await updateWorkflowTrigger({
+        automationId: row.automationId,
+        expectedRevision: row.native.templateVersion,
+        patch: { enabled: !paused },
+      }, { accountLifetime: lifetime });
+    } catch (error) {
+      if (lifetime.isCurrent()) void Modal.alert(t('workflows.triggers.section.saveFailed'), resolveWorkflowProblemPresentation(error).message);
+    } finally {
+      setPendingPaused(null);
+    }
+  };
+  const savingAddress = Boolean(addressEdit?.submission && !addressEdit.submission.error);
+  const sharedCheckWatcher = row.native.observationOnly && seed?.observation.kind === 'checkpointedPull'
+    ? seed.observation.watcherMaterializationRef : null;
+  const deleteCheck = async () => {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (deleting || pausing || savingAddress || !seed || !settings || !lifetime
+      || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
+    setDeleting(true);
+    try {
+      if (settings.sourceCheckCount === 1) {
+        // An observation-only Automation with no other trigger can be withdrawn as a whole.
+        if (row.native.observationOnly && row.native.triggers.length === 1) {
+          await removeWorkflowTrigger({ automationId: row.automationId }, { accountLifetime: lifetime });
+        } else {
+          // The Action prompts for removing a whole Automation. Deleting its Check needs its own UI confirmation.
+          const confirmed = await Modal.confirm(t(`${k}.deleteCheck`), settings.address ?? settings.label,
+            { confirmText: t('common.delete'), destructive: true });
+          if (!confirmed) return;
+          await removeWorkflowTrigger({ automationId: row.automationId, triggerId: seed.triggerId }, { accountLifetime: lifetime });
+        }
+      } else {
+        if (!sharedCheckWatcher) return;
+        const outcome = await removeCheckFromSharedHealthSource(lifetime, {
+          automationId: row.automationId, triggerId: seed.triggerId, checkId: settings.run.check.checkId,
+          machineId: sharedCheckWatcher.machineId,
+        });
+        if (outcome.status !== 'removed') return;
       }
-    },
-    [row.automationId, row.native.templateVersion, row.scope.accountId, row.scope.serverId],
-  );
+      if (!lifetime.isCurrent()) return;
+      publishHomeAccountChange(lifetime.scope.serverId, [row.automationId], { changeKinds: ['automation'] });
+      router.replace(SERVICES_ROUTE);
+    } catch (error) {
+      if (lifetime.isCurrent() && !(error instanceof WorkflowActionError && (error.rawCode === 'approval_canceled' || error.approval))) {
+        void Modal.alert(t(`${k}.deleteCheck`), resolveWorkflowProblemPresentation(error).message);
+      }
+    } finally {
+      setDeleting(false);
+    }
+  };
+  const menu = <CheckMenu onEdit={() => openEditor()} onDelete={() => void deleteCheck()}
+    deleteDisabled={!settings || deleting || pausing || savingAddress
+      || (settings.sourceCheckCount > 1 && !sharedCheckWatcher)} />;
   const rowForPresence = React.useMemo(() => [row], [row]);
   // The pane says its Machine is offline at rest, not only once an editor opens (PAGE-ACCEPT-176 R10-D4).
   const offlineObservers = useServiceCheckOfflineObservers(rowForPresence, row.scope, true);
   const stale = serviceCheckStale(row, offlineObservers);
   const failing =
-    row.native.enabled &&
+    enabled &&
     !stale &&
     serviceCheckStatusTone(facts.status) !== null;
-  const statusText = row.native.enabled
+  const statusText = enabled
     ? serviceCheckStatusWord(facts.status)
     : t(`${k}.paused`);
   // The target comes from the inventory's definition facts; the page never reads a target itself.
@@ -428,7 +473,7 @@ export function ServiceCheckDetail(
       {props.renderHeader ? props.renderHeader(
         <View style={styles.headerActions}>
           {settings ? <CheckNowButton checkNow={checkNow} /> : null}
-          <CheckMenu onEdit={() => openEditor()} />
+          {menu}
         </View>,
       ) : null}
       {offlineObserver && !addressEdit ? <ItemGroup surface="none" header="none">
@@ -458,7 +503,7 @@ export function ServiceCheckDetail(
               {props.renderHeader ? null : (
                 <View style={styles.headerActions}>
                   <CheckNowButton checkNow={checkNow} />
-                  <CheckMenu onEdit={() => openEditor()} />
+                  {menu}
                 </View>
               )}
               <CheckNowStatus checkNow={checkNow} />
@@ -668,8 +713,8 @@ export function ServiceCheckDetail(
           rightElement={
             <Switch
               testID="services.check.settings.paused.switch"
-              value={!row.native.enabled}
-              disabled={pausing}
+              value={!enabled}
+              disabled={pausing || deleting || savingAddress}
               onValueChange={(value) => void setPaused(value)}
             />
           }
@@ -816,10 +861,13 @@ function CheckNowStatus(props: Readonly<{ checkNow: CheckNowControl }>) {
   );
 }
 
-/** The Check page's ⋯ (lab A3): the check's own editor, where its target, cadence and alerts change. */
-function CheckMenu(props: Readonly<{ onEdit: () => void }>) {
+/** The Check's own editor and the destructive Action for its saved definition. */
+function CheckMenu(props: Readonly<{ onEdit: () => void; onDelete: () => void; deleteDisabled: boolean }>) {
   const [open, setOpen] = React.useState(false);
-  const items = React.useMemo(() => [{ id: 'edit', testID: 'services.check.menu.edit', title: t(`${k}.editCheck`) }], []);
+  const items = [
+    { id: 'edit', testID: 'services.check.menu.edit', title: t(`${k}.editCheck`) },
+    { id: 'delete', testID: 'services.check.menu.delete', title: t(`${k}.deleteCheck`), destructive: true, disabled: props.deleteDisabled },
+  ];
   return (
     <DropdownMenu
       open={open}
@@ -828,7 +876,10 @@ function CheckMenu(props: Readonly<{ onEdit: () => void }>) {
       matchTriggerWidth={false}
       placement="bottom"
       popoverAccessibilityLabel={t('common.more')}
-      onSelect={(id) => { if (id === 'edit') props.onEdit(); }}
+      onSelect={(id) => {
+        if (id === 'edit') props.onEdit();
+        if (id === 'delete') props.onDelete();
+      }}
       trigger={({ toggle }) => (
         <IconButton testID="services.check.menu" iconName="dots-three" variant="plain"
           accessibilityLabel={t('common.more')} onPress={toggle} />

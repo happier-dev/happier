@@ -1,12 +1,15 @@
+import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type {
     AutomationDefinition,
     AutomationDefinitionRun,
 } from '@/sync/domains/automations/automationTypes';
 import {
+    applyAutomationDefinitionDetail,
     attachAutomationDefinitionDetail,
     hasMatchingAutomationDefinitionTriggerBindings,
     markAutomationDefinitionContentUnavailable,
 } from '@/sync/domains/automations/automationDefinitionProjection';
+import { projectAutomationDefinitionSessionLink } from '@/sync/domains/automations/automationSessionLink';
 import { getAutomationDefinitionRunCauseAt } from '@/sync/domains/automations/automationRunCause';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -241,6 +244,8 @@ export type AutomationsDomain = {
         nextCursor: string | null,
     ) => boolean;
     upsertAutomation: (automation: AutomationDefinition) => void;
+    applyAutomationDefinitionDetail: (detail: AutomationDefinitionDetail,
+        options?: Readonly<{ replaceEqualRevision?: boolean }>) => AutomationDefinition;
     removeAutomation: (automationId: string, removedRevision?: number) => void;
     setAutomationRuns: (
         automationId: string,
@@ -674,6 +679,15 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                     }
                     : null,
             })),
+        applyAutomationDefinitionDetail: (detail, options) => {
+            const state = get();
+            const current = state.automations[detail.id];
+            const projected = applyAutomationDefinitionDetail(current, detail, options);
+            if (projected === current) return current;
+            const linked = projectAutomationDefinitionSessionLink({ automation: projected });
+            state.upsertAutomation(linked);
+            return linked;
+        },
         removeAutomation: (automationId, removedRevision) => {
             set((state) => {
                 if (state.profileScope && !triggerReceiptOrdering.admitRemoval(state.profileScope, automationId, removedRevision)) return state;

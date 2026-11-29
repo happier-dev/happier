@@ -19835,6 +19835,7 @@ settingsSession: {
               causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Antwortet ${status}, erwartet ${expected}`,
               failureStreak: ({ count }: { count: number }) => `${count} Checks in Folge`,
               editCheck: "Check bearbeiten",
+              deleteCheck: "Check löschen",
               uptime: ({ percent }: { percent: string }) => `${percent} erreichbar in 30 Tagen`,
               sizeAbout: ({ size }: { size: string }) => `etwa ${size}`,
               sizeLabel: "Größe",

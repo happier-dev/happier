@@ -19746,6 +19746,7 @@ settingsSession: {
           causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Responde ${status}, se esperaba ${expected}`,
           failureStreak: ({ count }: { count: number }) => `${count} comprobaciones seguidas`,
           editCheck: "Editar comprobación",
+          deleteCheck: "Eliminar comprobación",
           uptime: ({ percent }: { percent: string }) => `${percent} activo en 30 días`,
           sizeAbout: ({ size }: { size: string }) => `unos ${size}`,
           sizeLabel: "Tamaño",

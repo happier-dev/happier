@@ -336,6 +336,7 @@ export type WorkflowTriggerDraftSeedIntent = Readonly<{
     /** The watched resource is independent of the controller the author selects later. */
     nativeEvent?: Extract<WorkflowActivityLiveFact, { kind: 'machine' }>;
     deploymentEvent?: WorkflowDraftDeploymentEventSeedV1;
+    deploymentEnvironmentName?: string;
 }>;
 export type WorkflowTriggerIncomplete = Readonly<{
     pending: readonly Readonly<{ clientId: string; when: TriggerWhenValue; enabled?: boolean } & WorkflowTriggerDraftSeedIntent>[];
@@ -356,11 +357,14 @@ export function projectWorkflowDraftIncompleteTriggers(incomplete: WorkflowTrigg
 }
 
 export function createWorkflowTriggerIncompleteSeed(intent?: WorkflowTriggerDraftSeedIntent): WorkflowTriggerIncomplete | undefined {
-    if (intent?.eventSeed === undefined && intent?.nativeEvent === undefined) return undefined;
+    const { eventSeed, nativeEvent, deploymentEvent, deploymentEnvironmentName } = intent ?? {};
+    if (eventSeed === undefined && nativeEvent === undefined && deploymentEvent === undefined) return undefined;
     return { pending: [{ clientId: createWorkflowTriggerClientId(), when: { kind: 'pluginEvent', value: null,
-        ...(intent.eventSeed === undefined ? {} : { eventRef: intent.eventSeed.eventRef }) },
-        ...(intent.eventSeed === undefined ? {} : { eventSeed: intent.eventSeed }),
-        ...(intent.nativeEvent === undefined ? {} : { nativeEvent: intent.nativeEvent }) }], edits: {} };
+        ...(eventSeed === undefined ? {} : { eventRef: eventSeed.eventRef }) },
+        ...(eventSeed === undefined ? {} : { eventSeed }),
+        ...(nativeEvent === undefined ? {} : { nativeEvent }),
+        ...(deploymentEvent === undefined ? {} : { deploymentEvent }),
+        ...(deploymentEnvironmentName === undefined ? {} : { deploymentEnvironmentName }) }], edits: {} };
 }
 
 export type WorkflowTriggerRowRef =

@@ -23,8 +23,9 @@ import { createWorkflowEditorReadable, type WorkflowEditorDraftStore } from '../
 import { useWorkflowEditorHistory, workflowEditorSnapshotsEqual, type WorkflowEditorHistoryControls } from '../editor/useWorkflowEditorHistory';
 import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkflowEditorDefinition, type PendingWorkflowDefinitionCreate, type WorkflowEditorSavedRevision } from '../editor/saveWorkflowEditorDefinition';
 import { useWorkflowTriggerEditing, type WorkflowTriggerEditing } from '../triggers/useWorkflowTriggerEditing';
-import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
-import { createWorkflowTriggerIncompleteSeed, projectWorkflowDraftIncompleteTriggers } from '../triggers/workflowTriggerStarts';
+import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, projectWorkflowTriggerEvents, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
+import { createWorkflowTriggerIncompleteSeed, EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, projectWorkflowDraftIncompleteTriggers } from '../triggers/workflowTriggerStarts';
+import { enrollWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
 import { formatTriggerSetSentence, type TriggerSummaryContext, type TriggerSummarySource } from '../triggers/formatTriggerSummary';
 import { prepareWorkflowSentenceEditorEntry, type WorkflowSentenceEditorIntent } from './workflowSentenceAuthoring';
 
@@ -103,6 +104,8 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
         ...(source.intent.lifetimeSession === undefined ? {} : { lifetimeSession: source.intent.lifetimeSession }),
         ...(source.intent.startContext?.session === undefined ? {} : { sessionIntake: source.intent.startContext.session }),
         accountLifetime: source.lifetime, ...(source.incomplete === undefined ? {} : { initialIncomplete: source.incomplete }) });
+    const incompleteRef = React.useRef(triggers.incomplete);
+    incompleteRef.current = triggers.incomplete;
     React.useEffect(() => {
         if (source.intent.trigger === undefined) return;
         triggers.setDraft(editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: randomUUID(),
@@ -148,24 +151,56 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
         const isCurrent = () => mounted.current && lifetime?.isCurrent() === true;
         if (!isCurrent() || lifetime === null) return { status: 'unavailable' };
         if (savingRef.current) return { status: 'refused', reason: 'save_pending' };
-        if (!triggers.complete) return { status: 'refused', reason: 'invalid_workflow' };
+        const incomplete = triggers.incomplete;
+        if (Object.keys(incomplete.edits).length > 0 || incomplete.pending.some(row => row.deploymentEvent === undefined)) {
+            setFailed(t('workflows.save.failedBody'));
+            return { status: 'refused', reason: 'invalid_workflow' };
+        }
         const draft = source.store.get();
         const description = settingsRef.current.description;
         const changed = savedRef.current === null || !workflowEditorSnapshotsEqual(draft, baseline.current.draft)
             || description !== baseline.current.description;
         const projectTarget = projectRef.current;
         const projectChanged = !pluginJsonValuesEqual(projectTarget, savedProjectRef.current);
-        if (!changed && !projectChanged && !triggers.dirty) return { status: 'unchanged' };
-        const validation = validateWorkflowEditorDraft(draft, { triggerEvents: triggers.triggerEvents });
-        if (!validation.valid || validation.normalizedDefinition === undefined) return { status: 'refused', reason: 'invalid_workflow' };
+        if (!changed && !projectChanged && !triggers.dirty && incomplete.pending.length === 0) return { status: 'unchanged' };
         history.commit();
+        const draftRevision = history.getRevision();
         savingRef.current = true;
         setSaving(true);
         setFailed(null);
         try {
+            let preparedDraft = triggers.draft;
+            let events = { triggerEvents: triggers.triggerEvents, intendedTriggers: triggers.intendedTriggers };
+            if (incomplete.pending.length > 0) {
+                const runsOn = preparedDraft.context?.project ?? triggers.set?.project ?? projectTarget;
+                if (runsOn === null) {
+                    setFailed(t('automations.form.trigger.sourceUnavailable'));
+                    return { status: 'refused', reason: 'workflow_trigger_setup_required' };
+                }
+                for (const row of incomplete.pending) {
+                    const configured = await enrollWorkflowNativeTrigger(preparedDraft, row, runsOn.machineId, lifetime, operation?.signal, caller);
+                    if (!isCurrent() || draftRevision !== history.getRevision() || incompleteRef.current !== incomplete) {
+                        return { status: 'refused', reason: 'draft_retired' };
+                    }
+                    if (operation?.signal?.aborted) return { status: 'refused', reason: 'cancelled' };
+                    if (configured === null) {
+                        setFailed(t('automations.form.trigger.sourceUnavailable'));
+                        return { status: 'refused', reason: 'workflow_trigger_setup_required' };
+                    }
+                    preparedDraft = configured;
+                }
+                triggers.setDraft(preparedDraft);
+                triggers.updateIncomplete(() => EMPTY_WORKFLOW_TRIGGER_INCOMPLETE);
+                events = projectWorkflowTriggerEvents(triggers.set, preparedDraft);
+            }
+            const validation = validateWorkflowEditorDraft(draft, { triggerEvents: events.triggerEvents });
+            if (!validation.valid || validation.normalizedDefinition === undefined) {
+                setFailed(t('workflows.save.failedBody'));
+                return { status: 'refused', reason: 'invalid_workflow' };
+            }
             if (changed) {
                 const persisted = await saveWorkflowEditorDefinition({ draft, description, definition: validation.normalizedDefinition,
-                    ...(triggers.intendedTriggers === undefined ? {} : { intendedTriggers: triggers.intendedTriggers }),
+                    ...(events.intendedTriggers === undefined ? {} : { intendedTriggers: events.intendedTriggers }),
                     saved: savedRef.current, baseline: baseline.current, pendingCreate: pendingCreate.current,
                     retainCreate: (pending) => { pendingCreate.current = pending; }, accountLifetime: lifetime, caller, operation, isCurrent,
                     acknowledge: (result, acceptedDraft, acceptedDescription) => {
@@ -185,7 +220,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                 if (!lifetime.isCurrent()) throw new Error('Workflow Account retired while saving its project target');
                 savedProjectRef.current = projectTarget;
             }
-            const outcome = await triggers.save(persisted.definitionId, isCurrent, caller, operation);
+            const outcome = await triggers.save(persisted.definitionId, isCurrent, caller, operation, preparedDraft);
             if (!isCurrent()) return { status: 'refused', reason: 'draft_retired' };
             if (typeof outcome === 'object') { setFailed(outcome.message); return { status: 'refused', reason: outcome.code ?? 'trigger_save_failed' }; }
             return { status: 'applied' };
@@ -321,7 +356,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
         openInEditor: () => {
             if (source.lifetime === null) return null;
             const { step: _step, definition: _definition, project: _project, trigger: _trigger, eventSeed: _eventSeed, nativeEvent: _nativeEvent, payloadSchema: _payloadSchema,
-                lifetimeSession: _lifetimeSession, ...seed } = source.intent;
+                lifetimeSession: _lifetimeSession, deploymentEvent: _deploymentEvent, deploymentEnvironmentName: _environmentName, ...seed } = source.intent;
             return prepareWorkflowSentenceEditorEntry({ ...seed, ...(projectRef.current === null ? {} : { project: projectRef.current }),
                 ...(triggers.lifetimeSession === undefined ? {} : { lifetimeSession: triggers.lifetimeSession }),
                 ...settingsRef.current, name: source.store.get().name }, source.lifetime, { draft: source.store.get(),

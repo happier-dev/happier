@@ -589,17 +589,13 @@ import {
 import { buildUpdatedMachineFromSocketUpdate, fetchAndApplyMachines, type MachineDataKeyCacheEntry } from './engine/machines/syncMachines';
 import { fetchAndApplyAutomationRuns, fetchAndApplyAutomations, type AutomationRefreshOptions } from './engine/automations/syncAutomations';
 import { createPendingQueueRequest } from './engine/pending/createPendingQueueRequest';
-import {
-    applyAutomationDefinitionDetail,
-    markAutomationDefinitionContentUnavailable,
-} from './domains/automations/automationDefinitionProjection';
+import { markAutomationDefinitionContentUnavailable } from './domains/automations/automationDefinitionProjection';
 import {
     createAutomationRunDetailPrivateContentCurrentnessUnavailable,
     inspectAutomationRunDetailPrivateContent,
     resolveAutomationRunDetailAccountMaterial,
     type AutomationRunDetailRouteInspection,
 } from './domains/automations/automationRunDetailInspection';
-import { projectAutomationDefinitionSessionLink } from './domains/automations/automationSessionLink';
 import { readPluginEventAutomationEditSeed, type PluginEventAutomationEditSeed } from './domains/automations/pluginEventAutomationEditSeed';
 import { applyTodoSocketUpdates as applyTodoSocketUpdatesEngine, fetchTodos as fetchTodosEngine } from './engine/todos/syncTodos';
 import { fetchAndApplyAccountPets } from './domains/pets/syncAccountPets';
@@ -9582,37 +9578,7 @@ class Sync {
         if (!shouldContinue()) {
             throw new Error('Automation server-account scope changed');
         }
-        const current = storage.getState().automations[detail.id];
-        const projected = applyAutomationDefinitionDetail(current, detail, options);
-        if (projected === current) {
-            return current;
-        }
-        const linked = projectAutomationDefinitionSessionLink({ automation: projected });
-        if (!shouldContinue()) {
-            throw new Error('Automation server-account scope changed');
-        }
-        const currentAfterLinkResolution = storage.getState().automations[detail.id];
-        if (current && !currentAfterLinkResolution) {
-            return linked;
-        }
-        const rechecked = applyAutomationDefinitionDetail(currentAfterLinkResolution, detail, options);
-        if (rechecked === currentAfterLinkResolution) {
-            return currentAfterLinkResolution;
-        }
-        const recheckedWithLink = {
-            ...rechecked,
-            linkedExistingSessionId: (
-                rechecked.id === linked.id
-                && rechecked.templateVersion === linked.templateVersion
-                && rechecked.targetType === linked.targetType
-            )
-                ? linked.linkedExistingSessionId
-                : null,
-        };
-        if (shouldContinue()) {
-            storage.getState().upsertAutomation(recheckedWithLink);
-        }
-        return recheckedWithLink;
+        return storage.getState().applyAutomationDefinitionDetail(detail, options);
     }
 
     public async deleteAutomation(automationId: string): Promise<void> {

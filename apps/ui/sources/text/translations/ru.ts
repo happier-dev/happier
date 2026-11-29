@@ -19700,6 +19700,7 @@ settingsSession: {
           causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Отвечает ${status}, ожидалось ${expected}`,
           failureStreak: ({ count }: { count: number }) => `${count} проверок подряд`,
           editCheck: "Изменить проверку",
+          deleteCheck: "Удалить проверку",
           uptime: ({ percent }: { percent: string }) => `${percent} доступности за 30 дней`,
           sizeAbout: ({ size }: { size: string }) => `около ${size}`,
           sizeLabel: "Размер",

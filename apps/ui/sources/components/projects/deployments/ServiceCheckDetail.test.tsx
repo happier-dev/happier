@@ -33,6 +33,11 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+// Keep real menu items and selection while rendering the platform popover inline.
+vi.mock('@/components/ui/popover', async original => (await import('@/dev/testkit/mocks/popover'))
+  .createInlinePopoverModuleMock(original));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
+  .createModalModuleMock({ renderCustomModals: true }).module);
 
 // The real sync owner under the canonical Account/RPC boundary (the saved Check's edit seed is read through it).
 const rpc = createProviderSettingsHarness({ machines: [] });
@@ -242,7 +247,7 @@ it('keeps Address editing on the Check page when the saved source needs recovery
   }
 });
 
-async function restoreSavedHttpCheck() {
+async function restoreSavedHttpCheck(onDelete?: () => void) {
   const id = 'service-observer-offline';
   const checkId = 'readiness';
   const triggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333332');
@@ -281,6 +286,10 @@ async function restoreSavedHttpCheck() {
   }] });
   const scope = await account.restore({ machines: [observer], httpAnswers: {
     ['GET /v3/automations/' + id]: { body: detail },
+    ...(onDelete ? { ['DELETE /v3/automations/' + id]: { select: () => {
+      onDelete();
+      return { body: { ok: true } };
+    } } } : {}),
   } });
   storage.getState().applyMachineActivityUpdates([{ id: observer.id, active: false, activeAt: Date.now() - 3_600_000 }],
     { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
@@ -417,5 +426,41 @@ it('settles one exact saved HTTP Action and displays the newer result from its r
     transport.mockRestore();
     unpublish();
     await kit.dispose();
+  }
+});
+
+it('keeps a check after declining deletion and removes it after confirming', async () => {
+  const { ModalProvider } = await import('@/modal');
+  const { router } = await import('expo-router');
+  const { SERVICES_ROUTE } = await import('./deploymentNavigation');
+  const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+  const removed = vi.fn();
+  const { row } = await restoreSavedHttpCheck(removed);
+  const disposeLoader = await installRealActionExecutorModuleLoader();
+  const replace = vi.mocked(router.replace);
+  replace.mockClear();
+  const screen = await renderScreen(<ModalProvider><ServiceCheckDetail row={row} nowMs={NOW}
+    renderHeader={actions => actions} /></ModalProvider>);
+  try {
+    const chooseDelete = async (decision: 'approve' | 'reject') => {
+      await screen.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(screen.findByTestId('services.check.menu.delete')).not.toBeNull());
+      await screen.pressByTestIdAsync('services.check.menu.delete');
+      const decisionId = `actions.confirmation-review.decision-${decision}`;
+      await vi.waitFor(() => expect(screen.findByTestId(decisionId)).not.toBeNull());
+      expect(removed).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync(decisionId);
+    };
+    await vi.waitFor(() => expect(screen.findByTestId('services.check.settings.address')).not.toBeNull());
+    await chooseDelete('reject');
+    expect(removed).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+    await chooseDelete('approve');
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith(SERVICES_ROUTE));
+    expect(removed).toHaveBeenCalledOnce();
+    expect(storage.getState().automations[row.automationId]).toBeUndefined();
+  } finally {
+    await screen.unmount();
+    disposeLoader();
   }
 });

@@ -9,11 +9,12 @@ import { PLUGIN_EVENT_AUTOMATION_SECTIONS } from '@/sync/domains/plugins/ui/proj
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { callWorkflowAction, type WorkflowActionCallerContext } from '@/sync/domains/workflows/callWorkflowAction';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import type { WorkflowTriggerDraftSeedIntent } from './workflowTriggerStarts';
+import type { WorkflowTriggerDraftSeedIntent, WorkflowTriggerIncomplete } from './workflowTriggerStarts';
+import { editWorkflowTriggerDraft, type WorkflowTriggerDraft } from './workflowTriggerDraft';
 import { subjectStarterEventSeed } from './subjectTriggerStarters';
 import { readWorkflowEventDraftSeed } from '../events/workflowEventFacts';
 
-export async function prepareWorkflowNativeTrigger(
+async function prepareWorkflowNativeTrigger(
     source: WorkflowTriggerDraftSeedIntent,
     runsOnMachineId: string,
     accountLifetime: ServerAccountScopeLifetime,
@@ -24,7 +25,8 @@ export async function prepareWorkflowNativeTrigger(
     const load = (target: Readonly<{ machineId: string; serverId: string | null }>) => loadDaemonMergedProjectionInputs({
         ...target, sections: PLUGIN_EVENT_AUTOMATION_SECTIONS, accountLifetime, signal,
     });
-    const machineId = source.nativeEvent?.machineId ?? runsOnMachineId;
+    const machineId = source.nativeEvent?.machineId
+        ?? (source.deploymentEvent ? source.eventSeed?.monitoringMachineId : undefined) ?? runsOnMachineId;
     const projection = await load({ machineId, serverId });
     const eligibleEvents = projection?.automationEligibleEvents ?? [];
     if (signal?.aborted || !accountLifetime.isCurrent()) return null;
@@ -100,4 +102,18 @@ export async function prepareWorkflowNativeTrigger(
         return null;
     }
     return { trigger: { ...setup.trigger, subject }, payloadSchema: eligible.event.payloadSchema };
+}
+
+/** Enrollment completes the existing draft row, including its identity and enabled choice. */
+export async function enrollWorkflowNativeTrigger(
+    draft: WorkflowTriggerDraft,
+    row: WorkflowTriggerIncomplete['pending'][number],
+    runsOnMachineId: string,
+    lifetime: ServerAccountScopeLifetime,
+    signal?: AbortSignal,
+    caller?: WorkflowActionCallerContext,
+): Promise<WorkflowTriggerDraft | null> {
+    const configured = await prepareWorkflowNativeTrigger(row, runsOnMachineId, lifetime, signal, caller);
+    return configured === null ? null : editWorkflowTriggerDraft(draft, { kind: 'add', clientId: row.clientId,
+        trigger: { ...configured.trigger, enabled: row.enabled ?? true }, payloadSchema: configured.payloadSchema });
 }

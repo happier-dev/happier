@@ -14495,6 +14495,7 @@ settingsSession: {
             domainTemporaryOriginUnreachable: "供應商無法存取此服務。",
             domainTemporaryOriginStopped: "服務停止時，連結也已停止。",
             services: {
+                deleteCheck: "刪除檢查",
                 checkEditUnavailableOnMachine: ({ machine }: { machine: string }) => `目前無法在 ${machine} 上編輯這項檢查。上方顯示已儲存的值。`,
                 checkEditSourceUnreachable: "無法讀取此檢查已儲存的設定。",
                 addCheckOpening: ({ machine }: { machine: string }) => `正在 ${machine} 上開啟檢查表單…`,

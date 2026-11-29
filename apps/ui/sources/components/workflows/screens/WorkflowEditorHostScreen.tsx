@@ -90,7 +90,7 @@ import {
 import { useWorkflowDetachedRunSupport } from '../run/useWorkflowDetachedRunSupport';
 import { resolveContextualWorkflowProjectTarget, resolveWorkflowProjectTargetOnMachine } from './resolveContextualWorkflowTarget';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
-import { prepareWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
+import { enrollWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
 import { readWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { deriveWorkflowPlanRunId, readWorkflowPlanResult, startWorkflowPlanReview } from '@/sync/domains/workflows/workflowPlanReview';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
@@ -806,7 +806,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (definitionDraftSeed?.incompleteTriggers !== undefined) return definitionDraftSeed.incompleteTriggers;
         return createWorkflowTriggerIncompleteSeed(definitionDraftSeed
             ?? (catalogEventSeed === undefined ? undefined : { eventSeed: catalogEventSeed }));
-    }, [authoringSourceKey, catalogEventSeed, definitionDraftSeed?.eventSeed, definitionDraftSeed?.nativeEvent, definitionDraftSeed?.incompleteTriggers]);
+    }, [authoringSourceKey, catalogEventSeed, definitionDraftSeed?.eventSeed, definitionDraftSeed?.nativeEvent, definitionDraftSeed?.deploymentEvent,
+        definitionDraftSeed?.deploymentEnvironmentName, definitionDraftSeed?.incompleteTriggers]);
     const triggers = useWorkflowTriggerEditing({ definitionId: saved?.definitionId ?? null, sourceKey: authoringSourceKey, projectTarget,
         ...(definitionDraftSeed?.lifetimeSession === undefined ? {} : { lifetimeSession: definitionDraftSeed.lifetimeSession }),
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
@@ -1268,12 +1269,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         }));
                     if (runsOn === null) return { status: 'refused', reason: 'workflow_trigger_setup_required' };
                     for (const row of observationRows) {
-                        const configured = await prepareWorkflowNativeTrigger(row, runsOn.machineId, lifetime, signal, caller);
+                        const configured = await enrollWorkflowNativeTrigger(next, row, runsOn.machineId, lifetime, signal, caller);
                         if (!isCurrent() || draftRevision !== history.getRevision()) return { status: 'refused', reason: 'draft_retired' };
                         if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };
                         if (!configured) return { status: 'refused', reason: 'workflow_trigger_setup_required' };
-                        next = editWorkflowTriggerDraft(next, { kind: 'add', clientId: row.clientId,
-                            trigger: { ...configured.trigger, enabled: row.enabled ?? true }, payloadSchema: configured.payloadSchema });
+                        next = configured;
                     }
                     if (triggers.set === null && project === null) {
                         next = editWorkflowTriggerDraft(next, { kind: 'setContext', context: { ...next.context, project: runsOn } });

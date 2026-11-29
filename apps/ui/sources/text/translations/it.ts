@@ -19748,6 +19748,7 @@ settingsSession: {
           causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Risponde ${status}, atteso ${expected}`,
           failureStreak: ({ count }: { count: number }) => `${count} controlli di fila`,
           editCheck: "Modifica controllo",
+          deleteCheck: "Elimina controllo",
           uptime: ({ percent }: { percent: string }) => `${percent} attivo in 30 giorni`,
           sizeAbout: ({ size }: { size: string }) => `circa ${size}`,
           sizeLabel: "Dimensione",

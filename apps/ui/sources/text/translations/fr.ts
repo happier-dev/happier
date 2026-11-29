@@ -19620,6 +19620,7 @@ settingsSession: {
           causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Répond ${status}, attendu ${expected}`,
           failureStreak: ({ count }: { count: number }) => `${count} vérifications d’affilée`,
           editCheck: "Modifier la vérification",
+          deleteCheck: "Supprimer la vérification",
           uptime: ({ percent }: { percent: string }) => `${percent} disponible sur 30 jours`,
           sizeAbout: ({ size }: { size: string }) => `environ ${size}`,
           sizeLabel: "Taille",

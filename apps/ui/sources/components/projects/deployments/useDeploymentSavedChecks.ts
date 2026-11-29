@@ -47,25 +47,24 @@ export function useDeploymentSavedChecks(
                 href: buildServiceCheckHref({ automationId: source.automationId, triggerId: source.triggerId, checkId: check.checkId }), healthStatus: observedSavedCheckStatus(result, source, check.checkId) };
         })) ?? [];
     }, [sources, environmentId, environmentName, result]);
-    const remove = React.useMemo(() => lifetime ? createRemoval(lifetime) : null, [lifetime]);
-    return { status: snapshot?.definitions.status ?? 'loading', failure: snapshot?.definitions.failure, rows, retry, remove };
+    return { status: snapshot?.definitions.status ?? 'loading', failure: snapshot?.definitions.failure, rows, retry };
 }
 
-function createRemoval(lifetime: ServerAccountScopeLifetime) {
+export async function removeCheckFromSharedHealthSource(lifetime: ServerAccountScopeLifetime,
+    { automationId, triggerId, checkId, machineId }: Readonly<{ automationId: string; triggerId: string; checkId: string; machineId: string }>,
+    operation?: UiActionOperation) {
+    if (!lifetime.isCurrent()) throw new HappyError('action_account_scope_changed', false, { code: 'action_account_scope_changed' });
     const execute = createFrontDoorUiActionExecutor(undefined, {
         serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
     });
-    return async ({ source, check }: DeploymentSavedCheck, operation?: UiActionOperation) => {
-        if (!lifetime.isCurrent()) throw new HappyError('action_account_scope_changed', false, { code: 'action_account_scope_changed' });
-        try {
-            return savedHealthRemovalResultSchema.parse(await execute('action.invoke', {
-                action: HEALTH_REMOVE_ACTION_REF,
-                input: { automationId: source.automationId, triggerId: source.triggerId, checkId: check.checkId },
-            }, { ...operation, externalActionTarget: { kind: 'machine', machineId: source.observer.machineId } }));
-        } catch (error) {
-            const approval = readActionApprovalRequestCreatedError(error);
-            if (approval) return { status: 'approvalRequested' as const, ...approval };
-            throw error;
-        }
-    };
+    try {
+        return savedHealthRemovalResultSchema.parse(await execute('action.invoke', {
+            action: HEALTH_REMOVE_ACTION_REF,
+            input: { automationId, triggerId, checkId },
+        }, { ...operation, externalActionTarget: { kind: 'machine', machineId } }));
+    } catch (error) {
+        const approval = readActionApprovalRequestCreatedError(error);
+        if (approval) return { status: 'approvalRequested' as const, ...approval };
+        throw error;
+    }
 }

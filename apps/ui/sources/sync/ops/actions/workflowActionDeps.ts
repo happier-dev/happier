@@ -289,7 +289,13 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
         }),
         create: (input) => current(() => createAutomationDefinition(account.credentials, input, account)),
-        reconcile: (automationId, input) => current(() => reconcileAutomationDefinition(account.credentials, automationId, input, account)),
+        reconcile: async (automationId, input) => {
+            const detail = await current(() => reconcileAutomationDefinition(account.credentials, automationId, input, account));
+            if (areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
+                storage.getState().applyAutomationDefinitionDetail(detail, { replaceEqualRevision: true });
+            }
+            return detail;
+        },
         delete: (automationId) => current(() => deleteAutomationDefinition(account.credentials, automationId, account)),
         runNow: (automationId, options) => current(() => runAutomationDefinitionNow(account.credentials, automationId, account, options)),
     };

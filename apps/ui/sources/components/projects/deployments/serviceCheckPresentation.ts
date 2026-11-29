@@ -147,6 +147,7 @@ export type ServiceCheckSettings = Readonly<{
   periodMs: number;
   failuresBeforeAlert: number;
   alertChannels: number;
+  sourceCheckCount: number;
   /** The Machine that runs the check; null when results arrive by webhook. */
   observerMachineId: string | null;
   /** The Machine whose service is checked, when the subject is a Machine service. */
@@ -294,6 +295,7 @@ export function readServiceCheckSettings(
     periodMs: check.periodMs,
     failuresBeforeAlert: check.consecutiveFailuresBeforeAlerting,
     alertChannels: source.alerts?.channels.length ?? 0,
+    sourceCheckCount: source.checks.length,
     observerMachineId: seed.observation.kind === 'durablePush' ? null : seed.observation.watcherMaterializationRef.machineId,
     subjectMachineId: source.subject.kind === 'machineService' ? source.subject.machineId : null,
     label: seed.source.displayLabel,

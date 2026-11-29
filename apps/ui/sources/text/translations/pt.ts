@@ -19852,6 +19852,7 @@ settingsSession: {
           causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Responde ${status}, esperado ${expected}`,
           failureStreak: ({ count }: { count: number }) => `${count} verificações seguidas`,
           editCheck: "Editar verificação",
+          deleteCheck: "Excluir verificação",
           uptime: ({ percent }: { percent: string }) => `${percent} no ar em 30 dias`,
           sizeAbout: ({ size }: { size: string }) => `cerca de ${size}`,
           sizeLabel: "Tamanho",

@@ -304,7 +304,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         setPending(current => next === null
             ? current.some(item => item.clientId === clientId)
                 ? current.map(item => item.clientId === clientId
-                    ? { ...item, when, ...(readWorkflowTriggerStartId(item.when) === readWorkflowTriggerStartId(when) ? {} : { eventSeed: undefined, nativeEvent: undefined, deploymentEvent: undefined }) }
+                    ? { ...item, when, ...(readWorkflowTriggerStartId(item.when) === readWorkflowTriggerStartId(when) ? {} : { eventSeed: undefined, nativeEvent: undefined, deploymentEvent: undefined, deploymentEnvironmentName: undefined }) }
                     : item) : [...current, { clientId, when }]
             : current.filter(item => item.clientId !== clientId));
         if (next !== null) change(next);
@@ -332,15 +332,19 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         const native = item.nativeEvent;
         const name = native === undefined ? null : machineNamesById[native.machineId] ?? null;
         const selected = readSelectedPluginStart(item.when);
-        const reason = native !== undefined ? native.machineId === placement.machineId && name === null ? catalogReason : null
+        const environment = item.deploymentEvent
+            ? item.deploymentEnvironmentName ?? t('projects.deployments.review.environment') : undefined;
+        const reason = environment !== undefined ? null
+            : native !== undefined ? native.machineId === placement.machineId && name === null ? catalogReason : null
             : item.when.kind !== 'pluginEvent' ? null
                 : selected?.failure ? resolvePluginEventSourceFailureCopy(selected.failure) ?? t('automations.form.trigger.sourceUnavailable')
                     : catalog.status === 'ready' && selected !== null ? null : catalogReason;
         return { item, reason,
             title: native !== undefined ? formatWorkflowMachineEventTitle(native, name)
-                : startTitle(item.when) || (item.when.kind === 'pluginEvent' ? t('automations.form.trigger.chooseEvent') : ''),
-            nativeSourceName: native === undefined ? undefined : name ?? t('workflows.events.someMachine'),
-            incomplete: native === undefined || name === null,
+                : startTitle(item.when) || (environment !== undefined ? t('workflows.triggers.guided.starter.deploymentFailed')
+                    : item.when.kind === 'pluginEvent' ? t('automations.form.trigger.chooseEvent') : ''),
+            nativeSourceName: environment ?? (native === undefined ? undefined : name ?? t('workflows.events.someMachine')),
+            incomplete: environment === undefined && (native === undefined || name === null),
         };
     });
     // The shared status line reads each distinct reason once.

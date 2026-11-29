@@ -9,7 +9,7 @@ import { buildTriggerDefinition } from '../triggers/sessionTriggerForm';
 import type { WorkflowTriggerStartContext } from '../triggers/workflowTriggerStarts';
 
 export type WorkflowSentenceEditorIntent = Readonly<Pick<WorkflowDefinitionDraftSeed,
-    'name' | 'description' | 'definition' | 'trigger' | 'payloadSchema' | 'eventSeed' | 'nativeEvent' | 'project' | 'lifetimeSession' | 'startContext' | 'executionTarget'> & {
+    'name' | 'description' | 'definition' | 'trigger' | 'payloadSchema' | 'eventSeed' | 'nativeEvent' | 'deploymentEvent' | 'deploymentEnvironmentName' | 'project' | 'lifetimeSession' | 'startContext' | 'executionTarget'> & {
     step?: WorkflowActionLeafV1;
 }>;
 

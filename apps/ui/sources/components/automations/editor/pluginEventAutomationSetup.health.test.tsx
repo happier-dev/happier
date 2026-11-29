@@ -203,6 +203,13 @@ it.each([
     const accountId = 'deployment-guided-preset';
     const serverIdentityId = 'srv_deployment_guided';
     const http = createHomeHubArtifactHttpBoundary(accountId);
+    const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+    const automations = createWorkflowAutomationHttpBoundary();
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const { createAuthoringMemoryHttpBoundary } = await import('@/dev/testkit/mocks/authoringMemoryHttp');
+    const memory = createAuthoringMemoryHttpBoundary();
+    const { automationSubjectKeyV1 } = await import('@happier-dev/protocol/automations/automationSubjectV1');
     // The guided editor demands its Machine declaration body by digest (exact read).
     let exactIntentRead: unknown = null;
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://deployment-guided.test',
@@ -215,12 +222,25 @@ it.each([
             if (path === '/v3/automations/query') {
                 const query = JSON.parse(String(init?.body));
                 if (query.subject) {
-                    return Response.json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 });
+                    const wanted = automationSubjectKeyV1(query.subject);
+                    const attached = automations.creates.flatMap(created => created.triggers.flatMap(({ triggerId, trigger }) => {
+                        if (trigger.kind !== 'pluginEvent') return [];
+                        const key = 'triggerDefinitionEnvelope' in trigger ? trigger.subjectKey
+                            : trigger.subject ? automationSubjectKeyV1(trigger.subject) : undefined;
+                        return key !== wanted ? [] : [{
+                            automationId: created.automationId, triggerId, workflowDefinitionId: created.workflowDefinitionId,
+                            revision: 0, enabled: created.enabled && trigger.enabled, relation: 'direct',
+                            summary: { kind: trigger.kind, eventRef: trigger.eventRef },
+                            setUpBy: { accountId, displayName: null },
+                        }];
+                    }));
+                    return Response.json({ automations: [], attached, nextCursor: null, skippedNotSharedCount: 0 });
                 }
-                return Response.json({ automations: [], nextCursor: null });
             }
-            if (path === '/v3/automations') return Response.json({ automations: [], nextCursor: null });
-            return http.request(input, init);
+            const url = new URL(String(input));
+            return await memory.handle(url, init) ?? await automations.handle(url, init)
+                ?? (path.startsWith('/v1/artifacts') ? await artifacts.handle(path + url.search, init) : null)
+                ?? http.request(input, init);
         } });
     const { storage } = await import('@/sync/domains/state/storage');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -296,7 +316,7 @@ it.each([
                 happyHomeDir: '/home/controller', homeDir: '/home/controller' } });
         storage.getState().applyMachines([controller], true, { sourceServerId: connection.serverId });
         screen = await renderScreen(<ListPresentationProvider value="page"><SubjectTriggersSection subject={{ kind: 'environment',
-            environmentId: setupInput.environmentId, machineId: 'runtime-machine' }} subjectName="Production"
+            environmentId: setupInput.environmentId, machineId }} subjectName="Production"
             controllerMachineId={machineId} deploymentSourceName="Application checkout"
             deploymentEnvironment={{ serverId: connection.serverId, projectSourceId: 'source-checkout',
                 environmentId: setupInput.environmentId }} /></ListPresentationProvider>);
@@ -315,7 +335,11 @@ it.each([
         const seed = readWorkflowDefinitionDraftSeed(String(route.params?.definitionDraftSeedId), lifetime.scope);
         const eventSeed = seed?.incompleteTriggers?.pending[0]?.eventSeed;
         if (!eventSeed) throw new Error('Expected the source enrollment intent in the ordinary draft');
-        expect(seed).toMatchObject({ name: 'Production', initialView: 'sentence' });
+        expect.soft(seed).toMatchObject({ name: 'Production', initialView: 'sentence',
+            incompleteTriggers: { pending: [{ deploymentEvent: { environment: {
+                serverId: connection.serverId, projectSourceId: 'source-checkout', environmentId: setupInput.environmentId,
+            }, filter: null } }] },
+        });
         expect(eventSeed).toMatchObject({
             eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed, monitoringMachineId: machineId, setupInput,
         });
@@ -399,6 +423,41 @@ it.each([
         expect(screen.findByType(TriggerPluginEventRows).props.when).toMatchObject({ kind: 'pluginEvent', value: {
             eventRef: event.event.identity, sourceConfig: expect.objectContaining(setupInput),
         } });
+        const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
+        const { useWorkflowSentenceDraft } = await import('@/components/workflows/authoring/useWorkflowSentenceDraft');
+        const { useWorkflowSessionBinding } = await import('@/components/workflows/editor/useWorkflowSessionBinding');
+        if (!seed) throw new Error('Expected the Environment workflow seed');
+        const close = vi.fn();
+        const draft = await renderHook(() => {
+            const draftSource = seed.incompleteTriggers?.pending[0];
+            const sentence = useWorkflowSentenceDraft({ name: seed.name, project: seed.project,
+                eventSeed: draftSource?.eventSeed, deploymentEvent: draftSource?.deploymentEvent,
+                deploymentEnvironmentName: draftSource?.deploymentEnvironmentName, step: {
+                kind: 'action', id: 'message', actionId: 'session.message.send', input: {
+                    sessionId: { kind: 'literal', value: 'addressed-session' },
+                    message: { kind: 'literal', value: 'Inspect the failed deployment.' },
+                },
+            } }, lifetime, close);
+            useWorkflowSessionBinding({ context: { scope: lifetime.scope, draft: sentence.draftStore.get(), editable: true,
+                whereMachineId: sentence.project?.machineId ?? null, candidates: [] }, onChange: sentence.onChange,
+                whereName: null, machineName: id => id, draftActions: sentence.draftActions });
+            return sentence;
+        });
+        try {
+            await act(async () => { await draft.getCurrent().saveFromUi(); });
+            expect(draft.getCurrent().failed).toBeNull();
+            expect(close).toHaveBeenCalledOnce();
+            expect(automations.creates).toHaveLength(1);
+            const { listWorkflowTriggerPage } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const page = await listWorkflowTriggerPage({ subject: { kind: 'environment',
+                serverId: connection.serverId, environmentId: setupInput.environmentId } }, { accountLifetime: lifetime });
+            expect(page.attached).toMatchObject([{
+                automationId: automations.creates[0]?.automationId, relation: 'direct',
+                summary: { kind: 'pluginEvent', eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed },
+            }]);
+        } finally {
+            await draft.unmount();
+        }
     } finally {
         setupResponse.resolve();
         await screen?.unmount();
@@ -1085,12 +1144,19 @@ it.each([
             const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
             const definition = automations.rows.get(automationId);
             if (!definition || !('field' in fixture)) throw new Error('Expected the saved native Check');
-            screen = await renderScreen(<ServiceCheckDetail nowMs={Date.now()} row={{ kind: 'configuredCheck', key: automationId,
-                scope: lifetime.scope, automationId, triggerId, native: createAutomationDefinitionSummary(definition),
-                definitionFacts: { kind: 'available', observerMachineId: machineId, checks: [{ checkId: 'saved', name: 'Readiness',
-                    targetLabel: legacy ? fixture.original : null, periodMs: 60_000, domainId: null, keyFlow: null }] },
-                lastResults: { kind: 'available', checks: [] },
-            }} />);
+            const summary = createAutomationDefinitionSummary(definition);
+            const originalAddress = legacy ? fixture.original : null;
+            const scope = lifetime.scope;
+            function SavedCheck() {
+                const native = storage(state => state.automations[automationId]) ?? summary;
+                return <ServiceCheckDetail nowMs={Date.now()} row={{ kind: 'configuredCheck', key: automationId,
+                    scope, automationId, triggerId, native,
+                    definitionFacts: { kind: 'available', observerMachineId: machineId, checks: [{ checkId: 'saved', name: 'Readiness',
+                        targetLabel: originalAddress, periodMs: 60_000, domainId: null, keyFlow: null }] },
+                    lastResults: { kind: 'available', checks: [] },
+                }} />;
+            }
+            screen = await renderScreen(<SavedCheck />);
             const address = screen.findAllByType(Item).find(row => row.props.testID === 'services.check.settings.address');
             if (!legacy) expect(address).toBeUndefined();
             if (!legacy) await waitForHomeGovernance(() => expect(screen!.findAllByType(Item)
@@ -1150,15 +1216,34 @@ it.each([
             }
             await submit();
         }
-        if (fromCheckSettings) await waitForHomeGovernance(() => expect(automations.rows.get(automationId)?.templateVersion).toBe(2));
+        if (fromCheckSettings) {
+            await waitForHomeGovernance(() => {
+                expect(automations.rows.get(automationId)?.templateVersion).toBe(2);
+                expect(storage.getState().automations[automationId]).toMatchObject({
+                    templateVersion: 2, detail: { kind: 'available', templateVersion: 2 },
+                });
+            });
+        }
         const persisted = await listWorkflowTriggerPage({ automationId, triggerId });
         expect(persisted.sets).toMatchObject([{ revision: 2, triggers: [{ id: triggerId, revision: 1 }] }]);
         expect(persisted.triggerDefinition).toMatchObject({ triggerId, definition: {
             sourceConfig: editedConfig,
         } });
-        if (legacy) expect(automations.rows.get(automationId)?.triggers[0]).toMatchObject({
-            eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
-        });
+        if (legacy) {
+            expect(automations.rows.get(automationId)?.triggers[0]).toMatchObject({ eventRef: HEALTH_CHECK_EVENT_REFS_V1.status });
+            const { Switch } = await import('@/components/ui/forms/Switch');
+            const readPause = () => screen!.findAllByType(Switch).find(item => item.props.testID === 'services.check.settings.paused.switch');
+            await waitForHomeGovernance(() => expect(readPause()?.props.value).toBe(false));
+            for (const paused of [true, false]) {
+                const changePause = readPause()?.props.onValueChange;
+                if (!changePause) throw new Error('Expected the saved Check pause control');
+                await act(async () => { changePause(paused); });
+                await waitForHomeGovernance(() => {
+                    expect(automations.rows.get(automationId)?.enabled).toBe(!paused);
+                    expect(readPause()?.props).toMatchObject({ value: paused, disabled: false });
+                });
+            }
+        }
     } finally {
         pendingSetup.resolve();
         modal.mockRestore();

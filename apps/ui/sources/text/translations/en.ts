@@ -23115,6 +23115,7 @@ const enProjects = {
         causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Answers ${status}, expected ${expected}`,
         failureStreak: ({ count }: { count: number }) => `${count} checks in a row`,
         editCheck: "Edit check",
+        deleteCheck: "Delete check",
         uptime: ({ percent }: { percent: string }) => `${percent} up over 30 days`,
         sizeAbout: ({ size }: { size: string }) => `about ${size}`,
         sizeLabel: "Size",

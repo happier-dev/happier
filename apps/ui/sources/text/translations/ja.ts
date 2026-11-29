@@ -19660,6 +19660,7 @@ settingsSession: {
           causeAnswered: ({ status, expected }: { status: string; expected: string }) => `応答 ${status}、期待値 ${expected}`,
           failureStreak: ({ count }: { count: number }) => `${count} 回連続`,
           editCheck: "チェックを編集",
+          deleteCheck: "チェックを削除",
           uptime: ({ percent }: { percent: string }) => `30日間の稼働率 ${percent}`,
           sizeAbout: ({ size }: { size: string }) => `約 ${size}`,
           sizeLabel: "サイズ",

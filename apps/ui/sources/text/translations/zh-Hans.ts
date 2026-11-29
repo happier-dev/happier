@@ -19366,6 +19366,7 @@ settingsSession: {
           causeAnswered: ({ status, expected }: { status: string; expected: string }) => `响应 ${status}，期望 ${expected}`,
           failureStreak: ({ count }: { count: number }) => `连续 ${count} 次检查`,
           editCheck: "编辑检查",
+          deleteCheck: "删除检查",
           uptime: ({ percent }: { percent: string }) => `30 天可用率 ${percent}`,
           sizeAbout: ({ size }: { size: string }) => `约 ${size}`,
           sizeLabel: "大小",
