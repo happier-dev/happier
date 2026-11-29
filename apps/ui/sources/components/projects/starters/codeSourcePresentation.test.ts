@@ -20,6 +20,10 @@ describe('Deploy an app → Your code row facts', () => {
         expect(describeCodeSource(repository, observed({ dockerfile: 'present', compose: 'present' },
             [{ file: 'go.mod', framework: null, runtime: { name: 'Go', version: '1.23' } }])))
             .toBe(`acme/invoices · Go 1.23 · ${t('newApp.hasCompose')}`);
+        // The detector reports package names; the row names the product.
+        expect(describeCodeSource(repository, observed({ dockerfile: 'absent', compose: 'absent' },
+            [{ file: 'package.json', framework: 'next', runtime: { name: 'node', version: '>=20' } }])))
+            .toBe('acme/invoices · Next.js');
     });
     it('never turns unknown into absence, and keeps the provider when nothing was observed', () => {
         expect(describeCodeSource(repository, observed({ dockerfile: 'unknown', compose: 'unknown' }, [])))

@@ -4,6 +4,7 @@ import type { ProjectDefinitionDetectionV1 } from '@happier-dev/protocol/workspa
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { describeDetectedApplicationStack } from '@/components/projects/sources/detectedApplicationStack';
 import { t } from '@/text';
 import { deploymentActionRefusalRemedy } from './deploymentPresentation';
 
@@ -39,17 +40,29 @@ export function DeploymentPreparationRecognized({ read, onRetry }: Readonly<{
         { key: 'compose', label: 'Compose', status: rootFiles?.compose },
         { key: 'environment-example', label: '.env.example', status: environmentExample },
     ];
+    const stacks = applications.map(app => describeDetectedApplicationStack(app));
+    // A partial read that learned nothing is one fact, not a column of Unknowns: the line that explains it stands alone.
+    const nothingRead = partial && !healthPath && files.every(file => file.status !== 'present' && file.status !== 'absent')
+        && applications.every((app, index) => stacks[index] === null && app.port === null);
+    if (nothingRead) return <ItemGroup testID={SECTION_ID} title={t('projects.deployments.preparation.recognized')}>
+        <Item testID={`${SECTION_ID}.unread`} mode="info" title={t('projects.deployments.preparation.recognizedPartial')} showChevron={false} />
+    </ItemGroup>;
     return <ItemGroup testID={SECTION_ID} title={t('projects.deployments.preparation.recognized')}
         description={partial ? t('projects.deployments.preparation.recognizedPartial') : undefined}>
         {applications.length === 0 ? <Item testID={`${SECTION_ID}.none`} mode="info"
             title={t('projects.deployments.preparation.recognizedNone')} showChevron={false} /> : null}
-        {applications.map(app => <Item key={app.file} testID={`${SECTION_ID}.${app.file}`} mode="info"
-            title={app.file} subtitle={`${t('projects.deployments.preparation.framework')}: ${app.framework ?? unknown} · ${t('projects.deployments.preparation.runtime')}: ${app.runtime ? `${app.runtime.name} ${app.runtime.version}` : unknown}`}
-            detail={app.port === null ? `${t('projects.deployments.preparation.listeningPort')}: ${unknown}`
-                : t('projects.deployments.preparation.listensOn', { port: app.port })} showChevron={false} />)}
-        <Item testID={`${SECTION_ID}.health-path`} mode="info" title={t('projects.deployments.preparation.healthPath')} detail={healthPath ?? unknown} />
+        {/* One line per fact, like the rows below it: the file, then what it runs and where it listens. */}
+        {applications.map((app, index) => {
+            const facts = [stacks[index], app.port === null ? null : t('projects.deployments.preparation.listensOn', { port: app.port })]
+                .filter((fact): fact is string => typeof fact === 'string');
+            return <Item key={app.file} testID={`${SECTION_ID}.${app.file}`} mode="info" title={app.file}
+                detail={facts.length > 0 ? facts.join(' · ') : unknown} showChevron={false} />;
+        })}
+        <Item testID={`${SECTION_ID}.health-path`} mode="info" title={t('projects.deployments.preparation.healthPath')}
+            detail={healthPath ?? unknown} showChevron={false} />
         {files.map(file => <Item key={file.key} testID={`${SECTION_ID}.${file.key}`} mode="info" title={file.label}
             detail={file.status === 'present' ? t('projects.deployments.preparation.filePresent')
-                : file.status === 'absent' ? t('projects.deployments.preparation.fileAbsent') : unknown} />)}
+                : file.status === 'absent' ? t('projects.deployments.preparation.fileAbsent') : unknown}
+            showChevron={false} />)}
     </ItemGroup>;
 }

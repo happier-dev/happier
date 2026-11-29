@@ -1,4 +1,5 @@
 import type { ProjectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
+import { describeDetectedApplicationStack } from '@/components/projects/sources/detectedApplicationStack';
 import { t } from '@/text';
 
 /**
@@ -18,9 +19,10 @@ export function describeCodeSource(
   }
   const { applications, rootFiles } = facts.observation;
   const app = applications[0];
-  const stack =
-    app?.framework ??
-    (app?.runtime ? `${app.runtime.name} ${app.runtime.version}` : null);
+  // The framework leads; the runtime speaks only when no framework was recognized.
+  const stack = app
+    ? describeDetectedApplicationStack(app.framework ? { framework: app.framework, runtime: null } : app)
+    : null;
   // A Compose file is what deploys, so it leads when both are there.
   const builds =
     rootFiles.compose === 'present'
