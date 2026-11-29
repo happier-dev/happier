@@ -205,18 +205,26 @@ export async function enforceSessionGrantExternalSharingPolicyInTx(
         qualifiedTeamId?: string;
     }>,
 ): Promise<SessionExternalSharingPolicyError | null> {
-    if (!input.primaryTeamId || !isSessionAccessGrantIncreaseV1(input.previous, input.next)) return null;
-    const primaryTeamId = input.primaryTeamId;
-    if (!await isSubjectExternalToTeamInTx(tx, {
-        primaryTeamId,
-        subject: input.subject,
-    })) return null;
-    return await enforceTeamExternalSharingPolicyInTx(tx, {
-        actorAccountId: input.actorAccountId,
-        primaryTeamId,
-        authentication: input.authentication,
-        qualifiedTeamId: input.qualifiedTeamId,
-    });
+    if (!isSessionAccessGrantIncreaseV1(input.previous, input.next)) return null;
+    return enforceSessionGrantIncreasesExternalSharingPolicyInTx(tx, { ...input, subjects: [input.subject] });
+}
+
+/** Admit grant increases against one primary Team, with one classification pass across the audiences. */
+export async function enforceSessionGrantIncreasesExternalSharingPolicyInTx(
+    tx: Tx,
+    input: Readonly<{
+        actorAccountId: string;
+        primaryTeamId: string | null;
+        subjects: readonly ShareSubject[];
+        authentication: SessionAccessAuthentication;
+        qualifiedTeamId?: string;
+    }>,
+): Promise<SessionExternalSharingPolicyError | null> {
+    const { primaryTeamId, subjects } = input;
+    if (!primaryTeamId || subjects.length === 0) return null;
+    const external = await classifySubjectsExternalToTeamInTx(tx, { primaryTeamId, subjects });
+    if (!external.includes(true)) return null;
+    return enforceTeamExternalSharingPolicyInTx(tx, { ...input, primaryTeamId });
 }
 
 /** Enforce public-link creation or expansion against the Session's primary Team. */

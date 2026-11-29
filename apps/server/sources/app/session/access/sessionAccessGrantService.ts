@@ -37,6 +37,7 @@ import { type SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol/s
 import {
     enforceSessionContextExternalSharingPolicyInTx,
     enforceSessionGrantExternalSharingPolicyInTx,
+    enforceSessionGrantIncreasesExternalSharingPolicyInTx,
     type SessionExternalSharingPolicyError,
 } from "./sessionAccessExternalSharingPolicy";
 
@@ -389,18 +390,14 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
         }
     }
 
-    for (const item of resolved) {
-        const policyError = await enforceSessionGrantExternalSharingPolicyInTx(tx, {
-            actorAccountId: params.creatorAccountId,
-            primaryTeamId: session.primaryTeamId,
-            subject: item.subject,
-            previous: null,
-            next: item.grant,
-            authentication: params.authentication,
-            qualifiedTeamId: primaryTeam?.id,
-        });
-        if (policyError) return { ok: false, error: policyError };
-    }
+    const policyError = await enforceSessionGrantIncreasesExternalSharingPolicyInTx(tx, {
+        actorAccountId: params.creatorAccountId,
+        primaryTeamId: session.primaryTeamId,
+        subjects: resolved.map(item => item.subject),
+        authentication: params.authentication,
+        qualifiedTeamId: primaryTeam?.id,
+    });
+    if (policyError) return { ok: false, error: policyError };
 
     return { ok: true, session, primaryTeam, resolved, envelopeWrites };
 }

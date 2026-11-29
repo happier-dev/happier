@@ -942,6 +942,29 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         expect(candidates.find((row) => row.principal.key === 'team:team-design')?.addition.kind).toBe('blocked');
     });
 
+    it('reuses the admitted preview on Add and shows a current writer refusal', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.primaryTeamId = 'team-acme';
+        TEAM_DIRECTORY.items = [{ id: 'team-design', name: 'Design', policy: {
+            sessionCreationPolicy: 'team_default', externalSharingPolicy: 'allowed',
+        } }];
+        const controller = await mountController(home.profile.id);
+        const teamSection = () => controller().model.directory.sections.find(section => section.kind === 'team')!;
+        const [row] = await teamSection().resolveCandidates!('', new AbortController().signal);
+        expect(row?.addition.kind).toBe('allowed');
+        const inspected = home.candidatePaths.length;
+
+        home.state.contextArchived = true;
+        home.state.grantFailure = { status: 403, code: 'session_access_external_sharing_disabled' };
+        await act(async () => { controller().actions.addPrincipal(row!.principal.ref); });
+        await vi.waitFor(() => expect(teamSection().candidates[0]?.operation).toMatchObject({
+            kind: 'error', error: { code: 'session_access_external_sharing_disabled', retryable: false },
+        }));
+        expect(home.candidatePaths).toHaveLength(inspected);
+        expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
+        expect(controller().model.grants).toHaveLength(0);
+    });
+
     it.each([
         { status: 403, code: 'session_access_authentication_required', message: 'session.access.authenticationRequired' },
         { status: 503, code: 'session_access_authentication_unavailable', message: 'session.access.authenticationUnavailable' },

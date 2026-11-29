@@ -2,7 +2,6 @@ import { encodeBase64 } from "privacy-kit";
 import { type SessionDataKeyRecipientContentKeyV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 
 import {
-    deriveAccountRecipientEnvelopeReadinessFromRow,
     type AccountRecipientEnvelopeReadiness,
 } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 
@@ -44,7 +43,8 @@ export function projectRecipientContentKey(
     return {
         status: "available",
         accountSigningPublicKey: account.publicKey ?? "",
-        contentPublicKey: encodeBase64(readiness.binding.contentPublicKey),
-        contentPublicKeySignature: encodeBase64(readiness.binding.contentPublicKeySignature),
+        // The envelope census reads only the status until an item makes the page.
+        get contentPublicKey() { return encodeBase64(readiness.binding.contentPublicKey); },
+        get contentPublicKeySignature() { return encodeBase64(readiness.binding.contentPublicKeySignature); },
     };
 }

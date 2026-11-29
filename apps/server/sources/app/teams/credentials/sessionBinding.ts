@@ -149,7 +149,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
         const resolved = consent
             ? await resolveRequiredTeamVisibilityInTx(tx, { ...bindingInput,
                 consentTeamId: consent.teamId, requiredTeamCredential: intent }, session.primaryTeamId)
-            : await validateSessionTeamCredentialResourceForContextInTx(tx, { ...bindingInput, policy });
+            : await validateAdmittedSessionTeamCredentialResourceInTx(tx, { ...bindingInput, policy });
         const admitted = validateResolvedSessionTeamCredentialBindingIntent(resolved, intent);
         if (!admitted.ok) return admitted;
         if (intent.deliveryMode === 'vendor-native') {
@@ -637,25 +637,39 @@ export async function validateSessionTeamCredentialBindingIntentInTx(
         authentication: SessionAccessAuthentication;
     }>,
 ): Promise<SessionTeamCredentialBindingWriteResult> {
+    return validateSessionTeamCredentialBindingIntentsInTx(tx, { ...input, intents: [input.intent] });
+}
+
+/** Revalidate the birth binding set at terminal publication using one Session owner and policy context. */
+export async function validateSessionTeamCredentialBindingIntentsInTx(
+    tx: Tx,
+    input: Readonly<{
+        sessionId: string;
+        accountId: string;
+        intents: SessionTeamCredentialBindingIntentListV1;
+        authentication: SessionAccessAuthentication;
+    }>,
+): Promise<SessionTeamCredentialBindingWriteResult> {
     if (!await isServerFeatureEnabledForHome("teams.credentialResources", { tx })) {
         return { ok: false, reason: "feature_disabled" };
     }
-    const session = await tx.session.findUnique({
-        where: { id: input.sessionId },
-        select: { accountId: true },
-    });
-    if (!session) return { ok: false, reason: "session_missing" };
-    if (session.accountId !== input.accountId) return { ok: false, reason: "session_owner_mismatch" };
-    if (input.intent.resourceId === null) return { ok: true };
-    const result = await validateExistingSessionTeamCredentialResourceInTx(tx, {
-        sessionId: input.sessionId,
-        accountId: input.accountId,
-        resourceId: input.intent.resourceId,
-        expectedResourceRevision: input.intent.expectedResourceRevision,
-        deliveryMode: input.intent.deliveryMode,
-        authentication: input.authentication,
-    });
-    return validateResolvedSessionTeamCredentialBindingIntent(result, input.intent);
+    const session = await admitSessionBindingOwnerInTx(tx, input);
+    if (!session.ok) return session;
+    const policy = existingSessionCredentialPolicy(tx, input.sessionId, session.primaryTeamId);
+    for (const intent of input.intents) {
+        if (intent.resourceId === null) continue;
+        const result = await validateAdmittedSessionTeamCredentialResourceInTx(tx, {
+            accountId: input.accountId,
+            resourceId: intent.resourceId,
+            expectedResourceRevision: intent.expectedResourceRevision,
+            deliveryMode: intent.deliveryMode,
+            authentication: input.authentication,
+            policy,
+        });
+        const validated = validateResolvedSessionTeamCredentialBindingIntent(result, intent);
+        if (!validated.ok) return validated;
+    }
+    return { ok: true };
 }
 
 function validateResolvedSessionTeamCredentialBindingIntent(
@@ -788,6 +802,16 @@ type SessionTeamCredentialPolicyContext = Readonly<{
 
 async function validateSessionTeamCredentialResourceForContextInTx(
     tx: Tx,
+    input: Parameters<typeof validateAdmittedSessionTeamCredentialResourceInTx>[1],
+): Promise<SessionTeamCredentialResourceValidationResult> {
+    if (!await isServerFeatureEnabledForHome("teams.credentialResources", { tx })) {
+        return { ok: false, reason: "feature_disabled" };
+    }
+    return validateAdmittedSessionTeamCredentialResourceInTx(tx, input);
+}
+
+async function validateAdmittedSessionTeamCredentialResourceInTx(
+    tx: Tx,
     input: Readonly<{
         accountId: string;
         resourceId: string;
@@ -802,9 +826,6 @@ async function validateSessionTeamCredentialResourceForContextInTx(
         authentication: SessionAccessAuthentication;
     }>,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
-    if (!await isServerFeatureEnabledForHome("teams.credentialResources", { tx })) {
-        return { ok: false, reason: "feature_disabled" };
-    }
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
         select: {

@@ -10,7 +10,7 @@ import {
     type RecipientReadinessRow,
 } from "./sessionDataKeyRecipientProjection";
 import {
-    listCurrentSessionAudienceAccountsInTx,
+    captureSessionAudienceAccountReaderInTx,
     resolveSessionAccessForOperation,
     resolveStructuralSessionAccessForAccountsInTx,
     resolveStructuralSessionAccessForSessionsInTx,
@@ -171,21 +171,11 @@ async function readAudienceChunk(
     tx: Tx,
     sessionId: string,
     afterAccountId: string | null,
+    readPage: (afterAccountId: string | null) => Promise<readonly RecipientReadinessRow[]>,
 ): Promise<readonly { account: RecipientReadinessRow; stored: Uint8Array | null }[]> {
-    const audience = await listCurrentSessionAudienceAccountsInTx({
-        tx,
-        sessionId,
-        afterAccountId,
-        limit: AUDIENCE_SCAN_CHUNK,
-    });
-    if (audience.length === 0) return [];
-    const accountIds = audience.map(entry => entry.accountId);
-
-    const accounts = await tx.account.findMany({
-        where: { id: { in: accountIds } },
-        select: RECIPIENT_READINESS_SELECT,
-        orderBy: { id: "asc" },
-    });
+    const accounts = await readPage(afterAccountId);
+    if (accounts.length === 0) return [];
+    const accountIds = accounts.map(account => account.id);
     const envelopes = await tx.sessionDataKeyEnvelope.findMany({
         where: { sessionId, recipientAccountId: { in: accountIds } },
         select: { recipientAccountId: true, encryptedDataKey: true },
@@ -244,9 +234,12 @@ export async function readSessionDataKeyEnvelopePage(input: Readonly<{
         const items: SessionDataKeyEnvelopeItemV1[] = [];
         let nextCursor: string | null = null;
         let afterAccountId: string | null = cursorAccountId;
+        const readPage = await captureSessionAudienceAccountReaderInTx({
+            tx, sessionId: input.sessionId, select: RECIPIENT_READINESS_SELECT, limit: AUDIENCE_SCAN_CHUNK,
+        });
 
         for (;;) {
-            const chunk = await readAudienceChunk(tx, input.sessionId, afterAccountId);
+            const chunk = await readAudienceChunk(tx, input.sessionId, afterAccountId, readPage);
             if (chunk.length === 0) break;
 
             for (const { account, stored } of chunk) {
@@ -259,7 +252,7 @@ export async function readSessionDataKeyEnvelopePage(input: Readonly<{
                 if (input.query.state === "owed" && bucket === "recipientKeyUnavailable") continue;
 
                 if (items.length < input.query.limit) {
-                    items.push(item);
+                    items.push({ ...item, contentKey: { ...item.contentKey } });
                 } else {
                     // One further qualifying recipient exists, so the cursor is
                     // the last item actually delivered. Cursorless discovery

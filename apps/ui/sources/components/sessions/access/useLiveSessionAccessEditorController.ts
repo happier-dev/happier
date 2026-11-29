@@ -29,6 +29,7 @@ import {
     reduceSessionAccessEditorState,
     settledEncryptionFromCollection,
     type SessionAccessEncryptionReadOrigin,
+    type SessionAccessEditorState,
     settledEncryptionFromOutcome,
 } from './sessionAccessEditorState';
 import { useSessionAccessDirectory, type SessionAccessDirectoryTeamContext } from './useSessionAccessDirectory';
@@ -633,10 +634,14 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 navigate: (href) => routerRef.current.push(href as Href),
             })
             : externalSharingReason ? presentSessionAccessReason(externalSharingReason) : undefined);
+    // The picker passes the row's principal ref through to Add. Binding the
+    // preview to that reference gives it the row's lifetime, including search.
+    const [admittedCandidateRows] = React.useState(() => new WeakMap<PrincipalRefV1, SessionAccessEditorState['snapshot']>());
     const resolveCandidateAvailability = React.useCallback(async (
         rows: readonly SessionAccessCandidateRowModel[], signal?: AbortSignal,
     ): Promise<readonly SessionAccessCandidateRowModel[]> => {
-        if (rows.length === 0 || !stateRef.current.snapshot?.primaryTeamId) return rows;
+        const snapshot = stateRef.current.snapshot;
+        if (rows.length === 0 || !snapshot?.primaryTeamId) return rows;
         const inspected = await inspectCandidatePolicy(rows.map((row) => row.principal.ref), signal);
         const result = inspected?.result;
         const decisions = new Map(result?.candidates.map((candidate) => [sessionAccessSubjectKey(candidate.subject), candidate]));
@@ -648,9 +653,13 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 : result?.context?.archived ? {
                     code: decision.reason, message: t('session.access.contextTeamArchived', { team: result.context.name }),
                 } : presentSessionAccessReason(decision.reason);
-            return reason ? { ...row, addition: { kind: 'blocked' as const, reason } } : row;
+            if (reason) return { ...row, addition: { kind: 'blocked' as const, reason } };
+            if (row.addition.kind !== 'allowed' || signal?.aborted) return row;
+            const ref: PrincipalRefV1 = { ...row.principal.ref };
+            admittedCandidateRows.set(ref, snapshot);
+            return { ...row, principal: { ...row.principal, ref } };
         });
-    }, [inspectCandidatePolicy]);
+    }, [admittedCandidateRows, inspectCandidatePolicy]);
     const candidateSections = React.useMemo(() => directory.sections.map((section) => ({
         ...section,
         // Known rows have not yet been inspected in this resolver. Its returned page carries each verdict.
@@ -704,10 +713,11 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         retryMutation,
         addPrincipal:(subject)=>{void (async () => {
             if (!isScopeCurrent()) return;
-            if (stateRef.current.snapshot?.primaryTeamId) {
+            const snapshot = stateRef.current.snapshot;
+            if (snapshot?.primaryTeamId && admittedCandidateRows.get(subject) !== snapshot) {
                 const inspected = await inspectCandidatePolicy([subject]);
                 const result = inspected?.result;
-                if (!isScopeCurrent()) return;
+                if (!isScopeCurrent() || stateRef.current.snapshot !== snapshot) return;
                 const decision = result?.candidates.find((candidate) => sessionAccessSubjectKey(candidate.subject) === sessionAccessSubjectKey(subject));
                 if (!decision || decision.reason) {
                     const reason = decision?.reason ? presentSessionAccessReason(decision.reason) : inspected?.reason ?? {
@@ -748,7 +758,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         loadMoreRecipients,
         openPendingApproval,
         updateHistoricalLayout,
-    }),[confirmContext,directory,inspectCandidatePolicy,isScopeCurrent,loadMoreRecipients,mutate,openPendingApproval,prepareEncryptedAccess,refresh,retryMutation,scopeKey,setContext,toggleAllRecipients,updateHistoricalLayout]);
+    }),[admittedCandidateRows,confirmContext,directory,inspectCandidatePolicy,isScopeCurrent,loadMoreRecipients,mutate,openPendingApproval,prepareEncryptedAccess,refresh,retryMutation,scopeKey,setContext,toggleAllRecipients,updateHistoricalLayout]);
     // Lane 04's existing projection names every grant principal; the encryption
     // resource deliberately carries no names, roles or avatars.
     const grantedDisplayNameForAccount=React.useCallback((accountId:string)=>{

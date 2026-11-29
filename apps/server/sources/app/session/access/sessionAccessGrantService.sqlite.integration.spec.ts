@@ -10,6 +10,7 @@ import {
 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
+import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -1641,6 +1642,28 @@ describe("Session access grant service (SQLite integration)", () => {
             ok: false,
             error: "session_access_external_sharing_disabled",
         });
+    });
+
+    it("classifies initial direct recipients in one membership set before refusing external access", async () => {
+        const { owner, collaborator, session, team } = await createFixture();
+        const external = await createAccount("initial-external");
+        await db.userRelationship.createMany({ data: [
+            { fromUserId: owner.id, toUserId: collaborator.id, status: "friend" },
+            { fromUserId: owner.id, toUserId: external.id, status: "friend" },
+        ] });
+        await db.team.update({ where: { id: team.id }, data: { externalSharingPolicy: "disabled" } });
+        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: team.id } });
+        await inTx(async tx => {
+            const observed = observePrismaReads(tx, ["teamMembership"]);
+            await expect(applyInitialSessionAccessInTx(observed.tx, {
+                creatorAccountId: owner.id, sessionId: session.id,
+                initialAccess: { grants: [collaborator, external].map(({ id }) => ({
+                    subject: { kind: "account", accountId: id }, accessLevel: "view", canApprovePermissions: false,
+                })) },
+            })).resolves.toEqual({ ok: false, error: "session_access_external_sharing_disabled" });
+            expect(observed.reads.filter(read => read === "teamMembership.findMany")).toHaveLength(1);
+        });
+        expect(await db.sessionGrant.count({ where: { sessionId: session.id } })).toBe(0);
     });
 
     it("rejects an external initial audience atomically under the primary Team policy", async () => {

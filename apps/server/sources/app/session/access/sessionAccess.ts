@@ -812,6 +812,24 @@ export const canManagePermissionDelegation = (accountId: string, sessionId: stri
 // Group grants. An owner/direct-only copy here would silently drop those
 // collaborators from every projection fanout that consumed it.
 
+/** Capture the audience predicate once. The returned keyset reader uses the same transaction. */
+export async function captureSessionAudienceAccountReaderInTx<Select extends Prisma.AccountSelect>(input: {
+    tx: Pick<Tx, "session" | "account">;
+    sessionId: string;
+    select: Select;
+    limit: number;
+}) {
+    if (!Number.isSafeInteger(input.limit) || input.limit < 1) throw new RangeError("Invalid audience page size");
+    const audience = await buildSessionReadableAccountWhereInTx(input);
+    return (afterAccountId?: string | null) => input.tx.account.findMany({
+        where: { AND: [
+            audience,
+            ...(afterAccountId ? [{ id: { gt: afterAccountId } }] : []),
+        ] },
+        select: input.select, orderBy: { id: "asc" }, take: input.limit,
+    });
+}
+
 /** Minimal, stable Account census for access-authorized key preparation. */
 export async function listCurrentSessionAudienceAccountsInTx(input: {
     tx: Pick<Tx, "session" | "account">;
@@ -819,14 +837,7 @@ export async function listCurrentSessionAudienceAccountsInTx(input: {
     afterAccountId?: string | null;
     limit: number;
 }): Promise<readonly { accountId: string }[]> {
-    if (!Number.isSafeInteger(input.limit) || input.limit < 1) throw new RangeError("Invalid audience page size");
-    const audience = await buildSessionReadableAccountWhereInTx(input);
-    const rows = await input.tx.account.findMany({
-        where: { AND: [
-            audience,
-            ...(input.afterAccountId ? [{ id: { gt: input.afterAccountId } }] : []),
-        ] },
-        select: { id: true }, orderBy: { id: "asc" }, take: input.limit,
-    });
+    const readPage = await captureSessionAudienceAccountReaderInTx({ ...input, select: { id: true } });
+    const rows = await readPage(input.afterAccountId);
     return rows.map(row => ({ accountId: row.id }));
 }

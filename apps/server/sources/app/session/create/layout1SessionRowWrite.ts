@@ -39,7 +39,7 @@ import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachi
 import { bindManagedCreationScopeRetentionInTx, recordManagedPresetSessionBirthInTx, readSignedSessionBirthInTx, validateManagedCreationBirthInTx } from "@/app/machines/managed/managedCreationBirth";
 import { validateDiscussionParticipantBirthInTx, bindDiscussionParticipantSessionInTx } from "@/app/discussions/accessService";
 import {
-    validateSessionTeamCredentialBindingIntentInTx,
+    validateSessionTeamCredentialBindingIntentsInTx,
     writeSessionTeamCredentialBindingsInTx,
     type SessionTeamCredentialBindingRejection,
 } from "@/app/teams/credentials/sessionBinding";
@@ -332,25 +332,25 @@ export async function insertLayout1SessionRowInTx(
             });
         }
     }
-    if (prepared.teamCredentialBindings !== undefined) {
+    const teamCredentialBindings = prepared.teamCredentialBindings;
+    if (teamCredentialBindings !== undefined) {
         const bindingResult = await writeSessionTeamCredentialBindingsInTx(tx, {
             sessionId: session.id,
             accountId: prepared.accountId,
-            intents: prepared.teamCredentialBindings,
+            intents: teamCredentialBindings,
             authentication: params.authentication,
             ...(params.sessionCreationAuthorization && !('modelBirth' in params.sessionCreationAuthorization)
                 ? { creationAuthorization: 'binding' in params.sessionCreationAuthorization
                     ? params.sessionCreationAuthorization.binding : params.sessionCreationAuthorization } : {}),
         });
         if (!bindingResult.ok) throw new SessionTeamCredentialBindingError(bindingResult.reason);
-        if (prepared.teamCredentialBindings.length > 0) {
+        if (teamCredentialBindings.length > 0) {
             beforeAccountChangePublication(tx, [prepared.accountId], async client => {
-                for (const intent of prepared.teamCredentialBindings ?? []) {
-                    const current = await validateSessionTeamCredentialBindingIntentInTx(client, {
-                        sessionId: session.id, accountId: prepared.accountId, intent, authentication: params.authentication,
-                    });
-                    if (!current.ok) throw new SessionTeamCredentialBindingError(current.reason);
-                }
+                const current = await validateSessionTeamCredentialBindingIntentsInTx(client, {
+                    sessionId: session.id, accountId: prepared.accountId, intents: teamCredentialBindings,
+                    authentication: params.authentication,
+                });
+                if (!current.ok) throw new SessionTeamCredentialBindingError(current.reason);
             });
         }
     }

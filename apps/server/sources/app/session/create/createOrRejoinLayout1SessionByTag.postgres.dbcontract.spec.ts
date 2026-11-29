@@ -6,6 +6,7 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { createOrRejoinLayout1SessionByTag, rejoinLayout1SessionByTagInTx } from "./createOrRejoinLayout1SessionByTag";
 import { ExternalActionExecutionAuthorizationBindingV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
 import type { SessionCreationExecutionAuthorization } from "./apiTokenSessionCreationAuthorization";
@@ -500,30 +501,41 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         const team = await db.team.create({ data: { name: "Session birth credential currentness" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "owner" } });
         const credential = await credentialFixture(account.id, team.id);
+        const retained = await credentialFixture(account.id, team.id);
         const input = { ...prepared(account.id, "unused"), originKind: "none" as const, originSessionId: undefined,
-            manager: undefined, teamCredentialBindings: [credential.binding] };
+            manager: undefined, teamCredentialBindings: [retained.binding, {
+                ...credential.binding, slot: { kind: "connected_service_purpose" as const,
+                    purpose: { consumer: { pluginId: "fixture.consumer", localId: "tool" }, purpose: "search" } },
+            }] };
         const transaction = db.$transaction;
         let withdrawal: Promise<unknown> | undefined;
+        let terminalReads: string[] = [];
         db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
             const callback = args[0];
             if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
-            return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, { get(client, property, clientReceiver) {
-                const delegate = Reflect.get(client, property, clientReceiver);
-                if (property !== "sessionTeamCredentialBinding") return delegate;
-                return new Proxy(delegate, { get(model, method, modelReceiver) {
-                    const operation = Reflect.get(model, method, modelReceiver);
-                    if (method !== "upsert") return operation;
-                    return async (...values: unknown[]) => {
-                        if (!withdrawal) {
-                            withdrawal = inTx(peer => updateTeamCredentialResourceInTx(peer, { actorAccountId: account.id,
-                                authentication: { authenticationAuthority: "present_user", env: {} },
-                                patch: { resourceId: credential.resource.id, expectedRevision: credential.resource.revision, ...patch } }));
-                            await expect(withdrawal).resolves.toMatchObject({ ok: true, revision: credential.resource.revision + 1 });
-                        }
-                        return Reflect.apply(operation, model, values);
-                    };
-                } });
-            } })), ...args.slice(1)]);
+            return Reflect.apply(target, receiver, [async (tx: Tx) => {
+                const observed = observePrismaReads(tx, ["session"]);
+                return callback(new Proxy(observed.tx, { get(client, property, clientReceiver) {
+                    const delegate = Reflect.get(client, property, clientReceiver);
+                    if (property !== "sessionTeamCredentialBinding") return delegate;
+                    return new Proxy(delegate, { get(model, method, modelReceiver) {
+                        const operation = Reflect.get(model, method, modelReceiver);
+                        if (method !== "upsert") return operation;
+                        return async (...values: unknown[]) => {
+                            if (!withdrawal) {
+                                withdrawal = inTx(peer => updateTeamCredentialResourceInTx(peer, { actorAccountId: account.id,
+                                    authentication: { authenticationAuthority: "present_user", env: {} },
+                                    patch: { resourceId: credential.resource.id, expectedRevision: credential.resource.revision, ...patch } }));
+                                await expect(withdrawal).resolves.toMatchObject({ ok: true, revision: credential.resource.revision + 1 });
+                            }
+                            const result = await Reflect.apply(operation, model, values);
+                            observed.reads.length = 0;
+                            terminalReads = observed.reads;
+                            return result;
+                        };
+                    } });
+                } }));
+            }, ...args.slice(1)]);
         } });
         vi.stubEnv("HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED", "1");
         try {
@@ -534,8 +546,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                 where: { id: credential.resource.id }, select: { enabled: true, revision: true },
             })).resolves.toEqual({ enabled, revision: credential.resource.revision + 1 });
             expect(await db.session.count({ where: { accountId: account.id } })).toBe(0);
-            expect(await db.sessionTeamCredentialBinding.count({ where: { resourceId: credential.resource.id } })).toBe(0);
+            expect(await db.sessionTeamCredentialBinding.count({ where: {
+                resourceId: { in: [retained.resource.id, credential.resource.id] },
+            } })).toBe(0);
             expect(await db.accountChange.count({ where: { accountId: account.id, kind: "session" } })).toBe(0);
+            expect(terminalReads.filter(read => read === "session.findUnique")).toHaveLength(1);
         } finally {
             db.$transaction = transaction;
             vi.unstubAllEnvs();

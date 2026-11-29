@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { encodeBase64 } from "privacy-kit";
 import {
@@ -10,6 +10,8 @@ import {
 
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db } from "@/storage/db";
+import * as prismaStorage from "@/storage/prisma";
+import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import {
@@ -41,7 +43,7 @@ describe("Session data-key envelope full-page PATCH measurement (SQLite)", () =>
 
     afterAll(async () => { await harness?.close(); });
 
-    it.each([24, 100, 500])(
+    it.each([24, 99, 100, 500])(
     "measures %i recipients in bounded atomic pages with one private invalidation per recipient",
     async (recipientCount) => {
         const ownerSigning = tweetnacl.sign.keyPair();
@@ -167,12 +169,28 @@ describe("Session data-key envelope full-page PATCH measurement (SQLite)", () =>
         // Account and deliberately carries no aggregate, so paging a large
         // audience never re-walks the delivered prefix.
         const summaryStartedAt = performance.now();
+        const snapshot = prismaStorage.withSqliteReadSnapshot;
+        let reads: string[] = [];
+        const observation = vi.spyOn(prismaStorage, "withSqliteReadSnapshot").mockImplementation((read, options) =>
+            snapshot(async tx => {
+                const observed = observePrismaReads(tx, ["session", "account", "sessionDataKeyEnvelope"]);
+                reads = observed.reads;
+                return read(observed.tx);
+            }, options));
         const settled = await readSessionDataKeyEnvelopePage({
             actorAccountId: owner.id,
             sessionId: session.id,
             authentication,
             query: { state: "action_required", limit: SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1 },
-        });
+        }).finally(() => observation.mockRestore());
+        const audienceAccounts = recipientCount + 1;
+        const chunks = Math.ceil(audienceAccounts / 100);
+        const emptySentinel = audienceAccounts % 100 === 0 ? 1 : 0;
+        expect({
+            sessionReads: reads.filter(read => read === "session.findUnique").length,
+            accountPages: reads.filter(read => read === "account.findMany").length,
+            envelopePages: reads.filter(read => read === "sessionDataKeyEnvelope.findMany").length,
+        }).toEqual({ sessionReads: 3, accountPages: chunks + emptySentinel, envelopePages: chunks });
         const audienceAggregateMs = performance.now() - summaryStartedAt;
         if (!settled.ok || settled.page.status !== "required") throw new Error("audience aggregate unavailable");
         expect(settled.page.items).toHaveLength(0);
