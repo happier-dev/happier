@@ -18,7 +18,7 @@ import { BrowserAgentCursor } from '@/components/browser/copresence/BrowserAgent
 import { BrowserFrameStatusCapsule } from '@/components/browser/frame/BrowserFrameStatusCapsule';
 import { RemoteViewerStage, remoteViewerFillTransform, useRemoteViewerFillsPane, type RemoteViewerStageControls, type RemoteViewerHostActions } from '@/components/stream/RemoteViewerStage';
 import { useRemoteViewerActions } from '@happier-dev/plugin-ui/presentation';
-import { RemoteViewerControlBar, RemoteViewerHandBackScope, useRemoteViewerControlsRoom } from '@/components/stream/RemoteViewerControlBar';
+import { RemoteViewerControlBar, RemoteViewerHandBackScope } from '@/components/stream/RemoteViewerControlBar';
 import { useBrowserSoftKeyboard } from '@/components/browser/streamed/useBrowserSoftKeyboard';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { LiveStreamPlayer } from '@/components/stream/LiveStreamPlayer';
@@ -245,7 +245,6 @@ function ViewerStreamInput(props: Readonly<{
     controls: RemoteViewerStageControls;
     controlling: boolean;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
-    onControlsLayout(event: LayoutChangeEvent): void;
     testID: string;
 }>): React.ReactElement {
     const { send, sourceId, streamId } = props.input;
@@ -282,6 +281,7 @@ function ViewerStreamInput(props: Readonly<{
                 zoomReset={props.controls.zoomReset}
                 restTransform={props.controls.restTransform}
                 dragPansView={props.controls.dragPansView}
+                coveredBottom={props.controls.coveredBottom}
                 onViewTransformChange={props.controls.onViewTransformChange}
                 renderCursor={props.controls.renderCursor}
                 renderDragTrail={props.controls.renderDragTrail}
@@ -296,7 +296,7 @@ function ViewerStreamInput(props: Readonly<{
                 style={{position: 'absolute', left: 0, bottom: 0, width: 1, height: 1, opacity: 0}}
                 accessibilityLabel={t('browserPresence.interaction.showKeyboard')} testID={`${props.testID}-keyboard-sentinel`} />
             <RemoteViewerControlBar actions={published} controls={props.controls} enabled={props.controlling}
-                onLayout={props.onControlsLayout} testID={`${props.testID}-controls`} />
+                onCoverChange={props.controls.onCoverChange} testID={`${props.testID}-controls`} />
         </View>
     );
 }
@@ -412,12 +412,10 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
             : undefined;
     const inputOpen = surfaceState === 'live' && !hasRecovery
         && props.presence.kind !== 'unconfirmed' && props.presence.kind !== 'stopping';
-    // A finger's control bar has its own row: the picture fits above it (the one room rule).
-    const { pictureArea, onControlsLayout } = useRemoteViewerControlsRoom(viewport,
-        inputOpen && Boolean(stream.input) && props.presence.kind === 'human');
-    // A shared window is a small picture: it fits down to the stage but is never drawn past its own
-    // pixels, so a small window stays sharp, centred on the neutral stage, instead of being blown up.
-    const pageRect = pictureUp && pictureArea ? containRect(pictureArea, frameSize, 1 / PixelRatio.get()) : null;
+    // A shared window is a small picture: it fits down to the whole stage (a finger's control bar floats over its
+    // foot, which the stage lets be lifted clear) but is never drawn past its own pixels, so a small window stays
+    // sharp, centred on the neutral stage, instead of being blown up.
+    const pageRect = pictureUp && viewport ? containRect(viewport, frameSize, 1 / PixelRatio.get()) : null;
     // On a phone a viewer who only watches sees the picture fill the stage (the stage owns that view). What is
     // drawn over the picture outside the stage (the paused scrim, the Agent's cursor) follows that resting view.
     const passive = props.presence.kind !== 'human';
@@ -539,7 +537,6 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                 renderInput={controls => stream.input && viewport && pageRect && inputOpen ? (
                     <ViewerStreamInput input={stream.input} viewport={viewport} content={pageRect} controls={controls}
                         controlling={props.presence.kind === 'human'} onRemoteActionsChange={props.onRemoteActionsChange}
-                        onControlsLayout={onControlsLayout}
                         label={t('computerUse.presentation.inputA11y', {target})} testID={`${testID}-input`} />
                 ) : null}>
             <View

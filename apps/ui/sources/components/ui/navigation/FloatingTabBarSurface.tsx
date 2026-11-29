@@ -26,8 +26,7 @@ import { resolveFloatingTabBarBottomPadding } from './floatingTabBarBottomInset'
 // Instagram fully-rounded floating bar).
 const TAB_BAR_RADIUS = 999;
 const FLOATING_SIDE_GUTTER = 16;
-/** The gap above the capsule inside the bar's box (a host centring the capsule in a room counts it). */
-export const FLOATING_TOP_GAP = 4;
+const FLOATING_TOP_GAP = 4;
 // Capsule inner padding: the selected tab's highlight spans its tab's height, so this is the gap from the
 // capsule rim to the highlight above and below it, and the highlight's capsule radius is the bar's radius
 // minus it (owner 2026-11-10: regular tabs 50 × 36 with a 42 × 36 highlight, in a 44-tall bar).

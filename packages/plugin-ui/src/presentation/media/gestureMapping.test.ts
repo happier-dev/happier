@@ -213,6 +213,54 @@ describe('shared live stream gesture mapping', () => {
         expect(moved.transform.x).toBeLessThan(0);
         expect(moved.pointer.x).toBeLessThanOrEqual(1);
     });
+    describe('the viewer\'s own control bar floating over the foot of a full-bleed picture', () => {
+        // A controlled phone page across the whole stage, the bar's box covering its last 100 points.
+        const stage = { viewport: { width: 390, height: 700 }, content: { x: 0, y: 0, width: 390, height: 700 }, orientation: 'portrait' } as const;
+        const covered = (mode: 'direct' | 'trackpad', coveredBottom: number) => ({ ...stage, mode, localZoom: true, coveredBottom, supports: () => true });
+        const twoFingersUp = (mapper: ReturnType<typeof createLiveStreamGestureMapper>, by: number, at: number, ctx: ReturnType<typeof covered>) => {
+            mapper.map(event('start', 150, 500, at, [{ x: 150, y: 500 }, { x: 250, y: 500 }]), ctx);
+            const moved = mapper.map(event('move', 150, 500 - by, at + 40, [{ x: 150, y: 500 - by }, { x: 250, y: 500 - by }]), ctx);
+            return { moved, end: mapper.map(event('end', 150, 500 - by, at + 50), ctx) };
+        };
+
+        it('two fingers lift the picture\'s foot clear of the bar at 1×, never past it, and send nothing to the source', () => {
+            const mapper = createLiveStreamGestureMapper();
+            const lifted = twoFingersUp(mapper, 150, 0, covered('direct', 100));
+            expect(lifted.moved.transform).toEqual({ scale: 1, x: 0, y: -100 });
+            expect(lifted.end.actions).toEqual([]);
+            // The lifted picture keeps taps on what the finger touches.
+            mapper.map(event('start', 195, 550, 100), covered('direct', 100));
+            expect(mapper.map(event('end', 195, 550, 110), covered('direct', 100)).actions)
+                .toMatchObject([{ kind: 'tap', point: { x: 0.5, y: 650 / 700 } }]);
+            // Reset (and every rest) is the full-bleed picture.
+            expect(mapper.resetZoom().transform).toEqual({ scale: 1, x: 0, y: 0 });
+            // Without a bar nothing covers the foot: the whole picture already shows.
+            expect(twoFingersUp(createLiveStreamGestureMapper(), 150, 200, covered('direct', 0)).moved.transform).toEqual({ scale: 1, x: 0, y: 0 });
+        });
+
+        it('a zoomed picture\'s foot rises to the bar\'s top edge, never further', () => {
+            const mapper = createLiveStreamGestureMapper();
+            const ctx = covered('direct', 100);
+            mapper.map(event('start', 195, 350, 0, [{ x: 95, y: 350 }, { x: 295, y: 350 }]), ctx);
+            const zoomed = mapper.map(event('move', 195, 350, 40, [{ x: 45, y: 350 }, { x: 345, y: 350 }]), ctx).transform;
+            mapper.map(event('end', 195, 350, 50), ctx);
+            expect(zoomed.scale).toBe(1.5);
+            const lifted = twoFingersUp(mapper, 1000, 100, ctx).moved.transform;
+            expect(lifted.scale).toBe(1.5);
+            expect(700 * lifted.scale + lifted.y).toBeCloseTo(600);
+        });
+
+        it('the trackpad pointer entering the covered foot carries the picture up with it, at 1× too', () => {
+            const mapper = createLiveStreamGestureMapper();
+            const ctx = covered('trackpad', 100);
+            mapper.map(event('start', 195, 350, 0), ctx);
+            const down = mapper.map(event('move', 195, 1000, 300), ctx);
+            expect(down.pointer.y).toBe(1);
+            // The pointer at the picture's foot stands on the bar's top edge, not under the bar.
+            expect(down.transform).toEqual({ scale: 1, x: 0, y: -100 });
+        });
+    });
+
     it('a pinch out stops at the whole picture across the pane, never smaller, and a small window keeps its resting size', () => {
         // A passive phone viewer: a desktop page held at its own size (258×162 in a 390×588 pane) rests filled.
         const phone = { viewport: { width: 390, height: 588 }, content: { x: 66, y: 0, width: 258, height: 162 }, orientation: 'portrait' } as const;

@@ -31,9 +31,9 @@ Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: (qu
     addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => true,
 }) });
 
-function Bar() {
+function Bar(props: Readonly<{ enabled?: boolean; onCoverChange?: (height: number) => void }>) {
     const actions = useRemoteViewerActions({ enabled: true, sendGesture: () => {} });
-    return <RemoteViewerControlBar enabled actions={actions} testID="controls" controls={{
+    return <RemoteViewerControlBar enabled={props.enabled ?? true} onCoverChange={props.onCoverChange} actions={actions} testID="controls" controls={{
         mode: 'direct', setMode: () => {}, resetZoom: () => {},
     }} />;
 }
@@ -189,15 +189,13 @@ describe('remote viewer control bar glass craft', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('stands the closed capsule centred in the bar\'s room; an open drawer fills the same room', async () => {
+    it('floats the capsule on the stage\'s foot with no band held around it, so a drawer grows upward and the icon row never moves', async () => {
         pointer.coarse = true;
-        const metrics = resolveTabBarMetrics('regular', false);
-        const gap = 8; // the bar's gap to the picture (controlBarSpacing)
         const screen = await renderScreen(<Bar />);
-        // What stands between the capsule and the room's edges: the picture gap above, then every box's padding.
+        // What stands between the capsule and the bar's box, which stands on the stage's foot over the picture.
         const bands = () => {
             let node = (screen.findHostByTestId('controls-surface') as unknown as HostNode).parent;
-            let above = gap;
+            let above = 0;
             let below = 0;
             while (node && node.props.testID !== 'controls') {
                 const style = flatStyle(node.props.style);
@@ -209,12 +207,27 @@ describe('remote viewer control bar glass craft', () => {
         };
         try {
             const closed = bands();
-            expect(closed.above).toBe(closed.below);
+            // Only the floating bars' own top gap: no dead band of the closed drawer's room over the picture.
+            expect(closed.above).toBe(4);
             await screen.pressByTestIdAsync('controls-tabs:arrows');
-            const open = bands();
-            // The drawer row and its gap take exactly the room the closed bar held, so the picture never moves.
-            expect(closed.above + closed.below - (open.above + open.below)).toBe(metrics.iconSize + metrics.tabPaddingVertical * 2 + gap);
+            // The icon row keeps its place over the foot (the drawer stands above it, inside the grown glass).
+            expect(bands()).toEqual(closed);
+            const bar = screen.findHostByTestId('controls') as unknown as HostNode;
+            const rows = bar.findAll(node => node.props.testID === 'controls-drawer' || node.props.testID === 'controls-row');
+            expect([...new Set(rows.map(node => node.props.testID))]).toEqual(['controls-drawer', 'controls-row']);
         } finally { await screen.unmount(); }
+    });
+
+    it('reports the stage foot it covers while it stands, and nothing once it goes', async () => {
+        pointer.coarse = true;
+        const covers: number[] = [];
+        const onCoverChange = (height: number) => { covers.push(height); };
+        const screen = await renderScreen(<Bar onCoverChange={onCoverChange} />);
+        await act(async () => screen.findHostByTestId('controls')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 600, width: 390, height: 100 } } }));
+        expect(covers.at(-1)).toBe(100);
+        await screen.update(<Bar onCoverChange={onCoverChange} enabled={false} />);
+        expect(covers.at(-1)).toBe(0);
+        await screen.unmount();
     });
 
     it('floats the capsule clear of the system region like every floating tab bar', async () => {

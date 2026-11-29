@@ -18,8 +18,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
-import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/floatingTabBarBottomInset';
-import { FLOATING_TOP_GAP, FloatingTabBarSurface } from '@/components/ui/navigation/FloatingTabBarSurface';
+import { FloatingTabBarSurface } from '@/components/ui/navigation/FloatingTabBarSurface';
 import { TabBarSelectionPill } from '@/components/ui/navigation/TabBarSelectionPill';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { Text } from '@/components/ui/text/Text';
@@ -155,25 +154,17 @@ function ViewerIconButton(props: HostIconButtonProps) {
 }
 
 /**
- * The bar's capsule is the floating tab bar's own glass, growing upward from its row when a drawer opens, with the
- * floating bars' clearance under it: the safe area when it stands at the screen's foot, nothing more where the phone's
- * floating chrome already holds that foot. The closed drawer's room is split around the capsule so it stands centred
- * between the picture and the room's foot (the picture gap and the bar's top gap above it, its clearance below); an
- * open drawer fills that room.
+ * The bar's capsule is the floating tab bar's own glass over the live picture, growing upward from its row when a
+ * drawer opens, with the floating bars' clearance under it: the safe area when it stands at the screen's foot, nothing
+ * more where the phone's floating chrome already holds that foot. Outside the capsule touches reach the picture.
  */
 function ViewerSurface(props: React.ComponentProps<RemoteViewerControlBarHost['Surface']>) {
-    const { theme } = useUnistyles();
     const key = useViewerKeyMetrics();
     const insets = useChromeSafeAreaInsets();
     const chromeClearance = useFloatingChromeClearance();
     const bottomInset = chromeClearance > 0 ? 0 : insets.bottom;
-    const above = controlBarSpacing(theme).gap + FLOATING_TOP_GAP;
-    const below = resolveFloatingTabBarBottomPadding(bottomInset, Platform.OS === 'ios');
-    const under = Math.min(props.reserve, Math.max(0, (props.reserve + above - below) / 2));
-    return <View pointerEvents="box-none" style={{ paddingTop: props.reserve - under, paddingBottom: under }}>
-        <FloatingTabBarSurface bottomInset={bottomInset} reshape={{ rowHeight: key.height }}
-            testID={props.testID}>{props.children}</FloatingTabBarSurface>
-    </View>;
+    return <FloatingTabBarSurface bottomInset={bottomInset} reshape={{ rowHeight: key.height }}
+        testID={props.testID}>{props.children}</FloatingTabBarSurface>;
 }
 
 const HOST: RemoteViewerControlBarHost = {
@@ -181,59 +172,32 @@ const HOST: RemoteViewerControlBarHost = {
     IconButton: ViewerIconButton,
 };
 
-type Size = Readonly<{ width: number; height: number }>;
-
-/** The gap between the bar's rows, and between the picture and the bar: one value for the bar and the room it takes. */
+/** The gap between the bar's rows. */
 function controlBarSpacing(theme: Theme) {
     return { inset: theme.space.s12, gap: theme.space.s8 };
 }
 
-/**
- * The finger's control bar has its own row at the foot of the stage: the picture fits above it, with the bar's own
- * gap, so the bar never covers the page or screen and its keys never stand on remote pixels. The bar holds the room
- * of its open drawer even while it is closed, and the tallest bar seen while it stands holds that room, so opening or
- * closing a drawer never moves the picture; without the bar (a mouse, or a viewer who only watches) the picture has
- * the whole stage. One rule for every remote viewer.
- */
-export function useRemoteViewerControlsRoom(viewport: Size | null, barShown: boolean): Readonly<{
-    pictureArea: Size | null;
-    onControlsLayout: (event: LayoutChangeEvent) => void;
-}> {
-    const { theme } = useUnistyles();
-    const [room, setRoom] = React.useState(0);
-    if (!barShown && room !== 0) setRoom(0);
-    const stageHeight = viewport?.height ?? 0;
-    // The bar's own box (it floats its capsule clear of the stage's foot) and the gap above it: never derived from
-    // where the stage stood when the bar was measured (taking control brings the presence capsule in under the stage,
-    // which shortens it).
-    const gap = controlBarSpacing(theme).gap;
-    const onControlsLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const next = event.nativeEvent.layout.height + gap;
-        setRoom(current => next > current ? next : current);
-    }, [gap]);
-    const width = viewport?.width ?? 0;
-    const pictureArea = React.useMemo(() => !viewport ? null
-        : barShown && room > 0 && room < stageHeight ? { width, height: stageHeight - room } : viewport,
-    [barShown, room, stageHeight, viewport, width]);
-    return { pictureArea, onControlsLayout };
-}
+type RemoteViewerControlBarAppProps = Pick<RemoteViewerControlBarProps, 'actions' | 'controls' | 'enabled' | 'testID'> & Readonly<{
+    /** The height of the stage's foot the bar covers while it stands, and 0 once it goes (`RemoteViewerStage`). */
+    onCoverChange?: (height: number) => void;
+}>;
 
 /**
  * Bind the app's exact material, controls, type, spacing and translations. The bar is a finger's stand-in
  * for a mouse and keyboard, so it stands at the stage only where the primary pointer is a finger; a
  * mouse and keyboard drive the picture directly (labs Q, H, LV have no bar). It stands there only while
  * this viewer controls the picture: a viewer who watches sees the page alone (lab Kp), and taking control
- * brings the bar. It stands on its own row at the stage's foot, never over the picture's pixels
- * (`useRemoteViewerControlsRoom`); the stage still belongs to a live picture, so its glass takes the
- * live-picture coat like every surface floating there.
+ * brings the bar. It floats over the foot of the full-bleed picture (owner 2026-11-29), its glass taking the
+ * live-picture coat like every surface floating there; what it covers is reported to the stage, whose view
+ * lets the picture's foot be lifted clear of it.
  */
-export function RemoteViewerControlBar(props: Pick<RemoteViewerControlBarProps, 'actions' | 'controls' | 'enabled' | 'testID' | 'onLayout'>) {
+export function RemoteViewerControlBar(props: RemoteViewerControlBarAppProps) {
     const touch = useHappierTouchPrimaryPointer(Platform.OS);
     if (!touch || !props.enabled) return null;
     return <TouchRemoteViewerControlBar {...props} />;
 }
 
-function TouchRemoteViewerControlBar(props: Pick<RemoteViewerControlBarProps, 'actions' | 'controls' | 'enabled' | 'testID' | 'onLayout'>) {
+function TouchRemoteViewerControlBar({ onCoverChange, ...props }: RemoteViewerControlBarAppProps) {
     const { theme } = useUnistyles();
     const key = useViewerKeyMetrics();
     const slot = React.useContext(HandBackSlotContext);
@@ -245,9 +209,13 @@ function TouchRemoteViewerControlBar(props: Pick<RemoteViewerControlBarProps, 'a
         setBarHolds(true);
         return () => setBarHolds(false);
     }, [handBack, setBarHolds]);
+    const reportCover = React.useRef(onCoverChange);
+    reportCover.current = onCoverChange;
+    React.useLayoutEffect(() => () => reportCover.current?.(0), []);
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => reportCover.current?.(event.nativeEvent.layout.height), []);
     const spacing = React.useMemo(() => ({ ...controlBarSpacing(theme), key: { width: key.width, height: key.height } }),
         [key.height, key.width, theme]);
-    return <GlassLivePictureBackdropContext.Provider value><SharedRemoteViewerControlBar {...props} host={HOST}
+    return <GlassLivePictureBackdropContext.Provider value><SharedRemoteViewerControlBar {...props} onLayout={onLayout} host={HOST}
         handBack={handBack} spacing={spacing} labels={{
             directMode: t('browserPresence.stream.directMode'),
             trackpadMode: t('browserPresence.stream.trackpadMode'),

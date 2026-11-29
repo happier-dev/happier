@@ -20,6 +20,13 @@ export type RemoteViewerStageControls = RemoteViewerControls & Readonly<{
     restTransform: HappierLiveStreamViewTransform;
     /** One finger pans the zoomed picture (a viewer who only watches) instead of sending a swipe. */
     dragPansView: boolean;
+    /**
+     * The stage's foot this viewer's control bar covers, floating over the full-bleed picture: the view still rests
+     * full-bleed, and the picture's foot may be lifted clear of the bar (the gesture owner bounds it).
+     */
+    coveredBottom: number;
+    /** The control bar reports what it covers while it stands, and 0 once it goes. */
+    onCoverChange(height: number): void;
     onViewTransformChange(transform: HappierLiveStreamViewTransform): void;
     renderCursor(position: Readonly<{ x: number; y: number }>): React.ReactNode;
     renderDragTrail(points: readonly Readonly<{x: number; y: number}>[]): React.ReactNode;
@@ -129,9 +136,10 @@ export function RemoteViewerStage(props: Readonly<{
             testID={`${props.testID}-drag-trail`}><Polyline points={points.map(point => `${point.x},${point.y}`).join(' ')}
                 fill="none" stroke={theme.colors.text.primary} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" /></Svg> : null,
         [props.enabled, props.testID, props.viewport.width, props.viewport.height, theme.colors.text.primary]);
+    const [coveredBottom, onCoverChange] = React.useState(0);
     const controls = React.useMemo(() => ({ mode, setMode, resetZoom, zoomReset, restTransform, dragPansView: fill,
-        onViewTransformChange, renderCursor, renderDragTrail }),
-    [mode, setMode, resetZoom, zoomReset, restTransform, fill, onViewTransformChange, renderCursor, renderDragTrail]);
+        coveredBottom, onCoverChange, onViewTransformChange, renderCursor, renderDragTrail }),
+    [mode, setMode, resetZoom, zoomReset, restTransform, fill, coveredBottom, onViewTransformChange, renderCursor, renderDragTrail]);
     // A filled picture says which sides continue, so nothing past the pane is silently hidden. The edge fades
     // toward the stage's own tint, so a white page still shows it continues in the light theme.
     const edges = fill && content ? remoteViewerContinuingEdges(props.viewport, content, transform) : NO_FILL_EDGES;

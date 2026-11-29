@@ -9,6 +9,11 @@ type Context = HappierLiveStreamGestureGeometry & Readonly<{
     localZoom: boolean;
     /** A zoomed-in picture pans under one finger (a viewer who watches and does not drive the source). */
     dragPans?: boolean;
+    /**
+     * How much of the stage's foot this viewer's own controls cover, floating over the picture. The view rests
+     * full-bleed, and the picture's foot may be lifted until it clears them.
+     */
+    coveredBottom?: number;
     supports: (kind: HappierLiveStreamInputControlKind) => boolean;
 }>;
 type Input = Readonly<{ phase: 'start' | 'move' | 'end' | 'cancel'; point: Point; at: number; touches?: readonly Point[] }>;
@@ -28,13 +33,22 @@ const WHOLE_PICTURE: HappierLiveStreamViewTransform = Object.freeze({ scale: 1, 
 const sameTransform = (a: HappierLiveStreamViewTransform, b: HappierLiveStreamViewTransform) => a.scale === b.scale && a.x === b.x && a.y === b.y;
 /**
  * One axis of a zoomed view. A picture that covers the pane after zooming stays over it, never panned past its own
- * edge into the empty stage around it; a smaller one keeps the pane's own bounds.
+ * edge into the empty stage around it; a smaller one keeps the pane's own bounds. Where controls cover the pane's
+ * far edge (`covered`), the picture's far edge may also rise to meet them, at any scale, so what lies under them can
+ * be brought clear.
  */
-const boundAxis = (offset: number, scale: number, viewportSize: number, contentStart: number, contentSize: number) => (
-    contentSize * scale >= viewportSize
-        ? clamp(offset, viewportSize - (contentStart + contentSize) * scale, -contentStart * scale)
-        : clamp(offset, viewportSize * (1 - scale), 0)
-) || 0;
+const boundAxis = (offset: number, scale: number, viewportSize: number, contentStart: number, contentSize: number, covered = 0) => {
+    const [low, high] = contentSize * scale >= viewportSize
+        ? [viewportSize - (contentStart + contentSize) * scale, -contentStart * scale]
+        : [viewportSize * (1 - scale), 0];
+    return clamp(offset, Math.min(low, viewportSize - covered - (contentStart + contentSize) * scale), high) || 0;
+};
+/**
+ * Two fingers move this viewer's own view of a locally zoomed picture: a pinch in either mode, and a two-finger drag
+ * in direct mode (in trackpad mode it scrolls the source).
+ */
+const movesLocalView = (intent: Stroke['intent'], context: Context) =>
+    context.localZoom && (intent === 'pinch' || intent === 'scroll' && context.mode === 'direct');
 
 /**
  * The view that fills the pane with the picture, from its top-left corner: the picture's shorter side meets the
@@ -64,7 +78,7 @@ export function createLiveStreamGestureMapper() {
     const boundTransform = (next: HappierLiveStreamViewTransform, context: Context) => ({
         scale: next.scale,
         x: boundAxis(next.x, next.scale, context.viewport.width, context.content.x, context.content.width),
-        y: boundAxis(next.y, next.scale, context.viewport.height, context.content.y, context.content.height),
+        y: boundAxis(next.y, next.scale, context.viewport.height, context.content.y, context.content.height, context.coveredBottom),
     });
     /**
      * A pinch out stops at the whole picture across the pane (the picture drawn at its own size can be smaller
@@ -141,7 +155,7 @@ export function createLiveStreamGestureMapper() {
                     const latestCenter = center(multi);
                     if (!current.intent && Math.abs(endDistance - startDistance) >= 8) current.intent = 'pinch';
                     if (!current.intent && distance(center(current.multiStart), latestCenter) >= HAPPIER_GESTURE_TIMING.slopPx) current.intent = 'scroll';
-                    if (current.intent === 'pinch' && context.localZoom && startDistance > 0) {
+                    if (movesLocalView(current.intent, context) && startDistance > 0) {
                         const scale = Math.max(minimumScale(context), current.transformStart.scale * endDistance / startDistance);
                         const anchor = center(current.multiStart);
                         transform = boundTransform({ scale,
@@ -178,13 +192,15 @@ export function createLiveStreamGestureMapper() {
                         x: clamp(pointer.x + dx * gain / (context.content.width * transform.scale), 0, 1),
                         y: clamp(pointer.y + dy * gain / (context.content.height * transform.scale), 0, 1),
                     };
-                    if (transform.scale > 1) {
+                    // The view follows the pointer past the visible pane's edges: zoomed in, or into the covered foot.
+                    const covered = context.coveredBottom ?? 0;
+                    if (transform.scale > 1 || covered > 0) {
                         const remote = pointerPoint(context);
                         const visible = { x: remote.x * context.viewport.width * transform.scale + transform.x,
                             y: remote.y * context.viewport.height * transform.scale + transform.y };
                         transform = boundTransform({ ...transform,
                             x: transform.x - Math.max(0, visible.x - context.viewport.width) - Math.min(0, visible.x),
-                            y: transform.y - Math.max(0, visible.y - context.viewport.height) - Math.min(0, visible.y) }, context);
+                            y: transform.y - Math.max(0, visible.y - (context.viewport.height - covered)) - Math.min(0, visible.y) }, context);
                     }
                     if (dx !== 0 || dy !== 0) {
                         if (current.intent === 'drag' && !current.held) current.trail.push(pointerPoint(context));
@@ -199,7 +215,7 @@ export function createLiveStreamGestureMapper() {
             stroke = undefined;
             if (current.held) return result([{ kind: 'pointer', phase: 'up', point, ...geometry }]);
             if (current.multiStart && current.multiLatest) {
-                if (current.intent === 'pinch' && context.localZoom || current.intent === 'scroll' && context.mode === 'trackpad') return result();
+                if (movesLocalView(current.intent, context) || current.intent === 'scroll' && context.mode === 'trackpad') return result();
                 const startDistance = distance(...current.multiStart);
                 const endDistance = distance(...current.multiLatest);
                 if (context.supports('pinch') && Math.abs(endDistance - startDistance) >= 8) return result([{

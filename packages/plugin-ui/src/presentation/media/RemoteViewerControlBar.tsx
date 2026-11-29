@@ -10,11 +10,10 @@ import { REMOTE_VIEWER_KEYS, type RemoteViewerActions, type RemoteViewerModifier
 export type RemoteViewerControlBarHost = Readonly<{
     /**
      * The floating capsule the rows stand in. A drawer row mounts above the icon row, so the capsule's height
-     * changes: the host's surface travels to it from its foot (it grows upward) and keeps the one-row corners.
-     * `reserve` is the closed drawer's room, held so the bar's footprint never changes: the host places it around
-     * its capsule (the closed bar stands centred in the bar's room); an open drawer fills it, so it is then 0.
+     * changes: the host's surface travels to it from its foot (it grows upward over the picture) and keeps the
+     * one-row corners, so the icon row never moves under the finger.
      */
-    Surface: React.ComponentType<Readonly<{ testID: string; reserve: number; children: React.ReactNode }>>;
+    Surface: React.ComponentType<Readonly<{ testID: string; children: React.ReactNode }>>;
     /** Every control of the bar is one of its keys: a glyph, or a few words (`keyLabel`), in one cell language. */
     IconButton: React.ComponentType<Readonly<{
         accessibilityLabel: string;
@@ -87,7 +86,7 @@ export type RemoteViewerControlBarProps = Readonly<{
      * viewer holds the picture; it rides in the touch drawer.
      */
     handBack?: Readonly<{ title: string; label: string; onPress: () => void }> | null;
-    /** Where the bar stands over the stage, so a host can keep its picture clear of it. */
+    /** Where the bar stands over the stage's foot, so a host can let its picture's foot be lifted clear of it. */
     onLayout?: (event: LayoutChangeEvent) => void;
 }>;
 
@@ -214,11 +213,8 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
             { id: 'receive', node: <IconButton iconName="clipboard-arrow-in" accessibilityLabel={labels.receiveClipboard}
                 disabled={!props.enabled || !actions.clipboard.available} onPress={() => actions.receiveClipboard()} testID={`${testID}-copy`} /> },
         ]) : null;
-    // While no drawer stands, its row's room is held around the capsule by the host, so the bar's footprint over the
-    // stage never changes and the picture fitted above it never moves when a drawer opens.
-    const reserved = drawer ? 0 : spacing.key.height + spacing.gap;
     return <View style={ROOT_STYLE} testID={testID} onLayout={props.onLayout}>
-        <Surface testID={`${testID}-surface`} reserve={reserved}>
+        <Surface testID={`${testID}-surface`}>
             <View style={rowsStyle}>
                 {drawer ? <DrawerRow key={panel} style={rowStyle} rise={spacing.gap} testID={`${testID}-drawer`}>{drawer}</DrawerRow> : null}
                 <View style={rowStyle} testID={`${testID}-row`}>

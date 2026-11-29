@@ -15,7 +15,7 @@ import { useRemoteViewerActions, type RemoteViewerModifier } from './useRemoteVi
 // The host's leaves are the seam: each host draws its own glass and buttons. These plain leaves expose
 // exactly what the shared bar hands them, so the bar's own panels, order and input intent run for real.
 const host: RemoteViewerControlBarHost = {
-  Surface: (props) => <View testID={props.testID} dataSet={{ reserve: String(props.reserve) }}>{props.children}</View>,
+  Surface: (props) => <View testID={props.testID}>{props.children}</View>,
   IconButton: (props) => (
     <Pressable
       testID={props.testID}
@@ -88,7 +88,6 @@ function query(container: HTMLElement, testID: string) {
 }
 
 const KEY = { width: 50, height: 36 } as const;
-const GAP = 8;
 
 /**
  * Where a key stands on its row: the row's cells share its width by their flex weight (on an equal basis), so a
@@ -317,13 +316,16 @@ describe('remote viewer control bar', () => {
     }
   });
 
-  it('hands the closed drawer\'s room to the host surface, which places it; an open drawer fills it', async () => {
+  it('opens a drawer above the icon row inside the same surface, so the icon row stays at the bar\'s foot', async () => {
     const mounted = mountThroughReactNativeWeb(<Bar gestures={[]} />);
     try {
       const { container } = mounted;
-      expect(query(container, 'bar-surface')!.getAttribute('data-reserve')).toBe(String(KEY.height + GAP));
+      const row = query(container, 'bar-row')!;
+      expect(row.nextElementSibling).toBeNull();
       await act(async () => { query(container, 'bar-tabs:arrows')!.click(); });
-      expect(query(container, 'bar-surface')!.getAttribute('data-reserve')).toBe('0');
+      expect(query(container, 'bar-row')).toBe(row);
+      expect(row.previousElementSibling).toBe(query(container, 'bar-drawer'));
+      expect(row.nextElementSibling).toBeNull();
     } finally {
       mounted.unmount();
     }

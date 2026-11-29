@@ -78,6 +78,8 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     restTransform?: HappierLiveStreamViewTransform;
     /** A zoomed-in picture pans under one finger instead of sending a swipe (a viewer who only watches). */
     dragPansView?: boolean;
+    /** The stage's foot this viewer's own controls cover, floating over the picture: its foot may be lifted clear. */
+    coveredBottom?: number;
     onViewTransformChange?: (transform: HappierLiveStreamViewTransform) => void;
     renderCursor?: (position: InputPoint) => React.ReactNode;
     renderDragTrail?: (points: readonly InputPoint[]) => React.ReactNode;
@@ -139,7 +141,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     }, [props.viewport]);
 
     const context = { viewport, content, orientation, mode: props.mode ?? 'direct', localZoom: props.localZoom === true,
-        dragPans: props.dragPansView === true, supports } as const;
+        dragPans: props.dragPansView === true, coveredBottom: props.coveredBottom ?? 0, supports } as const;
     const latestContext = React.useRef(context);
     latestContext.current = context;
     const publishVisuals = React.useCallback((result: ReturnType<NonNullable<typeof mapperRef.current>['map']>) => {

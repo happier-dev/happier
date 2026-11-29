@@ -95,7 +95,7 @@ describe('BrowserStreamedTarget page placement', () => {
     expect(rects.filter(Boolean).at(-1)).toMatchObject({ x: 104, y: 130, width: 390, height: 500 });
   });
 
-  it('fits a controlled page above the finger\'s control bar, so the bar has its own row and covers no page', async () => {
+  it('sizes a controlled page to the whole stage under the finger\'s floating control bar', async () => {
     pointer.coarse = true;
     const rects: (BrowserStreamedPageRect | null)[] = [];
     const runtime = watchedRuntime({ width: 390, height: 700, deviceScaleFactor: 3 });
@@ -108,23 +108,14 @@ describe('BrowserStreamedTarget page placement', () => {
     await act(async () => {
       screen.findHostByTestId('stream-live')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 700 } } });
     });
-    // The bar's box stands on the stage's foot (its capsule floats clear of the foot inside it) and is 128 tall:
-    // its top edge is at 572.
+    // The bar's box stands on the stage's foot and is 128 tall, floating over the page: the page keeps the whole
+    // stage, and the gesture owner may lift its foot by what the bar covers.
     await act(async () => {
       screen.findHostByTestId('stream-input-controls')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 572, width: 390, height: 128 } } });
     });
-    const rect = rects.filter(Boolean).at(-1)!;
-    expect(rect.y + rect.height).toBeLessThanOrEqual(572);
-    // Taking control brings the presence capsule in under the stage: the stage shortens to 470, and the bar
-    // reports its new place before the stage does. The page still ends above the bar.
-    await act(async () => {
-      screen.findHostByTestId('stream-input-controls')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 342, width: 390, height: 128 } } });
-    });
-    await act(async () => {
-      screen.findHostByTestId('stream-live')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 470 } } });
-    });
-    const shortened = rects.filter(Boolean).at(-1)!;
-    expect(shortened.y + shortened.height).toBeLessThanOrEqual(342);
+    expect(rects.filter(Boolean).at(-1)).toMatchObject({ x: 0, y: 0, width: 390, height: 700 });
+    expect(controlled.input!.sendInput).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'viewport', width: 390, height: 700 }));
+    expect(screen.findByTestId('stream-input')!.props.coveredBottom).toBe(128);
     await screen.unmount();
   });
 });

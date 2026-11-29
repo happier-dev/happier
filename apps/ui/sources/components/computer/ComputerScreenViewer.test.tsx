@@ -257,7 +257,7 @@ describe('ComputerScreenViewer', () => {
     expect(screen.findByTestId('v-presence-frame')).toBeNull();
     await screen.unmount();
   });
-  it('fits the picture above the touch controls, so their labels never stand on the remote screen', async () => {
+  it('keeps the whole stage for the picture under the floating touch bar, and lets the picture\'s foot be lifted clear of it', async () => {
     const viewerProps = props({ presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
       stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
         playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
@@ -266,26 +266,23 @@ describe('ComputerScreenViewer', () => {
       const picture = StyleSheet.flatten(screen.findHostByTestId('v-picture')!.props.style) as { top: number; height: number };
       return picture.top + picture.height;
     };
-    // A mouse drives the picture directly: no bar, so the picture keeps the whole stage and reaches
-    // below where a finger's bar would stand.
+    // A mouse drives the picture directly: no bar, and the picture has the whole stage.
     const mouse = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
     await act(async () => pictureStage(mouse).props.onLayout({ nativeEvent: { layout: { width: 800, height: 400 } } }));
     expect(mouse.findHostByTestId('v-input-controls')).toBeNull();
-    expect(pictureBottom(mouse)).toBeGreaterThan(300);
+    const whole = pictureBottom(mouse);
+    expect(whole).toBeGreaterThan(300);
     await mouse.unmount();
 
     pointer.coarse = true;
     const touch = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
     await act(async () => pictureStage(touch).props.onLayout({ nativeEvent: { layout: { width: 800, height: 400 } } }));
-    // The bar's box stands on the stage's foot and is 100 tall (its capsule floats clear of the foot inside it):
-    // its top edge is at 300.
+    // The bar's box stands on the stage's foot and is 100 tall, floating over the picture: the picture keeps the
+    // whole stage (no band cut off its foot), and the gesture owner may lift the foot by what the bar covers.
     await act(async () => touch.findHostByTestId('v-input-controls')!.props.onLayout({
       nativeEvent: { layout: { x: 0, y: 300, width: 800, height: 100 } } }));
-    expect(pictureBottom(touch)).toBeLessThanOrEqual(300);
-    // A shorter bar never lets the picture jump back under where it stood.
-    await act(async () => touch.findHostByTestId('v-input-controls')!.props.onLayout({
-      nativeEvent: { layout: { x: 0, y: 344, width: 800, height: 56 } } }));
-    expect(pictureBottom(touch)).toBeLessThanOrEqual(300);
+    expect(pictureBottom(touch)).toBe(whole);
+    expect(touch.findByTestId('v-input')!.props.coveredBottom).toBe(100);
     await touch.unmount();
   });
   it('folds "You have control · Hand back" into the touch bar, so the controlling phone reads one band (DESIGN-ACCEPT-142 4)', async () => {
