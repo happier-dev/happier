@@ -16,6 +16,7 @@ import { createChangedFilesReviewFind } from './useChangedFilesReviewFind';
 import { createChangedFilesReviewDiffStateSource } from './ChangedFilesReviewDiffStore';
 import { HAPPIER_TREE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -134,6 +135,26 @@ it('a small stream index lists every file and a row focuses its file', async () 
     expect(rows.map((row) => row.props.file.fullPath)).toEqual(entries.map((entry) => entry.fullPath));
     await act(async () => rows.at(-1)!.props.onPress());
     expect(focused).toEqual([entries[4]!.fullPath]);
+});
+
+it.each(['stream', 'comparisonStream', 'rail'] as const)('%s: a file row shows its comment count at rest, beside its line counts (scan tier, not a hover action)', async (placement) => {
+    getStorage().setState({ settings: { ...initialSettings, scmChangedFilesLayout: 'list' } });
+    const entries = files(3);
+    const commented = entries[1]!.fullPath;
+    const commentCountByPath = new Map([[commented, 2]]);
+    const screen = await renderScreen(placement === 'rail'
+        ? <ChangedFilesReviewIndex files={entries} activePath={null} commentCountByPath={commentCountByPath} onFocusPath={noop} placement="rail" />
+        : <ReviewStream files={entries} placement={placement} commentCountByPath={commentCountByPath} />, { createNodeMock: listHost });
+    const row = screen.findHostByTestId('scm-change-row-container:src_file-1.ts');
+    expect(row).not.toBeNull();
+    // No pointer has entered the row: the count and the line counts are both drawn.
+    const label = t('detailsSurface.review.comments', { count: 2 });
+    expect(row!.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLabel === label)).not.toHaveLength(0);
+    expect(row!.findAll((node) => typeof node.type === 'string' && node.props.testID === 'scm-change-row-stats-column')).not.toHaveLength(0);
+    // A file without comments keeps its line counts and draws no count.
+    const quiet = screen.findHostByTestId('scm-change-row-container:src_file-0.ts')!;
+    expect(quiet.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLabel === label)).toHaveLength(0);
+    expect(quiet.findAll((node) => typeof node.type === 'string' && node.props.testID === 'scm-change-row-stats-column')).not.toHaveLength(0);
 });
 
 let restoreWebGlobals: () => void;

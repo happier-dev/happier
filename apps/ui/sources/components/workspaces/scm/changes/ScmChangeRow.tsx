@@ -144,7 +144,13 @@ export type ScmChangeRowProps = Readonly<{
     onPressPinned?: () => void;
     onToggleSelection?: () => void;
     leadingElement?: React.ReactNode;
+    /**
+     * The row's actions (⋯, a checkbox). A compact or stacked web row shows them only on hover or focus, in place of the
+     * line counts; facts the person scans down the list belong in `countsAccessory` instead.
+     */
     trailingElement?: React.ReactNode;
+    /** Scan facts beside the line counts (a file's comments, its find matches): drawn at rest, never behind hover. */
+    countsAccessory?: React.ReactNode;
     density?: 'comfortable' | 'compact';
     showDivider?: boolean;
     highlighted?: boolean;
@@ -331,6 +337,8 @@ export const ScmChangeRow = React.memo((props: ScmChangeRowProps) => {
                 </View>
             ) : null}
 
+            {props.countsAccessory}
+
             {/* A compact row's counts sit after its folder; with no counts to show (a new empty file) the
                 folder keeps that room instead of an empty reserved column. */}
             {statsShown && (!nameFirst || file.isComplete === false || (lineDelta && (file.linesAdded > 0 || file.linesRemoved > 0))) ? (
@@ -355,7 +363,8 @@ export const ScmChangeRow = React.memo((props: ScmChangeRowProps) => {
         </>
     );
 
-    const revealHandlers = (stacked || compact) && isWeb && props.trailingElement
+    // A pressable row takes the hover fill even with no actions to reveal, as a tree row does.
+    const revealHandlers = (stacked || compact) && isWeb && (props.trailingElement || props.onPress)
         ? {
             onMouseEnter: revealActions,
             onMouseLeave: hideActions,

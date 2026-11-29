@@ -43,6 +43,7 @@ import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { getTeamSharedResourcesSummarySnapshot, subscribeTeamsSnapshots } from '@/sync/store/teams/teamsSnapshots';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { t } from '@/text';
 
 import { TeamSection, TeamSectionPageHeader } from '../TeamSection';
@@ -460,6 +461,7 @@ function ArtifactsList({
     pageSize: PAGE_SIZE,
   });
   const serverId = context.address.serverId;
+  const phone = useViewportClass() === 'compact';
   const rows = React.useMemo(() => {
     const now = Date.now();
     return list.rows.map((row): KindRow => {
@@ -468,22 +470,25 @@ function ArtifactsList({
         ? workflowReferenceHeaderTitle(row.header)
         : typeof row.header.title === 'string' ? row.header.title : null;
       const title = authored?.trim() ? authored : t('teams.overview.shared.untitled');
-      const scope = scopeLine(row.sharedWithTeamScope);
+      const age = kind === 'reviews' ? formatShortRelativeTimeAt(row.createdAt, now) : null;
+      // A phone row has one meta line: the status, then where, then when ("Couldn't finish · 1d"). Wide, the age
+      // stands in the row's right-aligned meta column, as the Reviews list's does.
+      const meta = [scopeLine(row.sharedWithTeamScope), phone ? age : null].filter(Boolean).join(' · ') || undefined;
       const review = row.review;
       return {
         key: row.artifactId,
         title,
         subtitle: review && reviewRowFact(review)
-          ? <ReviewRowFactText item={review} suffix={scope} />
-          : scope,
-        ...(kind === 'reviews' ? { detail: formatShortRelativeTimeAt(row.createdAt, now) } : {}),
+          ? <ReviewRowFactText item={review} suffix={meta} />
+          : meta,
+        ...(age && !phone ? { detail: age } : {}),
         href:
           kind === 'workflows'
             ? createWorkflowDefinitionRoute(row.artifactId, serverId)
             : artifactViewRoute(row.artifactId),
       };
     });
-  }, [kind, list.rows, serverId]);
+  }, [kind, list.rows, phone, serverId]);
   return <KindList address={context.address} icon={icon} state={pagedState(list, rows)} />;
 }
 

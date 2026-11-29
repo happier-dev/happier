@@ -144,6 +144,43 @@ describe('Team shared Artifact rows', () => {
     expect(harness.requestsFor('/v1/reviews/list')).toEqual([]);
   });
 
+  it.each([['phone', 390], ['desktop', 1440]] as const)('a failed shared Review keeps one meta line, status then when, on a %s', async (_label, width) => {
+    const { Dimensions } = await import('react-native');
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+    const serverId = await addHome();
+    const reviewId = 'review-failed';
+    const createdAt = NOW - 26 * 60 * 60 * 1000;
+    answerArtifacts(serverId, { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Selected proposals' }, reviewId);
+    harness.answer(serverId, 'POST /v1/reviews/list', {
+      body: {
+        items: [{
+          reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+          state: 'failed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt, updatedAt: NOW,
+          counts: { total: 0, needsDecision: 0 },
+          needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+            pendingDecisions: false, canSubmitVerdict: false },
+        }],
+        cursor: null,
+      },
+    });
+    const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="reviews" />);
+    const failed = t('reviewWalkthrough.collection.stateFailed');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(failed));
+    const age = formatShortRelativeTimeAt(NOW - 2 * 60 * 60 * 1000, NOW);
+    const row = screen.findHostByTestId(`team-shared-kind-row:${reviewId}`)!;
+    const texts = row.findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string')
+      .map((node) => node.props.children as string);
+    if (width === 390) {
+      // DESIGN.md "One meta line": the status leads, then when; the age is not a second line of its own.
+      expect(texts).toContain(`${failed} · ${age}`);
+      expect(texts).not.toContain(age);
+    } else {
+      // Wide, the age stands in the row's right-aligned meta column and the status line says only the status.
+      expect(texts).toContain(failed);
+      expect(texts).toContain(age);
+    }
+  });
+
   it('reads Review facts for the exact Artifact page, including later pages', async () => {
     const serverId = await addHome();
     const reviewId = 'review-1';

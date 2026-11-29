@@ -272,11 +272,18 @@ describe('/reviews live host', () => {
             expect(opened).toEqual(['latest']);
             expect(inRegion('test:shell-column', 'reviews:start')).toBe(true);
             expect(routerPush).not.toHaveBeenCalled();
+            // The column marks the Review open beside it with the Collection's selection (DESIGN.md: selection persists).
+            const selectedRows = () => region('test:shell-column').findAll(node => typeof node.type === 'string'
+                && (node.props['aria-selected'] === true || node.props.accessibilityState?.selected === true))
+                .flatMap(node => ['latest', 'older'].filter(id => node.props.testID === `reviews:column:row:${id}`
+                    || node.findAll(child => child.props.testID === `reviews:column:row:${id}`).length > 0));
+            await waitForHomeGovernance(() => expect([...new Set(selectedRows())]).toEqual(['latest']));
             // Narrowing the column opens the latest Review that still matches; a filtered-out one never stays open.
             await screen.pressByTestIdAsync('reviews:search-toggle');
             await act(async () => { screen.changeTextByTestId('reviews:search', 'Exact older'); });
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:column:row:latest')).toBeNull());
             await waitForHomeGovernance(() => expect(textIn(region('test:page'))).toContain('Exact older'));
+            await waitForHomeGovernance(() => expect([...new Set(selectedRows())]).toEqual(['older']));
             expect(textIn(region('test:page'))).not.toContain('Exact latest');
             await act(async () => { screen.changeTextByTestId('reviews:search', 'matches nothing'); });
             await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:none-open')).not.toBeNull());

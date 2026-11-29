@@ -108,7 +108,9 @@ const ChangedFilesReviewIndexRow = React.memo(function ChangedFilesReviewIndexRo
             onPress={() => context.onFocusPath(file.fullPath)}
             leadingElement={context.renderCommitToggle ? context.renderCommitToggle(file) : null}
             pathAccessory={context.renderRowAccessory?.(file.fullPath) ?? null}
-            trailingElement={<View style={styles.trailing}>
+            // The counts are scan facts (Review lab file row): at rest beside the line counts, not a hover action. No
+            // wrapper, so a row without counts gives its folder the whole line.
+            countsAccessory={<>
                 <ChangedFilesReviewFindCount model={context.findModel} path={file.fullPath} />
                 {comments > 0 ? (
                     <View style={styles.comments} accessibilityLabel={t('detailsSurface.review.comments', { count: comments })}>
@@ -116,7 +118,7 @@ const ChangedFilesReviewIndexRow = React.memo(function ChangedFilesReviewIndexRo
                         <Text style={[styles.count, { color: theme.colors.state.active.textForeground }]}>{String(comments)}</Text>
                     </View>
                 ) : null}
-            </View>}
+            </>}
         />
     );
 });
@@ -343,11 +345,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: theme.space.s10,
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: theme.colors.border.subtle,
-    },
-    trailing: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
     },
     caption: {
         flexDirection: 'row',

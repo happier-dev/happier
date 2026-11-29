@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS, type HappierCollectionGrouping, type HappierCollectionWindow } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewListItemV1, ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
-import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -54,6 +54,9 @@ const EMPTY_ITEMS: readonly ReviewRow[] = Object.freeze([]);
 const HOME_REVIEWS_PREVIEW_ROWS = 5;
 /** The Reviews destination's glyph (its rail entry), so the empty page reads as Reviews rather than an Inbox. */
 const REVIEWS_GLYPH = 'check-square';
+const REVIEWS_ROUTE = '/reviews';
+/** Beside its column `/reviews` opens the latest of the column's current rows: the page opens it, the column marks it. */
+const latestOpenReview = (items: readonly ReviewRow[]): ReviewRow | null => items[0] ?? null;
 
 
 /**
@@ -92,7 +95,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         ...loaded.filter(item => !item.needsYou.needsYou && item.state === 'running'),
     ] : loaded, [loaded, overview]);
     const items = React.useMemo(() => surface === 'hub' ? attention.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : attention, [attention, surface]);
-    const openAll = React.useCallback(() => router.push('/reviews' as never), [router]);
+    const openAll = React.useCallback(() => router.push(REVIEWS_ROUTE as never), [router]);
     const window = React.useMemo((): HappierCollectionWindow => surface === 'hub'
         ? (attention.length > items.length || list.cursor ? { kind: 'partial', continuations: [{ key: 'all',
             label: t('reviewWalkthrough.collection.showAll', { count: attention.length }), load: openAll }] } : { kind: 'complete' })
@@ -117,8 +120,11 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
             : sourceNames.get(id) ?? t('projects.title') })),
         groupOf: item => item.projectSourceId ?? '',
     } : undefined, [overview, projectIds, sourceNames, surface]);
+    // The column marks the Review the page beside it opened; peeked over another page, nothing of its own is open.
+    const pathname = usePathname();
+    const openKey = surface === 'column' && pathname === REVIEWS_ROUTE ? latestOpenReview(items)?.reviewId ?? null : null;
     const model = useHappierCollection<ReviewRow>({
-        items, keyOf, groups, window, openKey: null, onOpenChange: open,
+        items, keyOf, groups, window, openKey, onOpenChange: open,
     });
     // The Artifact owner opens sealed headers; the collection only presents those exact titles.
     const anatomy = React.useMemo((): CollectionAnatomy<ReviewRow> => {
@@ -173,7 +179,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         {homeNotice}{list.items?.length ? failure : null}{collection}
     </CoreCollectionScope>;
     // The latest of the column's current rows: a Review its view or search leaves out never stays open here.
-    const latest = besideColumn ? items[0] ?? null : null;
+    const latest = besideColumn ? latestOpenReview(items) : null;
     if (latest) return <ReviewsLatestOpen reviewId={latest.reviewId} />;
     // Until the first answer, the page beside the loading column stays empty rather than drawing a header it then drops.
     if (besideColumn && list.items === null && list.error === null) return <View style={styles.grow} />;

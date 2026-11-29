@@ -374,6 +374,23 @@ describe('ScmChangeRow', () => {
     expect(screen.findByTestId('row-menu')).toBeTruthy();
   });
 
+  it('keeps its scan counts and line counts at rest, and a pressable compact row takes the hover fill without actions (web)', async () => {
+    const { ScmChangeRow } = await import('./ScmChangeRow');
+    const theme = createScmChangeRowTheme();
+    const screen = await renderScreen(<ScmChangeRow theme={theme} layout="compact" onPress={() => {}}
+      file={{ fileName: 'total.py', filePath: 'src', fullPath: 'src/total.py', status: 'modified', isIncluded: false, linesAdded: 1, linesRemoved: 1 } as any}
+      countsAccessory={React.createElement('CommentCount', { testID: 'comment-count' })} />);
+    const row = screen.findByTestId('scm-change-row-container:src_total.py') as any;
+    const background = () => flattenStyle(screen.findByTestId('scm-change-row-container:src_total.py')?.props.style).backgroundColor;
+    expect(screen.findByTestId('comment-count')).toBeTruthy();
+    expect(screen.findByTestId('scm-change-row-stats-column')).toBeTruthy();
+    expect(background()).toBe(theme.colors.surface.base);
+    await act(async () => { row.props.onMouseEnter?.(); });
+    expect(background()).toBe(theme.colors.surface.inset);
+    expect(screen.findByTestId('comment-count')).toBeTruthy();
+    expect(screen.findByTestId('scm-change-row-stats-column')).toBeTruthy();
+  });
+
   it('is highlighted while Review is on its file, and not otherwise', async () => {
     const arf = await import('../review/activeReviewFile');
     arf.resetActiveReviewFilesForTests();
