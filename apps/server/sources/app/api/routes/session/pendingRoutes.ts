@@ -477,6 +477,8 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     : {
                         pending: toPendingJson(res.pending),
                         ...(res.managedActivationLocalId ? { managedActivationLocalId: res.managedActivationLocalId } : {}),
+                        ...(request.authTokenKind === 'account' && res.pendingActivationAuthorization
+                            ? { pendingActivationAuthorization: res.pendingActivationAuthorization } : {}),
                     }),
                 ...(res.terminal === true
                     ? { requestedAction: res.message.requestedAction }

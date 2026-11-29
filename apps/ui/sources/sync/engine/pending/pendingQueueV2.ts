@@ -98,8 +98,8 @@ import { assertValidPendingMessageId } from '@/sync/domains/pending/pendingMessa
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { PendingMessageWithdrawOutcomeV1Schema, PendingActivationHoldReasonV1Schema,
-    type PendingMessageWithdrawOutcomeV1, type PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { PendingMessageWithdrawOutcomeV1Schema, PendingActivationHoldReasonV1Schema, PendingActivationAuthorizationV1Schema,
+    type PendingMessageWithdrawOutcomeV1, type PendingActivationHoldReasonV1, type PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { SessionMessageHostAdmissionOrigin } from '@/sync/domains/session/input/types';
 import { encodeBase64 } from '@/encryption/base64';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -2373,6 +2373,7 @@ export type PendingMessageEnqueueResultV2 = Readonly<{
     terminal?: true;
     settled?: true;
     externalHandoffClaimed?: true;
+    pendingActivationAuthorization?: PendingActivationAuthorizationV1;
     /** Original enqueue failure; internal only, never a persistence verdict. */
     failure?: unknown;
 }>;
@@ -2739,7 +2740,13 @@ async function enqueuePendingMessageV2Owned(params: {
             } else {
                 removePendingOutboxProjectionIfOwned(sessionId, localId, outboxScope);
             }
-            return { committed: true, cancelled: false, terminal, didWrite };
+            const authorization = !recipient && !effectiveDeliveryMode && !terminal && typeof didWrite === 'boolean'
+                && isPlainObject(payload) && payload.pendingActivationAuthorization !== undefined
+                ? PendingActivationAuthorizationV1Schema.safeParse(payload.pendingActivationAuthorization).data
+                : undefined;
+            return { committed: true, cancelled: false, terminal, didWrite,
+                ...(authorization?.status === 'waiting' && authorization.requestId === localId
+                    ? { pendingActivationAuthorization: authorization } : {}) };
         });
 
         if (acceptedComposerAdmission && outcome.committed && !outcome.cancelled) {
@@ -2776,6 +2783,7 @@ async function enqueuePendingMessageV2Owned(params: {
             accepted: true,
             ...(typeof outcome.didWrite === 'boolean' ? { didWrite: outcome.didWrite } : {}),
             ...(outcome.terminal ? { terminal: true as const } : {}),
+            ...(outcome.pendingActivationAuthorization ? { pendingActivationAuthorization: outcome.pendingActivationAuthorization } : {}),
             ...(effectiveDeliveryMode === 'external_handoff' ? { externalHandoffClaimed: true as const } : {}),
         };
     } catch (e) {

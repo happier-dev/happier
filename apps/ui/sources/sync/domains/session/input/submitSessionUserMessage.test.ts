@@ -760,6 +760,33 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(onOutboundHandoff).not.toHaveBeenCalled();
     });
 
+    it('uses the exact accepted Pending authorization without refreshing the Session', async () => {
+        const session = createSession({ active: false, presence: 0 });
+        const harness = createPort();
+        const account = createAccountLifetime();
+        const authorization = { requestId: 'pending-1', requestedAt: 123, status: 'waiting' } as const;
+        const accepted = { localId: 'pending-1', accepted: true, pendingActivationAuthorization: authorization };
+        harness.enqueuePendingMessage.mockResolvedValueOnce(accepted);
+        const refresh = vi.fn(async () => createSession({
+            pendingActivationAuthorization: { ...authorization, requestId: 'different-input' },
+        }));
+        harness.port.refreshSessionForSubmit = refresh;
+
+        await expect(submitSessionUserMessage(harness.port, {
+            ...submitOptions(session),
+            accountLifetime: account.lifetime,
+            serverId: account.lifetime.scope.serverId,
+            requestedAction: { v: 1, kind: 'send_now' },
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        })).resolves.toMatchObject({ type: 'success', persistence: 'pending', localId: accepted.localId });
+
+        expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledWith(expect.objectContaining({
+            accountLifetime: account.lifetime,
+            pendingActivationAuthorization: authorization,
+        }));
+        expect(refresh).not.toHaveBeenCalled();
+    });
+
     it('carries exact Account authority through pending wake and remote-control admission', async () => {
         const session = createSession({ active: false, presence: 0 });
         const harness = createPort();

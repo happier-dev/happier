@@ -751,6 +751,7 @@ import {
     dismissPendingDeliveryV2,
     discardPendingMessageV2,
     enqueuePendingMessageV2,
+    type PendingMessageEnqueueResultV2,
     fetchAndApplyPendingMessagesV2,
     markPendingDeliveryHandledV2,
     reorderPendingMessagesV2,
@@ -6747,14 +6748,7 @@ class Sync {
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly PermissionMode[] | null;
         }>,
-    ): Promise<Readonly<{
-        localId: string;
-        accepted: boolean;
-        didWrite?: boolean;
-        cancelled?: true;
-        terminal?: true;
-        externalHandoffClaimed?: true;
-    }>> {
+    ): Promise<PendingMessageEnqueueResultV2> {
         return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, serverWireMode, encryption }) => {
         if (!await isCurrent()) throw new Error('Pending owner server-account scope changed');
         if (options?.requestedAction?.kind === 'reset_start') await this.assertPendingResetStartAdmission(options.requestedAction.reset, outboxScope, serverWireMode, isCurrent, options.signal);

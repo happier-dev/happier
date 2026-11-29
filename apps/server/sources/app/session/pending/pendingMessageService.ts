@@ -119,9 +119,9 @@ import {
 import { emitPendingChanged } from "@/app/session/pending/publishPendingMutation";
 import { readSessionMachineBindingStateInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/managedWake';
-import { hasManagedWakeForPendingReplayInTx } from '@/app/machines/managed/managedWakePlacement';
+import { readManagedWakeForPendingReplayInTx } from '@/app/machines/managed/managedWakePlacement';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
-import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema,
     deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyAdmissionV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createSessionInputReplyProgressInTx, bindSessionInputReplyAcceptedTurnInTx, projectSessionInputRepliesFromTurnInTx, settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
@@ -640,6 +640,7 @@ export type EnqueuePendingMessageResult =
         meaningfulActivityAt?: Date;
         activationTarget?: PendingActivationTarget;
         managedActivationLocalId?: string;
+        pendingActivationAuthorization?: PendingActivationAuthorizationV1;
       }
     | {
         ok: true;
@@ -1419,8 +1420,10 @@ async function enqueuePendingMessageWithAdmission(
                         },
                     });
                 }
-                const hasManagedActivation = acknowledgesManagedActivation
-                    && await hasManagedWakeForPendingReplayInTx(tx, { ...session, id: sessionId }, existing);
+                const managedWakeTargetV1 = acknowledgesManagedActivation
+                    ? await readManagedWakeForPendingReplayInTx(tx, { ...session, id: sessionId }, existing)
+                    : undefined;
+                const origin = managedWakeTargetV1?.origin;
                 return {
                     ok: true,
                     didWrite: false,
@@ -1430,7 +1433,10 @@ async function enqueuePendingMessageWithAdmission(
                     pendingVersion: session.pendingVersion ?? 0,
                     badgeAttentionChanged: false,
                     recipientCursors: [],
-                    ...(hasManagedActivation ? { managedActivationLocalId: localId } : {}),
+                    ...(managedWakeTargetV1 ? { managedActivationLocalId: localId } : {}),
+                    ...(managedWakeTargetV1 && origin?.kind === 'session-input' && origin.pendingRequestId === localId
+                        ? { pendingActivationAuthorization: { requestId: localId, requestedAt: origin.requestedAt,
+                            status: 'waiting' as const, managedWakeTargetV1 } } : {}),
                 };
             }
 
@@ -1755,6 +1761,8 @@ async function enqueuePendingMessageWithAdmission(
                 recipientCursors,
                 meaningfulActivityAt,
                 ...(activationTarget ? { activationTarget } : {}),
+                ...(acknowledgesManagedActivation && activationTarget
+                    ? { pendingActivationAuthorization: activationTarget.authorization } : {}),
                 ...(acknowledgesManagedActivation && activationTarget?.managedControllerPublication
                     ? { managedActivationLocalId: activationTarget.requestId } : {}),
             };

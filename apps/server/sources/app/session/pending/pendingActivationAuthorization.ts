@@ -203,7 +203,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     resumeWhenAvailable?: true;
     /** This transaction wrote the row from its own target admission while holding the placement's controller locks. */
     admittedInTransaction?: true;
-}>): Promise<PendingActivationPublicationTarget | undefined> {
+}>): Promise<(PendingActivationPublicationTarget & Readonly<{ authorization: PendingActivationAuthorizationV1 }>) | undefined> {
     if (params.currentAccess.sessionId !== params.sessionId) return undefined;
     const eligible = await params.tx.sessionPendingMessage.findUnique({
         where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null },
@@ -299,6 +299,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     }
     const targetMachine = admittedTarget ? await params.tx.machine.findUniqueOrThrow({ where: { id: admittedTarget.machineId }, select: { accountId: true } }) : undefined;
     return { accountId: session.accountId, requestId: params.requestId,
+        authorization: { requestId: params.requestId, requestedAt: requestedAt.getTime(), status: 'waiting',
+            ...(managedTarget ? { managedWakeTargetV1: managedTarget } : {}) },
         ...(admittedTarget && targetMachine ? { machinePublication: { target: admittedTarget,
             custodianAccountId: targetMachine.accountId, requestedAt: requestedAt.getTime() } } : {}),
         ...(managedControllerPublication ? { managedControllerPublication } : {}) };

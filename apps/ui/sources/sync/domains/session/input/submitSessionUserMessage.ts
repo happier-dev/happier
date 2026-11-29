@@ -721,16 +721,17 @@ async function enqueuePending(
     };
 
     try {
-        // The enqueue ACK does not carry native enrollment authority. Read the
-        // current Session after acceptance, in the same captured Account/Home.
-        const currentSession = port.refreshSessionForSubmit ? await port.refreshSessionForSubmit(opts.sessionId, {
+        const acknowledged = enqueueResult?.accepted === true ? enqueueResult.pendingActivationAuthorization : undefined;
+        const activation = acknowledged?.requestId === localId ? acknowledged : undefined;
+        const currentSession = !activation && port.refreshSessionForSubmit ? await port.refreshSessionForSubmit(opts.sessionId, {
             ...(opts.serverId ? { serverId: opts.serverId } : {}),
             ...(opts.accountLifetime ? { accountLifetime: opts.accountLifetime } : {}),
         }) : undefined;
         if (!isSubmitAccountLifetimeCurrent(opts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
         const wakeResult = await port.ensureSessionRuntimeForPendingInput({
             ...resumeOptions,
-            ...(currentSession ? { pendingActivationAuthorization: currentSession.pendingActivationAuthorization ?? undefined } : {}),
+            ...(activation ? { pendingActivationAuthorization: activation }
+                : currentSession ? { pendingActivationAuthorization: currentSession.pendingActivationAuthorization ?? undefined } : {}),
         });
         if (!isSubmitAccountLifetimeCurrent(opts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
         if (wakeResult.type === 'pending') {

@@ -83,20 +83,20 @@ export function readPendingManagedWakeInputTarget(session: ManagedWakeSession,
 }
 
 /** A newer origin can wake the same Session for other queued inputs at its exact admitted placement. */
-export async function hasManagedWakeForPendingReplayInTx(tx: Tx, session: ManagedWakeSession,
-    pending: PendingManagedWakeInput & { localId: string }): Promise<boolean> {
+export async function readManagedWakeForPendingReplayInTx(tx: Tx, session: ManagedWakeSession,
+    pending: PendingManagedWakeInput & { localId: string }): Promise<ManagedWakeTargetV1 | undefined> {
     const retainedLocalId = session.pendingActivationRequestId;
     const target = readStoredPendingManagedWakeTarget(session);
-    if (!retainedLocalId || !target) return false;
+    if (!retainedLocalId || !target) return undefined;
     const replayTarget = readQueuedManagedWakeInputTarget(session, pending, target);
-    if (!replayTarget) return false;
-    if (retainedLocalId === pending.localId) return true;
+    if (!replayTarget) return undefined;
+    if (retainedLocalId === pending.localId) return target;
 
     const origin = await tx.sessionPendingMessage.findUnique({
         where: { sessionId_localId: { sessionId: session.id, localId: retainedLocalId }, targetExecutionRunId: null },
         select: { status: true, messageRole: true, authorAccountId: true, deliveryState: true, providerAction: true, inputAdmissionReceipt: true },
     });
-    return sameManagedInput(replayTarget, readQueuedManagedWakeInputTarget(session, origin ?? undefined, target));
+    return sameManagedInput(replayTarget, readQueuedManagedWakeInputTarget(session, origin ?? undefined, target)) ? target : undefined;
 }
 
 /** Pending recovery and the census consume the same exact binding and receipt owners. */

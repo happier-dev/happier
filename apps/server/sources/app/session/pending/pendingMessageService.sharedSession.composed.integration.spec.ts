@@ -8048,13 +8048,22 @@ describe("pendingMessageService (shared sessions)", () => {
                 expect(result.statusCode, result.body).toBe(200);
                 return result.json();
             };
-            expect(await send(localId)).toMatchObject({ didWrite: true, managedActivationLocalId: localId });
+            const accepted = await send(localId);
+            expect(accepted).toMatchObject({ didWrite: true, managedActivationLocalId: localId });
             const first = await db.session.findUniqueOrThrow({ where: { id: session.id } });
             expect(first).toMatchObject({ pendingActivationRequestId: localId, pendingActivationStatus: 'waiting' });
-            expect(await send(localId)).toMatchObject({ didWrite: false, managedActivationLocalId: localId });
+            const expectedAuthorization = mapPendingActivationAuthorization(first);
+            expect(expectedAuthorization).toMatchObject({ requestId: localId, status: 'waiting', managedWakeTargetV1: {
+                enrolledMachineId: guest.id,
+            } });
+            expect(accepted.pendingActivationAuthorization).toEqual(expectedAuthorization);
+            expect(await send(localId)).toMatchObject({ didWrite: false, managedActivationLocalId: localId,
+                pendingActivationAuthorization: expectedAuthorization });
             const replayed = await db.session.findUniqueOrThrow({ where: { id: session.id } });
             expect(replayed.pendingActivationRequestedAt).toEqual(first.pendingActivationRequestedAt);
-            expect(await send('another-input', guest.id, { v: 1, kind: 'enqueue' })).not.toHaveProperty('managedActivationLocalId');
+            const unrelated = await send('another-input', guest.id, { v: 1, kind: 'enqueue' });
+            expect(unrelated).not.toHaveProperty('managedActivationLocalId');
+            expect(unrelated).not.toHaveProperty('pendingActivationAuthorization');
 
             const presence = createSessionPublisherPresence();
             const binding = { accountId: owner.id, machineId: guest.id, sessionId: session.id };

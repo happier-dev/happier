@@ -12,6 +12,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { CurrentSessionRunnerProcessIdentity } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import type { ResumeSessionOptions, PendingInputRuntimeEnsureResult } from '@/sync/ops/sessions';
 import type { SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type {
     PendingRequestedActionV1} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -177,6 +178,7 @@ export type PendingMessageSubmitResult = Readonly<{
     /** The exact row was durably cancelled while its enqueue operation was in flight. */
     cancelled?: true;
     terminal?: true;
+    pendingActivationAuthorization?: PendingActivationAuthorizationV1;
 }> & (Readonly<{ status?: undefined }> | SessionMessageSubmitReceipt) | void;
 
 export type DirectMessageSubmitResult = Readonly<{
