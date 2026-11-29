@@ -42,6 +42,7 @@ async function startOfflineWithFirstInput() {
   const enqueueOffline = vi.fn(async () => undefined)
   const offlineSession = createSessionStub({ sessionId: 'offline-tag', enqueueSessionUserMessage: enqueueOffline })
   let swapSession: ((session: ApiSessionClient) => void | Promise<void>) | undefined
+  const reportToDaemon = vi.fn(async (..._args: unknown[]) => {})
 
   const result = await initializeBackendRunSession({
     api: {
@@ -61,14 +62,14 @@ async function startOfflineWithFirstInput() {
       return { session: offlineSession, reconnectionHandle: null, isOffline: true }
     },
     primeAgentStateForUiFn: () => {},
-    reportSessionToDaemonIfRunningFn: async () => {},
+    reportSessionToDaemonIfRunningFn: reportToDaemon,
     persistTerminalAttachmentInfoIfNeededFn: async () => {},
     sendTerminalFallbackMessageIfNeededFn: () => {},
   })
 
   const commit = result.commitPendingFirstInputAfterRuntimeReady
   if (!commit || !swapSession) throw new Error('Expected offline first input to expose both entry points')
-  return { firstInput, enqueueOffline, swapSession, commit }
+  return { firstInput, enqueueOffline, swapSession, commit, reportToDaemon }
 }
 
 describe('initializeBackendRunSession', () => {
@@ -925,6 +926,23 @@ describe('initializeBackendRunSession', () => {
     expect(enqueueOnline.mock.calls[1]?.[0].firstInput?.signal).toBe(signal)
     expect(enqueueOffline).not.toHaveBeenCalled()
     expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined()
+  })
+
+  it('completes the skipped reconnect startup once after a later successful admission', async () => {
+    const { swapSession, commit, reportToDaemon } = await startOfflineWithFirstInput()
+    const enqueueOnline = vi.fn<ApiSessionClient['enqueueSessionUserMessage']>()
+      .mockRejectedValueOnce(new Error('temporary Pending failure'))
+      .mockResolvedValueOnce(undefined)
+    const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+
+    await swapSession(onlineSession)
+    expect(reportToDaemon).not.toHaveBeenCalled()
+
+    await commit(new AbortController().signal)
+    await commit(new AbortController().signal)
+
+    expect(reportToDaemon).toHaveBeenCalledTimes(1)
+    expect(reportToDaemon.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'real-session' })
   })
 
   it('shares one enqueue between an in-flight swap and the runtime-ready callback', async () => {
