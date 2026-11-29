@@ -1047,9 +1047,10 @@ describe('Database workbench surfaces', () => {
     const create = databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1);
     const writeSetup = code !== 'database_unmapped_refusal';
     let configured = false;
+    let refusal = code;
     const execute = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => configured
       ? { ok: true as const, result: { ok: true, status: 'review', role: 'happier_read', statements: ['CREATE ROLE happier_read'] } }
-      : { ok: false as const, errorCode: code, error: code });
+      : { ok: false as const, errorCode: refusal, error: refusal });
     const control = createPluginUiActionControlTestHost(execute);
     const renderWriteSetup = vi.fn((input: { onConfigured(): void }) =>
       <Button title="Set up database writes" onPress={() => { configured = true; input.onConfigured(); }} />);
@@ -1101,13 +1102,22 @@ describe('Database workbench surfaces', () => {
       expect(document.body.textContent).not.toContain('Something went wrong');
       // While the setup stands it is the way forward; Create would refuse again, so it is not the filled control.
       expect(control.presentation('Create read-only login')?.variant).toBe('secondary');
+      const firstSetup = renderWriteSetup.mock.lastCall?.[0];
+      if (!firstSetup) throw new Error('Expected the host write setup for the first refusal');
+      refusal = code === 'write_connection_setup_required' ? 'write_role_setup_required' : 'write_connection_setup_required';
+      await act(async () => control.press('Create read-only login'));
+      await settle(20);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(renderWriteSetup).toHaveBeenLastCalledWith({ target, code: refusal, onConfigured: expect.any(Function) });
+      await act(async () => firstSetup.onConfigured());
+      expect(control.presentation('Create read-only login')?.variant).toBe('secondary');
       await fixture.press(await fixture.getByRole('button', { name: 'Set up database writes' }));
       await settle(5);
       expect(control.presentation('Create read-only login')?.variant).toBe('primary');
       await act(async () => control.press('Create read-only login'));
       await settle(20);
-      expect(execute).toHaveBeenCalledTimes(2);
-      expect(execute.mock.calls[1]?.[0]).toMatchObject({ action: create, input: { target, mode: 'preview' } });
+      expect(execute).toHaveBeenCalledTimes(3);
+      expect(execute.mock.calls[2]?.[0]).toMatchObject({ action: create, input: { target, mode: 'preview' } });
       expect(await fixture.getByText('Review the read-only login')).toBeTruthy();
     } finally { await fixture.dispose(); }
   });

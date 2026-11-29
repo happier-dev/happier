@@ -33,14 +33,9 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
   const [secret, setSecret] = React.useState<SavedSecretChoiceSelection | null>(null);
   const [notice, setNotice] = React.useState<
     | Readonly<{ kind: 'pending' | 'unexpected'; text: string }>
-    | Readonly<{ kind: 'failure'; execution: PluginActionExecution; recovery: SavedSecretChoiceSelection | null }>
+    | Readonly<{ kind: 'failure'; execution: PluginActionExecution; recovery: SavedSecretChoiceSelection | null; writeSetupSettled?: true }>
     | null
   >(null);
-  // The host reports when the write setup a refusal led to has settled; that refusal then no longer stands.
-  const [configuredFor, setConfiguredFor] = React.useState<typeof notice>(null);
-  const noticeRef = React.useRef(notice);
-  noticeRef.current = notice;
-  const onWriteConfigured = React.useCallback(() => setConfiguredFor(noticeRef.current), []);
   // The identity line names the database by the label the rail shows (its address name only when the open carried none),
   // then the rail's facts; the description stays generic.
   const identity = [display?.label || target.database, display ? databaseFacts({ engine: display.engine, origin: { label: display.origin } }) : '']
@@ -92,8 +87,10 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
   // Creating the login needs the Environment's write connection: its setup is the way forward, the same one a
   // refused Apply leads to. Create stays offered, but is not the filled control until that setup settles.
   const writeSetup = notice?.kind === 'failure' && (notice.execution.status === 'error' || notice.execution.status === 'outcomeUnknown')
-    ? renderWorkbenchWriteSetup(host, target, notice.execution.code, onWriteConfigured) : null;
-  const writeSetupStands = writeSetup != null && configuredFor !== notice;
+    ? renderWorkbenchWriteSetup(host, target, notice.execution.code, () => {
+      setNotice(current => current === notice && !notice.writeSetupSettled ? { ...notice, writeSetupSettled: true } : current);
+    }) : null;
+  const writeSetupStands = writeSetup != null && notice?.kind === 'failure' && !notice.writeSetupSettled;
   // Editing off forbids creating a login (Create writes to the database; Use existing only reads), so Create is not
   // offered while it stands. The host's Environment wake clears the refusal, so Create returns once editing is on.
   const clearNotice = React.useCallback(() => setNotice(null), []);
