@@ -14,6 +14,7 @@ import { formatAutomationRunCauseLabel } from '@/components/automations/list/aut
 import { useCollectionSpaceHeader } from '@/components/ui/lists/collection/useCollectionSpaceHeader';
 import { useWorkflowRunDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { useMachineDisplayNamesById, useProjectAccountRows, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useDiscussionTitleProjections } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { registerWorkflowViewScopeActionOwner, type WorkflowRunViewActionController } from '@/sync/ops/actions/scopeActionFamily';
@@ -108,11 +109,12 @@ export function useWorkflowRunCollection(focused: boolean) {
     const discussions = React.useMemo(() => new Map(discussionAddresses.map(({ key }, index) => [key, discussionTitles[index] ?? null])),
         [discussionAddresses, discussionTitles]);
     const projectDisplay = useWorkflowProjectGroupDisplay(census, focused);
+    const previousRowsRef = React.useRef<readonly WorkflowRunCollectionRow[] | null>(null);
     const rows = React.useMemo(() => {
         const dateFormat = new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
         const dates = new Map<string, GroupLabel>();
         const todayStart = new Date().setHours(0, 0, 0, 0);
-        return runs.rows.map((run): WorkflowRunCollectionRow => {
+        const next = runs.rows.map((run): WorkflowRunCollectionRow => {
             const { summary } = run;
             const savedSourceTitle = summary?.sourceArtifactId ? savedWorkflowTitle(summary.sourceArtifactId) : null;
             const title = formatWorkflowRunDisplayName(
@@ -174,6 +176,9 @@ export function useWorkflowRunCollection(focused: boolean) {
                 },
             };
         });
+        const retained = retainKeyedRows(previousRowsRef.current, next, row => row.key);
+        previousRowsRef.current = retained;
+        return retained;
     }, [census?.sessionProjectKeyResolver, discussions, inlineWorkflowTitles, language, profiles, projectDisplay, runs.rows,
         runs.serverId, savedWorkflowTitle, subjects, viewerAccountId, viewerName]);
     const match = React.useMemo(() => compileWorkflowRunListFilterV1(binding.filters), [binding.filters]);

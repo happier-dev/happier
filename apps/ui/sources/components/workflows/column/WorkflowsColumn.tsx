@@ -58,6 +58,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
 import { WorkflowRunsHome } from '../library/WorkflowRunsHome';
+import { WorkflowRunsNowForCollection } from '../library/WorkflowRunsNowSections';
 import { useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { collectionSpaceSettingRefs } from '@/components/settings/session/collectionSpaceSettings';
 import { readOpenWorkflowDefinition } from './workflowsColumnModel';
@@ -613,6 +614,8 @@ const WorkflowsColumnRunsPage = React.memo(function WorkflowsColumnRunsPage(prop
             {header.overlays}
         </View>
         <ItemList presentation="grouped" style={styles.definitionsList}>
+            {/* What needs the person and the fleet's slots lead a phone's Runs too (lab queue-A-live-390). */}
+            <WorkflowRunsNowForCollection model={runs} />
             <WorkflowRunsColumnRows model={runs} selectedRunId={readOpenWorkflowRun(props.pathname)} testIDPrefix="workflows-page:runs" />
         </ItemList>
     </>;

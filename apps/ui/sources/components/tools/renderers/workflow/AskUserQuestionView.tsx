@@ -514,9 +514,9 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
     },
+    // The question is what the person answers: it reads as the card's heading (lab session-orchestration A1).
     questionText: {
-        fontSize: 15,
-        fontWeight: '500',
+        ...Typography.variant('heading'),
         color: theme.colors.text.primary,
         marginBottom: theme.space.s8,
     },
@@ -615,8 +615,13 @@ const styles = StyleSheet.create((theme) => ({
         marginTop: theme.space.s6,
         marginLeft: theme.space.s2,
     },
+    // One line: what answering does, then the ways forward at its end; a narrow card wraps the actions beneath.
     footer: {
-        gap: theme.space.s12,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s12,
+        rowGap: theme.space.s8,
         marginTop: theme.space.s4,
         paddingTop: theme.space.s12,
         borderTopWidth: 1,
@@ -661,6 +666,7 @@ const styles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         alignItems: 'center',
         gap: theme.space.s12,
+        marginLeft: 'auto',
     },
     submitButtonTrailing: {
         marginLeft: 'auto',
@@ -718,6 +724,10 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: 'transparent',
         borderWidth: 1,
         borderColor: theme.colors.border.default,
+    },
+    dismissButton: {
+        backgroundColor: 'transparent',
+        paddingHorizontal: theme.space.s4,
     },
     submitButtonDisabled: {
         opacity: 0.5,
@@ -1524,7 +1534,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                 accessibilityRole="button"
                                 accessibilityLabel={t('tools.askUserQuestion.dismiss')}
                                 accessibilityState={{ disabled: isSubmitting || answerUnconfirmed, busy: isSubmitting }}
-                                style={[styles.submitButton, styles.submitButtonQuiet, (isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled]}
+                                // Dismissing is the rare way out: words, beside the one button that answers.
+                                style={[styles.submitButton, styles.dismissButton, (isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled]}
                                 onPress={handleDismiss}
                                 disabled={isSubmitting || answerUnconfirmed}
                                 activeOpacity={0.7}

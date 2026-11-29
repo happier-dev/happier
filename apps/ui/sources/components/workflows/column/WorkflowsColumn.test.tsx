@@ -1066,6 +1066,8 @@ describe('WorkflowsColumn', () => {
             await act(async () => {});
             expect(row()).toBeDefined();
         });
+        // A phone's Runs lead with what needs the person too (lab queue-A-live-390), above the rows.
+        expect(screen.findHostByTestId(`workflow-runs:now:needs-you:${waiting.id}`)).not.toBeNull();
         expect(screen.tree.root.findAll((node) => node.props?.testID === 'sessions-list-keyboard-frame')).toHaveLength(0);
         expect(screen.tree.root.findAll((node) => /^workflows-history:view:/.test(String(node.props?.testID ?? '')))).toHaveLength(0);
         // Runs only: every row would lead with the same Run glyph, so none does (LIST-ICONS-1108).
@@ -1114,6 +1116,14 @@ describe('WorkflowsColumn', () => {
                 await act(async () => {});
                 expect(screen.findHostByTestId(`workflow-runs:now:needs-you:${waiting.id}`)).not.toBeNull();
             });
+            // The waiting runs are rows of one warm card (lab queue:A:live), not a stack of separate notices.
+            const group = screen.findHostByTestId('workflow-runs:now:needs-you:group');
+            expect(group).not.toBeNull();
+            expect(screen.findAll((node) => node.props?.testID === `workflow-runs:now:needs-you:${waiting.id}`
+                && node.parent !== null).some((node) => {
+                for (let at: typeof node | null = node; at; at = at.parent) if (at === group) return true;
+                return false;
+            })).toBe(true);
             // The waiting run's one way forward opens it where its ask is answered.
             await act(async () => { screen.pressByTestId(`workflow-runs:now:needs-you:${waiting.id}:open`); });
             expect(routerPush).toHaveBeenCalledWith(
@@ -1135,6 +1145,9 @@ describe('WorkflowsColumn', () => {
                 expect(screen.findHostByTestId('workflows-column:runs-nav:workflow:automation-1')).not.toBeNull();
             });
             expect(screen.findHostByTestId('workflows-column:runs:row:run-live')).toBeNull();
+            // A Workflow waiting on the person says so once, in its row's end; no second mark on an empty line under it.
+            expect(screen.findHostByTestId('session-row-attention-indicator-workflow-runs-nav-workflows-automation-1')).not.toBeNull();
+            expect(screen.findHostByTestId('session-row-attention-indicator-workflows-column:runs-nav:workflow:automation-1')).toBeNull();
             const row = () => screen.findAll((node) => node.props?.testID === 'workflows-column:runs-nav:workflow:automation-1'
                 && typeof node.props.onPress === 'function')[0]!;
             await act(async () => { row().props.onPress(); });

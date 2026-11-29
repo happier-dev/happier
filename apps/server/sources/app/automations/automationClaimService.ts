@@ -11,7 +11,7 @@ import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGua
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
-import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseWorkflowStoredContentEnvelopeV1, validateWorkflowStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -131,77 +131,83 @@ function projectAutomationV3ClaimReceiptResult(
     }
     if (!result.run) return { v: 2, run: null, automation: null };
     if (result.run.originKind === "direct") {
-        return {
-            v: 2,
-            run: AutomationV3WorkerClaimedRunSchema.parse({
-                id: result.run.id,
-                automationId: null,
-                leaseExpiresAt: result.run.leaseExpiresAt?.getTime(),
-                attempt: result.run.attempt,
-                revision: result.run.revision,
-                ...(result.run.workflowResumeRequestedRevision === null ? {} : {
-                    workflowResumeRequestedRevision: result.run.workflowResumeRequestedRevision,
-                }),
-                recipeKind: "workflow-v2",
-                ...(result.run.machineAdmission ? { machineAdmission: result.run.machineAdmission } : {}),
-                origin: {
-                    kind: "direct",
-                    ...(result.run.originSessionId === null ? {} : { originSessionId: result.run.originSessionId }),
-                },
-                workflowAcceptedSnapshotEnvelope: result.run.workflowAcceptedSnapshotEnvelope,
-                triggerId: null,
-                triggerRetired: false,
-            }),
-            automation: null,
-        };
-    }
-    assertAutomationClaimRun(result.run);
-    const cause = decodeAutomationRunCause(result.run);
-    return {
-        v: 2,
-        run: AutomationV3WorkerClaimedRunSchema.parse({
+        if (!result.run.leaseExpiresAt) throw new Error("Direct workflow claim requires leaseExpiresAt");
+        if (result.run.workflowAcceptedSnapshotEnvelope === null) throw new Error("Direct workflow claim requires workflowAcceptedSnapshotEnvelope");
+        const run: AutomationV3WorkerClaimedRun = {
             id: result.run.id,
-            automationId: result.run.automationId,
-            leaseExpiresAt: result.run.leaseExpiresAt?.getTime(),
-            triggerId: result.run.triggerId,
-            triggerRetired: result.run.triggerRetired ?? false,
+            automationId: null,
+            leaseExpiresAt: result.run.leaseExpiresAt.getTime(),
             attempt: result.run.attempt,
             revision: result.run.revision,
             ...(result.run.workflowResumeRequestedRevision === null ? {} : {
                 workflowResumeRequestedRevision: result.run.workflowResumeRequestedRevision,
             }),
-            recipeKind: result.run.recipeKind ?? recipeKindForClaimRun(result.run),
+            recipeKind: "workflow-v2",
             ...(result.run.machineAdmission ? { machineAdmission: result.run.machineAdmission } : {}),
-            executionInputEnvelope: result.run.executionInputEnvelope,
-            ...(result.run.workflowAcceptedSnapshotEnvelope === null ? {} : {
-                workflowAcceptedSnapshotEnvelope: result.run.workflowAcceptedSnapshotEnvelope,
-            }),
-            ...(result.run.workflowCustodyState !== null
-                ? { automationEvidenceEnvelope: result.run.triggerEvidenceEnvelope }
-                : {}),
-            cause,
-            causeWorkDepth: result.run.causeWorkDepth,
-            ...(result.run.lastSucceededRun ? { lastSucceededRun: result.run.lastSucceededRun } : {}),
-            ...(cause.kind === "conversation"
-                && result.run.replyHandoffState === "awaitingResult"
-                && typeof result.run.replyHandoffId === "string"
-                && result.run.replyHandoffId.trim().length > 0
-                ? {
-                    resultDelivery: {
-                        kind: "finalResult" as const,
-                        accountId: accountId ?? result.run.accountId,
-                        handoffId: result.run.replyHandoffId,
-                    },
-                }
-                : {}),
+            origin: {
+                kind: "direct",
+                ...(result.run.originSessionId === null ? {} : { originSessionId: result.run.originSessionId }),
+            },
+            workflowAcceptedSnapshotEnvelope: result.run.workflowAcceptedSnapshotEnvelope,
+            triggerId: null,
+            triggerRetired: false,
+        };
+        return {
+            v: 2,
+            run,
+            automation: null,
+        };
+    }
+    assertAutomationClaimRun(result.run);
+    if (!result.run.leaseExpiresAt) throw new Error("Automation claim requires leaseExpiresAt");
+    const cause = decodeAutomationRunCause(result.run);
+    const run: AutomationV3WorkerClaimedRun = {
+        id: result.run.id,
+        automationId: result.run.automationId,
+        leaseExpiresAt: result.run.leaseExpiresAt.getTime(),
+        triggerId: result.run.triggerId as AutomationV3WorkerClaimedRun['triggerId'],
+        triggerRetired: result.run.triggerRetired ?? false,
+        attempt: result.run.attempt,
+        revision: result.run.revision,
+        ...(result.run.workflowResumeRequestedRevision === null ? {} : {
+            workflowResumeRequestedRevision: result.run.workflowResumeRequestedRevision,
         }),
-        automation: AutomationV3WorkerClaimedAutomationSchema.parse({
-            id: result.run.automation.id,
-            name: result.run.automation.name,
-            enabled: result.run.automation.enabled,
-            workflowDefinitionId: result.run.automation.workflowDefinitionId,
-            scopeSessionId: result.run.automation.scopeSessionId,
+        recipeKind: result.run.recipeKind ?? recipeKindForClaimRun(result.run),
+        ...(result.run.machineAdmission ? { machineAdmission: result.run.machineAdmission } : {}),
+        executionInputEnvelope: result.run.executionInputEnvelope,
+        ...(result.run.workflowAcceptedSnapshotEnvelope === null ? {} : {
+            workflowAcceptedSnapshotEnvelope: result.run.workflowAcceptedSnapshotEnvelope,
         }),
+        ...(result.run.workflowCustodyState !== null
+            ? { automationEvidenceEnvelope: result.run.triggerEvidenceEnvelope }
+            : {}),
+        cause,
+        causeWorkDepth: result.run.causeWorkDepth,
+        ...(result.run.lastSucceededRun ? { lastSucceededRun: result.run.lastSucceededRun } : {}),
+        ...(cause.kind === "conversation"
+            && result.run.replyHandoffState === "awaitingResult"
+            && typeof result.run.replyHandoffId === "string"
+            && result.run.replyHandoffId.trim().length > 0
+            ? {
+                resultDelivery: {
+                    kind: "finalResult" as const,
+                    accountId: accountId ?? result.run.accountId,
+                    handoffId: result.run.replyHandoffId,
+                },
+            }
+            : {}),
+    };
+    const automation: AutomationV3WorkerClaimedAutomation = {
+        id: result.run.automation.id,
+        name: result.run.automation.name,
+        enabled: result.run.automation.enabled,
+        workflowDefinitionId: result.run.automation.workflowDefinitionId,
+        scopeSessionId: result.run.automation.scopeSessionId,
+    };
+    return {
+        v: 2,
+        run,
+        automation,
     };
 }
 
@@ -277,11 +283,11 @@ export function toAutomationV3WorkerClaimResponse(
     accountId?: string,
 ): AutomationV3WorkerClaimResponse {
     const projected = projectAutomationV3ClaimReceiptResult(result, accountId);
-    return AutomationV3WorkerClaimResponseSchema.parse({
+    return {
         run: projected.run,
         automation: projected.automation,
         accountCurrentness: projected.run ? result.accountCurrentness : null,
-    });
+    };
 }
 
 function isClaimCandidateState(state: string): state is ClaimCandidateState {

@@ -12,6 +12,7 @@ import {
   AnchoredDiscussionThread,
   Banner,
   Button,
+  Card,
   Row,
   Stack,
   Text,
@@ -143,6 +144,8 @@ export type TriageSourceWriteV1 = Readonly<{
   title: string;
   titleKey?: string;
   variant?: 'primary' | 'secondary' | 'plain' | 'destructive';
+  /** The control's leading glyph (a comment's Publish carries `send`). */
+  icon?: 'send';
   /** The sentence for a confirmed result, when the changed entry does not already say it. */
   appliedTitle?: string;
   appliedTitleKey?: string;
@@ -165,6 +168,7 @@ export function TriageSourceWrites({
   sourceUrl,
   onSettled,
   children,
+  placeControls,
 }: Readonly<{
   writes: readonly TriageSourceWriteV1[];
   /** The provider's name, as the outcome line names it ("Sentry"). */
@@ -179,6 +183,11 @@ export function TriageSourceWrites({
     held: boolean;
     settle: (id: string, execution: SourceWriteExecution) => TriageSourceWriteSettlementV1 | null;
   }>) => React.ReactNode;
+  /**
+   * Seats the group's host controls inside the caller's own frame (a comment card's toolbar). The group's outcome
+   * line still follows the frame, so a settlement never reshapes the card.
+   */
+  placeControls?: (controls: React.ReactElement) => React.ReactNode;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -325,27 +334,30 @@ export function TriageSourceWrites({
     );
   }
 
+  // The writes are operations beside the entry, side by side (lab c4 Resolve), never bars across the pane.
+  const controls = writes.length === 0 ? null : (
+    <Row gap="small" align="center" wrap>
+      {writes.map((write) => (
+        <Action.Control
+          key={write.id}
+          action={write.action}
+          controller={controllers.get(write.id)!}
+          title={write.title}
+          {...(write.titleKey === undefined
+            ? {}
+            : { titleKey: write.titleKey })}
+          {...(write.variant === undefined ? {} : { variant: write.variant })}
+          {...(write.icon === undefined ? {} : { icon: write.icon })}
+          disabled={held || write.input === null}
+        />
+      ))}
+    </Row>
+  );
+
   return (
     <>
       {children?.({ held, settle })}
-      {/* The writes are operations beside the entry, side by side (lab c4 Resolve), never bars across the pane. */}
-      {writes.length === 0 ? null : (
-        <Row gap="small" align="center" wrap>
-          {writes.map((write) => (
-            <Action.Control
-              key={write.id}
-              action={write.action}
-              controller={controllers.get(write.id)!}
-              title={write.title}
-              {...(write.titleKey === undefined
-                ? {}
-                : { titleKey: write.titleKey })}
-              {...(write.variant === undefined ? {} : { variant: write.variant })}
-              disabled={held || write.input === null}
-            />
-          ))}
-        </Row>
-      )}
+      {controls === null || placeControls === undefined ? controls : placeControls(controls)}
       {notice}
       {transportFailure === undefined ? null : <TriageSourceReadFailureDetails failures={[transportFailure]} />}
     </>
@@ -398,7 +410,8 @@ export function TriageSourceCommentComposer({
         input: body === '' ? null : buildInput(draft),
         title: 'Publish comment',
         titleKey: 'plugins.triage.sourceWrite.comment.publish',
-        variant: 'secondary',
+        variant: 'primary',
+        icon: 'send',
         appliedTitle: 'Comment published',
         appliedTitleKey: 'plugins.triage.sourceWrite.comment.published',
         ...(readResult === undefined ? {} : { readResult }),
@@ -414,20 +427,26 @@ export function TriageSourceCommentComposer({
     },
     [onPublished],
   );
+  // The switch reads as its word: the switch itself, then "Internal", one group at the toolbar's start.
   const internalSwitch = internal === undefined ? null : (
-    <Toggle
-      testID="triage-source-comment-internal"
-      label={text('plugins.triage.sourceWrite.comment.internal', 'Internal')}
-      value={internalOn}
-      onChange={setInternalOn}
-    />
+    <Row gap="small" align="center">
+      <Toggle
+        testID="triage-source-comment-internal"
+        label={text('plugins.triage.sourceWrite.comment.internal', 'Internal')}
+        value={internalOn}
+        onChange={setInternalOn}
+      />
+      <Text variant="meta" tone="secondary" valueKey="plugins.triage.sourceWrite.comment.internal" fallback="Internal" />
+    </Row>
   );
   if (internal !== undefined && internalOn) {
+    // Internal: the host's own Discussion composer, drawn as the same flat card; the switch stays at its start edge
+    // under it, so turning Internal off is where turning it on was.
     return (
       <Stack gap="small">
-        {internalSwitch}
         <AnchoredDiscussionThread anchor={internal.anchor} audience="internal" sourceName={sourceName}
           onPosted={turnInternalOff} testID="triage-source-comment-internal-thread" />
+        {internalSwitch}
       </Stack>
     );
   }
@@ -436,27 +455,36 @@ export function TriageSourceCommentComposer({
       <Stack gap="small">{internalSwitch}<Text variant="micro" tone="neutral" value={unavailableReason} /></Stack>
     );
   }
+  // Public: one flat hairline card (work-loop R3 external-act): the comment written in place, then one toolbar with
+  // the Internal switch at its start and the host's Publish at its end. The outcome line follows the card.
   return (
-    <Stack gap="small">
-      {internalSwitch}
-      <TextField
-        presentation="field"
-        multiline
-        minLines={1}
-        label={text('plugins.triage.sourceWrite.comment.label', 'Comment')}
-        value={draft}
-        onChange={setDraft}
-        placeholder={text(
-          'plugins.triage.sourceWrite.comment.placeholder',
-          'Write a comment',
-        )}
-      />
-      <TriageSourceWrites
-        writes={writes}
-        sourceName={sourceName}
-        {...(sourceUrl === undefined ? {} : { sourceUrl })}
-        onSettled={onSettled}
-      />
-    </Stack>
+    <TriageSourceWrites
+      writes={writes}
+      sourceName={sourceName}
+      {...(sourceUrl === undefined ? {} : { sourceUrl })}
+      onSettled={onSettled}
+      placeControls={(controls) => (
+        <Card padding="small" testID="triage-source-comment-card">
+          <Stack gap="small">
+            <TextField
+              presentation="document"
+              multiline
+              minLines={1}
+              label={text('plugins.triage.sourceWrite.comment.label', 'Comment')}
+              value={draft}
+              onChange={setDraft}
+              placeholder={text(
+                'plugins.triage.sourceWrite.comment.placeholder',
+                'Write a comment',
+              )}
+            />
+            <Row gap="small" align="center" justify="space-between">
+              {internalSwitch ?? <Row />}
+              {controls}
+            </Row>
+          </Stack>
+        </Card>
+      )}
+    />
   );
 }
