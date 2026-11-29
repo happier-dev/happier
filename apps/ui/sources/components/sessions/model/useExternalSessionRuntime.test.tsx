@@ -167,6 +167,7 @@ async function publishAcceptedCursor() {
   } } });
   markSessionSurfaceVisible('session-1');
   await sync.refreshSessionMessages('session-1');
+  expect(storage.getState().getSessionTranscriptLoadIssue('session-1')).toBeNull();
   expect(sync.getAcceptedExternalSessionTailCursor('session-1')).toBe(acceptedTailCursorState.current);
 }
 

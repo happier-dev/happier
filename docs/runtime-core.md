@@ -3641,10 +3641,12 @@ The [native hook owner](https://code.claude.com/docs/en/hooks#timeouts) retains
 cancellation and timeout behavior. This is a 0.3 development-source contract.
 
 A final successful Claude SDK result retires its still-observed query inventory
-when no background task remains. Intentional query disposal then cannot turn
-that completed observation into unknown Activity. Lost observations, pending
-source baselines and unfinished native tasks retain their existing conservative
-state. This is a development-source correction pending fresh loaded replay.
+when no background task remains. Intentional query disposal then preserves the
+completed observation. A new prompt dispatched through the retained Claude
+process reopens that query's observation so native task starts and completions
+update Session Activity on later turns. Lost observations, pending source
+baselines and unfinished native tasks retain their existing conservative state.
+This is a development-source correction pending fresh loaded replay.
 
 In 0.3 development source, Claude's native Runtime Activity snapshot can also
 carry `scheduledWake` while the Session is waiting for a provider-scheduled

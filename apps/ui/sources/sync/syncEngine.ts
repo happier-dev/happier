@@ -511,7 +511,7 @@ import {
     type ExternalSessionTranscriptAuthority,
 } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
 import { filterExternalSessionTranscriptAuthorityMessages } from '@/sync/runtime/external/filterExternalSessionTranscriptAuthorityMessages';
-import { isMachineReachable, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
+import { isMachineReachable, captureMachinePresenceObservation, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isSessionSubmitMachineReachable } from '@/sync/domains/session/input/syncBackedSubmitPort';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readMachineInventoryRowReadiness, resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -11129,12 +11129,13 @@ class Sync {
         const machine = externalSessionLink
             ? resolveServerScopedMachine(storage.getState(), session.serverId, externalSessionLink.machineId)
             : null;
+        const machineReachability = machine && reachabilityScope
+            ? resolveMachineReachability(reachabilityScope, machine)
+            : 'unknown';
         return resolveExternalSessionTranscriptAuthority({
             linked: externalSessionLink !== null,
-            // A not-yet-hydrated machine row is not evidence that the Agent is offline.
-            // Known offline presence selects the snapshot; unknown presence keeps the
-            // live read path, whose RPC returns the typed availability outcome.
-            agentReachable: machine === null || reachabilityScope === null ? null : isMachineReachable(reachabilityScope, machine),
+            // Unknown presence keeps the live read path, whose RPC returns the typed availability outcome.
+            agentReachable: machineReachability === 'unknown' ? null : machineReachability === 'reachable',
             liveSourceKey: externalSessionLink
                 ? createExternalSessionTranscriptLiveSourceKeyFromLink(externalSessionLink)
                 : null,

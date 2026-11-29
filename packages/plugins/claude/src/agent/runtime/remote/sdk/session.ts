@@ -2838,6 +2838,7 @@ export function createClaudeAgentSdkTurnOperations(
                         if (retainedIdleQuery === retained) retainedIdleQuery = null;
                         activeCompletion = completion;
                         activeQuery = retainedQuery;
+                        providerActivityLedger.resumeQueryObservation(retainedQuery);
                         if (pendingSubmission === submission) pendingSubmission = null;
                         disposeQuery = retainedQuery;
                         void consumeTurnMessages(retainedQuery, completion, submittedTurnId, retained.unpublishedLaunchEffort);

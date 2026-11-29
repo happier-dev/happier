@@ -431,6 +431,9 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
     registerOwner(ownerScope: object): void {
       ownerObservations.set(ownerScope, { kind: 'query', observed: true, toolCalls: new Map() });
     },
+    resumeQueryObservation(ownerScope: object): void {
+      if (ownerObservations.get(ownerScope)?.kind === 'completed-query') this.registerOwner(ownerScope);
+    },
     completeQueryObservation(ownerScope: object): void {
       // A final native result closes observation, but physical custody remains until process exit.
       const owner = ownerObservations.get(ownerScope);
