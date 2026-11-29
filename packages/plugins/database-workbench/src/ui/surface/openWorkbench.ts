@@ -1,12 +1,13 @@
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, UI_DATABASE_DRAFT_READ_ACTION_ID_V1, UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1, UI_DATABASE_NAVIGATE_ACTION_ID_V1, UI_DATABASE_OPEN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import type { PluginClientApi, PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, databaseActionMetadata, type PluginActionDefinition, type PluginClientActionContext } from '@happier-dev/plugin-sdk/actions';
-import { DatabaseAccessReadResultV1Schema, DatabaseDescriptorV1Schema, DatabaseFilterV1Schema, DatabaseRelationV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseAccessReadResultV1Schema, DatabaseDescriptorV1Schema, DatabaseFilterV1Schema, DatabaseRelationV1Schema } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { WorkbenchInstance } from '../workbench.js';
-import { encodeWorkbenchPageSubPath, WorkbenchModeSchema, type WorkbenchPlace } from './subPath.js';
-import { WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
+import { openWorkbenchPage } from './openWorkbenchPage.js';
+import { WorkbenchModeSchema } from './subPath.js';
+import { WORKBENCH_PAGE_ARTIFACT_ID } from './views.js';
 
 const localId = databaseActionLocalIdV1(UI_DATABASE_OPEN_ACTION_ID_V1);
 const navigateId = databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1);
@@ -128,19 +129,6 @@ async function withAdmittedConsoleText<T>(
         await text.load();
         return current() ? invoke(text) : unavailable;
     });
-}
-
-/** Send a location intent through the same surface navigation port on the panel and the Action. */
-export async function openWorkbenchPage(
-    ui: Pick<PluginUiHostApi, 'openSurface'>,
-    descriptor: DatabaseDescriptorV1,
-    place?: WorkbenchPlace,
-    signal?: AbortSignal,
-): Promise<ReturnType<typeof resultSchema.parse>> {
-    if (signal?.aborted) return { status: 'unavailable' };
-    const subPath = encodeWorkbenchPageSubPath(descriptor, place);
-    await ui.openSurface(WORKBENCH_PAGE_VIEW_ID, undefined, { subPath, ...(signal ? { signal } : {}) });
-    return { status: 'opened', subPath };
 }
 
 export function activateWorkbenchClientActions(api: PluginClientApi): void {

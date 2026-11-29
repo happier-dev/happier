@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
   Button,
@@ -12,27 +13,41 @@ import {
   usePluginTranslation,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { WorkbenchProvider, useDatabaseTargets, useWorkbenchInstance } from '../hooks.js';
 import type { WorkbenchTarget } from '../models.js';
-import {
-  readWorkbenchLaunchInput,
-  useWorkbenchMount,
-  type WorkbenchLaunchInput,
-} from './mount.js';
-import { openWorkbenchPage } from './openWorkbench.js';
+import { createResource } from '../resource.js';
+import { useTargetCatalogue } from '../resourceHooks.js';
+import { equivalentTargetCatalogue, readTargetCatalogue } from '../targetCatalogue.js';
+import { createHostTargetCatalogueClient } from './hostClient.js';
+import { readWorkbenchLaunchInput, type WorkbenchLaunchInput } from './launch.js';
+import { useWorkbenchMountLifetime } from './mountLifetime.js';
+import { openWorkbenchPage } from './openWorkbenchPage.js';
 import { DatabaseConnection } from './DatabaseConnection.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { TargetDiscoveryDisclosure } from './TargetDiscoveryDisclosure.js';
 
-const PANEL_LOCATION = Object.freeze({
-  targetKey: '',
-  mode: 'overview' as const,
-  sort: [],
-  columns: [],
-  page: { rows: 1, offset: 0 },
-  fkTrail: [],
-});
-const PANEL_OPTIONS = Object.freeze({ pageLocation: false });
+function usePanelCatalogue(hostApi: RenderContext['hostApi'], launch: WorkbenchLaunchInput | null) {
+  const scopeKey = launch ? JSON.stringify(launch.scope) : null;
+  const catalogue = React.useMemo(() => {
+    if (!launch) return null;
+    const { scope, descriptor } = launch;
+    const request = new AbortController();
+    const client = createHostTargetCatalogueClient(hostApi);
+    const descriptors = new Map<string, DatabaseDescriptorV1>();
+    const resource = createResource(() => readTargetCatalogue(client, scope, request.signal, descriptors, descriptor),
+      equivalentTargetCatalogue);
+    return { resource, scope, descriptors, close() {
+      request.abort();
+      resource.dispose();
+      descriptors.clear();
+    } };
+    // A new scope mounts a new catalogue; refresh uses that catalogue's resource.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hostApi, scopeKey]);
+  const invalidate = React.useCallback(() => catalogue?.resource.invalidate(), [catalogue]);
+  const discoveryScope = !launch?.descriptor && catalogue?.scope.kind === 'worktree' ? catalogue.scope : null;
+  useWorkbenchMountLifetime(catalogue, discoveryScope, invalidate);
+  return catalogue;
+}
 
 /** The title of a discovered service database already names the service and variable. */
 function targetSubtitle(
@@ -52,25 +67,23 @@ function targetSubtitle(
 function DatabaseRows(
   props: Readonly<{
     context: RenderContext;
-    launch: WorkbenchLaunchInput;
+    catalogue: NonNullable<ReturnType<typeof usePanelCatalogue>>;
     /** Connect a database was chosen in the section header: the connection form stands in for the rows. */
     connecting: boolean;
     onConnectingChange: (connecting: boolean) => void;
   }>,
 ) {
   const translate = usePluginTranslation();
-  const instance = useWorkbenchInstance();
-  const { targets, looked, status, error, refresh } = useDatabaseTargets(
-    props.launch.scope,
-  );
-  const { connecting, onConnectingChange: setConnecting } = props;
-  const scope = props.launch.scope;
+  const { catalogue, connecting, onConnectingChange: setConnecting } = props;
+  const { resource, scope, descriptors } = catalogue;
+  const { targets, looked, status, error, refresh } = useTargetCatalogue(resource, scope);
   const open = React.useCallback(
     (target: WorkbenchTarget) => {
       // The database's root: the Overview beside the rail; on a phone the rail itself (lab tablesp).
-      void openWorkbenchPage(props.context.hostApi, instance.target(target.targetKey));
+      const descriptor = descriptors.get(target.targetKey);
+      if (descriptor) void openWorkbenchPage(props.context.hostApi, descriptor);
     },
-    [instance, props.context.hostApi],
+    [descriptors, props.context.hostApi],
   );
   if (connecting && scope.kind === 'worktree') {
     return <DatabaseConnection scope={scope} onFileOpened={() => setConnecting(false)}
@@ -129,16 +142,11 @@ function DatabaseRows(
 function DatabasesPanel(context: RenderContext) {
   const translate = usePluginTranslation();
   const launch = readWorkbenchLaunchInput(context);
-  const instance = useWorkbenchMount(
-    context,
-    launch,
-    launch ? PANEL_LOCATION : null,
-    PANEL_OPTIONS,
-  );
+  const catalogue = usePanelCatalogue(context.hostApi, launch);
   const [connecting, setConnecting] = React.useState(false);
   // Adding to the section is the section's own action, beside its title (lab dbFind-devservers), never a button in
   // its sheet: an empty section is then one quiet line on the rows' edge.
-  const connect = instance && launch?.scope.kind === 'worktree' && !connecting ? (
+  const connect = catalogue?.scope.kind === 'worktree' && !connecting ? (
     <Button
       testID="database.panel.connect"
       title={translate('plugins.database.connect.open', 'Connect a database')}
@@ -160,11 +168,8 @@ function DatabasesPanel(context: RenderContext) {
       )}
       action={connect}
     >
-      {instance && launch ? (
-        <WorkbenchProvider instance={instance}>
-          {/* Capture is turned on, off and cleared in the Dev servers capture view that hosts this panel: one control owner. */}
-          <DatabaseRows context={context} launch={launch} connecting={connecting} onConnectingChange={setConnecting} />
-        </WorkbenchProvider>
+      {catalogue ? (
+        <DatabaseRows context={context} catalogue={catalogue} connecting={connecting} onConnectingChange={setConnecting} />
       ) : (
         // The same line state as "No databases found": it sits inside the sheet with the row inset.
         <EmptyState

@@ -21,16 +21,31 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { encodeWorkbenchSubPath, type WorkbenchTargetDisplay } from './subPath.js';
 import type { WorkbenchClient } from '../models.js';
-import { WorkbenchOperationError } from '../workbench.js';
+import { WorkbenchOperationError } from '../operationError.js';
 import { databaseOperationActions } from '../../operationActions.js';
 import { workbenchTargetKey } from '../../targetIdentity.js';
 
 type HostOptions = Readonly<{
-  /** Page mounts own a location; the services panel has none, so navigation stays local there. */
+  /** Page mounts own a host location. */
   pageLocation: boolean;
   pageTarget?: DatabaseTargetV1;
   pageDisplay?: WorkbenchTargetDisplay;
 }>;
+
+export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi): Pick<WorkbenchClient, 'targets' | 'machineDisplayName'> {
+  return {
+    machineDisplayName: (request, options) => hostApi.readMachineDisplayName(request, options),
+    async targets(input, signal) {
+      const result = await hostApi.executeAction(
+        databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
+        projectNativeJsonValueForTransport(input),
+        { signal },
+      );
+      // The SDK admitted the result against the declaration's result schema.
+      return result as unknown as DatabaseTargetsListResultV1;
+    },
+  };
+}
 
 /**
  * The renderer borrows its mounted Resource's connection demand for read Actions.
@@ -163,16 +178,7 @@ export function createHostWorkbenchClient(
       if (result.operation !== 'describe') throw new PluginError({ code: 'plugin_resource_result_invalid' });
       return { descriptor: result.descriptor, connection: 'standalone' };
     },
-    machineDisplayName: (request, options) => hostApi.readMachineDisplayName(request, options),
-    async targets(input, signal) {
-      const result = await hostApi.executeAction(
-        databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
-        projectNativeJsonValueForTransport(input),
-        { signal },
-      );
-      // The SDK admitted the result against the declaration's result schema.
-      return result as unknown as DatabaseTargetsListResultV1;
-    },
+    ...createHostTargetCatalogueClient(hostApi),
     async operation(input, signal) {
       return executeOperation(input, signal, await readDemandSubscriptionId(input.target, signal));
     },

@@ -12,9 +12,9 @@ import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
 import { databaseActionSettlement } from '../actionSettlement.js';
-import { WorkbenchOperationError } from '../workbench.js';
+import { WorkbenchOperationError } from '../operationError.js';
 import type { WorkbenchLaunchInput } from './mount.js';
-import { openWorkbenchPage } from './openWorkbench.js';
+import { openWorkbenchPage } from './openWorkbenchPage.js';
 
 const connectAction = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
 const describeAction = databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1);

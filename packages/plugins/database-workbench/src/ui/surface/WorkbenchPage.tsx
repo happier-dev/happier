@@ -262,4 +262,5 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; scope: WorkbenchLa
 }
 
 export const renderSurface = defineUiSurface(WorkbenchPage);
-export { activateWorkbenchClientActions as activate, openWorkbenchPage } from './openWorkbench.js';
+export { activateWorkbenchClientActions as activate } from './openWorkbench.js';
+export { openWorkbenchPage } from './openWorkbenchPage.js';

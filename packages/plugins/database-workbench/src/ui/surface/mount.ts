@@ -1,9 +1,6 @@
 import * as React from 'react';
 import {
-    DatabaseDescriptorV1Schema,
-    DatabaseTargetsListInputV1Schema,
     type DatabaseDescriptorV1,
-    type DatabaseTargetsListInputV1,
     type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
@@ -21,6 +18,8 @@ import { createHostWorkbenchClient } from './hostClient.js';
 import { bindMountedWorkbench } from './openWorkbench.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { workbenchTargetKey } from '../workbench.js';
+import type { WorkbenchLaunchInput } from './launch.js';
+import { useWorkbenchMountLifetime } from './mountLifetime.js';
 
 /**
  * One display window of rows or relations. Paging continues past it through the producer's
@@ -28,49 +27,7 @@ import { workbenchTargetKey } from '../workbench.js';
  */
 export const WORKBENCH_DISPLAY_PAGE_ROWS = 50;
 
-/** Launch input supplies the scope, selected database and optional selection for a details tab. */
-export type WorkbenchLaunchInput = Readonly<{
-  scope: DatabaseTargetsListInputV1['scope'];
-  descriptor?: DatabaseDescriptorV1;
-  place?: string;
-}>;
-
-export function readWorkbenchLaunchInput(
-  context: Pick<RenderContext, 'launchInput' | 'launch' | 'surface'>,
-  linkedDescriptor?: DatabaseDescriptorV1,
-): WorkbenchLaunchInput | null {
-  if (linkedDescriptor) {
-    const target = linkedDescriptor.target;
-    const scope: WorkbenchLaunchInput['scope'] = 'environment' in target
-      ? { kind: 'environment', environment: target.environment }
-      : { kind: 'worktree', accountId: target.accountId, workspace: target.workspace,
-          installationId: target.installationId, projectKey: target.projectKey };
-    return { scope, descriptor: linkedDescriptor };
-  }
-  const input = context.launchInput ?? context.launch?.input;
-  const target = context.surface.target;
-  if (input === undefined && (target.kind === 'services' || target.kind === 'session' || target.kind === 'project')) {
-    const project = target.kind === 'project' ? target : target.project;
-    const { installationId } = target;
-    const checkout = project?.checkout;
-    const account = context.surface.accountScope;
-    if (!checkout || !project || !installationId || !account) return null;
-    const parsed = DatabaseTargetsListInputV1Schema.safeParse({ scope: {
-      kind: 'worktree', accountId: account.accountId, installationId, projectKey: project.projectKey,
-      workspace: { serverId: checkout.serverId, machineId: checkout.machineId, workspaceId: checkout.id, rootPath: checkout.rootPath },
-    } });
-    return parsed.success ? { scope: parsed.data.scope } : null;
-  }
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
-  // Launch input is host-delivered JSON; the P1 owner's own parsers admit the place and the database.
-  const fields = input as Readonly<Record<string, unknown>>;
-  const scope = DatabaseTargetsListInputV1Schema.safeParse({ scope: fields.scope });
-  if (!scope.success) return null;
-  const launch = { scope: scope.data.scope, ...(typeof fields.place === 'string' ? { place: fields.place } : {}) };
-  if (fields.descriptor === undefined) return launch;
-  const descriptor = DatabaseDescriptorV1Schema.safeParse(fields.descriptor);
-  return descriptor.success ? { ...launch, descriptor: descriptor.data } : null;
-}
+export { readWorkbenchLaunchInput, type WorkbenchLaunchInput } from './launch.js';
 
 export function databaseTargetKey(descriptor: DatabaseDescriptorV1): string {
   // The instance keys targets by their canonical JSON; the page and the panel share that owner.
@@ -97,8 +54,6 @@ export function useMountedWorkbenchAddress(context: RenderContext, instance: Wor
   }, [sharedScope, mountId, instance, targetKey, signal, hostApi]);
 }
 
-function useNoWorktreeTargetChanges() {}
-
 /** The physical mount owns one workbench instance until it unmounts. */
 export function useWorkbenchMount(
   context: RenderContext,
@@ -109,7 +64,6 @@ export function useWorkbenchMount(
 ): WorkbenchInstance | null {
   const { hostApi } = context;
   const databaseHost = useHostDatabaseWorkbench();
-  const useWorktreeTargetChanges = databaseHost?.useWorktreeTargetChanges ?? useNoWorktreeTargetChanges;
   const activityResource = databaseHost?.activityResource;
   const lastLook = databaseHost?.lastLook;
   const accountScope = context.surface.accountScope;
@@ -135,18 +89,7 @@ export function useWorkbenchMount(
     if (instance) instance.targets(instance.scope).invalidate();
   }, [instance]);
   const discoveryScope = instance && !launch?.descriptor && instance.scope.kind === 'worktree' ? instance.scope : null;
-  useWorktreeTargetChanges(discoveryScope, invalidateTargets);
-  const attached = React.useRef<WorkbenchInstance | null>(null);
-  React.useEffect(() => {
-    if (!instance) return;
-    attached.current = instance;
-    return () => {
-      if (attached.current === instance) attached.current = null;
-      // StrictMode reconnects passive effects synchronously; only a still-detached instance
-      // closes, one microtask later (the host's surface-owner lifetime pattern).
-      queueMicrotask(() => { if (attached.current !== instance) instance.close(); });
-    };
-  }, [instance]);
+  useWorkbenchMountLifetime(instance, discoveryScope, invalidateTargets);
   return instance;
 }
 

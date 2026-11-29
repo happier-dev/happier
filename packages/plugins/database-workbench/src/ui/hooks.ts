@@ -6,10 +6,10 @@ import type {
     DatabaseTargetsListInputV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { WorkbenchInstance } from './workbench.js';
-import type { WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation, WorkbenchStatus } from './models.js';
-import type { WorkbenchResource } from './resource.js';
+import type { WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation } from './models.js';
+import { projectWorkbenchStatus, useResource, useTargetCatalogue } from './resourceHooks.js';
 import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plugin-ui/presentation';
-import { useHostDatabaseWorkbench, usePluginHostReadiness, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
+import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
 import { selectRelationChanges } from './apply.js';
@@ -48,15 +48,6 @@ export function useWorkbenchInstance(): WorkbenchInstance {
     if (!instance) throw new Error('Database hooks require a WorkbenchProvider');
     return instance;
 }
-function useResource<T>(resource: WorkbenchResource<T>, canDemand = true, readmissionRevision = 0) {
-    const snapshot = useSyncExternalStore(resource.subscribe, resource.get, resource.get);
-    useEffect(() => {
-        if (!canDemand) return;
-        if (readmissionRevision > 0 && resource.get().status === 'failed') resource.invalidate();
-        else void resource.demand();
-    }, [resource, canDemand, readmissionRevision]);
-    return snapshot;
-}
 /** Page intent stays local; acquisition and revisits use the instance's existing resources. */
 function useCatalogueCursor(identity: object, firstAfter?: string) {
     const initial = useMemo(() => ({ identity, cursors: [firstAfter] }), [identity, firstAfter]);
@@ -77,30 +68,11 @@ function useLocationValue<T>(instance: WorkbenchInstance, select: (location: Wor
     return useSyncExternalStore(subscribe, get, get);
 }
 const selectLocation = (location: WorkbenchLocation) => location;
-export function projectWorkbenchStatus<T>(snapshot: ReturnType<WorkbenchResource<T>['get']>, empty = false): WorkbenchStatus {
-    if (snapshot.status === 'loading') return 'loading';
-    if (snapshot.status === 'failed') {
-        if (snapshot.data !== undefined) return 'stale';
-        return 'unavailable';
-    }
-    return empty ? 'empty' : 'ready';
-}
-const emptyTargets = Object.freeze([]);
 const emptySchemas = Object.freeze([]);
 const emptyColumns = Object.freeze([]);
 const emptyRows = Object.freeze([]);
 export function useDatabaseTargets(scope: DatabaseTargetsListInputV1['scope']) {
-    const instance = useWorkbenchInstance();
-    const resource = instance.targets(scope);
-    const { active } = usePluginSurfaceActivity();
-    const readiness = usePluginHostReadiness(scope.kind === 'worktree');
-    // A retained rail can render while the host has withdrawn its Machine.
-    // Wait for the presented mount and drop a cached refusal on readmission.
-    const snapshot = useResource(resource, active && !readiness.pending, readiness.revision);
-    return useMemo(() => ({ targets: snapshot.data?.targets ?? emptyTargets, looked: snapshot.data?.looked ?? emptyTargets,
-        completeness: snapshot.data?.completeness,
-        status: projectWorkbenchStatus(snapshot, snapshot.data?.targets.length === 0), error: snapshot.error,
-        refresh: () => resource.invalidate() }), [snapshot, resource]);
+    return useTargetCatalogue(useWorkbenchInstance().targets(scope), scope);
 }
 export function useDatabaseRelations(targetKey: string, after?: string) {
     const instance = useWorkbenchInstance();

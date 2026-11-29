@@ -21,6 +21,11 @@
       "types": "./dist/insights/findingBrief.d.ts",
       "default": "./dist/insights/findingBrief.js"
     },
+    "./navigation": {
+      "happier-source": "./src/ui/surface/openWorkbenchPage.ts",
+      "types": "./dist/ui/surface/openWorkbenchPage.d.ts",
+      "default": "./dist/ui/surface/openWorkbenchPage.js"
+    },
     "./happier-plugin-ui/database-panel-native": "./src/ui/surface/DatabasesPanel.tsx",
     "./happier-plugin-ui/database-workbench-native": "./src/ui/surface/WorkbenchPage.tsx",
     "./happier-plugin-ui/database-rail-native": "./src/ui/surface/DatabaseRailTab.tsx"

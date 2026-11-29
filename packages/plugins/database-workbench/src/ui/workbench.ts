@@ -1,7 +1,6 @@
 import type {
     DatabaseCellResultV1,
     DatabaseDescriptorV1,
-    DatabaseFailureV1,
     DatabaseIncomingForeignKeyV1,
     DatabaseNamedCellV1,
     DatabaseRowsResultV1,
@@ -13,15 +12,14 @@ import type {
     DatabaseStatsObservationV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { workbenchTargetKey } from '../targetIdentity.js';
 import { inspectJsonCell } from './cellInspection.js';
 import { createConsoleState } from './consoleState.js';
 import { createConsole, type WorkbenchConsole } from './console.js';
 import { createStagedEdits } from './drafts.js';
 import { projectRelationPage } from './projections.js';
-import { databaseEngineName, databaseFacts } from './surface/engines.js';
+import { WorkbenchOperationError } from './operationError.js';
+import { equivalentTargetCatalogue, readTargetCatalogue } from './targetCatalogue.js';
 import { createResource, type WorkbenchResource } from './resource.js';
 import { createKeyedState } from './state.js';
 import { createApplyControl, projectStagedApplyInput, selectRelationChanges } from './apply.js';
@@ -32,15 +30,7 @@ import type {
     WorkbenchConflictReloadFailure,
 } from './models.js';
 
-export class WorkbenchOperationError extends PluginError {
-    constructor(readonly failure: DatabaseFailureV1) {
-        super({
-            code: failure.code,
-            message: ('cause' in failure ? failure.cause?.message : undefined) ?? ('reason' in failure ? failure.reason : undefined),
-            details: projectNativeJsonValueForTransport(failure),
-        });
-    }
-}
+export { WorkbenchOperationError } from './operationError.js';
 function success<O extends Extract<DatabaseOperationResultV1, { ok: true }>['operation']>(result: DatabaseOperationResultV1, operation: O): Extract<DatabaseOperationResultV1, { ok: true; operation: O }> {
     if (!result.ok) throw new WorkbenchOperationError(result);
     if (result.operation !== operation) throw new TypeError('Database operation returned a different result kind');
@@ -230,30 +220,8 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         client,
         targets(scope: DatabaseTargetsListInputV1['scope']) {
             return resource<DatabaseTargets>(key(['targets', scope]), async () => {
-                // An exact page already holds the descriptor from its target read.
-                const result: Awaited<ReturnType<typeof client.targets>> = options.selectedTarget
-                    ? { targets: [options.selectedTarget], completeness: { complete: true } }
-                    : await client.targets({ scope }, reads.signal);
-                const machineReads = new Map<string, ReturnType<NonNullable<typeof client.machineDisplayName>>>();
-                return { targets: await Promise.all(result.targets.map(async descriptor => {
-                    const targetKey = workbenchTargetKey(descriptor.target);
-                    targets.set(targetKey, descriptor);
-                    const source = descriptor.target.kind === 'worktree' ? descriptor.target.source : undefined;
-                    const { serverId, machineId } = descriptor.placement;
-                    const machineKey = key([serverId, machineId]);
-                    if (client.machineDisplayName && !machineReads.has(machineKey)) {
-                        machineReads.set(machineKey, client.machineDisplayName({ serverId, machineId }, { signal: reads.signal }));
-                    }
-                    const machine = await machineReads.get(machineKey);
-                    return { targetKey, target: descriptor.target, name: descriptor.label, engineLabel: databaseEngineName(descriptor.engine),
-                        facts: databaseFacts(descriptor),
-                        connectedBy: source?.kind === 'service' ? null : descriptor.origin.label,
-                        endpointLabel: descriptor.endpointLabel ?? null, relationCount: null,
-                        machineLabel: machine?.status === 'ready' ? machine.displayName : null };
-                })), looked: result.looked ?? [], completeness: result.completeness };
-            }, undefined, undefined, (previous, next) =>
-                createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(previous)) ===
-                createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(next)));
+                return readTargetCatalogue(client, scope, reads.signal, targets, options.selectedTarget);
+            }, undefined, undefined, equivalentTargetCatalogue);
         },
         /** Schema page only. Expanded groups demand their own relation page. */
         relations(targetKey: string, after?: string) {

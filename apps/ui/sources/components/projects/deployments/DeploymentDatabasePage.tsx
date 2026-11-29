@@ -394,7 +394,7 @@ export function DeploymentDatabasePage(
       return { ok: false, error: code, details, failureCause, effectAttempted };
     }
     const { openWorkbenchPage } = await import(
-      '@happier-dev/plugins-database-workbench/happier-plugin-ui/database-workbench-native'
+      '@happier-dev/plugins-database-workbench/navigation'
     );
     const descriptor = workbenchTarget.value;
     const { placement } = descriptor;

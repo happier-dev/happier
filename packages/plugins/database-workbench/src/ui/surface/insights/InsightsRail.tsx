@@ -16,7 +16,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import { useDatabaseInsights, useWorkbenchInstance } from '../../hooks.js';
 import { workbenchDetailsInstanceKey, type WorkbenchLaunchInput } from '../mount.js';
-import { openWorkbenchPage } from '../openWorkbench.js';
+import { openWorkbenchPage } from '../openWorkbenchPage.js';
 import { formatPercent } from './format.js';
 import { InsightsSetup } from './InsightsSetup.js';
 import { InsightsPane, statementsFacts, useInsightsStatements } from './InsightsPane.js';
