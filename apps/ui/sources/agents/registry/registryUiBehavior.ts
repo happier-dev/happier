@@ -573,24 +573,26 @@ function resolveGeneratedAgentUiBehavior(agentId: CanonicalAgentId): AgentUiBeha
 }
 
 export const CANONICAL_AGENTS_UI_BEHAVIOR: Readonly<Record<CanonicalAgentId, AgentUiBehavior>> = Object.freeze(
-    Object.fromEntries(
+    Object.defineProperties({}, Object.fromEntries(
         CANONICAL_AGENT_IDS.map((id: CanonicalAgentId) => {
-            const base: AgentUiBehavior = {
-                agentId: id,
-                ...buildDefaultAgentUiBehavior(id),
-            };
-            const descriptorBehavior = resolveGeneratedAgentUiBehavior(id);
+            // Descriptor renderers reach UI and the session store, which imports this registry.
+            // Resolve after module initialization and retain the same behavior for every reader.
+            let behavior: AgentUiBehavior | undefined;
             return [
                 id,
-                mergeAgentUiBehavior(base, descriptorBehavior),
+                {
+                    enumerable: true,
+                    get: () => behavior ??= mergeAgentUiBehavior({
+                        agentId: id,
+                        ...buildDefaultAgentUiBehavior(id),
+                    }, resolveGeneratedAgentUiBehavior(id)),
+                },
             ] as const;
         }),
-    ) as Record<CanonicalAgentId, AgentUiBehavior>,
+    )) as Record<CanonicalAgentId, AgentUiBehavior>,
 );
 
-export const AGENTS_UI_BEHAVIOR: Readonly<Record<CanonicalAgentId, AgentUiBehavior>> = Object.freeze({
-    ...CANONICAL_AGENTS_UI_BEHAVIOR,
-});
+export const AGENTS_UI_BEHAVIOR = CANONICAL_AGENTS_UI_BEHAVIOR;
 
 const UNKNOWN_AGENT_UI_BEHAVIOR: AgentUiBehavior = Object.freeze({
     newSession: {
