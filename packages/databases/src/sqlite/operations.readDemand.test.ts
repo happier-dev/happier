@@ -28,7 +28,7 @@ it('keeps page and cell statement counts independent of SQLite secondary indexes
                 columns: [{ kind: 'expression', expression: 'lower(body)', direction: 'asc' }], predicate: 'body IS NOT NULL' }]),
             foreignKeys: [{ name: 'items_fk_0', columns: ['parent_id'] }],
         } });
-        expect(statements.splice(0)).toHaveLength(10);
+        expect.soft(statements.splice(0)).toHaveLength(4);
 
         const page = executeSqliteOperation({ operation: 'rows.read', target, relation, columns: ['id'], order: [], page: { rows: 1 } }, query);
         expect(page).toMatchObject({ ok: true, result: {
@@ -39,6 +39,19 @@ it('keeps page and cell statement counts independent of SQLite secondary indexes
         const cell = executeSqliteOperation({ operation: 'cell.read', target, relation, column: 'body',
             key: [{ column: 'id', value: { type: 'integer', value: '7' } }], range: { unit: 'utf8_bytes', offset: 0, length: 2 } }, query);
         expect(cell).toMatchObject({ ok: true, value: { type: 'text', value: 'hi' } });
+        expect(statements.splice(0)).toHaveLength(4);
+
+        const edit = executeSqliteOperation({ operation: 'edits.apply', target, relation, changes: [
+            { kind: 'insert', values: [{ column: 'body', value: { kind: 'value', cell: { type: 'text', value: 'new' } } }] },
+        ] }, statement => {
+            if (statement.text.startsWith('INSERT')) {
+                statements.push(statement.text);
+                const prepared = db.prepare(statement.text, statement);
+                return { columns: [], rows: [], changes: BigInt(prepared.run(...statement.values).changes) };
+            }
+            return query(statement);
+        });
+        expect(edit).toMatchObject({ ok: true, inserted: '1' });
         expect(statements).toHaveLength(4);
     } finally { db.close(); }
 });

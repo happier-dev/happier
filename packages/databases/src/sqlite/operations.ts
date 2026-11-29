@@ -132,10 +132,18 @@ function readRelationMetadata(query: SqliteQuery, relation: DatabaseRelationV1, 
     const kind: DatabaseRelationStructureV1['kind'] = identity[0] === 'view' ? 'view' : 'table';
     const columns = catalog(query, 'SELECT cid,name,type,"notnull",dflt_value,pk,hidden FROM pragma_table_xinfo(?,?) ORDER BY cid', [relation.name, relation.schema]);
     const primaryKey = columns.filter(row => Number(row[5]) > 0).sort((a, b) => Number(a[5]) - Number(b[5])).map(row => text(row, 1));
-    const indexes = catalog(query, `SELECT name,"unique",origin,partial FROM pragma_index_list(?,?)${primaryOnly ? " WHERE origin='pk'" : ''} ORDER BY seq`, [relation.name, relation.schema]);
+    const indexes = primaryOnly
+        ? catalog(query, "SELECT name FROM pragma_index_list(?,?) WHERE origin='pk'", [relation.name, relation.schema])
+        : catalog(query, `SELECT indexes.name,indexes."unique",indexes.origin,indexes.partial,
+            definition.sql,parts.cid,parts.name,parts."desc"
+            FROM pragma_index_list(?,?) indexes
+            LEFT JOIN ${master} definition ON definition.type='index' AND definition.name=indexes.name
+            LEFT JOIN pragma_index_xinfo(indexes.name,?) parts ON parts.key=1
+            ORDER BY indexes.seq,parts.seqno`, [relation.name, relation.schema, relation.schema]);
     // A single INTEGER PK without a separate PK index aliases the nonnullable
     // rowid. INTEGER PRIMARY KEY DESC is the SQLite exception and has an index.
-    const rowidAlias = primaryKey.length === 1 && !indexes.some(row => row[2] === 'pk')
+    const hasPrimaryIndex = primaryOnly ? indexes.length > 0 : indexes.some(row => row[2] === 'pk');
+    const rowidAlias = primaryKey.length === 1 && !hasPrimaryIndex
         && columns.find(row => text(row, 1) === primaryKey[0])?.[2]?.toString().toUpperCase() === 'INTEGER' ? primaryKey[0] : undefined;
     return {
         master, identity, kind, columnRows: columns, primaryKey, indexes,
@@ -200,13 +208,23 @@ function structure(query: SqliteQuery, relation: DatabaseRelationV1, includeInco
             }
         }
     }
+    const indexRows = new Map<string, SqliteNativeValue[][]>();
+    for (const row of indexes) {
+        const name = text(row, 0);
+        let parts = indexRows.get(name);
+        if (!parts) indexRows.set(name, parts = []);
+        parts.push(row);
+    }
     return { relation, kind, columns, primaryKey,
-        indexes: indexes.map(row => {
-            const definition = catalog(query, `SELECT sql FROM ${master} WHERE type='index' AND name=?`, [text(row, 0)])[0]?.[0];
-            const parsed = typeof definition === 'string' ? indexDefinition(definition) : { expressions: [] };
-            return { name: text(row, 0), unique: Number(row[1]) === 1, primary: row[2] === 'pk',
-                columns: catalog(query, 'SELECT cid,name,desc FROM pragma_index_xinfo(?,?) WHERE key=1 ORDER BY seqno', [text(row, 0), relation.schema]).map((column, position) => ({
-                    ...(Number(column[0]) === -2 ? { kind: 'expression' as const, expression: parsed.expressions[position] ?? '' } : { kind: 'column' as const, column: text(column, 1) }), direction: Number(column[2]) ? 'desc' as const : 'asc' as const })),
+        indexes: Array.from(indexRows, ([name, rows]) => {
+            const first = rows[0]!;
+            const definition = first[4];
+            const parsed = typeof definition === 'string' && (Number(first[3]) === 1 || rows.some(row => Number(row[5]) === -2))
+                ? indexDefinition(definition) : { expressions: [] };
+            return { name, unique: Number(first[1]) === 1, primary: first[2] === 'pk',
+                columns: rows.filter(row => row[5] != null).map((row, position) => ({
+                    ...(Number(row[5]) === -2 ? { kind: 'expression' as const, expression: parsed.expressions[position] ?? '' } : { kind: 'column' as const, column: text(row, 6) }),
+                    direction: Number(row[7]) ? 'desc' as const : 'asc' as const })),
                 ...(parsed.predicate ? { predicate: parsed.predicate } : {}) };
         }),
         foreignKeys: [...outgoing.values()], ...(includeIncoming ? { incomingForeignKeys } : {}),
@@ -260,7 +278,7 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
         rows: (backward ? retained.reverse() : retained).map(row => ({ cells: selected.map(column => row.cells[output.indexOf(column)]!), ...(primaryKey.length ? { identity: { key: named(row, primaryKey), original: named(row, output) } } : {}) })),
         completeness: more ? { complete: false, reason: 'page', continuation: next } : { complete: true } } };
 }
-function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: DatabaseRelationStructureV1): SqliteCompiledStatement {
+function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<DatabaseRelationStructureV1, 'columns' | 'primaryKey'>): SqliteCompiledStatement {
     const statement: SqliteCompiledStatement = { text: '', values: [] };
     if (change.kind !== 'insert') {
         if (!metadata.primaryKey.length) unavailable('primary_key_required');
@@ -360,8 +378,8 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
             return { ok: true, operation: input.operation, format: 'text', plan: result.rows.map(row => text(row, 3)).join('\n'), completeness: { complete: true } };
         }
         case 'edits.apply': {
-            let metadata: DatabaseRelationStructureV1;
-            try { metadata = structure(query, input.relation); }
+            let metadata: ReturnType<typeof readRelationMetadata>;
+            try { metadata = readRelationMetadata(query, input.relation, true); }
             catch (error) { if (error instanceof SqliteOperationError && error.failure.status === 'unavailable' && error.failure.reason === 'relation_missing') throw new SqliteOperationError({ ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 0, reason: 'relation_changed' }); throw error; }
             if (metadata.kind !== 'table') unavailable('relation_read_only');
             let inserted = 0n; let updated = 0n; let deleted = 0n;
