@@ -1,5 +1,12 @@
-import { StoredJsonContentEnvelopeSchema, TaskResourceStoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
+import {
+    StoredJsonContentEnvelopeSchema,
+    TaskResourceStoredJsonContentEnvelopeSchema,
+    type StoredJsonContentEnvelope,
+    type TaskResourceStoredJsonContentEnvelope,
+} from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { classifyAccountJsonKvKey, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
+
+const utf8Decoder = new TextDecoder();
 
 export type AccountJsonKvStoredContentClassification =
     | Readonly<{ domain: "generic" }>
@@ -12,6 +19,33 @@ export type AccountJsonKvStoredContentClassification =
             | "current_encrypted"
             | "current_resource_encrypted"
             | "current_plain";
+    }>;
+
+export type AccountJsonKvStoredContentClassificationWithDecoded =
+    | Readonly<{ classification: Readonly<{ domain: "generic" }>; decoded?: undefined }>
+    | Readonly<{
+        classification: Readonly<{
+            domain: AccountJsonKvNamespace;
+            keyKind: "index" | "item";
+            representation: "current_resource_encrypted";
+        }>;
+        decoded: TaskResourceStoredJsonContentEnvelope;
+    }>
+    | Readonly<{
+        classification: Readonly<{
+            domain: AccountJsonKvNamespace;
+            keyKind: "index" | "item";
+            representation: "current_plain" | "current_encrypted";
+        }>;
+        decoded: StoredJsonContentEnvelope;
+    }>
+    | Readonly<{
+        classification: Readonly<{
+            domain: AccountJsonKvNamespace;
+            keyKind: "index" | "item";
+            representation: "legacy_encrypted" | "malformed_marker";
+        }>;
+        decoded?: undefined;
     }>;
 
 export class AccountJsonKvStoredContentUpgradeRequiredError extends Error {
@@ -54,6 +88,31 @@ function accountJsonKvRepresentationMatchesMode(
             || representation === "current_encrypted";
 }
 
+export function assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode(
+    params: Readonly<{
+        key: string;
+        value: Uint8Array;
+        accountMode: "plain" | "e2ee";
+        usage?: "task_resource";
+    }>,
+): AccountJsonKvStoredContentClassificationWithDecoded {
+    const result = classifyAndDecodeAccountJsonKvStoredContent({
+        key: params.key,
+        value: params.value,
+    });
+    if (
+        result.classification.domain !== "generic"
+        && !accountJsonKvRepresentationMatchesMode(
+            result.classification.representation,
+            params.accountMode,
+            params.usage,
+        )
+    ) {
+        throw new AccountJsonKvStoredContentModeMismatchError();
+    }
+    return result;
+}
+
 export function assertAccountJsonKvStoredContentMatchesAccountMode(
     params: Readonly<{
         key: string;
@@ -62,49 +121,48 @@ export function assertAccountJsonKvStoredContentMatchesAccountMode(
         usage?: "task_resource";
     }>,
 ): void {
-    const classification = classifyAccountJsonKvStoredContent({
-        key: params.key,
-        value: params.value,
-    });
-    if (
-        classification.domain !== "generic"
-        && !accountJsonKvRepresentationMatchesMode(
-            classification.representation,
-            params.accountMode,
-            params.usage,
-        )
-    ) {
-        throw new AccountJsonKvStoredContentModeMismatchError();
-    }
+    assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode(params);
 }
 
 /**
- * Classifies the Account-json portion of the public KV namespace.
+ * Classifies and decodes the Account-json portion of the public KV namespace in a single pass.
  * Other keys remain opaque, regardless of whether their bytes resemble a
  * canonical stored-content envelope.
  */
-export function classifyAccountJsonKvStoredContent(params: Readonly<{
+export function classifyAndDecodeAccountJsonKvStoredContent(params: Readonly<{
     key: string;
     value: Uint8Array;
-}>): AccountJsonKvStoredContentClassification {
+}>): AccountJsonKvStoredContentClassificationWithDecoded {
     const domain = classifyAccountJsonKvKey(params.key);
     if (domain === null) {
-        return { domain: "generic" };
+        return { classification: { domain: "generic" } };
     }
     const keyKind = params.key === 'todo.index' ? 'index' : 'item';
 
     try {
         const decoded: unknown = JSON.parse(
-            new TextDecoder().decode(params.value),
+            utf8Decoder.decode(params.value),
         );
         if (decoded !== null && typeof decoded === "object" && hasOwnProperty(decoded, "k")) {
+            const parsedTask = domain === "todo" && keyKind === "item"
+                ? TaskResourceStoredJsonContentEnvelopeSchema.safeParse(decoded)
+                : null;
+            if (parsedTask?.success) {
+                return {
+                    classification: {
+                        domain,
+                        keyKind,
+                        representation: "current_resource_encrypted",
+                    },
+                    decoded: parsedTask.data,
+                };
+            }
             return {
-                domain,
-                keyKind,
-                representation: domain === "todo" && keyKind === "item"
-                    && TaskResourceStoredJsonContentEnvelopeSchema.safeParse(decoded).success
-                    ? "current_resource_encrypted"
-                    : "malformed_marker",
+                classification: {
+                    domain,
+                    keyKind,
+                    representation: "malformed_marker",
+                },
             };
         }
         const parsed = StoredJsonContentEnvelopeSchema.safeParse(decoded);
@@ -116,17 +174,22 @@ export function classifyAccountJsonKvStoredContent(params: Readonly<{
                     : hasOwnProperty(decoded, "c"));
             if (!hasRequiredPayload) {
                 return {
-                    domain,
-                    keyKind,
-                    representation: "malformed_marker",
+                    classification: {
+                        domain,
+                        keyKind,
+                        representation: "malformed_marker",
+                    },
                 };
             }
             return {
-                domain,
-                keyKind,
-                representation: parsed.data.t === "plain"
-                    ? "current_plain"
-                    : "current_encrypted",
+                classification: {
+                    domain,
+                    keyKind,
+                    representation: parsed.data.t === "plain"
+                        ? "current_plain"
+                        : "current_encrypted",
+                },
+                decoded: parsed.data,
             };
         }
         if (
@@ -136,9 +199,11 @@ export function classifyAccountJsonKvStoredContent(params: Readonly<{
             && hasOwnProperty(decoded, "t")
         ) {
             return {
-                domain,
-                keyKind,
-                representation: "malformed_marker",
+                classification: {
+                    domain,
+                    keyKind,
+                    representation: "malformed_marker",
+                },
             };
         }
     } catch {
@@ -146,10 +211,24 @@ export function classifyAccountJsonKvStoredContent(params: Readonly<{
     }
 
     return {
-        domain,
-        keyKind,
-        representation: "legacy_encrypted",
+        classification: {
+            domain,
+            keyKind,
+            representation: "legacy_encrypted",
+        },
     };
+}
+
+/**
+ * Classifies the Account-json portion of the public KV namespace.
+ * Other keys remain opaque, regardless of whether their bytes resemble a
+ * canonical stored-content envelope.
+ */
+export function classifyAccountJsonKvStoredContent(params: Readonly<{
+    key: string;
+    value: Uint8Array;
+}>): AccountJsonKvStoredContentClassification {
+    return classifyAndDecodeAccountJsonKvStoredContent(params).classification;
 }
 
 export function assertAccountJsonKvMutationStoredContent(params: Readonly<{

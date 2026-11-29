@@ -8,10 +8,25 @@ import { taskAccessFactsSelect, taskGrantFacts, type TaskAccessFacts } from './t
 
 type TaskPublicationRow = TaskAccessFacts & Readonly<{ id: string; key: string }>;
 
+/** Publish only the qualified identity to an already-known audience, without re-reading the task row. */
+export async function publishTaskAudienceChangedInTx(
+    tx: Tx,
+    input: Readonly<{ ownerAccountId: string; taskId: string; audience: readonly string[] }>,
+    additionalAccountIds: readonly string[] = [],
+): Promise<void> {
+    await markAccountsChanged(tx, {
+        kind: 'kv',
+        accountIds: [...new Set([...input.audience, ...additionalAccountIds])],
+        entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: input.ownerAccountId, taskId: input.taskId }),
+    });
+}
+
 async function publishTaskRowChangedInTx(tx: Tx, row: TaskPublicationRow, additionalAccountIds: readonly string[] = []): Promise<void> {
-    const audience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(row));
-    await markAccountsChanged(tx, { kind: 'kv', accountIds: [...new Set([...audience, ...additionalAccountIds])],
-        entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: row.accountId, taskId: row.key.slice('todo.'.length) }) });
+    await publishTaskAudienceChangedInTx(tx, {
+        ownerAccountId: row.accountId,
+        taskId: row.key.slice('todo.'.length),
+        audience: resolveResourceGrantAudienceFromFacts(taskGrantFacts(row)),
+    }, additionalAccountIds);
 }
 
 /** Publish only the qualified identity to current and just-revoked recipients, never task content. */

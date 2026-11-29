@@ -6,21 +6,24 @@ import type { TaskAccessGrantSetRequestV1, TaskAccessGrantRemoveRequestV1, TaskA
     TaskAccessGrantMutationResponseV1, TaskAccessRecipientCensusResponseV1, TaskRecipientKeyEnvelopeCommitInputV1,
     TaskRecipientKeyEnvelopeCommitResponseV1, TaskResourcePromotionV1, TaskAccessGrantRowV1, TaskOwedRecipientCensusPageV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { inTx, inReadSnapshot, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { applyUserKvMutationsInTx } from '@/app/kv/kvMutate';
-import { assertAccountJsonKvMutationStoredContent, classifyAccountJsonKvStoredContent,
-    AccountJsonKvStoredContentModeMismatchError } from '@/app/kv/accountJsonKvStoredContent';
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
-import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
+import { assertAccountJsonKvMutationStoredContent,
+    AccountJsonKvStoredContentModeMismatchError,
+    type AccountJsonKvStoredContentClassification } from '@/app/kv/accountJsonKvStoredContent';
+import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
+import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceRecipientCensus,
     projectResourceRecipientCensusRow, projectResourceRecipientEnvelope, readResourceGrantPrincipalAudienceInTx,
     validateResourceGrantPrincipalInTx, validateResourceRecipientEnvelopeCommit,
     resourceGrantRelationsSelect, projectResourceGrantRows, resolveResourceGrantAudienceFromFacts,
     type ResourceGrantAccessFacts, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
-import { resolveTaskAudienceInTx, taskGrantStorageAdapter, taskRowsWhere } from './taskGrantStorageAdapter';
+import { resolveTaskGrantAdmissionsForRowsInTx, taskCredentialFactsSelect, taskGrantFacts, taskGrantStorageAdapter, taskRowsWhere } from './taskGrantStorageAdapter';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
-import { lockTaskMutationInTx, projectTaskContent, resolveTaskContextInTx, type TaskActorInput, type TaskContext, type TaskResult } from './taskResourceService';
-import { publishTaskChangedInTx } from './taskChanges';
+import { lockTaskMutationDetailsInTx, projectTaskContent, resolveTaskContextInTx, type TaskActorInput, type TaskContext, type TaskResult } from './taskResourceService';
+import { publishTaskAudienceChangedInTx, publishTaskChangedInTx } from './taskChanges';
 
 /** Per-resource storage plumbing; recipient readiness and grant authority remain shared owners. */
 export const taskRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelopeStorageAdapter<ResourceRecipientKeyEnvelopeInputV1> = {
@@ -101,15 +104,48 @@ export async function listTaskGrantsInTx(tx: Tx, input: TaskActorInput): Promise
         ownerDisplayName: resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(context.row.account)), grants } };
 }
 
-/** A prospective census prepares keys before a grant exists; it never admits that grant. */
-export async function readTaskRecipientCensusInTx(tx: Tx, input: TaskActorInput & Readonly<{
+function projectTaskRecipientCensusFromFacts(input: Readonly<{
+    access: TaskContext['access'];
+    taskId: string;
+    actorAccountId: string;
+    classification: AccountJsonKvStoredContentClassification;
+    projectedAccounts: readonly Readonly<{ account: RecipientReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>[];
+    envelopes: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array; recipientContentPublicKeyFingerprint: string }>[];
+}>): TaskResult<TaskAccessRecipientCensusResponseV1> {
+    const { access, taskId, actorAccountId, classification, projectedAccounts, envelopes } = input;
+    const ownerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === access.ownerAccountId);
+    const ownerKey = ownerEnvelope?.encryptedDataKey ?? new Uint8Array();
+    const caller = projectedAccounts.find(item => item.account.id === actorAccountId);
+    const callerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === actorAccountId);
+    const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness) : null;
+    if (access.encryptionMode === 'e2ee' && classification.domain !== 'generic'
+        && classification.representation !== 'current_resource_encrypted' && access.level === 'owner') {
+        return { ok: true, value: { ownerAccountId: access.ownerAccountId, taskId,
+            access: access.level, encryptionMode: access.encryptionMode, dataEncryptionKey: null, callerDataEncryptionKey: null,
+            recipients: projectedAccounts.map(({ account, readiness }) => projectResourceRecipientCensusRow({
+                access, ownerDataEncryptionKey: ownerKey, account, readiness,
+            })) } };
+    }
+    if (access.encryptionMode === 'e2ee' && (!ownerEnvelope || !callerKey)) return { ok: false, error: 'task_content_unavailable' };
+    const census = projectResourceRecipientCensus({ access, ownerDataEncryptionKey: ownerKey,
+        callerDataEncryptionKey: callerKey, accounts: projectedAccounts, envelopes });
+    return census.ok ? { ok: true, value: { ...census.value, taskId } }
+        : { ok: false, error: 'task_content_unavailable' };
+}
+
+async function readTaskRecipientCensusWithContextInTx(tx: Tx, input: TaskActorInput & Readonly<{
     principal?: PrincipalRefV1;
-}>): Promise<TaskResult<TaskAccessRecipientCensusResponseV1>> {
-    const resolved = await resolveTaskContextInTx(tx, input);
+}>): Promise<TaskResult<Readonly<{
+    census: TaskAccessRecipientCensusResponseV1;
+    context: TaskContext;
+    audience: readonly string[];
+}>>> {
+    const resolved = await resolveTaskContextInTx(tx, input, { includeFullAudience: true });
     if (!resolved.ok) return resolved;
     const context = resolved.value;
     const { access, row } = context;
-    if (!access.encryptionMode || !projectTaskContent(context)) return { ok: false, error: 'task_content_unavailable' };
+    const projection = projectTaskContent(context);
+    if (!access.encryptionMode || !projection) return { ok: false, error: 'task_content_unavailable' };
     let additional: string[] = [];
     if (input.principal) {
         if (!mayManageResourceGrants(access)) return { ok: false, error: 'task_access_forbidden' };
@@ -119,27 +155,29 @@ export async function readTaskRecipientCensusInTx(tx: Tx, input: TaskActorInput 
         if (error) return { ok: false, error: `task_${error}` };
         additional = await readResourceGrantPrincipalAudienceInTx(tx, { ownerAccountId: input.ownerAccountId, principal: input.principal });
     }
-    const audience = [...new Set([...await resolveTaskAudienceInTx(tx, row.id), ...additional])].sort();
+    const baseAudience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(row));
+    const audience = additional.length
+        ? [...new Set([...baseAudience, ...additional])].sort()
+        : baseAudience;
     const { projectedAccounts, envelopes } = await readTaskRecipientFactsInTx(tx, row.id, audience);
-    const ownerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === access.ownerAccountId);
-    const ownerKey = ownerEnvelope?.encryptedDataKey ?? new Uint8Array();
-    const caller = projectedAccounts.find(item => item.account.id === input.actorAccountId);
-    const callerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === input.actorAccountId);
-    const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness) : null;
-    const classification = classifyAccountJsonKvStoredContent({ key: row.key, value: row.value! });
-    if (access.encryptionMode === 'e2ee' && classification.domain !== 'generic'
-        && classification.representation !== 'current_resource_encrypted' && access.level === 'owner') {
-        return { ok: true, value: { ownerAccountId: access.ownerAccountId, taskId: input.taskId,
-            access: access.level, encryptionMode: access.encryptionMode, dataEncryptionKey: null, callerDataEncryptionKey: null,
-            recipients: projectedAccounts.map(({ account, readiness }) => projectResourceRecipientCensusRow({
-                access, ownerDataEncryptionKey: ownerKey, account, readiness,
-            })) } };
-    }
-    if (access.encryptionMode === 'e2ee' && (!ownerEnvelope || !callerKey)) return { ok: false, error: 'task_content_unavailable' };
-    const census = projectResourceRecipientCensus({ access, ownerDataEncryptionKey: ownerKey,
-        callerDataEncryptionKey: callerKey, accounts: projectedAccounts, envelopes });
-    return census.ok ? { ok: true, value: { ...census.value, taskId: input.taskId } }
-        : { ok: false, error: 'task_content_unavailable' };
+    const census = projectTaskRecipientCensusFromFacts({
+        access,
+        taskId: input.taskId,
+        actorAccountId: input.actorAccountId,
+        classification: projection.classification,
+        projectedAccounts,
+        envelopes,
+    });
+    if (!census.ok) return census;
+    return { ok: true, value: { census: census.value, context, audience } };
+}
+
+/** A prospective census prepares keys before a grant exists; it never admits that grant. */
+export async function readTaskRecipientCensusInTx(tx: Tx, input: TaskActorInput & Readonly<{
+    principal?: PrincipalRefV1;
+}>): Promise<TaskResult<TaskAccessRecipientCensusResponseV1>> {
+    const result = await readTaskRecipientCensusWithContextInTx(tx, input);
+    return result.ok ? { ok: true, value: result.value.census } : result;
 }
 
 type TaskPromotionContext = Readonly<{ row: Pick<TaskContext['row'], 'id' | 'key'>; access: TaskContext['access'] }>;
@@ -191,22 +229,23 @@ export async function promoteTaskResourceInTx(tx: Tx, context: TaskPromotionCont
 export async function setTaskGrantInTx(tx: Tx, input: TaskActorInput & Readonly<{
     request: TaskAccessGrantSetRequestV1;
 }>): Promise<TaskResult<TaskAccessGrantMutationResponseV1>> {
-    if (!await lockTaskMutationInTx(tx, input, input.request.principal)) return { ok: false, error: 'task_not_found' };
-    const resolved = await resolveTaskContextInTx(tx, input);
+    if (!await lockTaskMutationDetailsInTx(tx, input, input.request.principal)) return { ok: false, error: 'task_not_found' };
+    const resolved = await resolveTaskContextInTx(tx, input, { includeFullAudience: true });
     if (!resolved.ok) return resolved;
     const context = resolved.value;
     const { access, row } = context;
     const { principal, accessLevel, promotion } = input.request;
     if (!mayManageResourceGrants(access, accessLevel)) return { ok: false, error: 'task_access_forbidden' };
-    if (!access.encryptionMode || !projectTaskContent(context)) return { ok: false, error: 'task_content_unavailable' };
+    const projection = projectTaskContent(context);
+    if (!access.encryptionMode || !projection) return { ok: false, error: 'task_content_unavailable' };
     const previous = await readPrincipalGrantInTx(tx, row.id, principal);
     const error = await validateResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
         ownerAccountId: input.ownerAccountId, principal, hasExistingGrant: previous !== null });
     if (error) return { ok: false, error: `task_${error}` };
-    const classification = classifyAccountJsonKvStoredContent({ key: row.key, value: row.value! });
+    const { classification } = projection;
     if (access.encryptionMode === 'e2ee' && classification.domain !== 'generic'
         && classification.representation !== 'current_resource_encrypted' && !promotion) return { ok: false, error: 'task_promotion_required' };
-    const previousAudience = await resolveTaskAudienceInTx(tx, row.id);
+    const previousAudience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(row));
     const data = { accessLevel, createdByAccountId: input.actorAccountId };
     const changed = previous?.accessLevel !== accessLevel;
     const writeGrant = async () => {
@@ -232,8 +271,8 @@ export async function setTaskGrantInTx(tx: Tx, input: TaskActorInput & Readonly<
 export async function removeTaskGrantInTx(tx: Tx, input: TaskActorInput & Readonly<{
     request: TaskAccessGrantRemoveRequestV1;
 }>): Promise<TaskResult<TaskAccessGrantMutationResponseV1>> {
-    if (!await lockTaskMutationInTx(tx, input)) return { ok: false, error: 'task_not_found' };
-    const resolved = await resolveTaskContextInTx(tx, input);
+    if (!await lockTaskMutationDetailsInTx(tx, input)) return { ok: false, error: 'task_not_found' };
+    const resolved = await resolveTaskContextInTx(tx, input, { includeFullAudience: true });
     if (!resolved.ok) return resolved;
     const context = resolved.value;
     if (!mayManageResourceGrants(context.access)) return { ok: false, error: 'task_access_forbidden' };
@@ -243,11 +282,18 @@ export async function removeTaskGrantInTx(tx: Tx, input: TaskActorInput & Readon
         if (group?.teamId !== principal.teamId) return { ok: false, error: 'task_subject_not_found' };
     }
     const taskId = context.row.id;
-    const previousAudience = await resolveTaskAudienceInTx(tx, taskId);
+    const previousAudience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(context.row));
     const removed = principal.kind === 'account' ? await tx.taskGrant.deleteMany({ where: { taskId, accountId: principal.accountId } })
         : principal.kind === 'team' ? await tx.taskGrant.deleteMany({ where: { taskId, teamId: principal.teamId } })
             : await tx.taskGrant.deleteMany({ where: { taskId, teamGroupId: principal.groupId } });
-    if (removed.count) await publishTaskChangedInTx(tx, taskId, previousAudience);
+    // Removing a grant can only shrink the audience, so remaining ∪ previous === previous.
+    if (removed.count) {
+        await publishTaskAudienceChangedInTx(tx, {
+            ownerAccountId: context.row.accountId,
+            taskId: input.taskId,
+            audience: previousAudience,
+        });
+    }
     return { ok: true, value: { changed: removed.count > 0 } };
 }
 
@@ -255,29 +301,132 @@ export async function removeTaskGrantInTx(tx: Tx, input: TaskActorInput & Readon
 export async function commitTaskRecipientKeyEnvelopesInTx(tx: Tx, input: TaskActorInput & Readonly<{
     request: TaskRecipientKeyEnvelopeCommitInputV1;
 }>): Promise<TaskResult<TaskRecipientKeyEnvelopeCommitResponseV1>> {
-    if (!await lockTaskMutationInTx(tx, input)) return { ok: false, error: 'task_not_found' };
-    const census = await readTaskRecipientCensusInTx(tx, input);
-    if (!census.ok) return census;
-    if (census.value.encryptionMode !== 'e2ee' || !census.value.dataEncryptionKey) return { ok: false, error: 'task_encryption_mode_mismatch' };
-    const invalid = validateResourceRecipientEnvelopeCommit({ ownerDataEncryptionKey: privacyKit.decodeBase64(census.value.dataEncryptionKey), ...input.request });
+    if (!await lockTaskMutationDetailsInTx(tx, input)) return { ok: false, error: 'task_not_found' };
+    const censusResult = await readTaskRecipientCensusWithContextInTx(tx, input);
+    if (!censusResult.ok) return censusResult;
+    const { census, context, audience } = censusResult.value;
+    if (census.encryptionMode !== 'e2ee' || !census.dataEncryptionKey) return { ok: false, error: 'task_encryption_mode_mismatch' };
+    const invalid = validateResourceRecipientEnvelopeCommit({ ownerDataEncryptionKey: privacyKit.decodeBase64(census.dataEncryptionKey), ...input.request });
     if (invalid) return { ok: false, error: `task_${invalid}` };
-    const row = await tx.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: input.ownerAccountId, key: `todo.${input.taskId}` } }, select: { id: true } });
-    return { ok: true, value: await applyResourceRecipientKeyEnvelopesInTx(tx, taskRecipientEnvelopeStorageAdapter,
-        { resourceId: row.id, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes }) };
+    const admittedFacts = taskGrantFacts(context.row);
+    const lockedAdapter: ResourceRecipientEnvelopeStorageAdapter<ResourceRecipientKeyEnvelopeInputV1> = {
+        ...taskRecipientEnvelopeStorageAdapter,
+        async readAccessFactsInTx() {
+            return admittedFacts;
+        },
+        async publishRecipientsChangedInTx(publishTx, _resourceId, accountIds) {
+            if (accountIds.length) {
+                await publishTaskAudienceChangedInTx(publishTx, {
+                    ownerAccountId: context.row.accountId,
+                    taskId: input.taskId,
+                    audience,
+                });
+            }
+        },
+    };
+    return { ok: true, value: await applyResourceRecipientKeyEnvelopesInTx(tx, lockedAdapter,
+        { resourceId: context.row.id, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes }) };
 }
 
 /**
- * The owner's owed census (`GET /v1/tasks/recipients/owed`), read on the Team-change wake: each owned Task with a
- * grant goes through the ordinary owner census, and the shared owed predicate keeps only what it owes. Like the
- * unpaged Task inventory it answers in one page. Owed is computed from grants and envelope rows; nothing is stored.
- * Owned granted Tasks are few (QA A: 8 of 125), so each candidate reuses the single-Task census rather than a batch.
+ * The owner's owed census (`GET /v1/tasks/recipients/owed`), read on the Team-change wake: all owned Tasks with
+ * grants are loaded in one query, their audiences resolved in memory from the loaded grant graph, and recipient
+ * readiness rows + key envelopes fetched in two batched queries regardless of N.
  */
 export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: string): Promise<TaskOwedRecipientCensusPageV1> {
-    const candidates = await tx.userKVStore.findMany({ where: { accountId: actorAccountId, ...taskRowsWhere, grants: { some: {} } },
-        orderBy: { id: 'asc' }, select: { key: true } });
+    const candidates = await tx.userKVStore.findMany({
+        where: { accountId: actorAccountId, ...taskRowsWhere, grants: { some: {} } },
+        orderBy: { id: 'asc' },
+        select: { ...taskCredentialFactsSelect(), key: true, value: true },
+    });
+    if (candidates.length === 0) return { items: [], nextCursor: null };
+
+    const admissions = await resolveTaskGrantAdmissionsForRowsInTx(tx, candidates, {
+        actorAccountId,
+        authentication: backgroundDeliveryAuthentication(),
+    });
+
+    const eligible: Array<{
+        row: (typeof candidates)[number];
+        access: TaskContext['access'];
+        classification: AccountJsonKvStoredContentClassification;
+        audience: readonly string[];
+    }> = [];
+    const audienceIdSet = new Set<string>();
+    const eligibleTaskIds: string[] = [];
+
+    for (const row of candidates) {
+        const admitted = admissions.get(row.id);
+        if (!admitted?.ok || admitted.value.level !== 'owner') continue;
+        const access = admitted.value;
+        const projection = projectTaskContent({ row, access });
+        if (!access.encryptionMode || !projection) continue;
+        const audience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(row));
+        eligible.push({ row, access, classification: projection.classification, audience });
+        eligibleTaskIds.push(row.id);
+        for (const accountId of audience) audienceIdSet.add(accountId);
+    }
+
+    if (eligible.length === 0) return { items: [], nextCursor: null };
+
+    const allAudienceAccountIds = [...audienceIdSet];
+    const [accounts, allEnvelopes] = await Promise.all([
+        (async () => {
+            const fetched: RecipientReadinessRow[] = [];
+            for (const ids of portableQueryChunks({ values: allAudienceAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                fetched.push(...await tx.account.findMany({
+                    where: { id: { in: [...ids] } },
+                    select: RECIPIENT_READINESS_SELECT,
+                    orderBy: { id: 'asc' },
+                }));
+            }
+            return fetched;
+        })(),
+        (async () => {
+            const fetched: Array<{
+                taskId: string;
+                recipientAccountId: string;
+                encryptedDataKey: Uint8Array;
+                recipientContentPublicKeyFingerprint: string;
+            }> = [];
+            for (const ids of portableQueryChunks({ values: eligibleTaskIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                fetched.push(...await tx.taskKeyEnvelope.findMany({
+                    where: { taskId: { in: [...ids] } },
+                    select: {
+                        taskId: true,
+                        recipientAccountId: true,
+                        encryptedDataKey: true,
+                        recipientContentPublicKeyFingerprint: true,
+                    },
+                }));
+            }
+            return fetched;
+        })(),
+    ]);
+
+    const projectedAccountsById = new Map(
+        accounts.map(account => [account.id, { account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) }] as const),
+    );
+    const envelopesByTaskId = new Map<string, typeof allEnvelopes>();
+    for (const envelope of allEnvelopes) {
+        const list = envelopesByTaskId.get(envelope.taskId);
+        if (list) list.push(envelope);
+        else envelopesByTaskId.set(envelope.taskId, [envelope]);
+    }
+
     const items: TaskOwedRecipientCensusPageV1['items'] = [];
-    for (const { key } of candidates) {
-        const census = await readTaskRecipientCensusInTx(tx, { actorAccountId, ownerAccountId: actorAccountId, taskId: key.slice('todo.'.length) });
+    for (const { row, access, classification, audience } of eligible) {
+        const projectedAccounts = audience
+            .map(accountId => projectedAccountsById.get(accountId))
+            .filter((item): item is NonNullable<typeof item> => item !== undefined);
+        const census = projectTaskRecipientCensusFromFacts({
+            access,
+            taskId: row.key.slice('todo.'.length),
+            actorAccountId,
+            classification,
+            projectedAccounts,
+            envelopes: envelopesByTaskId.get(row.id) ?? [],
+        });
         if (!census.ok || census.value.access !== 'owner') continue;
         const owed = listOwedResourceRecipientsV1(census.value);
         if (owed.length) items.push({ ...census.value, recipients: owed });

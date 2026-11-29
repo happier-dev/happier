@@ -8,8 +8,11 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { AccountJsonKvStoredContentModeMismatchError, assertAccountJsonKvStoredContentMatchesAccountMode,
-    classifyAccountJsonKvStoredContent } from '@/app/kv/accountJsonKvStoredContent';
+import {
+    AccountJsonKvStoredContentModeMismatchError,
+    assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode,
+    type AccountJsonKvStoredContentClassification,
+} from '@/app/kv/accountJsonKvStoredContent';
 import { resourceGrantRelationsSelect, projectResourceGrantRows, resolveResourceGrantAudienceInTx,
     resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, projectResourceRecipientEnvelope,
     type ResourceGrantAccess, type ResourceGrantAccessDecision, type ResourceGrantAccessFacts,
@@ -186,14 +189,16 @@ export async function resolveTaskAnchorsInTx(
         };
         if (!input.includeKey) { result.set(ref, { ok: true, value }); continue; }
         if (!row.value) { result.set(ref, unavailable); continue; }
+        let body: AccountJsonKvStoredContentClassification;
         try {
-            assertAccountJsonKvStoredContentMatchesAccountMode({ key: row.key, value: row.value, accountMode: encryptionMode, usage: 'task_resource' });
+            body = assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode({
+                key: row.key, value: row.value, accountMode: encryptionMode, usage: 'task_resource',
+            }).classification;
         } catch (error) {
             if (!(error instanceof AccountJsonKvStoredContentModeMismatchError)) throw error;
             result.set(ref, unavailable);
             continue;
         }
-        const body = classifyAccountJsonKvStoredContent({ key: row.key, value: row.value });
         if (encryptionMode === 'plain') result.set(ref, { ok: true, value: { ...value, key: { kind: 'plain' } } });
         else if (body.domain !== 'generic' && body.representation === 'current_resource_encrypted') {
             const envelope = row.keyEnvelopes[0];
