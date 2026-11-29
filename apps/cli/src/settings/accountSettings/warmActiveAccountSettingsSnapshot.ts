@@ -68,6 +68,7 @@ export async function warmActiveAccountSettingsSnapshotBestEffort(params: Readon
       notificationHydration = hydrateNotificationChannelCatalogForActiveAccount({
         credentials: params.credentials,
         signal: params.signal,
+        cleanupActiveSource: false,
         ...(notificationCatalog?.status === 'ready' && typeof notificationCatalog.revision === 'number'
           ? { maintainSource: false } : {}),
       }).finally(() => {

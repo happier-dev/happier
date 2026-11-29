@@ -30,7 +30,7 @@ function createContext(settingsVersion: number): AccountSettingsContext {
 }
 
 describe('warmActiveAccountSettingsSnapshotBestEffort', () => {
-  it('warms current notification rows without repeating retained maintenance on an unchanged preference version', async () => {
+  it('warms current notification rows without retained maintenance on cold start or reconnect', async () => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'notification-warm-account' })).toString('base64url')}.signature`,
       encryption: null };
     const settings = accountSettingsParse({});
@@ -56,7 +56,8 @@ describe('warmActiveAccountSettingsSnapshotBestEffort', () => {
       await expect(warmActiveAccountSettingsSnapshotBestEffort({ credentials })).resolves.toBe(true);
       expect(getActiveAccountSettingsSnapshot()).toMatchObject({ settingsVersion: 7,
         notificationChannelCatalog: { status: 'ready', revision: 8, channels: [channel] } });
-      expect(reads).toContain('/v2/account/settings');
+      expect(reads.filter(path => path !== '/v1/account/entity-rows/notification-channels'
+        && path !== '/v1/account/encryption/currentness')).toEqual([]);
       reads.length = 0;
       revision = 9;
       await expect(warmActiveAccountSettingsSnapshotBestEffort({ credentials })).resolves.toBe(true);
