@@ -128,6 +128,18 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(result.text).not.toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
   });
 
+  it('keeps default visual guidance within the pre-regression first-request size', async () => {
+    const { text } = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', settings: {},
+      profileId: null, agentId: 'claude', memoryRecallGuidanceEnabled: false });
+    const visual = text.match(/(?:^|\n)(## Showing visuals\n[\s\S]*?)(?=\n## |$)/)?.[1] ?? '';
+    expect(visual).toContain('session.board.item.upsert');
+    expect(visual).toContain('happier-toggle');
+    expect(visual).toContain('action_spec_get');
+    expect(visual).toContain('agent_html_network_off');
+    // The 2026-11-17 ADEMark Claude replay's corresponding prompt section was 3,549 characters.
+    expect(visual.length).toBeLessThanOrEqual(3549);
+  });
+
   it('composes Session status and decision request guidance from the Account switches', async () => {
     const text = async (codingPromptBehaviorV1: Record<string, unknown>) => (await resolveEffectiveCodingPromptPlan({
       toolDelivery: 'native_mcp', profileId: null, agentId: 'claude', settings: { codingPromptBehaviorV1 },
