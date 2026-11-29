@@ -513,7 +513,7 @@ export async function markAccountsChanged(
     if (accountIds.length === 0) return [];
 
     if (kind === 'artifact' && accountIds.length > 1 && !params.hintForAccount && !params.wakeEntityId
-        && !params.wakeEntityIdForAccount && !params.currentViewForAccount && !params.rowFactsPushedForAccount) {
+        && !params.wakeEntityIdForAccount && !params.currentViewForAccount) {
         return markAccountProjectionChanges(tx, kind, new Map([[entityId, accountIds]]), params.hint);
     }
 
