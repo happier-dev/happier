@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createRecentPlacesSwitcher, type RecentPlace } from './recentPlaces';
 
 const places: RecentPlace[] = ['current', 'previous', 'other-window'].map(id => ({ id, title: id, subtitle: '',
+    mark: { kind: 'agent', agentId: null },
     request: { actionId: 'workspace.tabs.activate', input: { tabId: id } } }));
 function setup() {
     let available = places;

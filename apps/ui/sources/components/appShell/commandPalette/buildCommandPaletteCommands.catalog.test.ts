@@ -267,7 +267,8 @@ it('lists each saved Workflow command once and omits it when Workflows are disab
   const params = { sessionsById: {}, isDev: false, activeSessionId: null,
     savedWorkflowCommands: [saved],
     features: { executionRunsEnabled: false, voiceEnabled: false, workflowsEnabled: true },
-    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, alert: () => {} };
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+    actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {} };
   expect(buildCommandPaletteCommands(params).filter(command => command.id === saved.id)).toEqual([saved]);
   expect(buildCommandPaletteCommands({ ...params, features: { ...params.features, workflowsEnabled: false } })
     .some(command => command.id === saved.id)).toBe(false);

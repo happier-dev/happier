@@ -78,7 +78,7 @@ function RecoveryBrowser({ loadFailed, onRetry, artifacts = [] }: Readonly<{
     return <InjectedAuthProvider credentials={null}><AppPaneProvider><ArtifactsBrowser artifacts={artifacts} loaded loadFailed={loadFailed} onRetry={onRetry} usage={null} /></AppPaneProvider></InjectedAuthProvider>;
 }
 
-function artifactFixture(id: string, extra: Partial<Extract<DecryptedArtifact, { isDecrypted: true }>> = {}): DecryptedArtifact {
+function artifactFixture(id: string, extra: Partial<Extract<DecryptedArtifact, { isDecrypted: true }>> = {}): Extract<DecryptedArtifact, { isDecrypted: true }> {
     return { id, title: 'Notes', isDecrypted: true, header: { title: 'Notes' }, headerVersion: 1,
         bodyVersion: 2, seq: 1, body: 'Notes', createdAt: 1, updatedAt: 1,
         access: 'owner', storageMode: 'plain', ...extra };

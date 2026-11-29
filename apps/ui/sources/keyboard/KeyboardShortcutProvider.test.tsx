@@ -115,6 +115,7 @@ describe('KeyboardShortcutProvider', () => {
         const activate = vi.fn();
         const composer = dom.window.document.querySelector('textarea')!;
         const switcher = createRecentPlacesSwitcher({ read: () => ['a', 'b', 'c'].map(id => ({ id, title: id, subtitle: '',
+            mark: { kind: 'agent', agentId: null },
             request: { actionId: 'workspace.tabs.activate', input: { tabId: id } } })), activate,
             restoreFocus: () => composer.focus() });
         let pageRenders = 0;

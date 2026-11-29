@@ -44,7 +44,7 @@ export function DiscussionListSelection(props: Readonly<{
             props.store.setSelectedKeys([...selected.filter(row => !row.capabilities[verb]).map(row => row.id), ...remaining.map(result => result.row.id)]);
             setFailures(remaining.map(({ row, outcome }) => ({ id: row.id,
                 label: `${row.title ?? t('session.collaboration.discussion.encryptedTitle')}: ${outcome.kind === 'approval_request_created'
-                    ? t('approvals.status.open') : outcome.kind === 'checking' ? t('session.collaboration.discussion.deliveryUnknown')
+                    ? t('approvals.status.open')
                         : outcome.kind === 'failed' ? resolveActionExecutionErrorMessage(outcome, discussionFailureLabel(outcome.errorCode), { safeToRetry: true }) : ''}`,
             })));
         } finally { setRunning(false); }
