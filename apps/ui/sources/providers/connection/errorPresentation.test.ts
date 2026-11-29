@@ -44,13 +44,18 @@ describe('provider error presentation', () => {
             .toMatchObject({ scope: 'machine', action: 'review_machine_grant' });
     });
 
-    it('retains the request identity in the error presentation context', () => {
-        const failureCause = { phase: 'providers.connections.describe', errorClass: 'Error',
+    it('names the unavailable Machine plugin runtime in the picker and retains the request identity', () => {
+        const failureCause = { phase: 'dispatch', errorClass: 'Error',
             errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', httpStatus: null } as const;
-        expect(presentProviderError({ ...createProviderErrorV1('provider_endpoint_unreachable', { connectionId: 'pc_a' }),
-            requestId: 'request-provider-read', failureCause }).context).toMatchObject({
-            connectionId: 'pc_a', requestId: 'request-provider-read', failureCause,
+        expect(presentProviderError(createProviderErrorV1('agent_error', {
+            machineId: 'machine-a', requestId: 'request-provider-read', failureCause,
+        }))).toMatchObject({
+            titleKey: 'settingsProviders.errors.pluginRuntimeUnavailableTitle',
+            descriptionKey: 'settingsProviders.errors.pluginRuntimeUnavailableDescription',
+            context: { machineId: 'machine-a', requestId: 'request-provider-read', failureCause },
         });
+        expect(presentProviderError(createProviderErrorV1('agent_error')).titleKey)
+            .toBe('settingsProviders.errors.genericTitle');
     });
 
     it('keeps unavailable keys and Account-only enablement distinct from plugin or connection failures', () => {

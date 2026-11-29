@@ -16310,6 +16310,8 @@ const es = {
         machineOfflineDescription: "Los proveedores se comprueban en una máquina. Elige otra o iníciala y vuelve a intentarlo.",
         machineTimeoutTitle: "Esta máquina no ha respondido",
         machineTimeoutDescription: "Esta máquina no ha respondido al comprobar los proveedores. Vuelve a intentarlo.",
+        pluginRuntimeUnavailableTitle: "Entorno de plugins no disponible en este equipo",
+        pluginRuntimeUnavailableDescription: "Consulta el registro del daemon de Happier en el equipo seleccionado y vuelve a intentarlo.",
         runCredentialRequiredTitle: "Elige una credencial para este Run", runCredentialRequiredDescription: "Este Run no puede heredar la credencial directa de la sesión. Elige una credencial del Team para el Run.", secretMissingTitle: 'Se necesita una clave API', saveFailedTitle: "El servidor no pudo guardar este proveedor", saveFailedDescription: "Tus cambios se conservan. Intenta guardarlos de nuevo.", hostNotFoundDescription: "No se encuentra el nombre de host de la dirección. Revisa la URL base.", secretMissingDescription: 'Elige un Secreto guardado antes de habilitar este proveedor.', notEnabledOnMachineTitle: 'No habilitado en esta máquina',
         notEnabledOnMachineDescription: 'Habilita este proveedor en la máquina donde se ejecutará la sesión.', disabledTitle: 'El proveedor está desactivado', disabledDescription: 'Habilita este proveedor antes de usar sus modelos.',
         unreachableTitle: 'No se puede acceder al proveedor', unreachableDescription: 'Comprueba que el servicio esté en ejecución y que el endpoint sea correcto. Después, inténtalo de nuevo.',

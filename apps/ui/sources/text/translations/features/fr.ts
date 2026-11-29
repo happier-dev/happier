@@ -16558,6 +16558,8 @@ const fr = {
         machineOfflineDescription: "Les fournisseurs sont vérifiés sur une machine. Choisis-en une autre ou démarre-la, puis réessaie.",
         machineTimeoutTitle: "Cette machine n’a pas répondu",
         machineTimeoutDescription: "Cette machine n’a pas répondu pendant la vérification des fournisseurs. Réessaie.",
+        pluginRuntimeUnavailableTitle: "Environnement des extensions indisponible sur cette machine",
+        pluginRuntimeUnavailableDescription: "Consulte le journal du démon Happier sur la machine sélectionnée, puis réessaie.",
         runCredentialRequiredTitle: "Choisir un identifiant pour ce Run", runCredentialRequiredDescription: "Ce Run ne peut pas hériter de l’identifiant direct de la session. Choisis un identifiant du Team pour le Run.", secretMissingTitle: 'Clé API nécessaire', saveFailedTitle: "Le serveur n’a pas pu enregistrer ce fournisseur", saveFailedDescription: "Vos modifications sont conservées. Réessayez de les enregistrer.", hostNotFoundDescription: "Le nom d’hôte de l’adresse est introuvable. Vérifie l’URL de base.", secretMissingDescription: 'Choisis un secret enregistré avant d’activer ce provider.', notEnabledOnMachineTitle: 'Non activé sur cette machine',
         notEnabledOnMachineDescription: 'Active ce provider pour la machine où la session s’exécutera.', disabledTitle: 'Le provider est désactivé', disabledDescription: 'Active ce provider avant d’utiliser ses modèles.',
         unreachableTitle: 'Le provider est injoignable', unreachableDescription: 'Vérifie que le service tourne et que l’endpoint est correct, puis réessaie.',
