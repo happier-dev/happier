@@ -5,6 +5,13 @@ import type {
 } from '@happier-dev/plugin-sdk/reviews';
 
 import { usePluginHostApi } from './context.js';
+import { useLivePluginResourceProjection } from './index.public.js';
+import type { HappierReviewFindingWindow } from '../components/ReviewSummaryHost.js';
+import type { PluginUiResourceProjection } from './resourceStore.js';
+
+const proposalWindowProjection: PluginUiResourceProjection<HappierReviewFindingWindow & Readonly<{ loadingMore?: boolean; loadMoreFailed?: boolean }>> = {
+  decode: content => JSON.parse(new TextDecoder().decode(content.bytes)),
+};
 
 export type ReviewCommentProposalWithBodyV1 = Omit<ReviewCommentV1, 'body' | 'snapshot'> & Readonly<{
   body: string;
@@ -40,8 +47,9 @@ function hasPublishableContent(
 /**
  * Reads proposed canonical Review comments linked to one exact provider entry.
  *
- * The Reviews Action remains the sole data owner. This hook only owns one mounted read: it requests
- * one candidate page from the selected Review, or per linked Session for legacy entry reads,
+ * Review-scoped reads observe the canonical host Resource, sharing its window and continuation.
+ * Legacy Session reads use the Reviews Action: this hook requests
+ * one candidate page per linked Session,
  * deduplicates the same comment linked through several Sessions,
  * aborts on unmount/query replacement, and persists nothing. Provider surfaces then build only their
  * provider-specific frozen publication plans from the returned canonical comments. Continuation is
@@ -51,6 +59,12 @@ export function useReviewCommentProposalsForEntry(
   query: ReviewCommentProposalQueryV1,
 ): ReviewCommentProposalReadV1 {
   const host = usePluginHostApi();
+  const exactEntry = query.entry.kind !== 'pullRequest' || query.entry.url !== undefined;
+  const resource = useLivePluginResourceProjection(
+    { hostRead: 'reviews.comments.list', input: { reviewId: query.reviewId ?? '' } },
+    proposalWindowProjection, snapshot => snapshot,
+    { enabled: query.reviewId !== undefined && exactEntry },
+  );
   const [state, setState] = React.useState<ReviewCommentProposalReadV1>({
     status: 'loading',
     proposals: [],
@@ -60,14 +74,14 @@ export function useReviewCommentProposalsForEntry(
   const entryKey = JSON.stringify(query.entry);
 
   React.useEffect(() => {
+    if (reviewId !== undefined) return;
     let current = true;
     const cancellation = new AbortController();
     const linkedSessionIds = JSON.parse(linkedSessionIdsKey) as string[];
     const entry = JSON.parse(entryKey) as ReviewCommentProposalQueryV1['entry'];
 
     const byId = new Map<string, ReviewCommentProposalWithBodyV1>();
-    const cursors = new Map((reviewId === undefined ? linkedSessionIds : [reviewId])
-      .map(scopeId => [scopeId, undefined as string | undefined]));
+    const cursors = new Map(linkedSessionIds.map(scopeId => [scopeId, undefined as string | undefined]));
     let pending = false;
     const readNext = async () => {
       if (!current || pending || cursors.size === 0) return;
@@ -83,7 +97,7 @@ export function useReviewCommentProposalsForEntry(
         }
         for (const [scopeId, cursor] of cursors) {
           const page = await host.executeAction('reviews.comments.list', {
-            ...(reviewId === undefined ? { sessionId: scopeId } : { reviewId: scopeId }),
+            sessionId: scopeId,
             states: ['proposed'],
             taxonomyIds: [],
             includeHistory: false,
@@ -127,5 +141,18 @@ export function useReviewCommentProposalsForEntry(
     };
   }, [entryKey, host, linkedSessionIdsKey, reviewId]);
 
-  return state;
+  if (reviewId === undefined) return state;
+  if (!exactEntry) return { status: 'ready', proposals: [] };
+  const window = resource.value.value;
+  const failed = Boolean(resource.value.error) || window?.status === 'failed' || window?.loadMoreFailed;
+  const loadMore = () => { void resource.refresh({ continuation: Boolean(window?.cursor) }).catch(() => {}); };
+  return {
+    status: failed ? 'failed' : !window || window.status === 'idle' || window.status === 'loading' || window.loadingMore
+      ? 'loading' : 'ready',
+    proposals: (window?.comments ?? []).filter((proposal): proposal is ReviewCommentProposalWithBodyV1 =>
+      proposal.state === 'proposed' && hasPublishableContent(proposal) && Boolean(proposal.linkedRefs?.some(ref =>
+        query.entry.kind === 'pullRequest' ? ref.kind === 'pullRequest' && ref.url === query.entry.url
+          : ref.kind === 'issue' && ref.id === query.entry.id))),
+    ...(failed || window?.cursor ? { loadMore } : {}),
+  };
 }

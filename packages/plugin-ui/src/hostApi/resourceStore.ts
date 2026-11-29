@@ -134,7 +134,11 @@ export type PluginUiResourceSelection<T> = Readonly<{
 }>;
 
 /** Explicit recovery may retire an unresolved read; ordinary invalidations coalesce. */
-export type PluginUiResourceRefreshOptions = Readonly<{ supersede?: boolean }>;
+export type PluginUiResourceRefreshOptions = Readonly<{
+  supersede?: boolean;
+  /** Continue a finite host-owned window on explicit demand. */
+  continuation?: boolean;
+}>;
 
 /** The artifact-local currentness facade consumed by this mounted Resource store. */
 export type PluginUiResourceAccountLifetime = Readonly<{

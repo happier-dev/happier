@@ -1,11 +1,12 @@
 import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
+import type { PluginUiResourceRefreshOptions } from '@happier-dev/plugin-ui/hostApi';
 import type { HappierReviewFindingWindow } from '@happier-dev/plugin-ui';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { projectReviewFindingRoots } from '@/components/reviews/finding/reviewFindingRoots';
 import { observeReviewCommentChanges } from '@/sync/domains/reviews/comments/commentChanges';
 import {
-    ensureReviewRunComments, loadReviewRunComments, markReviewRunCommentsFailed,
+    ensureReviewRunComments, loadReviewRunComments, loadMoreReviewRunComments, markReviewRunCommentsFailed,
     readReviewRunComments, subscribeReviewRunComments,
 } from '@/sync/domains/reviews/comments/reviewRunComments';
 
@@ -49,12 +50,12 @@ export function createPluginReviewFindingsHostReadStore(input: Readonly<{
     return {
         getEntry(resource) {
             const entry = store.getEntry(resource);
-            const refresh = async () => {
-                await loadReviewRunComments(targetFor(resource));
+            const refresh = async (options?: PluginUiResourceRefreshOptions) => {
+                await (options?.continuation ? loadMoreReviewRunComments : loadReviewRunComments)(targetFor(resource));
                 return entry.refresh();
             };
             return { ...entry, refresh, select(projection, selector) {
-                return { ...entry.select(projection, selector), refresh: async () => { await refresh(); } };
+                return { ...entry.select(projection, selector), refresh: async (options?: PluginUiResourceRefreshOptions) => { await refresh(options); } };
             } };
         },
         dispose: store.dispose,

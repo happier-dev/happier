@@ -132,7 +132,7 @@ function usePluginResourceBinding(
   );
   const refresh = useCallback(async (options?: PluginUiResourceRefreshOptions) => {
     if (!enabled || !active || readiness.pending || readiness.ready === false) return;
-    await entry.refresh({ supersede: options?.supersede ?? true });
+    await entry.refresh({ ...options, supersede: options?.supersede ?? true });
   }, [entry, enabled, active, readiness.pending, readiness.ready]);
   return { entry, enabled, active, readiness, refresh };
 }

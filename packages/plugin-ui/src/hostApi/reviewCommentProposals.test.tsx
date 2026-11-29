@@ -12,6 +12,7 @@ import {
 
 const PROPOSAL = {
   id: 'comment-1',
+  state: 'proposed',
   body: 'Use the canonical proposal reader.',
   snapshot: {
     kind: 'text',
@@ -39,7 +40,7 @@ const ISSUE_ID = createReviewCommentLinkedIssueIdV1({
 });
 
 describe('useReviewCommentProposalsForEntry', () => {
-  it('reads publication candidates from the selected Review without scanning linked Sessions', async () => {
+  it('reads only publishable entry proposals from the selected Review Resource without scanning linked Sessions', async () => {
     const requests: unknown[] = [];
     const hostApi = {
       executeAction: async (_action: unknown, input: unknown) => {
@@ -47,7 +48,17 @@ describe('useReviewCommentProposalsForEntry', () => {
         const request = input as Readonly<{ reviewId?: string }>;
         return { items: [{ ...PROPOSAL, id: request.reviewId === 'selected-review' ? 'selected-finding' : 'unselected-finding' }], cursor: null };
       },
-      readResource: async () => { throw new Error('not used'); },
+      readResource: async (resource: unknown) => {
+        requests.push(resource);
+        return { contentType: 'application/json', digest: 'review-window',
+          bytes: new TextEncoder().encode(JSON.stringify({ status: 'loaded', cursor: null, comments: [
+            { ...PROPOSAL, id: 'selected-finding' },
+            { ...PROPOSAL, id: 'already-open', state: 'open' },
+            { ...PROPOSAL, id: 'empty-body', body: '  ' },
+            { ...PROPOSAL, id: 'missing-snapshot', snapshot: null },
+            { ...PROPOSAL, id: 'another-entry', linkedRefs: [{ kind: 'pullRequest', url: 'https://example.com/other' }] },
+          ] })) };
+      },
     } as unknown as PluginUiHostApi; // Host Action transport is the plugin boundary.
     const reads: ReviewCommentProposalReadV1[] = [];
     const query = { reviewId: 'selected-review', linkedSessionIds: ['session-1', 'session-2'],
@@ -63,8 +74,7 @@ describe('useReviewCommentProposalsForEntry', () => {
     try {
       await vi.waitFor(() => expect(reads.at(-1)).toMatchObject({ status: 'ready' }));
       expect(reads.at(-1)?.proposals.map(proposal => proposal.id)).toEqual(['selected-finding']);
-      expect(requests).toEqual([expect.objectContaining({ reviewId: 'selected-review' })]);
-      expect(requests[0]).not.toHaveProperty('sessionId');
+      expect(requests).toEqual([{ hostRead: 'reviews.comments.list', input: { reviewId: 'selected-review' } }]);
     } finally {
       act(() => tree?.unmount());
     }
