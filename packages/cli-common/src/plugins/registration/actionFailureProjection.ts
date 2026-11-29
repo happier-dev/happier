@@ -53,7 +53,8 @@ export function projectTargetActionFailure(
   if (result.status === 'executed') {
     if (!redact) return result;
     try {
-      return Object.freeze({ ...result, value: redactPluginInvocationResultData(result.value, redact) });
+      const value = redactPluginInvocationResultData(result.value, redact);
+      return value === result.value ? result : Object.freeze({ ...result, value });
     } catch (error) {
       return recordProjectionCollapse(Object.freeze({ status: 'failed', code: 'plugin_action_execution_failed',
         message: 'plugin_action_execution_failed' }), error);

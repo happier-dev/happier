@@ -13,55 +13,75 @@ export function redactPluginInvocationResultData(
     redact: (value: string) => string,
     confidentiality?: TargetActionDiagnosticConfidentiality,
 ): JsonValue {
-    if (typeof value === 'string') return redact(value);
-    if (value === null || typeof value !== 'object') return value;
-    const redactedLeaf = projectRedactedTypedLeaf(value, redact);
-    if (redactedLeaf) return redactedLeaf;
-
-    type PendingRedaction =
-        | Readonly<{ kind: 'array'; source: readonly JsonValue[]; destination: JsonValue[]; path: readonly string[] }>
-        | Readonly<{ kind: 'record'; source: Readonly<Record<string, JsonValue>>; destination: Record<string, JsonValue>; path: readonly string[] }>;
-    const root: PendingRedaction = isJsonArray(value)
-        ? { kind: 'array', source: value, destination: [], path: [] }
-        : { kind: 'record', source: value, destination: {}, path: [] };
-    const pending: PendingRedaction[] = [root];
     const confidentialPaths = new Set(confidentiality?.paths);
-    const project = (candidate: JsonValue, path: readonly string[]): JsonValue => {
-        // PluginError owns its envelope; only details carry input operands.
-        // Terminal confidentiality markers must not be redacted a second time.
-        if (path[0] === 'details' && confidentialPaths.has(path.slice(1).join('.'))) return '[REDACTED]';
-        const issue = path[0] === 'details' && confidentiality
-            ? projectTargetActionDiagnosticIssue(candidate, confidentiality) : null;
-        if (issue) candidate = { path: [...issue.path], code: issue.code, message: issue.message };
-        if (typeof candidate === 'string') return redact(candidate);
-        if (candidate === null || typeof candidate !== 'object') return candidate;
-        // A confidential details value stays with the whole-value rule above, reached by recursion.
-        const confidentialLeafValue = path[0] === 'details' && confidentialPaths.has([...path.slice(1), 'value'].join('.'));
-        const redactedLeaf = confidentialLeafValue ? undefined : projectRedactedTypedLeaf(candidate, redact);
-        if (redactedLeaf) return redactedLeaf;
-        const next: PendingRedaction = isJsonArray(candidate)
-            ? { kind: 'array', source: candidate, destination: [], path }
-            : { kind: 'record', source: candidate, destination: {}, path };
-        pending.push(next);
-        return next.destination;
-    };
-    while (pending.length > 0) {
-        const current = pending.pop();
-        if (!current) continue;
-        if (current.kind === 'array') {
-            for (let index = 0; index < current.source.length; index += 1) {
-                current.destination[index] = project(current.source[index]!, confidentialPaths.size > 0 ? [...current.path, String(index)] : current.path);
-            }
-        } else {
-            for (const [key, candidate] of Object.entries(current.source)) {
-                Object.defineProperty(current.destination, redact(key), {
-                    value: project(candidate, confidentialPaths.size > 0 ? [...current.path, key] : current.path),
-                    enumerable: true, configurable: true, writable: true,
-                });
+    type Frame = { path: readonly string[]; index: number } & (
+        { kind: 'array'; source: readonly JsonValue[]; copy?: JsonValue[] }
+        | { kind: 'record'; source: Readonly<Record<string, JsonValue>>; entries: [string, JsonValue][];
+            redactedKey: string; copy?: Record<string, JsonValue> }
+    );
+    const pending: Frame[] = [];
+    let candidate = value;
+    let path: readonly string[] = [];
+    let frame: Frame | undefined;
+    let projected: JsonValue = null;
+
+    // Keep a container's original entries until a key or child changes. The
+    // stack carries only the current branch, including for deeply nested JSON.
+    for (;;) {
+        if (!frame) {
+            const inDetails = path[0] === 'details';
+            if (inDetails && confidentialPaths.has(path.slice(1).join('.'))) {
+                projected = '[REDACTED]';
+            } else {
+                const issue = inDetails && confidentiality ? projectTargetActionDiagnosticIssue(candidate, confidentiality) : null;
+                const source = issue ? { path: [...issue.path], code: issue.code, message: issue.message } : candidate;
+                if (typeof source === 'string') projected = redact(source);
+                else if (source === null || typeof source !== 'object') projected = source;
+                else {
+                    const redactWholeLeafValue = inDetails && confidentialPaths.has([...path.slice(1), 'value'].join('.'));
+                    const leaf = redactWholeLeafValue ? undefined : projectRedactedTypedLeaf(source, redact);
+                    if (leaf !== undefined) projected = leaf;
+                    else if (isJsonArray(source)) frame = { kind: 'array', source, path, index: 0 };
+                    else frame = { kind: 'record', source, path, index: 0, entries: Object.entries(source), redactedKey: '' };
+                }
             }
         }
+        if (frame) {
+            const index = frame.index;
+            const length = frame.kind === 'array' ? frame.source.length : frame.entries.length;
+            if (index < length) {
+                path = frame.path;
+                if (frame.kind === 'array') {
+                    candidate = frame.source[index]!;
+                    if (confidentialPaths.size > 0) path = [...path, String(index)];
+                } else {
+                    const [key, value] = frame.entries[index]!;
+                    frame.redactedKey = redact(key);
+                    candidate = value;
+                    if (confidentialPaths.size > 0) path = [...path, key];
+                }
+                pending.push(frame);
+                frame = undefined;
+                continue;
+            }
+            projected = frame.copy ?? frame.source;
+        }
+        frame = pending.pop();
+        if (!frame) return projected;
+        const index = frame.index++;
+        if (frame.kind === 'array') {
+            if (!frame.copy && frame.source[index] !== projected) frame.copy = frame.source.slice(0, index);
+            if (frame.copy) frame.copy[index] = projected;
+        } else {
+            const [key, previousValue] = frame.entries[index]!;
+            if (!frame.copy && (key !== frame.redactedKey || previousValue !== projected)) {
+                frame.copy = Object.fromEntries(frame.entries.slice(0, index));
+            }
+            if (frame.copy) Object.defineProperty(frame.copy, frame.redactedKey, {
+                value: projected, enumerable: true, configurable: true, writable: true,
+            });
+        }
     }
-    return root.destination;
 }
 
 /**

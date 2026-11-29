@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { createSensitiveDiagnosticTextRedactor } from '@happier-dev/protocol/bugs/reports/redaction';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPluginActionError, type PluginActionInvocationResult } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectTargetActionFailure } from './actionFailureProjection.js';
@@ -12,6 +13,25 @@ it('carries an Action failure cause through the target failure projection', () =
   if (!failure) throw new Error('Expected the canonical Action failure');
   const result = { status: 'failed' as const, ...failure };
   expect(projectTargetActionFailure(result)).toMatchObject({ data: { failureCause } });
+});
+
+it('reuses a clean admitted result without weakening baseline credential redaction', () => {
+  const { redact } = createSensitiveDiagnosticTextRedactor();
+  const clean = { status: 'executed' as const, value: { results: [{ rows: [{ name: 'alice' }] }] } };
+  expect(projectTargetActionFailure(clean, redact)).toBe(clean);
+
+  const bearer = 'Bearer a-credential-in-the-result';
+  expect(redact(bearer)).not.toBe(bearer);
+  const projected = projectTargetActionFailure({ status: 'executed', value: {
+    clean: clean.value, [bearer]: { nested: [bearer] },
+  } }, redact);
+  expect(projected).toEqual({ status: 'executed', value: { clean: clean.value, [redact(bearer)]: {
+    nested: [redact(bearer)],
+  } } });
+  if (projected.status !== 'executed' || projected.value === null || typeof projected.value !== 'object') {
+    throw new Error('Expected redacted result');
+  }
+  expect(Reflect.get(projected.value, 'clean')).toBe(clean.value);
 });
 
 it('projects a typed leaf whose confidential echo was redacted as a schema-valid text value', () => {
