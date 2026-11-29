@@ -283,11 +283,15 @@ async function read(state: State, options: PluginDynamicResourceInvocationOption
         try {
             const result = await options.resources.read(relationResource, { signal: options.signal });
             state.relations = decodeTriageSessionLinksResource(result.bytes);
-            state.relationFailure = undefined;
+            const failure = state.relations.sourceReadError;
+            state.relationFailure = failure === undefined ? undefined : {
+                class: 'transient', code: failure.code,
+                ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
+            };
         } catch (error) {
             if (options.signal.aborted) throw error;
             state.relations = undefined;
-            state.relationFailure = transportFailure(isPluginError(error) ? error.code : 'configuredSourceUnavailable', error);
+            state.relationFailure = transportFailure(isPluginError(error) ? error.code : 'sessionLinksReadFailed', error);
         }
     }
     const wanted = new Map<string, NativeDemand>();

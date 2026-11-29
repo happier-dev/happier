@@ -164,6 +164,25 @@ function boundary(settings: { nativeObserverUnavailable?: boolean; metadataObser
 }
 
 describe('the composed Session PR Resource', () => {
+    it('keeps a retained binding and the source relation refusal when configured coverage could not be read', async () => {
+        const { link, bindingId, revision } = metadata(3).bindings[0]!;
+        const host = boundary({ readRelations: async () => ({
+            kind: 'partial', links: [], lanes: [],
+            channels: { kind: 'relations', links: [{ sessionId: 'session-a', bindingId, revision,
+                pullRequest: { repository: link.repository, number: link.number }, repositoryId: '42', linkedAtMs: 1, url: link.url }] },
+            sourceReadError: { code: 'collection_update_required', requestId: 'source-relation-read' },
+        }) });
+        host.setMetadata(metadata(3));
+        try {
+            expect(await host.read()).toMatchObject({ kind: 'ready', pullRequests: [{
+                bindingId, revision, link, nativeStatus: { kind: 'unavailable', failure: {
+                    code: 'collection_update_required', requestId: 'source-relation-read',
+                } },
+            }] });
+            expect(host.counts().nativeReads).toBe(0);
+        } finally { await host.dispose(); }
+    });
+
     it('replaces the native demand when its configured-source row address changes', async () => {
         const host = boundary();
         try {
