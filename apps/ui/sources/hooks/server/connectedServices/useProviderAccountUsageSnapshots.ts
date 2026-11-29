@@ -112,11 +112,8 @@ function createUsageRowObserver(input: Readonly<{
                         const readRecord = () => getAddressedProviderAccountUsageRecord(input.credentials, recordId, {
                             signal: requestController.signal, expectedActiveServer: input.serverBasis,
                         });
-                        const [record, mode] = addressedRecordId
-                            // Join the wake's raw acquisition before awaiting Account mode.
-                            ? await Promise.all([readRecord(), input.resolveAccountMode()])
-                            : await input.resolveAccountMode().then(async mode =>
-                                [current() ? await readRecord() : null, mode] as const);
+                        // Acquire the raw record and Account mode together. Only open it after both settle.
+                        const [record, mode] = await Promise.all([readRecord(), input.resolveAccountMode()]);
                         if (!current()) return;
                         const opened = record ? openAddressedProviderAccountUsageRecord(input.credentials, recordId, mode, record) : null;
                         entry = { snapshot: opened, sources: record?.sources, nextFetchAtMs: Number.POSITIVE_INFINITY,

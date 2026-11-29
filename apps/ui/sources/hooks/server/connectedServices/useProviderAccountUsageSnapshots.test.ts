@@ -2,9 +2,10 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderAccountUsageSnapshotV1Schema, buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
-import { createRenderCommitCounter, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
+import { createDeferred, createRenderCommitCounter, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -49,6 +50,41 @@ function makeUsageSnapshot(subject = 'provider-work') {
     return ProviderAccountUsageSnapshotV1Schema.parse({ ...base, recordKey, recordId: buildProviderAccountUsageRecordId(recordKey),
         accountSubject: { kind: 'providerSubject', id: subject } });
 }
+
+it('starts one cold record read while the Account mode request is pending and waits to open it', async () => {
+    const account = createProviderSettingsAccountHarness();
+    const mode = createDeferred<{ body: { mode: 'plain'; updatedAt: number } }>();
+    const snapshot = makeUsageSnapshot('cold-mode-usage');
+    // This reader intentionally has no settled socket identity to borrow.
+    const credentials = { token: 'fixture-cold-provider-usage' };
+    const readMode = vi.fn(() => mode.promise);
+    const readUsage = vi.fn(() => ({ body: quotaTestProviderUsageResponse(snapshot) }));
+    const openMode = () => mode.resolve({ body: { mode: 'plain', updatedAt: 0 } });
+    try {
+        const { serverId } = await account.restore({ machines: [], features: createRootLayoutFeaturesResponse(),
+            settings: { featureToggles: { connectedServices: true, 'connectedServices.quotas': true } } });
+        account.home.answer(serverId, 'GET /v1/account/encryption', { select: readMode });
+        account.home.answer(serverId, 'GET /v4/connect/qualified/provider-account-usage/record', { select: readUsage });
+        const hook = await renderHook(() => useProviderAccountUsageSnapshots([snapshot.recordId]), {
+            wrapper: ({ children }) => React.createElement(InjectedAuthProvider, { credentials, children }),
+        });
+        try {
+            await vi.waitFor(() => expect(readMode).toHaveBeenCalledTimes(1));
+            expect(hook.getCurrent().snapshotsByRecordId[snapshot.recordId]).toBeNull();
+            await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(1));
+            await act(async () => { openMode(); });
+            await vi.waitFor(() => expect(hook.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(snapshot));
+            expect(readUsage).toHaveBeenCalledTimes(1);
+        } finally {
+            openMode();
+            await hook.unmount();
+        }
+    } finally {
+        standardCleanup();
+        await account.reset();
+        resetServerFeaturesClientForTests();
+    }
+});
 
 describe('useProviderAccountUsageSnapshots', () => {
     let boundary: Awaited<ReturnType<typeof createQualifiedQuotaTestHarness>>;
