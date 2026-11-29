@@ -13,6 +13,15 @@ export const nativeCaddyProfile = {
     ],
 } as const;
 
+export function resolveCaddyHostPaths(input: Readonly<{
+    stateDirectory?: string; adminDirectory?: string; rootlessDaemonUsername?: string;
+}>) {
+    const rootless = input.rootlessDaemonUsername;
+    const stateDirectory = input.stateDirectory ?? (rootless ? '/var/lib/happier/caddy-rootless' : nativeCaddyProfile.stateDirectory);
+    return { stateDirectory, adminDirectory: input.adminDirectory
+        ?? (rootless ? `${stateDirectory}/admin` : nativeCaddyProfile.adminDirectory) };
+}
+
 type Directory = Extract<MachineRecipeStepDeclarationV1, { kind: 'directory' }>;
 type File = Extract<MachineRecipeStepDeclarationV1, { kind: 'file' }>;
 type LiteralContent = Extract<NonNullable<File['content']>, { kind: 'literal' }>;
@@ -20,7 +29,7 @@ type LiteralContent = Extract<NonNullable<File['content']>, { kind: 'literal' }>
 /** Pure declarations consumed by cold recipes and the native setup adapter. */
 export function createCaddyContainerSetupDeclarations(input: Readonly<{
     stateDirectory?: string; stateRootDirectory?: string; adminDirectory?: string;
-    daemonGroup: string; initialConfig: string; expectedContentDigest?: string;
+    daemonGroup: string; rootlessDaemonUsername?: string; initialConfig: string; expectedContentDigest?: string;
 }>): MachineRecipeStepV1[];
 export function createCaddyContainerSetupDeclarations(input: Readonly<{
     stateDirectory?: string; stateRootDirectory?: string; adminDirectory?: string;
@@ -28,12 +37,28 @@ export function createCaddyContainerSetupDeclarations(input: Readonly<{
 }>): MachineRecipeStepDeclarationV1[];
 export function createCaddyContainerSetupDeclarations(input: Readonly<{
     stateDirectory?: string; stateRootDirectory?: string; adminDirectory?: string;
-    daemonGroup: Directory['group']; initialConfig: LiteralContent['value'];
+    daemonGroup: Directory['group']; rootlessDaemonUsername?: string; initialConfig: LiteralContent['value'];
     expectedContentDigest?: string;
 }>): MachineRecipeStepV1[] | MachineRecipeStepDeclarationV1[] {
-    const stateDirectory = input.stateDirectory ?? nativeCaddyProfile.stateDirectory;
-    const adminDirectory = input.adminDirectory ?? nativeCaddyProfile.adminDirectory;
+    const { stateDirectory, adminDirectory } = resolveCaddyHostPaths(input);
     const daemonGroup = input.daemonGroup;
+    const rootless = input.rootlessDaemonUsername;
+    const writableOwner = rootless ?? 'root';
+    const writableGroup = rootless ? daemonGroup : 'root';
+    const stateSteps: MachineRecipeStepDeclarationV1[] = [
+        { ...machineStateRootStep, path: input.stateRootDirectory ?? machineStateRootStep.path },
+        { id: 'caddy-state-directory', kind: 'directory', path: stateDirectory, owner: 'root', group: input.daemonGroup, mode: 0o750 },
+        ...['data', 'config', 'logs'].map((name): MachineRecipeStepDeclarationV1 => ({
+            id: `caddy-${name}-directory`, kind: 'directory', path: `${stateDirectory}/${name}`, owner: writableOwner, group: writableGroup, mode: 0o700,
+        })),
+        { id: 'caddy-admin-directory', kind: 'directory', path: adminDirectory, owner: writableOwner, group: daemonGroup, mode: rootless ? 0o700 : 0o750 },
+        { id: 'caddy-initial-config', kind: 'file', path: `${stateDirectory}/initial.json`, owner: 'root', group: input.daemonGroup, mode: 0o640,
+            ...(input.expectedContentDigest !== undefined ? { expectedContentDigest: input.expectedContentDigest } : {}),
+            content: { kind: 'literal', value: input.initialConfig } },
+    ];
+    // RootlessKit copies up /run when Docker starts. A later host /run entry
+    // is invisible there. The rootless admin mount lives on durable storage.
+    if (rootless) return stateSteps;
     // Docker restarts the retained container after /run has been cleared. Its
     // bind source must exist before Docker starts, independently of the daemon.
     const bootRule = `d ${JSON.stringify(adminDirectory.replaceAll('%', '%%'))} 0750 root `;
@@ -41,16 +66,7 @@ export function createCaddyContainerSetupDeclarations(input: Readonly<{
         ? { kind: 'literal', value: `${bootRule}${daemonGroup} -\n` }
         : { kind: 'template', value: `${bootRule}${daemonGroup.kind === 'template' ? daemonGroup.value : '{daemonGroup}'} -\n`,
             variables: daemonGroup.kind === 'template' ? daemonGroup.variables : { daemonGroup } };
-    return [
-        { ...machineStateRootStep, path: input.stateRootDirectory ?? machineStateRootStep.path },
-        { id: 'caddy-state-directory', kind: 'directory', path: stateDirectory, owner: 'root', group: input.daemonGroup, mode: 0o750 },
-        ...['data', 'config', 'logs'].map((name): MachineRecipeStepDeclarationV1 => ({
-            id: `caddy-${name}-directory`, kind: 'directory', path: `${stateDirectory}/${name}`, owner: 'root', group: 'root', mode: 0o700,
-        })),
-        { id: 'caddy-admin-directory', kind: 'directory', path: adminDirectory, owner: 'root', group: input.daemonGroup, mode: 0o750 },
-        { id: 'caddy-initial-config', kind: 'file', path: `${stateDirectory}/initial.json`, owner: 'root', group: input.daemonGroup, mode: 0o640,
-            ...(input.expectedContentDigest !== undefined ? { expectedContentDigest: input.expectedContentDigest } : {}),
-            content: { kind: 'literal', value: input.initialConfig } },
+    return [...stateSteps,
         { id: 'caddy-boot-config-directory', kind: 'directory', path: '/etc/tmpfiles.d', owner: 'root', group: 'root', mode: 0o755 },
         { id: 'caddy-admin-boot-directory', kind: 'file', path: '/etc/tmpfiles.d/happier-caddy.conf', owner: 'root', group: 'root', mode: 0o644,
             content: bootContent },

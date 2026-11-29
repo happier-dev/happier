@@ -91,7 +91,7 @@ const failure = (job: DomainJob, errorCode: string, details?: unknown, failureCa
         environmentId: job.input.environmentId, domainId: 'domainId' in job.input ? job.input.domainId : undefined,
         ...(native.success ? { requiredFact: native.data.requiredFact, stepId: native.data.stepId,
             nativeCommand: native.data.nativeCommand, containerExitCode: native.data.containerExitCode,
-            containerError: native.data.containerError, port: native.data.port } : {}),
+            containerError: native.data.containerError, port: native.data.port, errorCode: native.data.errorCode } : {}),
     });
     return result;
 };
@@ -259,7 +259,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                 const io = createProjectNativeIo().environmentIo.createInvocation({ signal, retainCapture: custody.retain });
                 const profile = { io, command: 'docker', prefix: [], cwd: homedir(), env, signal };
                 const engine = await readNativeComposeEngine(profile);
-                docker = { engineId: engine.id, engineKind: engine.kind, removeOwnedContainer: retainNativeDockerContainerRemoval(profile), run: (args, nativeSignal, inputBytes) => io.run({ command: profile.command,
+                docker = { engineId: engine.id, engineKind: engine.kind, engineRootless: engine.rootless, removeOwnedContainer: retainNativeDockerContainerRemoval(profile), run: (args, nativeSignal, inputBytes) => io.run({ command: profile.command,
                     args, cwd: profile.cwd, env: profile.env, signal: nativeSignal ?? signal,
                     ...(inputBytes ? { stdin: inputBytes } : {}) }) };
             }
@@ -319,8 +319,12 @@ export function createOwnServerDomainNative(host: Readonly<{
                 const daemonGroupId = process.getgid?.();
                 if (!admin.daemonPrimaryGroup || daemonGroupId === undefined) return refuse('required_fact_unavailable',
                     { requiredFact: admin.daemonPrimaryGroup ? 'daemonPrimaryGroupId' : 'daemonPrimaryGroup' });
+                const rootlessDaemonUsername = docker.engineRootless ? admin.daemonUsername : undefined;
+                if (docker.engineRootless && !rootlessDaemonUsername)
+                    return refuse('required_fact_unavailable', { requiredFact: 'daemonUsername' });
                 const prepared = host.runtime?.prepareDomainCaddy?.({ domain: domain, environment: environmentContent,
-                    replicas, retainedCaddy, privateNetworks, daemonGroup: admin.daemonPrimaryGroup, daemonGroupId });
+                    replicas, retainedCaddy, privateNetworks, daemonGroup: admin.daemonPrimaryGroup, daemonGroupId,
+                    ...(rootlessDaemonUsername ? { rootlessDaemonUsername } : {}) });
                 if (!prepared) return refuse('native_route_unavailable');
                 if (prepared.status !== 'ready') return refuse(prepared.reason, 'details' in prepared ? prepared.details : undefined);
                 // The native binding owner observes conflicts before administrator

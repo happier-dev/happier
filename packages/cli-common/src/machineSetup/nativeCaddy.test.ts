@@ -3,7 +3,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import * as net from 'node:net';
-import { createNativeCaddyAdminExchange } from './nativeCaddy.js';
+import { createNativeCaddyAdminExchange, createNativeCaddySetupInput } from './nativeCaddy.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DeploymentDomainMachineTopologyV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { getRelayAccessProvider } from '../relayAccess/registry.js';
@@ -416,6 +416,51 @@ it.skipIf(process.platform === 'win32')('retains an observed container exit whil
                 nativeCommand: { command: 'docker', phase: 'wait', exitCode: 0 }, containerExitCode: 1 },
         } });
     } finally { controller.abort(); await result.catch(() => {}); }
+});
+
+it.skipIf(process.platform === 'win32')('starts and reuses Caddy with mounts and a socket accessible to the rootless engine owner', async () => {
+    const f = await fixture(false);
+    await f.setup();
+    const username = userInfo().username;
+    const profile = createNativeCaddySetupInput({ ...f.input, rootlessDaemonUsername: username, bindings: {} });
+    expect(profile.stateDirectory).not.toBe(nativeCaddyProfile.stateDirectory);
+    const steps = createCaddyContainerSetupSteps(profile);
+    expect(steps).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'caddy-state-directory', owner: 'root', group: f.input.daemonGroup, mode: 0o750 }),
+        expect.objectContaining({ id: 'caddy-initial-config', owner: 'root', group: f.input.daemonGroup, mode: 0o640 }),
+        ...['data', 'config', 'logs', 'admin'].map(id =>
+            expect.objectContaining({ id: `caddy-${id}-directory`, owner: username, group: f.input.daemonGroup, mode: 0o700 })),
+    ]));
+    expect(profile.adminDirectory).toBe(join(profile.stateDirectory, 'admin'));
+    expect(steps.some(step => step.id === 'caddy-admin-boot-directory')).toBe(false);
+
+    const input = { ...profile, ...f.input };
+    const run = async (command: MachineSetupNativeCommand) => {
+        if (command.args.includes('create') && command.args[command.args.indexOf('--user') + 1] !== '0:0')
+            return { code: 1, stdout: '', stderr: 'expected rootless Docker to map both IDs to the engine owner' };
+        return f.run(command);
+    };
+    expect(await ensureNativeCaddyContainer(input, { ...f.options(), run })).toMatchObject({ status: 'ready' });
+    expect(await ensureNativeCaddyContainer(input, { ...f.options(), run })).toMatchObject({ status: 'ready' });
+    expect(f.commands.filter(command => command.args.includes('create'))).toHaveLength(1);
+});
+
+it.skipIf(process.platform === 'win32').each([
+    ['invalid mount config for type "bind": bind source path does not exist: /private-native-output', 'ENOENT'],
+    ['invalid mount config for type "bind": stat /private-native-output: permission denied', 'EACCES'],
+    ['Conflict. The container name "/private-native-output" is already in use by container "opaque".', 'EEXIST'],
+])('preserves a safe Caddy create cause for %s', async (nativeMessage, errorCode) => {
+    const f = await fixture(false);
+    await f.setup();
+    const result = await ensureNativeCaddyContainer(f.input, { ...f.options(), run: async command =>
+        command.args.includes('create')
+            ? { code: 1, stdout: 'private-native-output', stderr: `Error response from daemon: ${nativeMessage}` }
+            : f.run(command),
+    });
+    expect(result).toMatchObject({ status: 'unavailable', reason: 'native_effect_failed', details: {
+        failure: { stepId: 'caddy-container-create', nativeCommand: { phase: 'create', exitCode: 1 }, errorCode },
+    } });
+    expect(JSON.stringify(result)).not.toContain('private-native-output');
 });
 
 it.skipIf(process.platform === 'win32')('preserves the failing native Caddy start and safe Docker container cause without copying output', async () => {

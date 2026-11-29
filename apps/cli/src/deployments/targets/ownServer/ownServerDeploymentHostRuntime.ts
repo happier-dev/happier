@@ -712,6 +712,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 publicListen: [`:${nativeCaddyProfile.publicPortRequirements[1].containerPort}`] as const,
                 publicHttpListen: [`:${nativeCaddyProfile.publicPortRequirements[0].containerPort}`] as const };
             const input = createNativeCaddySetupInput({ daemonGroup: request.daemonGroup, daemonGroupId: request.daemonGroupId,
+                rootlessDaemonUsername: request.rootlessDaemonUsername,
                 routedNetworks, initialConfig: JSON.stringify(materializeCaddyInitialConfigV1(publicIngress ? publicSeedInput : privateSeedInput)),
                 bindings: { privateBinding: bindings.privateBinding, publicBindings: bindings.publicBindings } });
             // Both owned startup seeds are exact known predecessors of each

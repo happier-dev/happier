@@ -4993,17 +4993,25 @@ integration validation and does not establish a complete page or loaded-runtime
 deployment flow.
 
 The development native Caddy producers are separate from Domain persistence and
-teardown settlement. `cli-common/machineSetup/nativeCaddy` projects root-owned
-durable directories and the existing firewall owner's exact private/public
+teardown settlement. `cli-common/machineSetup/nativeCaddy` projects host setup
+declarations and the existing firewall owner's exact private/public
 exposures, then ensures the pinned persistent container against the explicitly
 admitted Docker endpoint. The caller applies the setup/firewall plans once through
 the existing interpreter before consuming that result. Route observation and
 removal do not start or recreate the shared container.
 
-On systemd hosts, those setup declarations also install
+For rootful Docker, the setup declarations also install
 `/etc/tmpfiles.d/happier-caddy.conf`. Early boot recreates the root-owned admin
 bind directory with mode `0750` and the daemon group before Docker restarts the
 container. Retained routes and certificate data stay under `/var/lib/happier/caddy`.
+
+On the dedicated daemon's rootless Docker engine, the seed and parent directory
+are root-owned under `/var/lib/happier/caddy-rootless`. The dedicated daemon user
+owns Caddy's private writable directories and admin socket through Docker's
+namespace UID/GID `0:0`. Docker can see the durable admin bind source even if
+RootlessKit's private `/run` was set up before the first Domain. Public ingress
+still requires the Machine's Docker publication policy to permit the reviewed
+ports.
 
 Current 0.3 development Domain get/list headers optionally expose
 `routedReplicas: { source: 'recordedTopology', count, replicas }`. Each replica

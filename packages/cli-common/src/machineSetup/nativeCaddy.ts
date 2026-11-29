@@ -1,5 +1,5 @@
 import type { MachineRecipeStepV1, MachineSetupApplyResultV1 } from './index.js';
-import { createCaddyContainerSetupDeclarations, nativeCaddyProfile } from './caddyDeclarations.js';
+import { createCaddyContainerSetupDeclarations, nativeCaddyProfile, resolveCaddyHostPaths } from './caddyDeclarations.js';
 import { dockerEnginePresenceCheck } from './dockerEngine.js';
 export { nativeCaddyProfile } from './caddyDeclarations.js';
 import { runMachineSetupNativeCommand, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from './nativeBackend.js';
@@ -22,7 +22,7 @@ export type NativeCaddySetupInput = Readonly<{
     dockerHost?: string; containerName: string;
     /** Host paths; setup registers the admin bind directory with the boot owner. */
     stateDirectory: string; adminDirectory: string;
-    daemonGroup: string; daemonGroupId: number; initialConfig: string; originPort: number;
+    daemonGroup: string; daemonGroupId: number; rootlessDaemonUsername?: string; initialConfig: string; originPort: number;
     routedNetworks: readonly string[];
     privateBinding?: Readonly<Omit<MachineCaddyPrivateBindingV1, 'sourceRanges'> & { sourceRanges: readonly string[] }>;
     publicBindings?: readonly NativeCaddyFirewallExposure[];
@@ -50,35 +50,51 @@ function caddyFactUnavailable(requiredFact: keyof typeof caddyFactRemedies, erro
         remedy: `Required fact ${requiredFact} is unavailable. ${caddyFactRemedies[requiredFact]}`,
     } };
 }
-/** Native output can contain credentials or workload content. Retain only the
- * fixed operation, exit status and classified Docker binding cause. */
+function caddyCreateFailure(stderr: string): Readonly<{ errorCode: string; remedy: string }> | undefined {
+    if (/^Error response from daemon: invalid mount config for type "bind": bind source path does not exist: /m.test(stderr)) {
+        return { errorCode: 'ENOENT', remedy: 'Restore the Caddy bind sources in the selected Docker engine’s filesystem view, then retry.' };
+    }
+    if (/^Error response from daemon: invalid mount config for type "bind": stat [^\r\n]+: permission denied\s*$/m.test(stderr)) {
+        return { errorCode: 'EACCES', remedy: 'Restore the selected Docker engine’s access to the Caddy bind sources, then retry.' };
+    }
+    if (/^Error response from daemon: Conflict\. The container name [^\r\n]+ is already in use by container /m.test(stderr)) {
+        return { errorCode: 'EEXIST', remedy: 'Inspect the container using the reserved Caddy name on the selected Docker engine and resolve the conflict before retrying.' };
+    }
+}
+
+/** Native output can contain credentials or workload content. Keep classified
+ * causes and fixed remedies, plus the operation and numeric exit status. */
 function caddyEffectFailed(phase: NonNullable<DeploymentDomainCaddyFailureV1['nativeCommand']>['phase'], result: MachineSetupNativeCommandResult,
     state?: unknown): Extract<NativeCaddyContainerResult, { status: 'unavailable' }> {
     const container = object(state);
     const containerExitCode = container?.ExitCode;
     const nativeError = typeof container?.Error === 'string' && container.Error ? container.Error : result.stderr;
-    const portInUse = /port is already allocated|address already in use/i.test(nativeError);
+    const createFailure = phase === 'create' ? caddyCreateFailure(nativeError) : undefined;
+    const portInUse = !createFailure && /port is already allocated|address already in use/i.test(nativeError);
     const portText = portInUse ? /(?:Bind for \S+:|bind: \S+:)(\d+)\b/i.exec(nativeError)?.[1] : undefined;
     const port = portText === undefined ? undefined : Number(portText);
     return { status: 'unavailable', reason: 'native_effect_failed', details: {
         failure: { kind: 'native_effect_failed', reason: 'native_effect_failed', requiredFact: 'caddyAdminConfig',
             stepId: `caddy-container-${phase}`, nativeCommand: { command: 'docker', phase, exitCode: result.code },
+            ...(createFailure ? { errorCode: createFailure.errorCode } : {}),
             ...(typeof containerExitCode === 'number' && Number.isInteger(containerExitCode) ? { containerExitCode } : {}),
             ...(portInUse || container?.Error ? { containerError: portInUse ? 'port_in_use' : 'container_start_failed' } : {}),
             ...(port !== undefined && port >= 1 && port <= 65535 ? { port } : {}),
         },
         remedy: portInUse ? `Caddy cannot bind${port === undefined ? ' a public port' : ` TCP port ${port}`}. Use Tunnel ingress or stop the other proxy, then retry.`
-            : 'Inspect Caddy startup and Docker status, correct the failing native step, then retry; preserve its owned state for reconciliation.',
+            : createFailure?.remedy ?? 'Inspect Caddy startup and Docker status, correct the failing native step, then retry; preserve its owned state for reconciliation.',
     } };
 }
 export const nativeCaddyImage = 'docker.io/library/caddy@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb';
 export function createNativeCaddySetupInput(input: Readonly<{
-    daemonGroup: string; daemonGroupId: number; routedNetworks: readonly string[]; initialConfig: string;
+    daemonGroup: string; daemonGroupId: number; rootlessDaemonUsername?: string; routedNetworks: readonly string[]; initialConfig: string;
     bindings: Pick<NativeCaddySetupInput, 'privateBinding' | 'publicBindings'>;
 }>): NativeCaddySetupInput {
     const profile = nativeCaddyProfile;
-    return { containerName: profile.containerName, stateDirectory: profile.stateDirectory, adminDirectory: profile.adminDirectory,
+    const rootless = input.rootlessDaemonUsername;
+    return { containerName: profile.containerName, ...resolveCaddyHostPaths({ rootlessDaemonUsername: rootless }),
         daemonGroup: input.daemonGroup, daemonGroupId: input.daemonGroupId,
+        ...(rootless ? { rootlessDaemonUsername: rootless } : {}),
         originPort: profile.portRequirement.containerPort, routedNetworks: input.routedNetworks, ...input.bindings,
         initialConfig: input.initialConfig,
     };
@@ -679,6 +695,8 @@ export async function ensureNativeCaddyContainer(input: NativeCaddySetupInput, o
         return caddyFactUnavailable(input.routedNetworks.length ? 'caddyPublishedBindings' : 'caddyRoutedNetworks');
     const exposures = readCaddyContainerFirewallExposures(input);
     const expectedMounts = mounts(input);
+    // Rootless Docker maps namespace UID/GID 0 to its host user and primary group.
+    const containerUser = input.rootlessDaemonUsername ? '0:0' : `0:${input.daemonGroupId}`;
     const run = nativeDocker(input, options);
     // An explicit read failure is unknown, never evidence of absence. Exact
     // name selection also avoids interpreting inspect's shared error exit as
@@ -692,7 +710,7 @@ export async function ensureNativeCaddyContainer(input: NativeCaddySetupInput, o
     let create = container.status !== 'observed';
     if (container.status === 'observed') {
         const { config, host } = container;
-        if (config.User !== `0:${input.daemonGroupId}`
+        if (config.User !== containerUser
             || !Array.isArray(host.Mounts) || host.Mounts.length !== expectedMounts.length
             || !expectedMounts.every(expected => (host.Mounts as unknown[]).some(value => {
                 const mount = object(value);
@@ -737,7 +755,7 @@ export async function ensureNativeCaddyContainer(input: NativeCaddySetupInput, o
         if (container.status !== 'observed') await options.settleBindings?.();
         const retainedNetworks = Object.keys(networks);
         const created = await run(['container', 'create', '--name', input.containerName, '--label', `${ownerLabel}=${ownerValue}`,
-            '--restart', 'unless-stopped', '--user', `0:${input.daemonGroupId}`, '--network', input.routedNetworks[0]!,
+            '--restart', 'unless-stopped', '--user', containerUser, '--network', input.routedNetworks[0]!,
             ...expectedMounts.flatMap(mount => ['--mount', `type=bind,src=${mount.source},dst=${mount.target},readonly=${mount.readOnly}`]),
             ...exposures.flatMap(exposure => ['--publish', `${isIP(exposure.hostAddress) === 6 ? `[${exposure.hostAddress}]` : exposure.hostAddress}:${exposure.hostPort}:${exposure.containerPort ?? exposure.hostPort}/${exposure.protocol}`]),
             nativeCaddyImage, ...command]);

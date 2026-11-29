@@ -650,7 +650,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
             if (current.id !== engineId) throw new PluginError({ code: 'service_unavailable', message: 'The native generation engine changed' });
             const streamLaunch = launch;
             const streamPrefix = prefix;
-            return { engineId, engineKind: current.kind,
+            return { engineId, engineKind: current.kind, engineRootless: current.rootless,
                 openStream: (args, signal) => openNativeDockerStream(streamLaunch, streamPrefix, args, signal ?? options?.signal),
                 run: (args, signal, inputBytes, options) =>
                     run(args, signal, { ...(inputBytes ? { stdin: inputBytes } : {}),
