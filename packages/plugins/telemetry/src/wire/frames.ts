@@ -1,5 +1,6 @@
 // PostgreSQL's MAX_STARTUP_PACKET_LENGTH covers the version and parameters, excluding the length word.
 const MAX_STARTUP_PACKET_LENGTH = 10_000;
+const OMITTED_FRAME_BODY = Buffer.alloc(0);
 
 /** PostgreSQL v3 framing. Skipped payloads (auth, result rows, COPY) are never buffered. */
 export class PostgresFrames {
@@ -54,7 +55,7 @@ export class PostgresFrames {
     }
 
     private receiveFrame(): void {
-        const body = this.body ?? Buffer.alloc(0);
+        const body = this.body ?? OMITTED_FRAME_BODY;
         this.body = undefined;
         if (this.tag) this.receive(this.tag, body);
         else this.receiveStartup(this.header.readInt32BE(4), body);

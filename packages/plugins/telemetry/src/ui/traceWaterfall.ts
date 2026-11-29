@@ -71,6 +71,7 @@ export function projectWaterfall(
     collapsed.set(first, group);
     for (const id of rest) hidden.add(id);
   }
+  const byObservationId = collapsed.size ? new Map(items.map(item => [item.id, item])) : null;
   const children = new Map<string, DatabaseCaptureSummaryV1[]>();
   const top: DatabaseCaptureSummaryV1[] = [];
   let orphans = 0;
@@ -92,17 +93,22 @@ export function projectWaterfall(
   const rows: WaterfallRowV1[] = [];
   const visit = (item: DatabaseCaptureSummaryV1, depth: number) => {
     const group = collapsed.get(item.id);
-    const members = group
-      ? items.filter((candidate) => group.observationIds.includes(candidate.id))
-      : [item];
+    let start = item.at;
+    let end = item.at + (item.durationMs ?? 0);
+    if (group && byObservationId) {
+      for (const id of group.observationIds) {
+        const member = byObservationId.get(id);
+        if (!member) continue;
+        start = Math.min(start, member.at);
+        end = Math.max(end, member.at + (member.durationMs ?? 0));
+      }
+    }
     rows.push({
       id: item.id,
       label: requestLabelOf(item),
       depth,
-      start: Math.min(...members.map((member) => member.at)),
-      end: Math.max(
-        ...members.map((member) => member.at + (member.durationMs ?? 0)),
-      ),
+      start,
+      end,
       kind:
         item === root ? 'request' : item.kind === 'query' ? 'query' : 'span',
       spanId: item.spanId ?? null,

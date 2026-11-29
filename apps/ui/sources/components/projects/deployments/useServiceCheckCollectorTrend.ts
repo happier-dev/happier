@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { TelemetryKeyFlowConfigV1, TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 import { SERVICE_CHECK_RESPONSE_WINDOW_MS, type ServiceCheckCollectorTrend } from './serviceCheckPresentation';
@@ -41,7 +42,7 @@ const UNAVAILABLE: ServiceCheckCollectorTrendRead = { kind: 'unavailable' };
 
 /**
  * A Key flow check's 24-hour trend, read from the collector that runs it (D33, R2-B) while the surface that draws it is
- * mounted. Each new persisted result moves the window's end, so the trend follows pushed results without a timer; the
+ * presented. Each new persisted result moves the window's end, so the trend follows pushed results without a timer; the
  * last read stays drawn while the next one settles. Every other kind has no collector trend and reads nothing.
  */
 export function useServiceCheckCollectorTrend(
@@ -49,12 +50,14 @@ export function useServiceCheckCollectorTrend(
   trend: ServiceCheckCollectorTrend | null,
 ): ServiceCheckCollectorTrendRead {
   const [state, setState] = React.useState<Readonly<{ key: string; selectionKey: string; read: ServiceCheckCollectorTrendRead }> | null>(null);
-  const configKey = trend ? JSON.stringify(trend.config) : null;
-  const key = trend ? JSON.stringify([scope.serverId, scope.accountId, trend.collectorMachineId, configKey, trend.until]) : null;
-  const selectionKey = trend ? JSON.stringify([scope.serverId, scope.accountId, trend.collectorMachineId, configKey]) : null;
+  const presented = useLayoutPresentationActive();
+  const demanded = presented ? trend : null;
+  const configKey = demanded ? JSON.stringify(demanded.config) : null;
+  const key = demanded ? JSON.stringify([scope.serverId, scope.accountId, demanded.collectorMachineId, configKey, demanded.until]) : null;
+  const selectionKey = demanded ? JSON.stringify([scope.serverId, scope.accountId, demanded.collectorMachineId, configKey]) : null;
   const reader = React.useContext(ServiceCheckCollectorTrendReaderContext);
-  const latest = React.useRef(trend);
-  latest.current = trend;
+  const latest = React.useRef(demanded);
+  latest.current = demanded;
   React.useEffect(() => {
     const selected = latest.current;
     if (!key || !selected) return;

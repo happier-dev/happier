@@ -30,6 +30,24 @@ function query(
 }
 
 describe('the captured request waterfall', () => {
+  it('visits retained observations proportionally to their size when collapsing repeated groups', () => {
+    let idReads = 0;
+    const groupCount = 24;
+    const roots = [span('root', 0, 200, { spanKind: 2 })];
+    const groups = Array.from({ length: groupCount }, (_, index) => {
+      const first = `q${index}-first`;
+      const last = `q${index}-last`;
+      return { traceId: 't1', requestSpanId: 'root', shape: `group ${index}`, kind: 'suspected_n_plus_one' as const,
+        repetitionCount: 2, totalDatabaseTimeMs: 4, observationIds: [first, last, 'not-retained'], callsites: [], explanation: 'repeated' };
+    });
+    const observations = groups.flatMap(({ observationIds }, index) => observationIds.slice(0, 2).map((id, member) => ({
+      ...query(id, index * 4 + member + 1, 2, 'root'), get id() { idReads += 1; return id; },
+    })));
+    const waterfall = projectWaterfall([...roots, ...observations], groups);
+    expect(waterfall.rows).toHaveLength(groupCount + 1);
+    expect(waterfall.rows[1]).toMatchObject({ id: 'q0-first', start: 1, end: 4 });
+    expect(idReads).toBeLessThanOrEqual(4 * observations.length);
+  });
   it('collapses a repeated query into one row under the step that ran it, in tree order', () => {
     const root = span('req', 0, 214, {
       spanKind: 2,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PostgresWireTracker, type WireObservation } from './tracker';
+import { PostgresFrames } from './frames';
 
 export function frame(tag: string, body: Buffer | string = ''): Buffer {
     const payload = typeof body === 'string' ? Buffer.from(body) : body;
@@ -19,6 +20,15 @@ function connected(observations: WireObservation[], coverage: string[] = []): Po
 }
 
 describe('PostgresWireTracker', () => {
+    it('consumes every DataRow without allocating an empty payload per row', () => {
+        const payloads: Buffer[] = [];
+        const frames = new PostgresFrames(false, () => false, (_tag, body) => payloads.push(body), () => {});
+        const data = Buffer.concat(Array.from({ length: 100 }, () => frame('D', 'discarded row data')));
+        frames.feed(data);
+        expect(payloads).toHaveLength(100);
+        expect(payloads.every(body => body.length === 0)).toBe(true);
+        expect(new Set(payloads).size).toBe(1);
+    });
     it('tracks fragmented multi-statement results, transaction ordering and errors without retaining row/auth values', () => {
         const observations: WireObservation[] = [];
         const tracker = connected(observations);

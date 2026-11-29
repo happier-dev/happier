@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { TELEMETRY_METRICS_READ_ACTION_ID_V1, type TelemetryKeyFlowConfigV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import {
   createProviderSettingsAccountHarness,
@@ -18,6 +18,7 @@ installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
 const { ItemList } = await import('@/components/ui/lists/ItemList');
+const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { ServiceCheckDetail } = await import('./ServiceCheckDetail');
 const { ServiceCheckList } = await import('./ServiceCheckList');
 const { ServiceCheckResponseTrend } = await import('./ServiceCheckResponseTrend');
@@ -84,6 +85,23 @@ function recordingReader() {
   const reader = async (input: unknown) => { calls.push(input); return read; };
   return { calls, reader };
 }
+
+it('reads the newest Key flow window only when the retained check is presented', async () => {
+  const { calls, reader } = recordingReader();
+  const view = (active: boolean, observedAt: number) => (
+    <PluginSurfaceFocusEligibilityProvider active={active}>
+      <ServiceCheckCollectorTrendReaderContext.Provider value={reader}>
+        <ItemList><ServiceCheckDetail row={row('keyFlow', keyFlow, { status: 'down', observedAt, evidence })} nowMs={NOW} /></ItemList>
+      </ServiceCheckCollectorTrendReaderContext.Provider>
+    </PluginSurfaceFocusEligibilityProvider>
+  );
+  const screen = await renderScreen(view(false, NOW - 2));
+  await act(async () => screen.update(view(false, NOW - 1)));
+  expect(calls).toEqual([]);
+  await act(async () => screen.update(view(true, NOW)));
+  expect(calls).toEqual([expect.objectContaining({ until: NOW })]);
+  expect(screen.findHostByTestId('services.check.keyFlow.latency')).toBeTruthy();
+});
 
 // J5 / D33: the check page's Key flow section reads the collector that runs it, once, over the 24 hours before its
 // newest persisted result, and draws its trend and routes from that one read.
