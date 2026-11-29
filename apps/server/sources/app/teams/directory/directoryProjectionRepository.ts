@@ -1,7 +1,7 @@
-import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx } from "../memberships/sessionAccessEffects";
+import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope } from "../memberships/sessionAccessEffects";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { acquireTeamMutationLockInTx } from "../actorContext";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import {
     acquireExternalSourceAccountAdmissionInTx,
     applyExternalGroupContributionInTx,
@@ -10,6 +10,7 @@ import {
     directoryGroupContributorIdentityWhere,
     removeExternalGroupBindingInTx,
 } from "../memberships/externalFacts";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { projectDirectorySyncFreshness } from "./directorySourceProjection";
 import type { DirectoryGroup, DirectoryGroupMember, DirectoryPerson } from "./directorySourceEvidence";
 import {
@@ -69,7 +70,12 @@ function preserveOptionalOpaqueId(value: string | undefined): string | null {
     return value === undefined || value.length === 0 ? null : value;
 }
 
-async function applyPerson(tx: Tx, params: DirectoryProjectionPage, person: DirectoryPerson): Promise<void> {
+async function applyPerson(
+    tx: Tx,
+    params: DirectoryProjectionPage,
+    person: DirectoryPerson,
+    activeStage?: Readonly<{ stateChanged: boolean }>,
+): Promise<void> {
     const externalUpdatedAt = person.externalUpdatedAt ?? null;
     const observation = {
         externalSubjectId: preserveOptionalOpaqueId(person.externalSubjectId),
@@ -95,7 +101,7 @@ async function applyPerson(tx: Tx, params: DirectoryProjectionPage, person: Dire
             ...observation,
             lastSeenReconcileRunId: params.reconcileRunId,
         },
-        update: { lastSeenReconcileRunId: params.reconcileRunId },
+        update: activeStage ? {} : { lastSeenReconcileRunId: params.reconcileRunId },
     });
     await tx.teamProvisionedIdentity.updateMany({
         where: {
@@ -105,7 +111,10 @@ async function applyPerson(tx: Tx, params: DirectoryProjectionPage, person: Dire
                 ? { externalUpdatedAt: null }
                 : { OR: [{ externalUpdatedAt: null }, { externalUpdatedAt: { lt: externalUpdatedAt } }] }),
         },
-        data: observation,
+        data: {
+            ...observation,
+            ...(activeStage?.stateChanged ? { lastSeenReconcileRunId: params.reconcileRunId } : {}),
+        },
     });
 }
 
@@ -209,14 +218,32 @@ async function stageKnownGroupMembers(
         people: readonly DirectoryPerson[];
         marker: string;
         personReconcileRunId: string;
+        activeStage?: boolean;
     }>,
 ): Promise<void> {
     const externalUserIds = [...new Set(params.people.map((person) => person.externalUserId))];
+    const states = new Map<string, string>();
+    if (params.activeStage) {
+        for (const ids of portableQueryChunks({ values: externalUserIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const identities = await tx.teamProvisionedIdentity.findMany({
+                where: {
+                    directorySourceId: params.sourceId, externalUserId: { in: [...ids] }, boundAccountId: { not: null },
+                },
+                select: { externalUserId: true, state: true },
+            });
+            for (const identity of identities) states.set(identity.externalUserId, identity.state);
+        }
+    }
     for (const person of params.people) {
+        // Unbound people keep their normal observation stamp. Bound people
+        // additionally use the stamp to identify a changed native lifetime.
+        const boundState = states.get(person.externalUserId);
         await applyPerson(tx, {
             sourceId: params.sourceId,
             reconcileRunId: params.personReconcileRunId,
-        }, person);
+        }, person, boundState === undefined ? undefined : {
+            stateChanged: boundState !== (person.active ? "active" : "suspended"),
+        });
     }
     for (const externalUserId of externalUserIds) {
         await tx.teamDirectoryGroupMember.upsert({
@@ -249,7 +276,7 @@ async function replaceGroupMembers(
         where: {
             directorySourceId: params.sourceId,
             externalGroupId: replacement.externalGroupId,
-            NOT: { lastSeenReconcileRunId: marker },
+            OR: [{ lastSeenReconcileRunId: null }, { lastSeenReconcileRunId: { not: marker } }],
         },
     });
     await tx.teamDirectoryGroupMember.updateMany({
@@ -426,6 +453,7 @@ export async function stageActiveWorkosGroupMemberEventPage(
             people: params.people,
             marker: workosEventStageMarker(eventId, params.attemptId),
             personReconcileRunId: workosEventStageMarker(eventId, params.attemptId),
+            activeStage: true,
         });
         return { applied: true };
     }, { isolationLevel: "Serializable" /* Later staged pages must remain in the same active source/run as their child writes. */ });
@@ -511,47 +539,201 @@ type NativeDirectoryProjectionContext = Readonly<{
  * the only owner of a complete observation.
  */
 type NativeDirectoryProjectionScope = Readonly<{ accountIds: readonly string[] }>;
+type WorkosNativeTargets = NativeDirectoryProjectionScope & Readonly<{
+    userIds: ReadonlySet<string>;
+    /** null represents the complete target of a Group metadata or lifecycle observation. */
+    groups: ReadonlyMap<string, ReadonlySet<string> | null>;
+    metadataGroupIds: ReadonlySet<string>;
+    membershipChange?: TeamMutationAdmissionScope["membershipChange"];
+}>;
+
+/** Resolve the native access targets before publishing any part of an incremental observation. */
+async function readWorkosNativeTargetsInTx(
+    tx: Tx,
+    teamId: string,
+    params: InitializingWorkosProjectionEvent,
+): Promise<WorkosNativeTargets> {
+    const directorySourceId = params.sourceId;
+    const userIds = new Set([...(params.people ?? []), ...(params.deletedPeople ?? [])].map(person => person.externalUserId));
+    const metadataGroupIds = new Set([...(params.groups ?? []), ...(params.deletedGroups ?? [])].map(group => group.externalGroupId));
+    const memberEdges = params.groupMembers ?? [];
+    const replacements = params.replaceGroupMembers ?? [];
+    const groups = new Map<string, Set<string> | null>();
+    const accountIds = new Set<string>();
+    const includeEdge = (groupId: string, accountId: string) => {
+        if (groups.get(groupId) === null) return;
+        const accounts = groups.get(groupId) ?? new Set<string>();
+        accounts.add(accountId);
+        groups.set(groupId, accounts);
+        accountIds.add(accountId);
+    };
+
+    // A group-member event stages the provider's whole current roster. Only
+    // people whose identity state changed during staging need a lifetime
+    // reapply. Roster additions and withdrawals are compared per binding.
+    for (const { externalGroupId } of replacements) {
+        const staged = { directorySourceId, externalGroupId, lastSeenReconcileRunId: params.reconcileRunId };
+        const changedPeople = await tx.teamDirectoryGroupMember.findMany({
+            where: { ...staged, identity: { lastSeenReconcileRunId: params.reconcileRunId, boundAccountId: { not: null } } },
+            select: { externalUserId: true },
+        });
+        for (const person of changedPeople) userIds.add(person.externalUserId);
+
+        const binding = await tx.teamExternalGroupBinding.findUnique({
+            where: { directorySourceId_externalGroupId: { directorySourceId, externalGroupId } },
+            select: { contributions: { select: { membership: { select: { teamMembership: { select: { accountId: true } } } } } } },
+        });
+        if (!binding) continue;
+        const expected = await tx.teamDirectoryGroupMember.findMany({
+            where: { ...staged, identity: directoryGroupContributorIdentityWhere(), group: { state: "active" } },
+            select: { identity: { select: { boundAccountId: true } } },
+        });
+        const desired = new Set(expected.flatMap(({ identity }) => identity.boundAccountId ?? []));
+        const existing = new Set(binding.contributions.map(({ membership }) => membership.teamMembership.accountId));
+        for (const accountId of desired) if (!existing.has(accountId)) includeEdge(externalGroupId, accountId);
+        for (const accountId of existing) if (!desired.has(accountId)) includeEdge(externalGroupId, accountId);
+    }
+
+    const accountByUser = new Map<string, string>();
+    const requestedUsers = [...new Set([...userIds, ...memberEdges.map(member => member.externalUserId)])];
+    for (const ids of portableQueryChunks({ values: requestedUsers, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const identities = await tx.teamProvisionedIdentity.findMany({
+            where: { directorySourceId, externalUserId: { in: [...ids] }, boundAccountId: { not: null } },
+            select: { externalUserId: true, boundAccountId: true },
+        });
+        for (const identity of identities) {
+            if (identity.boundAccountId) accountByUser.set(identity.externalUserId, identity.boundAccountId);
+        }
+    }
+    for (const member of memberEdges) {
+        const accountId = accountByUser.get(member.externalUserId);
+        if (accountId) includeEdge(member.externalGroupId, accountId);
+    }
+    const lifetimeAccountIds = new Set([...userIds].flatMap(userId => accountByUser.get(userId) ?? []));
+    for (const accountId of lifetimeAccountIds) accountIds.add(accountId);
+    for (const ids of portableQueryChunks({ values: [...lifetimeAccountIds], bindingsPerValue: 1, fixedBindings: 3 })) {
+        const [projected, native] = await Promise.all([
+            tx.teamDirectoryGroupMember.findMany({
+                where: { directorySourceId, identity: { boundAccountId: { in: [...ids] } } },
+                select: { externalGroupId: true, identity: { select: { boundAccountId: true } } },
+            }),
+            tx.teamGroupMembershipExternalContribution.findMany({
+                where: {
+                    binding: { directorySourceId },
+                    membership: { teamMembership: { teamId, accountId: { in: [...ids] } } },
+                },
+                select: {
+                    binding: { select: { externalGroupId: true } },
+                    membership: { select: { teamMembership: { select: { accountId: true } } } },
+                },
+            }),
+        ]);
+        for (const member of projected) {
+            if (member.identity.boundAccountId) includeEdge(member.externalGroupId, member.identity.boundAccountId);
+        }
+        for (const contribution of native) {
+            includeEdge(contribution.binding.externalGroupId, contribution.membership.teamMembership.accountId);
+        }
+    }
+
+    for (const externalGroupId of metadataGroupIds) groups.set(externalGroupId, null);
+    const teamGroupIds: string[] = [];
+    for (const ids of portableQueryChunks({ values: [...groups.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const bindings = await tx.teamExternalGroupBinding.findMany({
+            where: { directorySourceId, externalGroupId: { in: [...ids] } },
+            select: { externalGroupId: true, teamGroupId: true },
+        });
+        for (const binding of bindings) teamGroupIds.push(binding.teamGroupId);
+    }
+    for (const ids of portableQueryChunks({ values: [...metadataGroupIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const bindings = await tx.teamExternalGroupBinding.findMany({
+            where: { directorySourceId, externalGroupId: { in: [...ids] } },
+            select: { group: { select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } } },
+        });
+        for (const binding of bindings) {
+            for (const membership of binding.group.memberships) accountIds.add(membership.teamMembership.accountId);
+        }
+        const members = await tx.teamDirectoryGroupMember.findMany({
+            where: { directorySourceId, externalGroupId: { in: [...ids] }, identity: { boundAccountId: { not: null } } },
+            select: { identity: { select: { boundAccountId: true } } },
+        });
+        for (const member of members) if (member.identity.boundAccountId) accountIds.add(member.identity.boundAccountId);
+    }
+
+    const membershipChange = lifetimeAccountIds.size > 0
+        ? { kind: "teamMembership" as const, teamId }
+        : teamGroupIds.length > 0
+            ? { kind: "teamGroupMembership" as const, teamId, teamGroupIds }
+            : undefined;
+    return { userIds, groups, metadataGroupIds, accountIds: [...accountIds], membershipChange };
+}
+
+function assertWorkosNativeTargetsAdmitted(before: WorkosNativeTargets, after: WorkosNativeTargets): void {
+    const admittedAccounts = new Set(before.accountIds);
+    const admitted = before.membershipChange;
+    const change = after.membershipChange;
+    if (after.accountIds.some(id => !admittedAccounts.has(id)) ||
+        (change?.kind === "teamMembership" && admitted?.kind !== "teamMembership") ||
+        (change?.kind === "teamGroupMembership" && admitted?.kind !== "teamMembership"
+            && (admitted?.kind !== "teamGroupMembership"
+                || change.teamGroupIds.some(id => !admitted.teamGroupIds.includes(id))))) {
+        throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+    }
+}
 
 /** Reports whether the delta it applied already woke the Team's readers. */
 async function applyNativeDirectoryFactsInTx(
     tx: Tx,
     current: NativeDirectoryProjectionContext,
     sourceId: string,
-    scope?: NativeDirectoryProjectionScope,
+    scope?: NativeDirectoryProjectionScope | WorkosNativeTargets,
 ): Promise<boolean> {
-    const identities = await tx.teamProvisionedIdentity.findMany({
+    const event = scope && "userIds" in scope ? scope : undefined;
+    const userBatches = event
+        ? portableQueryChunks({ values: [...event.userIds], bindingsPerValue: 1, fixedBindings: 2 })
+        : [null];
+    const identities = (await Promise.all(userBatches.map(userIds => tx.teamProvisionedIdentity.findMany({
         where: {
             directorySourceId: sourceId,
-            boundAccountId: scope ? { in: [...scope.accountIds] } : { not: null },
+            boundAccountId: scope && !event ? { in: [...scope.accountIds] } : { not: null },
+            ...(userIds === null ? {} : { externalUserId: { in: [...userIds] } }),
         },
-        select: {
-            externalUserId: true,
-            boundAccountId: true,
-            state: true,
-        },
-    });
-    const bindings = await tx.teamExternalGroupBinding.findMany({
-        where: { directorySourceId: sourceId },
-        select: {
-            id: true,
-            teamGroupId: true,
-            externalGroupId: true,
-            group: { select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } },
-        },
-    });
-    const accountIds = scope
-        ? [...scope.accountIds]
-        : [
-            ...identities.flatMap(identity => identity.boundAccountId ?? []),
-            ...bindings.flatMap(binding => binding.group.memberships.map(member => member.teamMembership.accountId)),
-        ];
-    const inScope = (accountId: string) => scope === undefined || scope.accountIds.includes(accountId);
+        select: { externalUserId: true, boundAccountId: true, state: true },
+    })))).flat();
+    const groupBatches = event
+        ? portableQueryChunks({ values: [...event.groups.keys()], bindingsPerValue: 1, fixedBindings: 1 })
+        : [null];
+    const bindingSelect = { id: true, teamGroupId: true, externalGroupId: true } as const;
+    const bindings = (await Promise.all(groupBatches.map(async groupIds => {
+        const where = {
+            directorySourceId: sourceId,
+            ...(groupIds === null ? {} : { externalGroupId: { in: [...groupIds] } }),
+        };
+        if (scope) {
+            const selected = await tx.teamExternalGroupBinding.findMany({ where, select: bindingSelect });
+            return selected.map(binding => ({ ...binding, group: null }));
+        }
+        return tx.teamExternalGroupBinding.findMany({
+            where,
+            select: {
+                ...bindingSelect,
+                group: { select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } },
+            },
+        });
+    }))).flat();
+    if (identities.length === 0 && bindings.length === 0) return false;
+    const accountIds = scope?.accountIds ?? [
+        ...identities.flatMap(identity => identity.boundAccountId ?? []),
+        ...bindings.flatMap(binding => binding.group?.memberships.map(member => member.teamMembership.accountId) ?? []),
+    ];
     // The whole delta is one Team change. Every leaf below is told not to
     // publish, the affected Accounts are accumulated, and the audience is
     // woken exactly once at the end instead of once per materialized row.
     const changedAccountIds = new Set<string>();
     let teamChanged = false;
-    await withTeamSessionAccessEffectsInTx(tx, { teamId: current.teamId, accountIds }, async (sessionAccessImpacts) => {
+    await withTeamSessionAccessEffectsInTx(tx, {
+        teamId: current.teamId, accountIds, change: event?.membershipChange,
+    }, async (sessionAccessImpacts) => {
         for (const identity of identities) {
             if (!identity.boundAccountId) continue;
             const applied = await applyExternalTeamMembershipInTx(tx, {
@@ -588,6 +770,7 @@ async function applyNativeDirectoryFactsInTx(
         }
 
         for (const binding of bindings) {
+            const selectedAccounts = event ? event.groups.get(binding.externalGroupId) : scope?.accountIds;
             const projectedGroup = await tx.teamDirectoryGroup.findUnique({
                 where: {
                     directorySourceId_externalGroupId: {
@@ -597,7 +780,7 @@ async function applyNativeDirectoryFactsInTx(
                 },
                 select: { state: true, externalDisplayName: true },
             });
-            if (!scope) {
+            if (event ? event.metadataGroupIds.has(binding.externalGroupId) : !scope) {
                 if (!projectedGroup || projectedGroup.state !== "active") {
                     const removed = await removeExternalGroupBindingInTx(tx, {
                         teamId: current.teamId,
@@ -630,36 +813,42 @@ async function applyNativeDirectoryFactsInTx(
                 continue;
             }
 
-            const projectedMembers = await tx.teamDirectoryGroupMember.findMany({
-                where: {
-                    directorySourceId: sourceId,
-                    externalGroupId: binding.externalGroupId,
-                    // The bound Account is the whole address: natively
-                    // managed and second-source people keep contributing.
-                    // A deactivated person does so only while this source
-                    // owns (and so suspends) their lifetime; otherwise the
-                    // existing contribution is withdrawn below.
-                    identity: directoryGroupContributorIdentityWhere(),
-                },
-                select: { identity: { select: { boundAccountId: true } } },
-            });
-            const desiredAccountIds = new Set(
-                projectedMembers
-                    .flatMap((member) => member.identity.boundAccountId ?? [])
-                    .filter(inScope),
-            );
-            // Team removal above cascades its contributions. Read the surviving
-            // roster now, while the access before-state remains the outer capture.
-            const currentContributions = await tx.teamGroupMembershipExternalContribution.findMany({
-                where: { externalGroupBindingId: binding.id },
-                select: { membership: { select: { teamMembership: { select: { accountId: true } } } } },
-            });
-            const existingAccountIds = new Set(
-                currentContributions
-                    .map((contribution) => contribution.membership.teamMembership.accountId)
-                    .filter(inScope),
-            );
+            const accountBatches = selectedAccounts
+                ? portableQueryChunks({ values: [...selectedAccounts], bindingsPerValue: 1, fixedBindings: 4 })
+                : [null];
+            const desiredAccountIds = new Set<string>();
+            const existingAccountIds = new Set<string>();
+            for (const accounts of accountBatches) {
+                const accountWhere = accounts === null ? undefined : { in: [...accounts] };
+                const [projectedMembers, currentContributions] = await Promise.all([
+                    tx.teamDirectoryGroupMember.findMany({
+                        where: {
+                            directorySourceId: sourceId,
+                            externalGroupId: binding.externalGroupId,
+                            identity: {
+                                ...directoryGroupContributorIdentityWhere(),
+                                ...(accountWhere ? { boundAccountId: accountWhere } : {}),
+                            },
+                        },
+                        select: { identity: { select: { boundAccountId: true } } },
+                    }),
+                    // A Team lifetime removed above cascades contributions. The
+                    // outer capture still holds the access before-state.
+                    tx.teamGroupMembershipExternalContribution.findMany({
+                        where: {
+                            externalGroupBindingId: binding.id,
+                            ...(accountWhere ? { membership: { teamMembership: { accountId: accountWhere } } } : {}),
+                        },
+                        select: { membership: { select: { teamMembership: { select: { accountId: true } } } } },
+                    }),
+                ]);
+                for (const { identity } of projectedMembers) {
+                    if (identity.boundAccountId) desiredAccountIds.add(identity.boundAccountId);
+                }
+                for (const { membership } of currentContributions) existingAccountIds.add(membership.teamMembership.accountId);
+            }
             for (const accountId of desiredAccountIds) {
+                if (event && existingAccountIds.has(accountId)) continue;
                 const contribution = await applyExternalGroupContributionInTx(tx, {
                     teamId: current.teamId,
                     groupId: binding.teamGroupId,
@@ -762,13 +951,6 @@ export async function commitActiveWorkosProjectionEvent(
     if (eventId.length === 0) throw new TypeError("WorkOS event ID must be non-empty");
     const completedAt = params.completedAt ?? new Date();
     return await inTx(async (tx): Promise<DirectoryProjectionWriteResult> => {
-        const admission = await acquireExternalSourceAccountAdmissionInTx(tx, { owner: { kind: "directory_source", directorySourceId: params.sourceId } });
-        if (!admission) return { applied: false, reason: "stale_run" };
-        await acquireTeamMutationLockInTx(tx, admission.teamId);
-        await admission.recheck();
-        if (!await isDirectorySourceAllowedInTx(tx, { id: params.sourceId, kind: "workos_directory" }, params.expectedCurrentness, params.env)) {
-            return { applied: false, reason: "stale_run" };
-        }
         const position = params.expectedPosition.eventCursor === null
             ? { eventCursor: null, eventRangeStart: params.expectedPosition.eventRangeStart }
             : { eventCursor: params.expectedPosition.eventCursor };
@@ -780,6 +962,20 @@ export async function commitActiveWorkosProjectionEvent(
             manualSyncRequestedAt: null,
             ...position,
         };
+        const source = await tx.teamDirectorySource.findFirst({ where: sourceWhere, select: { teamId: true } });
+        if (!source) return { applied: false, reason: "stale_run" };
+        const event = { ...params, reconcileRunId: workosEventStageMarker(eventId, params.attemptId) };
+        const targetsBeforeLock = await readWorkosNativeTargetsInTx(tx, source.teamId, event);
+        const admission = await acquireExternalSourceAccountAdmissionInTx(tx, {
+            owner: { kind: "directory_source", directorySourceId: params.sourceId },
+            scope: targetsBeforeLock,
+        });
+        if (!admission) return { applied: false, reason: "stale_run" };
+        await acquireTeamMutationLockInTx(tx, admission.teamId);
+        await admission.recheck();
+        if (!await isDirectorySourceAllowedInTx(tx, { id: params.sourceId, kind: "workos_directory" }, params.expectedCurrentness, params.env)) {
+            return { applied: false, reason: "stale_run" };
+        }
         const current = await tx.teamDirectorySource.findFirst({
             where: sourceWhere,
             select: {
@@ -792,11 +988,10 @@ export async function commitActiveWorkosProjectionEvent(
         });
         if (!current) return { applied: false, reason: "stale_run" };
 
-        await applyWorkosProjectionEventInTx(tx, {
-            ...params,
-            reconcileRunId: workosEventStageMarker(eventId, params.attemptId),
-        }, eventId);
-        const published = await applyNativeDirectoryFactsInTx(tx, current, params.sourceId);
+        const targets = await readWorkosNativeTargetsInTx(tx, current.teamId, event);
+        assertWorkosNativeTargetsAdmitted(targetsBeforeLock, targets);
+        await applyWorkosProjectionEventInTx(tx, event, eventId);
+        const published = await applyNativeDirectoryFactsInTx(tx, current, params.sourceId, targets);
         const advanced = await tx.teamDirectorySource.updateMany({
             where: sourceWhere,
             data: {

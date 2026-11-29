@@ -9,12 +9,10 @@ import { readAuthEmailReadinessFacts } from "@/app/auth/email/resolveAuthEmailDe
 import { listHomeAdministrationEventsInTx } from "@/app/home/audit/homeAdministrationEvents";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import {
-    isHomeSettingSecretUnreadable,
-    readHomeSettingsInTx,
     readHomeSettingsProjectionInTx,
     setHomeSettings,
 } from "@/app/home/settings/homeSettings";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { readRequestHomeMailConfig } from "@/app/home/settings/requestHomeEnv";
 import { resolveJoinScreenHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 import { inTx } from "@/storage/inTx";
 
@@ -28,7 +26,6 @@ const ERROR_RESPONSES = {
     409: HomeGovernanceErrorV1Schema,
 } as const;
 
-const PASSWORD_KEY = "HAPPIER_AUTH_EMAIL_SMTP_PASSWORD";
 const FORBIDDEN_STATUS = homeGovernanceErrorHttpStatusV1("home_governance_forbidden");
 
 /**
@@ -94,17 +91,14 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const read = await inTx(async (tx) => {
-                const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
-                    actorAccountId: request.userId,
-                    request: { operation: "view" },
-                });
-                if (authorization.status === "rejected") return null;
-                return { passwordUnreadable: isHomeSettingSecretUnreadable(await readHomeSettingsInTx(tx), PASSWORD_KEY) };
-            });
+            const read = await inTx(async (tx) => (await authorizeHomeGovernanceMutationInTx(tx, {
+                actorAccountId: request.userId,
+                request: { operation: "view" },
+            })).status !== "rejected");
             if (!read) return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
-            const facts = await readAuthEmailReadinessFacts(await readRequestHomeEnv(request));
-            return await reply.send({ ...facts, passwordUnreadable: read.passwordUnreadable });
+            const { env, passwordUnreadable } = await readRequestHomeMailConfig(request);
+            const facts = await readAuthEmailReadinessFacts(env);
+            return await reply.send({ ...facts, passwordUnreadable });
         },
     );
 
@@ -120,22 +114,19 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
             const recipient = normalizeVerifiedEmail(request.body.to);
             if (!recipient) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const admitted = await inTx(async (tx) => {
-                const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
-                    actorAccountId: request.userId,
-                    request: { operation: "manage_home_settings" },
-                });
-                if (authorization.status === "rejected") return null;
-                return { passwordUnreadable: isHomeSettingSecretUnreadable(await readHomeSettingsInTx(tx), PASSWORD_KEY) };
-            });
+            const admitted = await inTx(async (tx) => (await authorizeHomeGovernanceMutationInTx(tx, {
+                actorAccountId: request.userId,
+                request: { operation: "manage_home_settings" },
+            })).status !== "rejected");
             if (!admitted) return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
-            if (admitted.passwordUnreadable) return await reply.send({ status: "failed" as const, reason: "password_unreadable" as const });
+            const { env, passwordUnreadable } = await readRequestHomeMailConfig(request);
+            if (passwordUnreadable) return await reply.send({ status: "failed" as const, reason: "password_unreadable" as const });
             // The recipient may be any address: it is the owner's own transport and the body is fixed
             // and carries no link or bearer (§3.3, binding).
             const result = await deps.authEmailDelivery.deliver({
                 kind: "mail_delivery_test",
                 to: recipient,
-                homeName: resolveJoinScreenHomeDisplayName(await readRequestHomeEnv(request)),
+                homeName: resolveJoinScreenHomeDisplayName(env),
             });
             if (result.status === "sent") return await reply.send({ status: "sent" as const });
             return await reply.send({ status: "failed" as const, reason: result.reason });

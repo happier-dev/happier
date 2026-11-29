@@ -93,16 +93,19 @@ export function homeGovernanceRoutes(app: Fastify): void {
             config: GOVERNANCE_RATE_LIMIT,
         },
         async (request, reply) => {
-            const requestHomeEnv = await readRequestHomeEnv(request);
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const emailDeliveryReady = await isAuthEmailDeliveryReady({ env: requestHomeEnv });
-            const projection = await inTx(async (tx) => await readHomeGovernanceProjectionInTx(tx, {
-                viewerAccountId: request.userId,
-                ...(request.body.projection ? { projection: request.body.projection } : {}),
-                teamsEnabled: teamsEnabled(requestHomeEnv),
-                env: requestHomeEnv,
-                emailDeliveryReady,
-            }));
+            const viewerAccountId = request.userId;
+            const requestedProjection = request.body.projection;
+            const projection = await (async () => {
+                if (requestedProjection === 'session_defaults') {
+                    return inTx(tx => readHomeGovernanceProjectionInTx(tx, { viewerAccountId, projection: requestedProjection }));
+                }
+                const env = await readRequestHomeEnv(request);
+                const emailDeliveryReady = await isAuthEmailDeliveryReady({ env });
+                return inTx(tx => readHomeGovernanceProjectionInTx(tx, {
+                    viewerAccountId, projection: requestedProjection, teamsEnabled: teamsEnabled(env), env, emailDeliveryReady,
+                }));
+            })();
             if (projection.status === "rejected") {
                 const status = projection.code === "home_governance_forbidden"
                     ? 403

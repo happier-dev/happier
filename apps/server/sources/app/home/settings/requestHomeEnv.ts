@@ -1,7 +1,7 @@
 import { readServerConfig, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import type { ServerConfigEntry } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 
-import { buildHomeConfigEnvFromRecord, readHomeConfigSnapshot, type HomeConfigSnapshot } from "./homeSettings";
+import { buildHomeConfigEnvFromRecord, isHomeSettingSecretUnreadable, readHomeConfigSnapshot, type HomeConfigSnapshot } from "./homeSettings";
 import { readHomeConfigFlag, composeHomeConfigEnv, readHomeConfigEnvOrigin } from './homeConfigOverlay';
 import { readSignInPolicyGeneration, tagEnvSignInPolicyGeneration } from '@/app/auth/signInPolicyGeneration';
 
@@ -67,6 +67,7 @@ export function readRequestHomeEnv(
     options?: Readonly<{ inferred: Readonly<Record<string, string>> }>,
 ): Promise<ServerConfigEnv> {
     const capture = captureRequestHomeConfig(request);
+    if (!options && capture.overlay) return capture.overlay;
     let overlay = capture.overlay;
     if (!overlay) {
         overlay = capture.snapshot.then(snapshot => buildHomeConfigEnvFromRecord(
@@ -79,6 +80,9 @@ export function readRequestHomeEnv(
         overlay = overlay.then((env) => {
             const origin = readHomeConfigEnvOrigin(env);
             if (!origin) throw new Error('Request Home environment has no configuration origin');
+            const prior = origin.inferred ?? {};
+            const inferred = Object.entries(options.inferred);
+            if (inferred.length === Object.keys(prior).length && inferred.every(([key, value]) => prior[key] === value)) return env;
             return composeHomeConfigEnv({ ...origin, inferred: options.inferred }, { snapshot: true });
         });
     }
@@ -89,4 +93,14 @@ export function readRequestHomeEnv(
         if (captures.get(request) === capture && capture.overlay === overlay) captures.delete(request);
     });
     return overlay;
+}
+
+/** The SMTP password's redacted posture and effective environment come from the same stored rows. */
+export async function readRequestHomeMailConfig(request: object): Promise<Readonly<{
+    env: ServerConfigEnv;
+    passwordUnreadable: boolean;
+}>> {
+    const snapshot = captureRequestHomeConfig(request).snapshot;
+    const [{ record }, env] = await Promise.all([snapshot, readRequestHomeEnv(request)]);
+    return { env, passwordUnreadable: isHomeSettingSecretUnreadable(record, "HAPPIER_AUTH_EMAIL_SMTP_PASSWORD") };
 }

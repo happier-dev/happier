@@ -265,13 +265,15 @@ async function projectHomeAuthenticationOptionsV1(
  * Administration stays admin-only. The explicit session_defaults projection
  * authorizes active Home membership once and discloses no other policy fields.
  */
-type HomeGovernanceReadInput = Readonly<{
-    viewerAccountId: string;
+type HomeGovernanceAdministrationInputs = Readonly<{
     teamsEnabled: boolean;
     env: NodeJS.ProcessEnv;
     emailDeliveryReady: boolean;
-    projection?: 'session_defaults' | 'administration_with_ownership';
 }>;
+type HomeGovernanceReadInput = Readonly<{ viewerAccountId: string }> & (
+    | (HomeGovernanceAdministrationInputs & Readonly<{ projection?: 'administration_with_ownership' }>)
+    | (Partial<HomeGovernanceAdministrationInputs> & Readonly<{ projection: 'session_defaults' }>)
+);
 export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput & { projection: 'session_defaults' }): Promise<HomeGovernanceResult<HomeSessionDefaultsProjectionV1>>;
 export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput & { projection?: 'administration_with_ownership' }): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1>>;
 export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1 | HomeSessionDefaultsProjectionV1>>;

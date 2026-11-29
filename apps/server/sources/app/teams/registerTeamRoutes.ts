@@ -13,6 +13,7 @@ import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access
 import {
     archiveTeamInTx,
     createTeamInTx,
+    readTeamSummariesForActorInTx,
     readTeamSummaryForActorInTx,
     restoreTeamInTx,
     updateTeamInTx,
@@ -153,13 +154,13 @@ export function registerTeamRoutes(
             return sendTeamError(reply, "team_forbidden");
         }
         const authentication = readTeamOperationAuthenticationFromRequest(request, env);
-        const results = await inReadSnapshot(tx => Promise.all([...new Set(request.body.teamIds)].map(async teamId => {
-            const result = await readTeamSummaryForActorInTx(tx, {
-                actorAccountId: request.userId, teamId, authentication,
-            });
-            return result.ok ? result.team : { teamId, error: result.error };
-        })));
-        return reply.send({ v: 1, results });
+        const entries = await inReadSnapshot(tx => readTeamSummariesForActorInTx(tx, {
+            teamIds: request.body.teamIds,
+            actorAccountId: request.userId,
+            authentication,
+        }));
+        return reply.send({ v: 1, results: [...entries].map(([teamId, result]) =>
+            result.ok ? result.team : { teamId, error: result.error }) });
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.create", "POST"), {

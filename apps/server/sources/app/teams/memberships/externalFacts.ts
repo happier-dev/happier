@@ -4,7 +4,7 @@ import type { Tx } from "@/storage/inTx";
 import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
-import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
+import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
 import {
     TeamExternalGroupBindingMode,
     TeamMembershipStatus,
@@ -686,9 +686,17 @@ export async function readExternalSourceAccountIdsInTx(
 /** Admit retained lifecycle targets with the actor before source/resource writes. */
 export async function acquireExternalSourceAccountAdmissionInTx(
     tx: Tx,
-    input: Readonly<{ owner: ExternalFactOwner; actorAccountIds?: readonly string[] }>,
+    input: Readonly<{
+        owner: ExternalFactOwner;
+        actorAccountIds?: readonly string[];
+        /** Exact native targets of an incremental observation. Omitted for source lifecycle changes. */
+        scope?: Readonly<{
+            accountIds: readonly string[];
+            membershipChange?: TeamMutationAdmissionScope["membershipChange"];
+        }>;
+    }>,
 ): Promise<Readonly<{ teamId: string; recheck: () => Promise<void> }> | null> {
-    const affectedAccountIds = await readExternalSourceAccountIdsInTx(tx, input);
+    const affectedAccountIds = input.scope?.accountIds ?? await readExternalSourceAccountIdsInTx(tx, input);
     const accountIds = [...(input.actorAccountIds ?? []), ...affectedAccountIds];
     const source = input.owner.kind === "directory_source"
         ? await tx.teamDirectorySource.findUnique({ where: { id: input.owner.directorySourceId }, select: { teamId: true } })
@@ -698,15 +706,25 @@ export async function acquireExternalSourceAccountAdmissionInTx(
         // Directory administration subsequently invokes the canonical identity
         // authorizer, whose admission covers every Team-membership effect.
         // Enter that same complete scope before an outer Team guard is taken.
-        const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: source.teamId, accountIds,
-            membershipChange: { kind: "teamMembership", teamId: source.teamId } });
+        const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: source.teamId,
+            accountIds,
+            ...(input.scope
+                ? { affectedAccountIds, membershipChange: input.scope.membershipChange }
+                : { membershipChange: { kind: "teamMembership", teamId: source.teamId } }),
+        });
         admission = { teamId: source.teamId, recheck };
     } else {
         await acquireAccountChangePublicationLocksInTx(tx, accountIds, { includeSingleAccount: true });
     }
-    beforeAccountChangePublication(tx, accountIds, async () => {
-        assertAccountChangePublicationAudienceInTx(tx, await readExternalSourceAccountIdsInTx(tx, input));
-    });
+    // Source-wide lifecycle changes still verify the complete retained
+    // roster. An incremental caller revalidates the exact targets under the
+    // Team lock before mutating them.
+    if (!input.scope) {
+        beforeAccountChangePublication(tx, accountIds, async () => {
+            assertAccountChangePublicationAudienceInTx(tx, await readExternalSourceAccountIdsInTx(tx, input));
+        });
+    }
     return admission;
 }
 
