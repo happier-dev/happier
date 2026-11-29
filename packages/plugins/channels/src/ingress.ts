@@ -5191,7 +5191,10 @@ export async function runConversationIngressDueWorkForInvocation(input: Readonly
   limit?: number;
   /** Snapshot/reset reconciles all held Bots, ordinary Session pushes name exact Bots. */
   heldBotIds?: readonly string[] | null;
-}>, context: PluginInvocationContext, retention?: IngressAttemptRetention): Promise<number> {
+}>, context: PluginInvocationContext, retention?: IngressAttemptRetention & Readonly<{
+  observeHeldBot?: (id: string) => void;
+  releaseHeldBot?: (id: string) => void;
+}>): Promise<number> {
   const now = input.now ?? Date.now();
   const limit = input.limit ?? PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1;
   if (!isNonNegativeSafeInteger(now) || !Number.isSafeInteger(limit) || limit < 1 || limit > PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
@@ -5259,7 +5262,11 @@ export async function runConversationIngressDueWorkForInvocation(input: Readonly
   const heldTargets = new Map<string, Awaited<ReturnType<typeof readSessionIngressTarget>>>();
   const drained = new Set<string>();
   async function targetForHeldBot(id: string) {
-    if (!heldTargets.has(id)) heldTargets.set(id, await readSessionIngressTarget(context, id));
+    if (!heldTargets.has(id)) {
+      const target = await readSessionIngressTarget(context, id);
+      heldTargets.set(id, target);
+      if (target?.summary.botPausedAt != null) retention?.observeHeldBot?.(id);
+    }
     return heldTargets.get(id) ?? null;
   }
   async function drainHeldBots(heldBotId: string | null) {
@@ -5270,6 +5277,9 @@ export async function runConversationIngressDueWorkForInvocation(input: Readonly
       if (target?.summary.botPausedAt != null) continue;
       await dispatch(work, target);
       drained.add(id);
+    }
+    if (heldBotId !== null && heldTargets.get(heldBotId)?.summary.botPausedAt == null) {
+      retention?.releaseHeldBot?.(heldBotId);
     }
   }
   if (input.heldBotIds === null) await drainHeldBots(null);

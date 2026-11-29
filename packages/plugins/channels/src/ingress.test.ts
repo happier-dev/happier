@@ -2467,7 +2467,8 @@ describe('Conversation provider observation ingress', () => {
     });
   });
 
-  it('holds messages to a paused Bot, announces once to the sender, and drains oldest first after resume', async () => {
+  it.each(['restart', 'live', 'resync'] as const)(
+    'holds paused Bot input, announces once and drains oldest first after resume (%s)', async admission => {
     const now = Date.now();
     let botPausedAt: number | null = now - 1;
     const sessionSummary = (id: string): SessionSummary => ({
@@ -2478,37 +2479,52 @@ describe('Conversation provider observation ingress', () => {
     const first = observation({ messageRevision: 'first', messageText: 'First question', occurredAt: now });
     const second = observation({ messageRevision: 'second', occurrenceId: 'telegram:update:9002',
       messageId: 'telegram:message:6', messageText: 'Second question', occurredAt: now + 1 });
-    await ingestConversationProviderObservationForInvocation(first, harness.context);
-    await ingestConversationProviderObservationForInvocation(second, harness.context);
-    await ingestConversationProviderObservationForInvocation(first, harness.context);
-    await runConversationIngressDueWorkForInvocation({}, harness.context);
-    expect(harness.send).not.toHaveBeenCalled();
-    const obligations = [...harness.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation');
-    expect(obligations).toHaveLength(2);
-    expect(obligations.every(row => row.value.terminal === false)).toBe(true);
-    expect([...harness.rows.values()].filter(row => row.value['record-kind'] === 'outward-delivery').map(row => row.value.payload))
-      .toMatchObject([{ content: { text: "I'm paused, so your message is held. I'll pick it up when I'm resumed." } }]);
-    // Restart the supervisor over the retained Account rows. Its host Session
-    // watch must wake the parked rows even with no new provider input.
+    const offer = async (context: PluginInvocationContext) => {
+      await ingestConversationProviderObservationForInvocation(first, context);
+      await ingestConversationProviderObservationForInvocation(second, context);
+      await ingestConversationProviderObservationForInvocation(first, context);
+    };
+    if (admission !== 'live') {
+      await offer(harness.context);
+      await runConversationIngressDueWorkForInvocation({}, harness.context);
+    }
     const state = new MemoryCollection();
+    const query = vi.spyOn(state, 'query');
     for (const [id, row] of harness.rows) state.rows.set(id, row);
     const generation = new AbortController();
     let publishSession!: (event: SessionWatchEvent) => void;
+    const disposeSession = vi.fn();
+    const watch = vi.fn((_query: unknown, listener: typeof publishSession) => {
+      publishSession = listener;
+      listener({ kind: 'snapshot', revision: '1', items: [sessionSummary('session-1')] });
+      return { dispose: disposeSession };
+    });
     const services = { ...harness.context.services, storage: { account: { collection: () => state } },
-      sessions: { ...harness.context.services.sessions, watch: (_query: unknown, listener: typeof publishSession) => {
-        publishSession = listener;
-        listener({ kind: 'snapshot', revision: '1', items: [sessionSummary('session-1')] });
-        return { dispose() {} };
-      } },
+      sessions: { ...harness.context.services.sessions, watch },
     } as unknown as PluginServices;
     const supervisor = createIngressSupervisor();
-    const running = supervisor.run({ ...harness.context, signal: generation.signal, services } as unknown as BackgroundServiceContext);
+    const context = { ...harness.context, services };
+    const running = supervisor.run({ ...context, signal: generation.signal } as unknown as BackgroundServiceContext);
     try {
+      if (admission === 'live') {
+        await vi.waitFor(() => expect(query).toHaveBeenCalled());
+        expect(watch).not.toHaveBeenCalled();
+        await offer(context);
+      }
       await vi.waitFor(() => expect(publishSession).toBeDefined());
+      expect(watch.mock.calls.map(([query]) => query)).toEqual([{ sessionId: 'session-1' }]);
+      expect(harness.send).not.toHaveBeenCalled();
+      const obligations = [...state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation');
+      expect(obligations).toHaveLength(2);
+      expect(obligations.every(row => row.value.terminal === false)).toBe(true);
+      expect([...state.rows.values()].filter(row => row.value['record-kind'] === 'outward-delivery').map(row => row.value.payload))
+        .toMatchObject([{ content: { text: "I'm paused, so your message is held. I'll pick it up when I'm resumed." } }]);
       botPausedAt = null;
-      publishSession({ kind: 'upserted', revision: '2', item: sessionSummary('session-1') });
+      if (admission === 'resync') publishSession({ kind: 'resyncRequired', revision: '2' });
+      else publishSession({ kind: 'upserted', revision: '2', item: sessionSummary('session-1') });
       await vi.waitFor(() => expect(obligations.every(row => state.rows.get(row.rowId)?.value.terminal === true)).toBe(true));
-      await ingestConversationProviderObservationForInvocation(first, { ...harness.context, services });
+      await vi.waitFor(() => expect(disposeSession).toHaveBeenCalledOnce());
+      await ingestConversationProviderObservationForInvocation(first, context);
       expect(harness.send.mock.calls.map(([request]) => sentUserTextRequest(request).text))
         .toEqual(['First question', 'Second question']);
     } finally {

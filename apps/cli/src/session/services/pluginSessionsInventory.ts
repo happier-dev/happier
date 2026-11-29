@@ -928,6 +928,10 @@ export function createPluginSessionsInventory(
     assertGenerationCurrent();
     assertDeclaredSessionAccess('read');
     const query = normalizeQuery(rawQuery);
+    const sessionId = normalizeFilter(rawQuery.sessionId);
+    if (rawQuery.sessionId !== undefined && sessionId === undefined) {
+      throw pluginError('plugin_session_id_invalid', 'Session id is required');
+    }
     let disposed = false;
     let revision = 0;
     let initialized = false;
@@ -963,21 +967,26 @@ export function createPluginSessionsInventory(
     void (async () => {
       const credentials = await readCurrentCredentials(signal);
       if (disposed) return;
-      subscription = observePluginSessionInventory({ credentials, serverBaseUrl,
+      const loadOne = async (id: string, accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'], signal: AbortSignal) => {
+        const serverFeaturesSnapshot = resolveServerFeaturesSnapshot?.();
+        const [raw, storagePolicy] = await Promise.all([
+          callInventoryBoundary(() => fetchById({ token: credentials.token, sessionId: id, signal,
+            ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}) })), callInventoryBoundary(readStoragePolicy),
+        ]);
+        assertNotAborted(signal);
+        return raw ? { item: projectSessionSummary({ credentials, raw, storagePolicy, accountEncryptionMode }), activeAt: raw.activeAt } : null;
+      };
+      subscription = observePluginSessionInventory({ credentials, serverBaseUrl, sessionId,
         async loadSnapshot(accountEncryptionMode, signal) {
+          if (sessionId !== undefined) {
+            const row = await loadOne(sessionId, accountEncryptionMode, signal);
+            return row ? [row] : [];
+          }
           const storagePolicy = await callInventoryBoundary(readStoragePolicy);
           return await scanSessionInventory({ query: {}, credentials, storagePolicy, accountEncryptionMode,
             fetchPage, signal, assertCurrent: () => assertNotAborted(signal), accepts: () => true });
         },
-        async loadOne(sessionId, accountEncryptionMode, signal) {
-          const serverFeaturesSnapshot = resolveServerFeaturesSnapshot?.();
-          const [raw, storagePolicy] = await Promise.all([
-            callInventoryBoundary(() => fetchById({ token: credentials.token, sessionId, signal,
-              ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}) })), callInventoryBoundary(readStoragePolicy),
-          ]);
-          assertNotAborted(signal);
-          return raw ? { item: projectSessionSummary({ credentials, raw, storagePolicy, accountEncryptionMode }), activeAt: raw.activeAt } : null;
-        },
+        loadOne,
       }, (event, isCurrent) => {
         delivery = delivery.then(async () => {
           if (disposed) return;

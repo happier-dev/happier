@@ -238,8 +238,22 @@ export function createIngressSupervisor(
     // bring a failed due-work attempt forward from the owner's retry time.
     let dueWorkRetryAt = 0;
     let reconcileHeldBots = true;
-    const pausedBotIds = new Set<string>();
-    const resumedBotIds = new Set<string>();
+    const heldBotObservations = new Map<string, { dispose(): void }>();
+    const changedHeldBotIds = new Set<string>();
+    const releaseHeldBot = (sessionId: string) => {
+      heldBotObservations.get(sessionId)?.dispose();
+      heldBotObservations.delete(sessionId);
+    };
+    const observeHeldBot = (sessionId: string) => {
+      if (heldBotObservations.has(sessionId)) return;
+      const observation = context.services.sessions.watch({ sessionId }, event => {
+        const session = event.kind === 'snapshot' ? event.items[0] : event.kind === 'upserted' ? event.item : undefined;
+        if (session?.botPausedAt != null) return;
+        changedHeldBotIds.add(sessionId);
+        wake.wake();
+      });
+      heldBotObservations.set(sessionId, observation);
+    };
     const retainDiscussionAttempt = (attempt: Promise<unknown>): void => {
       // Dispatch releases row custody before notifying us. A Collection wake
       // alone can run earlier, skip the busy row and park its next due attempt.
@@ -254,7 +268,7 @@ export function createIngressSupervisor(
       input, workerContext, options.pairing, { retainDiscussionAttempt },
     ));
     const runDueWork = options.runDueWork ?? (async (input, workerContext) => await runConversationIngressDueWorkForInvocation(
-      input, workerContext, { retainDiscussionAttempt },
+      input, workerContext, { retainDiscussionAttempt, observeHeldBot, releaseHeldBot },
     ));
     running = (async () => {
       try {
@@ -270,26 +284,10 @@ export function createIngressSupervisor(
         // Obligation changes wake their existing due-work owner, without
         // changing a provider's schedule or permanent-failure parking.
         observations.push(collection.watch({ index: CHANNEL_STATE_INDEX_ID.byKind,
-          prefix: [CHANNEL_STATE_RECORD_KIND.ingressObligation], order: 'asc' }, () => wake.wake()));
-        observations.push(context.services.sessions.watch({}, event => {
-          if (event.kind === 'snapshot' || event.kind === 'resyncRequired') {
-            if (event.kind === 'snapshot') {
-              pausedBotIds.clear();
-              for (const item of event.items) if (item.botPausedAt != null) pausedBotIds.add(item.id);
-            }
-            reconcileHeldBots = true;
+          prefix: [CHANNEL_STATE_RECORD_KIND.ingressObligation], order: 'asc' }, notice => {
+            if (notice.kind === 'reset') reconcileHeldBots = true;
             wake.wake();
-          } else if (event.kind === 'upserted') {
-            if (event.item.botPausedAt != null) pausedBotIds.add(event.item.id);
-            else if (pausedBotIds.delete(event.item.id)) {
-              resumedBotIds.add(event.item.id);
-              wake.wake();
-            }
-          } else if (pausedBotIds.delete(event.id)) {
-            resumedBotIds.add(event.id);
-            wake.wake();
-          }
-        }));
+          }));
         const invalidateProviderConnections = () => {
           context.services.logger.info('[Channels] Provider connections invalidated', { phase: 'connectionsInvalidated' });
           void context.services.events.plugin.emit('connections-invalidated-v1', {}, { signal: supervisorController.signal })
@@ -318,15 +316,16 @@ export function createIngressSupervisor(
           } satisfies BackgroundServiceContext;
           const now = clock.now();
           if (now >= dueWorkRetryAt) {
-            const heldBotIds = reconcileHeldBots ? null : [...resumedBotIds];
+            const heldBotIds = reconcileHeldBots ? null : [...changedHeldBotIds];
+            if (reconcileHeldBots) for (const sessionId of heldBotObservations.keys()) releaseHeldBot(sessionId);
             reconcileHeldBots = false;
-            resumedBotIds.clear();
+            changedHeldBotIds.clear();
             try {
               await runDueWork({ now, limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, heldBotIds }, workerContext);
             } catch (error) {
               if (supervisorController.signal.aborted) break;
               if (heldBotIds === null) reconcileHeldBots = true;
-              else for (const id of heldBotIds) resumedBotIds.add(id);
+              else for (const id of heldBotIds) changedHeldBotIds.add(id);
               logIngressSupervisorFailure(workerContext, 'due-work', error);
               dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
             }
@@ -496,6 +495,7 @@ export function createIngressSupervisor(
         }
       } finally {
         for (const observation of observations) observation.dispose();
+        for (const sessionId of heldBotObservations.keys()) releaseHeldBot(sessionId);
         for (const schedule of pollDeadlines.values()) schedule.observation.dispose();
         wake.dispose();
         // Provider I/O this generation started still belongs to it. Resolving

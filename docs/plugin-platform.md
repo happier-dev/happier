@@ -13238,7 +13238,10 @@ reads return to event-only waiting. These source contracts do not establish
 loaded-runtime or performance validation.
 
 In 0.3 development source, plugin `sessions.watch` inventory subscriptions share
-one demanded projection per authenticated Home and credential. The existing
+a demanded projection per authenticated Home, credential and optional exact
+`sessionId`. An exact watch reads only that Session on attachment, matching
+changes and recovery. Channels attaches exact Session watches through its
+existing ingress pump while retained input is held for a paused Bot. The
 requester Account observation owns its socket and change-feed cursor. Session
 changes read only their exact identities; activity pushes update runtime
 availability directly. Initial capture, reconnect and cursor loss rebuild one

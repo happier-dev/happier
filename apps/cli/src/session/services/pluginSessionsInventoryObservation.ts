@@ -21,6 +21,7 @@ type Listener = (event: InventoryEvent, isCurrent: () => boolean) => void;
 type InventoryInput = Readonly<{
   credentials: StoredCredentials;
   serverBaseUrl: string;
+  sessionId?: string;
   loadSnapshot(mode: AccountEncryptionIdentity['mode'], signal: AbortSignal): Promise<readonly ObservedPluginSession[]>;
   loadOne(id: string, mode: AccountEncryptionIdentity['mode'], signal: AbortSignal): Promise<ObservedPluginSession | null>;
 }>;
@@ -42,7 +43,7 @@ export function pluginSessionRuntimeAvailability(state: SessionSummary['state'])
 }
 
 export function observePluginSessionInventory(input: InventoryInput, listener: Listener): Disposable {
-  const key = JSON.stringify([normalizeServerHttpBaseUrl(input.serverBaseUrl), input.credentials.token]);
+  const key = JSON.stringify([normalizeServerHttpBaseUrl(input.serverBaseUrl), input.credentials.token, input.sessionId]);
   let inventory = inventories.get(key);
   if (inventory && !isDeepStrictEqual(inventory.credentials.encryption, input.credentials.encryption)) {
     throw new PluginError({ code: 'plugin_sessions_not_authenticated', message: 'Session inventory credentials changed' });
@@ -164,12 +165,14 @@ function createInventory(input: InventoryInput, retire: () => void): SharedInven
   const receive = (event: RequesterSessionInventoryObservation) => {
     if (disposed) return;
     if (event.kind === 'activity') {
+      if (input.sessionId !== undefined && event.id !== input.sessionId) return;
       if (pending || needsSnapshot) activityDuringRead.set(event.id, event);
       const row = rows.get(event.id);
       if (row && fence()()) upsert(withActivity(row, event));
     } else if (event.kind === 'changes') {
       if (event.reset) invalidate();
-      for (const id of event.sessionIds) changedIds.add(id);
+      for (const id of event.sessionIds) if (input.sessionId === undefined || id === input.sessionId) changedIds.add(id);
+      if (!needsSnapshot && changedIds.size === 0) return;
       requested = true;
       pump();
     } else if (event.kind === 'connected') {

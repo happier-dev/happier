@@ -684,6 +684,8 @@ export interface SubagentsService {
     watch(query: { parentSessionId?: string; id?: string }, listener: (event: { kind: 'snapshot' | 'upserted' | 'removed' | 'resyncRequired'; item?: SubagentSummary; id?: string }) => void): Disposable;
 }
 export type SessionWatchQuery = Readonly<{
+    /** Demand one exact Session. The host reads no other Session for this watch. */
+    sessionId?: string;
     machineId?: string;
     projectId?: string;
     state?: SessionSummary['state'];

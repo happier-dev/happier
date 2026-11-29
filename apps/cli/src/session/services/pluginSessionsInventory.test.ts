@@ -311,6 +311,56 @@ describe('plugin sessions inventory public service boundary', () => {
     }
   });
 
+  it('reads only the selected Session at baseline and on changes, ignoring other Session bodies', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'exact-session-inventory' })).toString('base64url')}.signature`;
+    let row = rawSession({ id: 'held-bot', updatedAt: 10 });
+    const unrelated = rawSession({ id: 'unrelated-session' });
+    let cursor = 1;
+    const changes: ChangeEntry[] = [];
+    const fetchPage = vi.fn(async ({ archivedOnly }: { archivedOnly?: boolean }) => ({
+      sessions: archivedOnly ? [] : [row, unrelated], nextCursor: null, hasNext: false,
+    }));
+    const fetchById = vi.fn(async ({ sessionId }: { sessionId: string }) => sessionId === row.id ? row : unrelated);
+    const feedReads: number[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const requestUrl = new URL(url);
+      if (requestUrl.pathname === '/v1/account/encryption/currentness') return { status: 200, data: plainAccountEncryptionCurrentness };
+      if (requestUrl.pathname === '/v2/changes') {
+        const after = Number(requestUrl.searchParams.get('after') ?? 0);
+        feedReads.push(after);
+        return { status: 200, data: { changes: changes.filter(change => change.cursor > after), nextCursor: cursor } };
+      }
+      throw new Error(`Unexpected inventory HTTP ${url}`);
+    });
+    const events: SessionWatchEvent[] = [];
+    const subscription = createTestPluginSessionsInventory({
+      credentials: { token, encryption: null }, currentSessionId: null, isCurrent: () => true,
+      readStoragePolicy: async () => 'optional', fetchPage, fetchById,
+      readAccountEncryptionCurrentness: undefined,
+    }).watch({ sessionId: row.id }, event => events.push(event));
+    const change = async (entityId: string) => {
+      const before = feedReads.length;
+      changes.push({ kind: 'session', entityId, cursor: ++cursor, changedAt: cursor });
+      await channel.hintAccountChange(cursor);
+      await vi.waitFor(() => expect(feedReads.length).toBeGreaterThan(before));
+    };
+    try {
+      await vi.waitFor(() => expect(events[0]?.kind).toBe('snapshot'));
+      expect(fetchPage).not.toHaveBeenCalled();
+      expect(events[0]).toMatchObject({ kind: 'snapshot', items: [{ id: row.id }] });
+      await change(unrelated.id);
+      row = rawSession({ id: row.id, updatedAt: 20 });
+      await change(row.id);
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ kind: 'upserted', item: { updatedAtMs: 20 } }));
+      expect(fetchById.mock.calls.map(([request]) => request.sessionId)).toEqual([row.id, row.id]);
+      expect(events.map(event => event.kind)).toEqual(['snapshot', 'upserted']);
+    } finally {
+      subscription.dispose();
+      await channel.close();
+    }
+  });
+
   it('shares exact Session changes and one reconnect catch-up while preserving filters and credential retirement', async () => {
     const channel = await createRequesterCurrentnessSocketHarness();
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'l2a-changes' })).toString('base64url')}.signature`;
