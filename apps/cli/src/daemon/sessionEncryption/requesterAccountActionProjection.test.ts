@@ -8,6 +8,9 @@ import { prepareRequesterOperationMaterial } from '@/daemon/connectedServices/pu
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema,
@@ -2619,7 +2622,7 @@ describe('admitted requester Action projection', () => {
       body: JSON.stringify(receipt.content), revision: { headerVersion: 1, bodyVersion: 1 } } };
   }
 
-  it.each(['registries.updates.check', 'projects.sources.update', 'projects.setup.set'] as const)(
+  it.each(['registries.updates.check', 'projects.sources.update', 'projects.setup.set', ACTION_INVOKE_ACTION_ID_V1] as const)(
     'opens %s content through its unchanged signed requester proof without an ambient bearer', async actionId => {
     const artifactId = '11111111-1111-4111-8111-111111111111';
     const candidate = createPreparedDeploymentFixture({ serverId: 'stable-home', artifactId });
@@ -2627,6 +2630,14 @@ describe('admitted requester Action projection', () => {
       ...authorization.binding, actionId,
       ...(actionId === 'registries.updates.check'
         ? { registryAppUpdateAdmission: { environments: [{ environmentId: 'staging', expectedRevision: 1 }] } } : {}),
+      ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? {
+        deploymentReadAdmission: {
+          actionId,
+          action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
+          telemetryCollector: { serverId: 'stable-home', environmentIds: [candidate.input.environmentId] },
+        },
+        deploymentTelemetryRead: [{ environmentId: candidate.input.environmentId, revision: 1, capabilities: { metrics: true } }],
+      } : {}),
     } });
     const sourceScope = actionId === 'projects.sources.update'
       ? { projectSourceId: 'source', projectSourcePatch: { audience: [] } } : {};
