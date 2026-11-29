@@ -346,11 +346,17 @@ export const TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 = '/v1/teams/credential-
 
 export const TeamCredentialResourceDiscoverInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamIds: z.array(z.string().check(z.minLength(1))),
+  /** Exact selection. An empty Team set lets the Home resolve the selected resources' Teams. */
+  resourceIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   executionMachineId: z.optional(z.string().check(z.minLength(1))),
   application: z.optional(ProviderBrokerApplicationBindingV1Schema),
+  /** Each application receives its own projection of the same admitted candidate window. */
+  applications: z.optional(z.array(ProviderBrokerApplicationBindingV1Schema).check(z.minLength(1))),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
-}));
+}).check(z.refine(input => !input.application || !input.applications, {
+  message: 'Select either a single application or an application set',
+})));
 export type TeamCredentialResourceDiscoverInputV1 = z.infer<typeof TeamCredentialResourceDiscoverInputV1Schema>;
 
 export const TeamCredentialResourceListFilterV1Schema = lazyZodSchema(() => z.enum([
@@ -368,7 +374,9 @@ export const TeamCredentialResourceListInputV1Schema = lazyZodSchema(() => z.uni
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
   filter: z._default(TeamCredentialResourceListFilterV1Schema, 'all'),
-}), TeamCredentialResourceCustodianListInputV1Schema]));
+}), z.extend(TeamCredentialResourceCustodianListInputV1Schema, {
+  projection: z.optional(z.literal('sources')),
+})]));
 
 export type TeamCredentialResourceListInputV1 = z.infer<typeof TeamCredentialResourceListInputV1Schema>;
 
@@ -606,9 +614,17 @@ export const TeamCredentialResourceCatalogEntryV1Schema = lazyZodSchema(() => z.
   }
 })));
 
+const TeamCredentialDirectSourceListEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string(),
+  teamId: z.string(),
+  source: TeamCredentialSourceBindingV1Schema,
+}));
+
 export const TeamCredentialResourcePageV1Schema = lazyZodSchema(() => z.strictObject({
   /** Administration rows: Team managers plus the viewer's own source rows only. */
   resources: z.array(TeamCredentialResourceSummaryV1Schema),
+  /** Returned only on explicit custodian source reads. */
+  directSources: z.optional(z.array(TeamCredentialDirectSourceListEntryV1Schema)),
   viewer: TeamCredentialViewerCapabilitiesV1Schema,
   nextCursor: z._default(z.nullable(z.string().check(z.minLength(1), z.maxLength(512))), null),
 }));
@@ -692,6 +708,8 @@ export type TeamCredentialErrorCodeV1 = z.infer<typeof TeamCredentialErrorCodeV1
 
 export const TeamCredentialResourceDiscoveryPageV1Schema = lazyZodSchema(() => z.strictObject({
   resources: z.array(TeamCredentialResourceCatalogEntryV1Schema).check(z.maxLength(100)),
+  /** In request application order. All pages share the same candidate cursor. */
+  applicationPages: z.optional(z.array(TeamCredentialResourceEntitledPageV1Schema)),
   nextCursor: z.nullable(z.string().check(z.minLength(1), z.maxLength(512))),
   failures: z.array(z.strictObject({
     teamId: z.string().check(z.minLength(1)),

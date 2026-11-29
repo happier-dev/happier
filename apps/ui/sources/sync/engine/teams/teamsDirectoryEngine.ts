@@ -31,6 +31,7 @@ import {
 import {
     createScopedSnapshotLoader,
     type ScopedLoadTarget,
+    type ScopedSnapshotLoad,
 } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { loadTeamPageRange } from '@/sync/engine/teams/loadTeamPageRange';
 import { readTeamSharedResourcesSummary } from '@/sync/ops/teams/teamSharedResources';
@@ -791,17 +792,107 @@ function credentialResourceCatalogTargetFor(
     };
 }
 
+type CredentialCatalogLoad = ScopedSnapshotLoad<TeamCredentialResourceCatalogTarget>;
+
+async function loadCredentialCatalogWave(
+    group: readonly CredentialCatalogLoad[],
+    executionMachineId: string | undefined,
+    signal: AbortSignal,
+): Promise<void> {
+    const projections = new Map<string, {
+        application: ProviderBrokerApplicationBindingV1 | undefined;
+        loads: CredentialCatalogLoad[];
+        resourcesByTeam: Map<string, TeamCredentialResourceCatalogEntryV1[]>;
+    }>();
+    for (const load of group) {
+        const application = load.target.application;
+        const key = JSON.stringify(application ?? null);
+        const projection = projections.get(key);
+        if (projection) projection.loads.push(load);
+        else projections.set(key, { application, loads: [load], resourcesByTeam: new Map() });
+    }
+    const applicationProjections = [...projections.values()].flatMap(projection =>
+        projection.application ? [{ ...projection, application: projection.application }] : []);
+    const generic = projections.get('null');
+    const batch = projections.size > 1;
+    const teamIds = [...new Set(group.map(load => load.target.address.teamId))];
+    const scope = group[0]!.target.scope;
+    const failures = new Map<string, HomeDomainFailure>();
+    const shouldContinue = () => group.some(load => load.context.isCurrent());
+    let failure: HomeDomainFailure | undefined;
+    let cursor: string | null = null;
+    try {
+        do {
+            if (!shouldContinue()) return;
+            const application = applicationProjections[0]?.application;
+            const outcome = await discoverEntitledTeamCredentialResources({
+                scope, teamIds, signal, shouldContinue,
+                ...(executionMachineId ? { executionMachineId } : {}),
+                ...(batch ? { applications: applicationProjections.map(projection => projection.application) }
+                    : application ? { application } : {}),
+                ...(cursor ? { cursor } : {}),
+            });
+            if (outcome.kind === 'failed') {
+                if (batch && !cursor && (outcome.failure.code === 'invalid_resource_input' || outcome.failure.kind === 'unsupported')) {
+                    await Promise.all([...projections.values()].map(projection =>
+                        loadCredentialCatalogWave(projection.loads, projection.application ? executionMachineId : undefined, signal)));
+                    return;
+                }
+                failure = outcome.failure;
+                break;
+            }
+            const { applicationPages, resources, failures: refusals, nextCursor } = outcome.value;
+            if (batch && (applicationPages?.length !== applicationProjections.length
+                || applicationPages.some(page => page.nextCursor !== nextCursor))) {
+                failure = { kind: 'unknown', retryable: true, code: null };
+                break;
+            }
+            for (const refusal of refusals) {
+                failures.set(refusal.teamId, homeDomainFailureFromActionFailure({ errorCode: refusal.error },
+                    'teams.credentials.entitled.list'));
+            }
+            for (const [index, projection] of applicationProjections.entries()) {
+                appendCredentialCatalogRows(projection.resourcesByTeam, applicationPages ? applicationPages[index]!.resources : resources);
+            }
+            if (generic) appendCredentialCatalogRows(generic.resourcesByTeam, resources);
+            cursor = nextCursor;
+        } while (cursor !== null);
+    } catch {
+        failure = { kind: 'unknown', retryable: true, code: null };
+    }
+    const observedAt = Date.now();
+    applyTeamCredentialResourceCatalogWave([...projections.values()].flatMap(({ loads, resourcesByTeam }) =>
+        loads.filter(load => load.context.isCurrent()).map(({ target }) => {
+            const teamId = target.address.teamId;
+            const refused = failures.get(teamId) ?? failure;
+            return refused
+                ? { ...target, kind: 'failure' as const, error: toSnapshotError(refused) }
+                : { ...target, kind: 'success' as const, resources: resourcesByTeam.get(teamId) ?? [], observedAt };
+        })));
+}
+
+function appendCredentialCatalogRows(
+    byTeam: Map<string, TeamCredentialResourceCatalogEntryV1[]>,
+    rows: readonly TeamCredentialResourceCatalogEntryV1[],
+): void {
+    for (const row of rows) {
+        const resources = byTeam.get(row.teamId);
+        if (resources) resources.push(row);
+        else byTeam.set(row.teamId, [row]);
+    }
+}
+
 const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentialResourceCatalogTarget>({
     // Same retention as the directory: a catalog changes only through its Teams/credential wake.
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     loadGroupKey: (target) => target.resourceId !== undefined ? target.key
-        : JSON.stringify([serverAccountScopeKeySuffix(target.scope), target.application ?? null, target.executionMachineId ?? null]),
+        : serverAccountScopeKeySuffix(target.scope),
     loadMany: async (loads, signal) => {
         const group = loads.filter(load => !load.context.signal.aborted);
         if (group.length === 0) return;
         applyTeamCredentialResourceCatalogWave(group.map(({ target }) => ({ ...target, kind: 'start' })));
         const { target, context } = group[0]!;
-        const { scope, address, application, executionMachineId, resourceId } = target;
+        const { scope, address, resourceId } = target;
         if (resourceId !== undefined) {
             // An exact recipient request is admitted by the same Action as discovery.
             // The Home selects a single persisted resource and returns its reader envelope.
@@ -822,46 +913,38 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
                     : { kind: 'unknown', retryable: true, code: null } }]);
             return;
         }
-        const teamIds = [...new Set(group.map(load => load.target.address.teamId))];
-        const resourcesByTeam = new Map<string, TeamCredentialResourceCatalogEntryV1[]>();
-        const failures = new Map<string, HomeDomainFailure>();
-        let failure: HomeDomainFailure | undefined;
-        let cursor: string | null = null;
-        try {
-            do {
-                if (!group.some(load => load.context.isCurrent())) return;
-                const outcome = await discoverEntitledTeamCredentialResources({ scope, teamIds,
-                    signal,
-                    ...(executionMachineId ? { executionMachineId } : {}),
-                    shouldContinue: () => group.some(load => load.context.isCurrent()),
-                    ...(application ? { application } : {}), ...(cursor ? { cursor } : {}) });
-                if (outcome.kind === 'failed') {
-                    failure = outcome.failure;
-                    break;
-                }
-                for (const refusal of outcome.value.failures) {
-                    failures.set(refusal.teamId, homeDomainFailureFromActionFailure({ errorCode: refusal.error },
-                        'teams.credentials.entitled.list'));
-                }
-                for (const resource of outcome.value.resources) {
-                    const resources = resourcesByTeam.get(resource.teamId);
-                    if (resources) resources.push(resource);
-                    else resourcesByTeam.set(resource.teamId, [resource]);
-                }
-                cursor = outcome.value.nextCursor;
-            } while (cursor !== null);
-        } catch {
-            failure = { kind: 'unknown', retryable: true, code: null };
+        const demands = new Map<string, CredentialCatalogLoad[]>();
+        for (const load of group) {
+            const key = JSON.stringify([load.target.executionMachineId ?? null, load.target.application ?? null]);
+            const demand = demands.get(key);
+            if (demand) demand.push(load);
+            else demands.set(key, [load]);
         }
-        const observedAt = Date.now();
-        applyTeamCredentialResourceCatalogWave(group.filter(load => load.context.isCurrent()).map(({ target }) => {
-            const teamId = target.address.teamId;
-            // A later page failure cannot replace an already answered Team refusal.
-            const refused = failures.get(teamId) ?? failure;
-            return refused
-                ? { ...target, kind: 'failure', error: toSnapshotError(refused) }
-                : { ...target, kind: 'success', resources: resourcesByTeam.get(teamId) ?? [], observedAt };
-        }));
+        const waves = new Map<string, { teamSet: string; machine?: string; loads: CredentialCatalogLoad[] }>();
+        let generic: { teamSet: string; loads: CredentialCatalogLoad[] } | undefined;
+        for (const loads of demands.values()) {
+            const { executionMachineId, application } = loads[0]!.target;
+            const teamSet = JSON.stringify([...new Set(loads.map(load => load.target.address.teamId))].sort());
+            if (!application && executionMachineId === undefined) {
+                generic = { teamSet, loads };
+                continue;
+            }
+            const key = JSON.stringify([teamSet, executionMachineId ?? null]);
+            const wave = waves.get(key);
+            if (wave) wave.loads.push(...loads);
+            else waves.set(key, { teamSet, machine: executionMachineId, loads: [...loads] });
+        }
+        // Only equal Team sets share an application projection. Generic rows
+        // have no placement demand and may share any one matching wave.
+        if (generic) {
+            const { teamSet, loads } = generic;
+            const matching = [...waves.values()].find(wave => wave.teamSet === teamSet
+                && wave.loads.some(load => load.target.application !== undefined));
+            if (matching) matching.loads.unshift(...loads);
+            else waves.set(teamSet, { teamSet, loads });
+        }
+        await Promise.all([...waves.values()].map(({ machine, loads }) =>
+            loadCredentialCatalogWave(loads, machine, signal)));
     },
     shouldLoadOnObserve: ({ scope, address, application, executionMachineId, resourceId }) => {
         const current = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId);

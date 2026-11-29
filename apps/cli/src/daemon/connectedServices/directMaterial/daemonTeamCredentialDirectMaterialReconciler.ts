@@ -218,7 +218,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
         };
         for (const resource of resources) {
           signal?.throwIfAborted();
-          const source = resource.source!;
+          const source = resource.source;
           let members: readonly TeamCredentialSourceMemberV1[];
           if (source.kind === 'connected_account') {
             members = [connectedMember(source.target.account)];
@@ -320,7 +320,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
           }
         }
         let remaining = 0;
-        for (const resource of resources) {
+        for (const resource of wakeReason === 'request' ? resources : []) {
           let cursor: string | undefined;
           do {
             readsIssued.censusPages++;

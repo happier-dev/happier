@@ -4,8 +4,20 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { teamCredentialRecipientCatalogSql } from './resourceAccess';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 
+type SelectedResourceIdentity = Readonly<{ id: string; teamId: string }>;
+
+export async function readSelectedTeamCredentialResourceIdentitiesInTx(tx: Tx, resourceIds: readonly string[]) {
+    const rows: SelectedResourceIdentity[] = [];
+    for (const ids of portableQueryChunks({ values: [...new Set(resourceIds)], bindingsPerValue: 1 })) {
+        rows.push(...await tx.teamCredentialResource.findMany({
+            where: { id: { in: [...ids] } }, select: { id: true, teamId: true },
+        }));
+    }
+    return rows;
+}
+
 type ResourceSelection = Readonly<
-    | { kind: 'recipient'; accountId: string; teamIds: readonly string[]; resourceId?: string }
+    | { kind: 'recipient'; accountId: string; teamIds: readonly string[]; resourceId?: string; selectedResources?: readonly SelectedResourceIdentity[] }
     | { kind: 'custodian'; accountId: string; source?: TeamCredentialSourceLocatorV1; directOnly?: true }
 >;
 
@@ -66,12 +78,20 @@ export async function readTeamCredentialResourceCandidatesInTx(tx: Tx, input: Re
     const fixedBindings = teamCredentialRecipientCatalogSql({ accountId: selection.accountId,
         teamIds: [''], resourceId: selection.resourceId }).values.length - 1
         + input.limit + 1 + (after ? 1 : 0) + 1;
-    for (const teamIds of portableQueryChunks({ values: selection.teamIds, bindingsPerValue: 1, fixedBindings })) {
+    const admittedTeams = new Set(selection.teamIds);
+    const selections = selection.selectedResources !== undefined
+        ? portableQueryChunks({
+            values: selection.selectedResources.filter(row => admittedTeams.has(row.teamId)),
+            bindingsPerValue: 2, fixedBindings,
+        }).map(rows => ({ teamIds: [...new Set(rows.map(row => row.teamId))], ids: rows.map(row => row.id) }))
+        : portableQueryChunks({ values: selection.teamIds, bindingsPerValue: 1, fixedBindings })
+            .map(teamIds => ({ teamIds, ids: undefined }));
+    for (const { teamIds, ids } of selections) {
         const eligible = teamCredentialRecipientCatalogSql({ accountId: selection.accountId,
             teamIds, resourceId: selection.resourceId });
         const rows = await tx.$queryRaw<{ id: string }[]>(sql`
             SELECT ${idColumn} AS id FROM ${resourceTable} a
-            WHERE (${eligible} ${candidateIds.length === 0 ? sql`` : sql`OR ${idColumn} IN (${prismaRuntime.join(candidateIds)})`})
+            WHERE ((${eligible} ${ids ? sql`AND ${idColumn} IN (${prismaRuntime.join(ids)})` : sql``}) ${candidateIds.length === 0 ? sql`` : sql`OR ${idColumn} IN (${prismaRuntime.join(candidateIds)})`})
                 ${after ? sql`AND ${idColumn} > ${after.id}` : sql``}
             ORDER BY ${idColumn} ASC LIMIT ${input.limit + 1}
         `);

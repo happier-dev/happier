@@ -192,6 +192,7 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
     teamIds: readonly string[];
     application?: ProviderBrokerApplicationBindingV1;
+    applications?: readonly ProviderBrokerApplicationBindingV1[];
     executionMachineId?: string;
     cursor?: string;
     shouldContinue: () => boolean;
@@ -201,6 +202,7 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
         scope: params.scope,
         actionId: 'teams.credentials.entitled.list',
         input: { teamIds: params.teamIds, ...(params.application ? { application: params.application } : {}),
+            ...(params.applications ? { applications: params.applications } : {}),
             ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
             ...(params.cursor ? { cursor: params.cursor } : {}) },
         parse: value => TeamCredentialResourceDiscoveryPageV1Schema.parse(value),

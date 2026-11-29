@@ -35,7 +35,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   contributions: AgentSpawnPurposeContributions & Pick<ResolvedContributionRegistry, 'providersByContributionKey'>;
   applications: readonly ProviderBrokerApplicationBindingV1[];
   readCatalog(scope: Pick<Parameters<typeof readSessionTeamCredentialResourceCatalog>[0],
-    'teamIds' | 'resourceId' | 'applications'>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
+    'teamIds' | 'resourceId' | 'resourceIds' | 'applications'>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
 }>): Promise<NormalizedSessionTeamCredentialLaunch> {
   const typedModel = input.options.modelSelection?.v === 2 ? input.options.modelSelection : undefined;
   const options = typedModel ? { ...input.options, teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
@@ -65,8 +65,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   if (model && model.agentTargetKey !== input.agentTargetKey) {
     throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_target');
   }
-  // A binding that covers every selected purpose already names its entitlement.
-  // Legacy selections and launches using additional resources still need discovery.
+  // Keep the existing exact Team/offer contract when the binding names every selection.
   const exactResource = explicitModelBinding?.resourceId && explicitModelBinding.teamId
     && selectedPurposes.every(({ selection }) => selection.resourceId === explicitModelBinding.resourceId)
     ? { teamIds: [explicitModelBinding.teamId], resourceId: explicitModelBinding.resourceId } : {};
@@ -76,7 +75,14 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     ? input.applications.find(application => isSameTeamCredentialBrokerApplication(application, selectedApplication))
     : undefined;
   const catalogApplications = exactApplication ? [exactApplication] : input.applications;
-  const resources = await input.readCatalog({ ...exactResource, applications: catalogApplications }).catch(error => {
+  const resourceIds = [...new Set([
+    ...selectedPurposes.map(({ selection }) => selection.resourceId),
+    ...(explicitModelBinding?.resourceId ? [explicitModelBinding.resourceId] : []),
+  ])];
+  const resources = await input.readCatalog({
+    ...(exactResource.resourceId ? exactResource : { resourceIds }),
+    applications: catalogApplications,
+  }).catch(error => {
     if (error instanceof SessionTeamCredentialBindingRejectedError) throw error;
     throw projectTeamCredentialLaunchFailure(error, 'resource_catalog', 'provider_catalog_unavailable');
   });

@@ -3,7 +3,7 @@ import { computeTeamCredentialSourceMemberKeyV1, matchesTeamCredentialSourceVers
 import { TeamCredentialDeliveryModeV1Schema, TeamCredentialDisclosureCeilingV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceAudienceGrantV1Schema, TeamCredentialResourceMemberGrantV1Schema, TeamCredentialResourceSummaryV1Schema, TeamCredentialSessionUsePolicyV1Schema, decodeTeamCredentialResourcesCursorV1, encodeTeamCredentialResourcesCursorV1, teamCredentialResourcesQueryKeyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialSourceBindingV1Schema, type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
-import { readTeamCredentialResourceCandidatesInTx, teamCredentialAudienceDeliveryWhere } from './resourceCandidateRead';
+import { readSelectedTeamCredentialResourceIdentitiesInTx, readTeamCredentialResourceCandidatesInTx, teamCredentialAudienceDeliveryWhere } from './resourceCandidateRead';
 import { readTeamCredentialAllowedRoutes, readTeamCredentialDeliveryConfiguration } from './resourceDeliveryRead';
 import { readManagedNativeCredentialTargetInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { TeamCredentialSourceResourceAdministrationV1Schema, teamCredentialSourceLocatorKeyV1, teamCredentialSourceLocatorV1, type TeamCredentialSourceLocatorV1 } from '@happier-dev/protocol/teams';
@@ -997,23 +997,50 @@ export async function readTeamCredentialCatalogInTx(tx: Tx, input: CredentialRea
     return readAdmittedTeamCredentialCatalogInTx(tx, { ...input, teamIds: [input.teamId], queryKey, selectedTeamScope: true });
 }
 
-/** One Account/application read; the existing authority and qualification owners decide every Team. */
+/** Qualify the requested Teams once for the shared recipient candidate window. */
 export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<CredentialReadInput, 'teamId'> & Readonly<{
     teamIds: readonly string[];
+    resourceIds?: readonly string[];
+    applications?: readonly ProviderBrokerApplicationBindingV1[];
 }>) {
-    const teamIds = [...new Set(input.teamIds)];
-    const actors = await resolveTeamActorContextsInTx(tx, { teamIds, actorAccountId: input.actorAccountId });
-    const visible = teamIds.flatMap(teamId => {
+    const requestedTeams = new Set(input.teamIds);
+    const selectedResources = input.resourceIds === undefined ? undefined
+        : await readSelectedTeamCredentialResourceIdentitiesInTx(tx, input.resourceIds);
+    const teamIds = requestedTeams.size > 0 || selectedResources === undefined ? [...requestedTeams]
+        : [...new Set(selectedResources.map(row => row.teamId))];
+    const teamKey = JSON.stringify([...requestedTeams].sort());
+    const legacyApplicationKey = input.application ? JSON.stringify(input.application) : '';
+    const queryKey = `v1:credential-discovery:${teamKey}:${legacyApplicationKey}`
+        + (input.applications ? `:applications:${JSON.stringify(input.applications)}` : '')
+        + (input.resourceIds ? `:resources:${JSON.stringify([...new Set(input.resourceIds)].sort())}` : '');
+    // For inferred Teams, audience eligibility must precede qualification
+    // failures so a guessed resource ID doesn't expose an unrelated Team.
+    let selectedWindow: Awaited<ReturnType<typeof readTeamCredentialResourceCandidatesInTx>> | undefined;
+    if (selectedResources !== undefined) {
+        const decoded = input.cursor ? decodeTeamCredentialResourcesCursorV1(input.cursor, queryKey) : null;
+        if (decoded?.status === 'invalid') return { ok: false as const, error: 'invalid_resource_input' as const };
+        selectedWindow = await readTeamCredentialResourceCandidatesInTx(tx, {
+            selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds, selectedResources },
+            after: decoded?.status === 'ok' ? decoded.cursor : null,
+            limit: input.limit ?? 50,
+        });
+    }
+    const qualificationTeamIds = [...new Set([
+        ...requestedTeams,
+        ...(selectedWindow?.slice(0, input.limit ?? 50).map(row => row.teamId) ?? []),
+    ])];
+    const actors = await resolveTeamActorContextsInTx(tx, { teamIds: qualificationTeamIds, actorAccountId: input.actorAccountId });
+    const visible = qualificationTeamIds.flatMap(teamId => {
         const actor = actors.get(teamId);
         return actor?.capabilities.viewTeam ? [actor] : [];
     });
     const qualifications = await qualifyTeamCredentialOperationsInTx(tx, visible, input.authentication);
     const admittedTeamIds: string[] = [];
     const failures: Array<{ teamId: string; error: TeamCredentialErrorCodeV1 }> = [];
-    for (const teamId of teamIds) {
+    for (const teamId of qualificationTeamIds) {
         const actor = actors.get(teamId);
         if (!actor?.capabilities.viewTeam) {
-            failures.push({ teamId, error: 'not_found_or_not_visible' });
+            if (requestedTeams.has(teamId)) failures.push({ teamId, error: 'not_found_or_not_visible' });
             continue;
         }
         const qualification = qualifications.get(teamId);
@@ -1024,8 +1051,8 @@ export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<Creden
         admittedTeamIds.push(teamId);
     }
     const result = await readAdmittedTeamCredentialCatalogInTx(tx, {
-        ...input, teamIds: admittedTeamIds,
-        queryKey: `v1:credential-discovery:${JSON.stringify([...teamIds].sort())}:${input.application ? JSON.stringify(input.application) : ''}`,
+        ...input, teamIds: admittedTeamIds, queryKey, selectedWindow,
+        includeApplicationProjection: input.applications !== undefined,
     });
     return result.ok ? { ...result, page: { ...result.page, failures } } : result;
 }
@@ -1035,6 +1062,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     teamIds: readonly string[];
     queryKey: string;
     selectedTeamScope?: true;
+    selectedWindow?: Awaited<ReturnType<typeof readTeamCredentialResourceCandidatesInTx>>;
+    includeApplicationProjection?: boolean;
 }>) {
     const limit = input.limit ?? 50;
     const queryKey = input.queryKey;
@@ -1043,11 +1072,15 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     const after = decoded?.status === 'ok' ? decoded.cursor : null;
     const projected: Array<{ row: ResourceRow; resource: NonNullable<Awaited<ReturnType<typeof projectCatalogEntryInTx>>> }> = [];
     const projectionFactsByResourceId = new Map<string, Parameters<NonNullable<Parameters<typeof projectCatalogEntryInTx>[7]>>[0]>();
-    const candidateWindow = await readTeamCredentialResourceCandidatesInTx(tx, {
+    const candidateWindow = input.selectedWindow ?? await readTeamCredentialResourceCandidatesInTx(tx, {
         selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds: input.teamIds, resourceId: input.resourceId }, after, limit,
     });
     const hasMoreCandidates = candidateWindow.length > limit;
-    const candidates = candidateWindow.slice(0, limit);
+    const candidatePage = candidateWindow.slice(0, limit);
+    const candidates = input.selectedWindow ? (() => {
+        const admittedTeams = new Set(input.teamIds);
+        return candidatePage.filter(row => admittedTeams.has(row.teamId));
+    })() : candidatePage;
     if (candidates.length > 0) {
         const audiences = await readAudiencesInTx(tx, candidates.map(row => row.id));
         const candidateSources = candidates.map(row => {
@@ -1158,15 +1191,13 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
         } }] : []));
     }
     const selected = projected.slice(0, limit);
-    const rows = selected.map(value => value.row);
     const resources = selected.map(value => value.resource);
-    const lastProcessedRow = candidates.at(-1) ?? null;
+    const lastProcessedRow = candidatePage.at(-1) ?? null;
     const projectionRequests: TeamCredentialCatalogProjectionRequest[] = [];
     const nativeTargetsByCustodian = new Map<string, ReturnType<typeof readManagedNativeCredentialTargetInTx>>();
-    if (input.application) {
-        for (const row of rows) {
-            const resource = resources.find((candidate) => candidate.id === row.id);
-            if (!resource) continue;
+    const unavailableNativeResourceIds = new Set<string>();
+    if (input.application || input.includeApplicationProjection) {
+        for (const { row, resource } of selected) {
             if (sourceRequiresReconnect(resource.readiness)) continue;
             const facts = projectionFactsByResourceId.get(row.id);
             if (!facts || facts.entitlement.allowedRoutes.length === 0) continue;
@@ -1212,9 +1243,11 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                 if (nativeTarget) projectionRequests.push({ ...base, deliveryMode: 'vendor-native',
                     nativeTarget,
                     directMaterialReferences: [] });
-                else {
+                else if (input.application) {
                     resource.deliveryUnavailableReason = 'provider_credential_transport_unavailable';
                     resource.recoveryAction = 'choose_another_resource';
+                } else {
+                    unavailableNativeResourceIds.add(resource.id);
                 }
             }
         }
@@ -1224,7 +1257,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
         nextCursor: hasMoreCandidates && lastProcessedRow ? encodeTeamCredentialResourcesCursorV1({
             queryKey, id: lastProcessedRow.id,
         }) : null,
-    }, projectionRequests,
+    }, projectionRequests, unavailableNativeResourceIds,
     // Private inputs for the route's live placement projection; never serialized
     // into the recipient DTO or used as a second entitlement decision.
     brokerReadinessRequests: selected.flatMap(({ row, resource }) => resource.mayBroker
@@ -1509,7 +1542,7 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     authentication: TeamOperationAuthenticationContext;
     cursor?: string;
     limit?: number;
-}> & Readonly<{ source: TeamCredentialSourceLocatorV1; scope?: never } | { scope: 'custodian'; source?: never }>) {
+}> & Readonly<{ source: TeamCredentialSourceLocatorV1; scope?: never } | { scope: 'custodian'; source?: never; projection?: 'sources' }>) {
     const account = await tx.account.findUnique({
         where: { id: input.actorAccountId },
         select: { status: true, name: true, username: true },
@@ -1552,6 +1585,20 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
             qualification: qualifications.get(teamId) ?? { ok: false as const },
         }] as const;
     }));
+    const nextCursor = candidateWindow.length > limit && lastProcessedCandidate ? encodeTeamCredentialResourcesCursorV1({
+        queryKey, id: lastProcessedCandidate.id,
+    }) : null;
+    if (input.scope === 'custodian' && input.projection === 'sources') {
+        const directSources = pageRows.flatMap(row => {
+            if (!actors.get(row.teamId)?.qualification.ok) return [];
+            const source = readTeamCredentialSourceBinding(row.sourceBindingJson);
+            const delivery = readTeamCredentialDeliveryConfiguration(row.disclosureCeiling);
+            return source.success && delivery.success && delivery.data.policy.preferredAllowedModes.includes('direct')
+                ? [{ id: row.id, teamId: row.teamId, source: source.data }] : [];
+        });
+        // Source eligibility/currentness is checked on preparation and publication.
+        return { ok: true as const, readinessResources: [], page: { resources: [], nextCursor }, directSources };
+    }
     const parsedSources = pageRows.map(row => {
         const parsed = readTeamCredentialSourceBinding(row.sourceBindingJson);
         return parsed.success ? parsed.data : null;
@@ -1606,9 +1653,7 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
         readinessResources: resources.map(row => row.readinessResource),
         page: {
             resources: resources.map(row => row.resource),
-            nextCursor: candidateWindow.length > limit && lastProcessedCandidate ? encodeTeamCredentialResourcesCursorV1({
-                queryKey, id: lastProcessedCandidate.id,
-            }) : null,
+            nextCursor,
         },
     };
 }

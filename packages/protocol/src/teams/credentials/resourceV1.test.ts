@@ -620,6 +620,25 @@ describe('TeamCredentialResourcePageV1Schema', () => {
       failures: [{ teamId: 'team-2', error: 'forbidden', authority: 'owner' }] }).success).toBe(false);
   });
 
+  it('adds bounded selected and batched discovery to the same strict V1 envelopes', () => {
+    const application = {
+      agentTargetKey: 'agent:happier.agent.codex/codex',
+      implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+      endpointTemplateId: 'responses',
+      protocol: 'openai-responses',
+    } as const;
+    const applications = [application, { ...application, endpointTemplateId: 'alternate' }];
+    expect(TeamCredentialResourceDiscoverInputV1Schema.parse({ teamIds: [], resourceIds: ['selected'], applications }))
+      .toMatchObject({ teamIds: [], resourceIds: ['selected'], applications, limit: 50 });
+    for (const input of [{ applications: [] }, { applications, application }, { resourceIds: [] }]) {
+      expect(TeamCredentialResourceDiscoverInputV1Schema.safeParse({ teamIds: [], ...input }).success).toBe(false);
+    }
+    expect(TeamCredentialResourceDiscoveryPageV1Schema.parse({
+      resources: [], failures: [], nextCursor: null,
+      applicationPages: applications.map(() => ({ resources: [], nextCursor: null })),
+    }).applicationPages).toHaveLength(2);
+  });
+
   it('keeps a corrupt recipient row visible when no source identity can be parsed safely', () => {
     const row = TeamCredentialResourceCatalogEntryV1Schema.parse({
       id: 'resource-corrupt', teamId: 'team-1', displayName: plainReadLabel('Unavailable source'),

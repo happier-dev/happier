@@ -186,6 +186,10 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const selected = await read();
         expect(selected.statusCode, selected.body).toBe(200);
         expect(selected.json().resources.map((row: { id: string }) => row.id)).toEqual([owned.id]);
+        const lean = await post('/v1/teams/credential-resources/list', owner.id,
+            { scope: 'custodian', filter: 'direct', projection: 'sources' });
+        expect(lean.statusCode, lean.body).toBe(200);
+        expect(lean.json()).toMatchObject({ resources: [], directSources: [{ id: owned.id, teamId: team.id, source }] });
         const forged = await post('/v1/teams/credential-resources/list', owner.id,
             { scope: 'custodian', filter: 'direct', custodianAccountId: foreign.id });
         expect(forged.statusCode).toBe(400);
@@ -716,6 +720,50 @@ describe("Team credential resource routes (SQLite integration)", () => {
             expect(rpcCount).toBe(0);
             expect(rooms).toHaveLength(4);
             expect(rooms.every(room => room === getMachineSocketRoom(owner.id, broker.id))).toBe(true);
+            rooms.length = 0;
+            const unrelated = await db.team.create({ data: { name: "Unrelated private resource Team" } });
+            const excluded = await db.teamCredentialResource.create({ data: {
+                teamId: unrelated.id, custodianAccountId: owner.id, displayName: "Hidden resource",
+                sourceBindingJson: "{}", allMembersDeliveryMode: "brokered",
+                disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            } });
+            const unselected = await db.teamCredentialResource.create({ data: {
+                teamId: team.id, custodianAccountId: owner.id, displayName: "Other resource",
+                sourceBindingJson: "{}", allMembersDeliveryMode: "brokered",
+                disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            } });
+            const batched = await post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, recipient.id, {
+                teamIds: [], resourceIds: [resource.id, excluded.id, "unknown-resource"],
+                applications: [application, { ...application, endpointTemplateId: "alternate" }],
+            });
+            expect(batched.statusCode, batched.body).toBe(200);
+            const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(batched.json());
+            expect(page.resources.map(entry => entry.id)).toEqual([resource.id]);
+            expect(page.failures).toEqual([]);
+            expect(page.applicationPages?.map(result => result.resources.map(entry => entry.id)))
+                .toEqual([[resource.id], [resource.id]]);
+            expect(batched.body).not.toContain(unrelated.id);
+            expect(batched.body).not.toContain(unselected.id);
+            expect(rooms).toEqual([getMachineSocketRoom(owner.id, broker.id)]);
+            expect(rpcCount).toBe(0);
+
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
+                disclosureCeiling: "direct_allowed", allMembersDeliveryMode: "both",
+            } });
+            rooms.length = 0;
+            const lean = await post("/v1/teams/credential-resources/list", owner.id, {
+                scope: "custodian", filter: "direct", projection: "sources",
+            });
+            expect(lean.statusCode, lean.body).toBe(200);
+            expect(lean.json()).toMatchObject({
+                resources: [], directSources: [{ id: resource.id, teamId: team.id,
+                    source: { kind: "connected_account", credentialIncarnation: credential.id } }],
+            });
+            expect(rooms).toEqual([]);
+            expect(rpcCount).toBe(0);
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
+                disclosureCeiling: "brokered_only", allMembersDeliveryMode: null,
+            } });
             const administration = await post("/v1/teams/credential-resources/get", owner.id, { resourceId: resource.id });
             expect(administration.statusCode, administration.body).toBe(200);
             expect(administration.json()).toMatchObject({ sourceOwnerDisplayName: "Rina Okafor" });

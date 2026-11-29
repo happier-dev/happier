@@ -816,7 +816,7 @@ export function registerTeamCredentialResourceRoutes(
         const authentication = readTeamOperationAuthenticationFromRequest(request);
         const selection = body.data;
         const result = await inReadSnapshot(tx => 'scope' in selection ? readTeamCredentialCustodianResourcePageInTx(tx, {
-                actorAccountId: request.userId, authentication, cursor: selection.cursor, limit: selection.limit,
+                actorAccountId: request.userId, authentication, cursor: selection.cursor, limit: selection.limit, projection: selection.projection,
             }) : readTeamCredentialResourcePageInTx(tx, {
                 teamId: selection.teamId,
                 cursor: selection.cursor,
@@ -826,6 +826,7 @@ export function registerTeamCredentialResourceRoutes(
                 authentication,
             }));
             if (!result.ok) return fail(reply, result.error);
+            if ('directSources' in result.page) return reply.send(result.page);
             const enriched = await projectTeamCredentialBrokerAdministrationReadiness(
                 app,
                 request.userId,
@@ -1199,6 +1200,23 @@ export function registerTeamCredentialResourceRoutes(
         }));
         if (!result.ok) return fail(reply, result.error);
         const current = await projectTeamCredentialCatalogBrokerReadiness(app, result);
+        if (body.data.applications) {
+            const applicationPages = await Promise.all(body.data.applications.map(application => {
+                // The application projector owns its mutable rows and per-application refusals.
+                const page = { nextCursor: current.page.nextCursor, resources: current.page.resources.map(resource => ({
+                    ...resource,
+                    providerModels: [...resource.providerModels],
+                    ...(result.unavailableNativeResourceIds.has(resource.id) ? {
+                        deliveryUnavailableReason: 'provider_credential_transport_unavailable' as const,
+                        recoveryAction: 'choose_another_resource' as const,
+                    } : {}),
+                })) };
+                return current.projectionRequests.length > 0
+                    ? projectTeamCredentialCatalogModels(app, { ...current, page }, application)
+                    : page;
+            }));
+            return reply.send({ ...current.page, failures: result.page.failures, applicationPages });
+        }
         const page = body.data.application && current.projectionRequests.length > 0
             ? await projectTeamCredentialCatalogModels(app, current, body.data.application) : current.page;
         return reply.send({ ...page, failures: result.page.failures });

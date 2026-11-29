@@ -193,7 +193,7 @@ describe('Team credential resource observations', () => {
         } finally { first(); releaseOther(); releaseReturned(); }
     });
 
-    it('delivers each confirmed 50-Team application set to its still-mounted catalog without redispatch', async () => {
+    it('delivers one confirmed 50-Team application set to its still-mounted catalog without redispatch', async () => {
         await home.requireUiApproval(scope.serverId, 'teams.credentials.entitled.list');
         const addresses = Array.from({ length: 50 }, (_, index) => createTeamAddress(scope.serverId, `team-${index}`)!);
         const application = {
@@ -201,18 +201,19 @@ describe('Team credential resource observations', () => {
             implementationIdentity: { pluginId: 'happier.provider.test', localId: 'test' },
             endpointTemplateId: 'responses', protocol: 'openai-responses',
         } as const;
-        home.answer(scope.serverId, DISCOVER, { select: input => ({ body: {
-            resources: addresses.map(target => ({
-                ...catalogResource(`${target.teamId}-${typeof input === 'object' && input !== null && 'application' in input ? 'app' : 'generic'}`),
-                teamId: target.teamId,
-            })), nextCursor: null, failures: [],
-        } }) });
+        const rows = (suffix: string) => addresses.map(target => ({
+            ...catalogResource(`${target.teamId}-${suffix}`), teamId: target.teamId,
+        }));
+        home.answer(scope.serverId, DISCOVER, { body: {
+            resources: rows('generic'), nextCursor: null, failures: [],
+            applicationPages: [{ resources: rows('app'), nextCursor: null }],
+        } });
         const releases = addresses.flatMap(target => [
             observeTeamCredentialResourceCatalog(scope, target),
             observeTeamCredentialResourceCatalog(scope, target, application),
         ]);
         try {
-            await waitForHomeGovernance(() => expect(confirmations.length).toBe(2));
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(1));
             expect(home.requestsFor(DISCOVER)).toHaveLength(0);
             for (const artifact of confirmations) {
                 artifact.resolve(true);
@@ -227,12 +228,107 @@ describe('Team credential resource observations', () => {
                     .toMatchObject({ status: 'ready', stale: false,
                         data: [{ id: `${target.teamId}-${app ? 'app' : 'generic'}` }], error: null });
             }
-            expect(confirmations.length).toBe(2);
+            expect(confirmations.length).toBe(1);
             const requests = home.requestsFor(DISCOVER);
-            expect(requests).toHaveLength(2);
-            expect(requests.map(request => request.input)).toEqual(expect.arrayContaining([
-                expect.objectContaining({ teamIds: addresses.map(target => target.teamId) }),
-                expect.objectContaining({ teamIds: addresses.map(target => target.teamId), application }),
+            expect(requests).toHaveLength(1);
+            expect(requests[0]?.input).toMatchObject({
+                teamIds: addresses.map(target => target.teamId), applications: [application],
+            });
+        } finally { releases.forEach(release => release()); }
+    });
+
+    it('coalesces the generic and two application catalogs admitted together', async () => {
+        const applications = ['responses', 'alternate'].map(endpointTemplateId => ({
+            agentTargetKey: 'agent:happier.agent.codex/codex',
+            implementationIdentity: { pluginId: 'happier.provider.test', localId: 'test' },
+            endpointTemplateId, protocol: 'openai-responses' as const,
+        }));
+        home.answer(scope.serverId, DISCOVER, { body: {
+            resources: [catalogResource('generic')], nextCursor: null, failures: [],
+            applicationPages: applications.map(application => ({
+                resources: [catalogResource(application.endpointTemplateId)], nextCursor: null,
+            })),
+        } });
+        const releases = [undefined, ...applications].map(application =>
+            observeTeamCredentialResourceCatalog(scope, address, application, application ? 'machine' : undefined));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(home.requestsFor(DISCOVER)).toHaveLength(1);
+                for (const application of [undefined, ...applications]) {
+                    expect(getTeamCredentialResourceCatalogSnapshot(scope, address, application, application ? 'machine' : undefined))
+                        .toMatchObject({ status: 'ready', data: [{ id: application?.endpointTemplateId ?? 'generic' }] });
+                }
+            });
+            expect(home.requestsFor(DISCOVER)[0]?.input).toMatchObject({ applications, executionMachineId: 'machine' });
+        } finally { releases.forEach(release => release()); }
+    });
+
+    it('publishes an issued generic read while the later application wave is pending', async () => {
+        const applications = ['responses', 'alternate'].map(endpointTemplateId => ({
+            agentTargetKey: 'agent:happier.agent.codex/codex',
+            implementationIdentity: { pluginId: 'happier.provider.test', localId: 'test' },
+            endpointTemplateId, protocol: 'openai-responses' as const,
+        }));
+        const genericRead = createDeferred<void>();
+        const applicationRead = createDeferred<void>();
+        home.answer(scope.serverId, DISCOVER, { select: async input => {
+            if (typeof input === 'object' && input !== null && ('applications' in input || 'application' in input)) {
+                await applicationRead.promise;
+                return { body: { resources: [], failures: [], nextCursor: null, applicationPages: applications.map(application => ({
+                    resources: [catalogResource(application.endpointTemplateId)], nextCursor: null,
+                })) } };
+            }
+            await genericRead.promise;
+            return { body: { resources: [catalogResource('generic')], nextCursor: null, failures: [] } };
+        } });
+        const releaseGeneric = observeTeamCredentialResourceCatalog(scope, address);
+        const releases: Array<() => void> = [];
+        try {
+            await waitForHomeGovernance(() => expect(home.requestsFor(DISCOVER)).toHaveLength(1));
+            releases.push(...applications.map(application => observeTeamCredentialResourceCatalog(scope, address, application)));
+            await waitForHomeGovernance(() => expect(home.requestsFor(DISCOVER)).toHaveLength(2));
+            genericRead.resolve();
+            await waitForHomeGovernance(() => expect(getTeamCredentialResourceCatalogSnapshot(scope, address))
+                .toMatchObject({ status: 'ready', data: [{ id: 'generic' }] }));
+            expect(getTeamCredentialResourceCatalogSnapshot(scope, address, applications[0])?.status).toBe('loading');
+            applicationRead.resolve();
+            await waitForHomeGovernance(() => {
+                for (const application of applications) {
+                    expect(getTeamCredentialResourceCatalogSnapshot(scope, address, application))
+                        .toMatchObject({ status: 'ready', data: [{ id: application.endpointTemplateId }] });
+                }
+            });
+        } finally {
+            genericRead.resolve(); applicationRead.resolve();
+            releaseGeneric(); releases.forEach(release => release());
+        }
+    });
+
+    it('retries the same Team and application through the legacy discovery shape on an older Home', async () => {
+        const application = {
+            agentTargetKey: 'agent:happier.agent.codex/codex',
+            implementationIdentity: { pluginId: 'happier.provider.test', localId: 'test' },
+            endpointTemplateId: 'responses', protocol: 'openai-responses',
+        } as const;
+        home.answer(scope.serverId, DISCOVER, { select: input => {
+            if (typeof input === 'object' && input !== null && 'applications' in input) {
+                return { status: 400, body: { error: 'invalid_resource_input' } };
+            }
+            const applicationRead = typeof input === 'object' && input !== null && 'application' in input;
+            return { body: { resources: [catalogResource(applicationRead ? 'app' : 'generic')], nextCursor: null, failures: [] } };
+        } });
+        const releases = [undefined, application].map(app => observeTeamCredentialResourceCatalog(scope, address, app));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.data).toMatchObject([{ id: 'generic' }]);
+                expect(getTeamCredentialResourceCatalogSnapshot(scope, address, application)?.data).toMatchObject([{ id: 'app' }]);
+            });
+            const [batched, ...legacy] = home.requestsFor(DISCOVER).map(request => request.input);
+            expect(batched).toEqual({ teamIds: [address.teamId], applications: [application] });
+            expect(legacy).toHaveLength(2);
+            expect(legacy).toEqual(expect.arrayContaining([
+                { teamIds: [address.teamId] },
+                { teamIds: [address.teamId], application },
             ]));
         } finally { releases.forEach(release => release()); }
     });

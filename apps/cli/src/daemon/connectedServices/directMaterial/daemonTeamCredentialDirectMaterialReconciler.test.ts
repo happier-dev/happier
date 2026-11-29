@@ -45,6 +45,7 @@ import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/s
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ConnectedAccountCatalogRecordV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import {
+  fetchTeamCredentialDirectMaterialCensus,
   fetchTeamCredentialDirectMaterialPreparation,
   withdrawTeamCredentialDirectMaterial,
 } from './teamCredentialDirectMaterialHttp';
@@ -369,7 +370,7 @@ describe('daemon Team credential direct-material reconciler', () => {
       expect(passRecords()).toEqual([['[DAEMON RUN] Team credential direct-material pass', {
         wakeReason: 'startup', observerCurrent: true, selectedServiceCount: 5,
         readsIssued: { teamPages: 0, resourcePages: 1, qualifiedAccountLists: 5,
-          qualifiedGroupReads: 0, preparationPages: 20, censusPages: 20 },
+          qualifiedGroupReads: 0, preparationPages: 20, censusPages: 0 },
       }]]);
       homeDomainAction.mockClear(); listAccounts.mockClear();
       for (let index = 0; index < 25; index++) {
@@ -445,7 +446,7 @@ describe('daemon Team credential direct-material reconciler', () => {
         wakeReason: 'source-snapshot', observerCurrent: true, selectedServiceCount: 5,
         ...sourceChanges.mock.calls.at(-1)?.[2],
         readsIssued: { teamPages: 0, resourcePages: 1, qualifiedAccountLists: 5,
-          qualifiedGroupReads: 0, preparationPages: 20, censusPages: 20 },
+          qualifiedGroupReads: 0, preparationPages: 20, censusPages: 0 },
       });
       commitActiveConnectedAccountCatalog({ ...incumbent, key: 'configurations', catalog: { ...configurationCatalog, revision: 2 } });
       await Promise.all(passes);
@@ -468,7 +469,7 @@ describe('daemon Team credential direct-material reconciler', () => {
         wakeReason: 'account-changes', observerCurrent: false, selectedServiceCount: 5,
         accountInvalidationReason: 'changes',
         readsIssued: { teamPages: 0, resourcePages: 1, qualifiedAccountLists: 5,
-          qualifiedGroupReads: 0, preparationPages: 20, censusPages: 20 },
+          qualifiedGroupReads: 0, preparationPages: 20, censusPages: 0 },
       });
       listAccounts.mockResolvedValue({ accounts: [] });
       await owner.reconcile();
@@ -596,14 +597,17 @@ describe('daemon Team credential direct-material reconciler', () => {
       // preparation must use its existing delivery filter on every page.
       expect(input.filter).toBe('direct');
       expect(input.scope).toBe('custodian');
+      expect(input).toMatchObject({ projection: 'sources' });
       const page = TeamCredentialResourcePageV1Schema.parse(input?.cursor === 'page-two'
         ? {
-          resources: [owned],
+          resources: [],
+          directSources: [{ id: owned.id, teamId: owned.teamId, source: owned.source }],
           viewer: { manageCredentials: false, offerOwnCredential: true },
           nextCursor: null,
         }
         : {
           resources: [],
+          directSources: [],
           viewer: { manageCredentials: false, offerOwnCredential: true },
           nextCursor: 'page-two',
         });
@@ -623,7 +627,11 @@ describe('daemon Team credential direct-material reconciler', () => {
       nextCursor: null,
     } as never);
 
-    await expect(reconciler(homeDomainAction).reconcile()).resolves.toMatchObject({ prepared: 0, failures: [] });
+    vi.mocked(fetchTeamCredentialDirectMaterialCensus).mockClear().mockResolvedValueOnce({
+      recipients: [{ readiness: 'preparing' }], nextCursor: null,
+    } as never);
+    await expect(reconciler(homeDomainAction).reconcile()).resolves.toMatchObject({ prepared: 0, remaining: 1, failures: [] });
+    expect(fetchTeamCredentialDirectMaterialCensus).toHaveBeenCalledTimes(1);
 
     expect(fetchTeamCredentialDirectMaterialPreparation).toHaveBeenCalledTimes(1);
     expect(fetchTeamCredentialDirectMaterialPreparation).toHaveBeenCalledWith(
