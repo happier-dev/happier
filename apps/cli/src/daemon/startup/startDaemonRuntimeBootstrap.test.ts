@@ -1,3 +1,4 @@
+import * as tailscaleCommands from '@happier-dev/cli-common/tailscale';
 import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from "@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator";
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -107,6 +108,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     stubQuotaFeatureHttp(false);
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     resetServerFeaturesClientForTests();
@@ -128,6 +130,8 @@ describe('startDaemonRuntimeBootstrap', () => {
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT', String(await reserveEphemeralPort()));
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_TAILSCALE_SERVE_ENABLED', 'true');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
+    const probe = vi.spyOn(tailscaleCommands, 'runTailscaleStatusJson')
+      .mockResolvedValue(tailscaleCommands.parseTailscaleStatusJson('{"BackendState":"Stopped"}'));
     const encodeClaim = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
     const capturedToken = `${encodeClaim({ alg: 'none' })}.${encodeClaim({ sub: 'alice' })}.signature`;
     let published: unknown;
@@ -156,6 +160,17 @@ describe('startDaemonRuntimeBootstrap', () => {
       connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore: createProviderAccountUsageStore(),
     });
+    try {
+      expect(probe).not.toHaveBeenCalled();
+      let publishedTransferState = result.initialDaemonState;
+      await result.transferRuntimeStatePublisher.attachApiMachine({
+        async updateDaemonState(update) { publishedTransferState = update(publishedTransferState); },
+      });
+      await result.observeInitialTailscaleTransferState();
+      expect(probe).toHaveBeenCalledOnce();
+      expect(publishedTransferState.transfer?.listenerClasses.tailscale_serve_https)
+        .toMatchObject({ enabled: false, active: false, available: true });
+    } finally { probe.mockRestore(); }
     expect(published).toMatchObject({ machineId: 'machine-1', runtimeId: 'runtime-1', accountId: 'alice' });
     expect(recoveryActivated).toBe(true);
     expect(JSON.stringify(published)).not.toContain(capturedToken);

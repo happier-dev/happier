@@ -10,9 +10,9 @@ import type { DaemonTransferListenerState } from '@/api/types';
 import { tailscaleCommandFailureDiagnostic } from '@/integrations/tailscale/tailscaleCommand';
 
 type ResolveTailscaleTransferListenerStateDeps = Readonly<{
-  runTailscaleStatusJson?: (params?: Readonly<{ env?: NodeJS.ProcessEnv }>) => Promise<TailscaleStatusSnapshot>;
-  runTailscaleServeStatus?: (params?: Readonly<{ env?: NodeJS.ProcessEnv }>) => Promise<string>;
-  runTailscaleServeDisable?: (params: Readonly<{ env?: NodeJS.ProcessEnv; servePath?: string; httpsPort?: number }>) => Promise<void>;
+  runTailscaleStatusJson?: (params?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal }>) => Promise<TailscaleStatusSnapshot>;
+  runTailscaleServeStatus?: (params?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal }>) => Promise<string>;
+  runTailscaleServeDisable?: (params: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal; servePath?: string; httpsPort?: number }>) => Promise<void>;
 }>;
 
 function buildLoopbackTransferUrl(transferPort: number): string | null {
@@ -29,6 +29,7 @@ export async function resolveTailscaleTransferListenerState(params: Readonly<{
   servePath: string;
   httpsPort: number;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
 }> & ResolveTailscaleTransferListenerStateDeps): Promise<DaemonTransferListenerState> {
   const internalTransferUrl = buildLoopbackTransferUrl(params.transferPort);
   if (!internalTransferUrl) {
@@ -44,6 +45,7 @@ export async function resolveTailscaleTransferListenerState(params: Readonly<{
   try {
     status = await (params.runTailscaleStatusJson ?? runTailscaleStatusJson)({
       ...(params.env ? { env: params.env } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
     });
   } catch (error) {
     const diagnostic = tailscaleCommandFailureDiagnostic(error);
@@ -70,10 +72,12 @@ export async function resolveTailscaleTransferListenerState(params: Readonly<{
     };
   }
 
+  params.signal?.throwIfAborted();
   let serveStatus = '';
   try {
     serveStatus = await (params.runTailscaleServeStatus ?? runTailscaleServeStatus)({
       ...(params.env ? { env: params.env } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
     });
   } catch (error) {
     const diagnostic = tailscaleCommandFailureDiagnostic(error);
@@ -96,9 +100,11 @@ export async function resolveTailscaleTransferListenerState(params: Readonly<{
   );
 
   if (!params.enabled && configured) {
+    params.signal?.throwIfAborted();
     try {
       await (params.runTailscaleServeDisable ?? runTailscaleServeDisable)({
         ...(params.env ? { env: params.env } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
         servePath: params.servePath,
         httpsPort: params.httpsPort,
       });

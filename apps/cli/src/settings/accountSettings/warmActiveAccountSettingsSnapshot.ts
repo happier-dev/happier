@@ -1,7 +1,7 @@
 import type { StoredCredentials } from '@/persistence';
 import { logger as defaultLogger } from '@/ui/logger';
 
-import { getActiveAccountSettingsSnapshot } from './activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from './activeAccountSettingsSnapshot';
 import { refreshAccountSettingsForMinimumVersion } from './refreshAccountSettingsForMinimumVersion';
 import { hydrateNotificationChannelCatalogForActiveAccount } from '@/settings/notifications/hydrateNotificationChannelCatalog';
 
@@ -10,6 +10,13 @@ type WarmLogger = Readonly<{
 }>;
 
 type WarmDeps = NonNullable<Parameters<typeof refreshAccountSettingsForMinimumVersion>[0]['deps']>;
+
+const notificationWarmup = new WeakMap<StoredCredentials, Readonly<{
+  lifetimeToken: number;
+  settingsVersion: number;
+  signal?: AbortSignal;
+  hydration: ReturnType<typeof hydrateNotificationChannelCatalogForActiveAccount>;
+}>>();
 
 /**
  * Best-effort population of the daemon's in-memory account-settings snapshot through the
@@ -30,6 +37,8 @@ export async function warmActiveAccountSettingsSnapshotBestEffort(params: Readon
   credentials: StoredCredentials;
   logger?: WarmLogger;
   deps?: Partial<WarmDeps>;
+  notificationChannels?: 'background';
+  signal?: AbortSignal;
 }>): Promise<boolean> {
   const logger = params.logger ?? defaultLogger;
   try {
@@ -46,10 +55,37 @@ export async function warmActiveAccountSettingsSnapshotBestEffort(params: Readon
     if (context.source === 'none') {
       throw new Error('Account settings warm completed without an available snapshot');
     }
-    const notificationCatalog = getActiveSnapshot()?.notificationChannelCatalog;
-    await hydrateNotificationChannelCatalogForActiveAccount({ credentials: params.credentials,
-      ...(notificationCatalog?.status === 'ready' && typeof notificationCatalog.revision === 'number'
-        ? { maintainSource: false } : {}) });
+    params.signal?.throwIfAborted();
+    const snapshot = getActiveSnapshot();
+    const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+    const settingsVersion = context.settingsVersion;
+    const pending = notificationWarmup.get(params.credentials);
+    // Socket reconnect can arrive while initial notification hydration is still in flight.
+    let notificationHydration = pending?.lifetimeToken === lifetimeToken
+      && pending.settingsVersion === settingsVersion && !pending.signal?.aborted ? pending.hydration : undefined;
+    if (!notificationHydration) {
+      const notificationCatalog = snapshot?.notificationChannelCatalog;
+      notificationHydration = hydrateNotificationChannelCatalogForActiveAccount({
+        credentials: params.credentials,
+        signal: params.signal,
+        ...(notificationCatalog?.status === 'ready' && typeof notificationCatalog.revision === 'number'
+          ? { maintainSource: false } : {}),
+      }).finally(() => {
+        if (notificationWarmup.get(params.credentials)?.hydration === notificationHydration) {
+          notificationWarmup.delete(params.credentials);
+        }
+      });
+      notificationWarmup.set(params.credentials, {
+        lifetimeToken, settingsVersion, signal: params.signal, hydration: notificationHydration,
+      });
+    }
+    if (params.notificationChannels === 'background') {
+      void notificationHydration.catch(error => {
+        if (!params.signal?.aborted) defaultLogger.warn('[accountSettings] Notification Channel startup hydration failed', error);
+      });
+    } else {
+      await notificationHydration;
+    }
     return true;
   } catch (error) {
     logger.debug('[accountSettings] Failed to warm active account-settings snapshot (non-fatal)', error);

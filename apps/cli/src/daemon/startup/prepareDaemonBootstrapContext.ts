@@ -41,6 +41,7 @@ export async function prepareDaemonBootstrapContext(
     preflightMachineRegistration: Awaited<ReturnType<typeof ensureMachineRegistered>> | null;
     machineId: string;
     deviceLocalSecretStorage: DeviceLocalSecretStorage;
+    approvalRecovery: Promise<void>;
 }>> {
     const persistedCredentials = await readStoredCredentials().catch(returnNullOnCliReloginRequired);
     await params.prepareServerTransport?.({ persistedCredentials });
@@ -110,19 +111,23 @@ export async function prepareDaemonBootstrapContext(
         path: configuration.deviceLocalSecretKeyFile,
     });
 
-    // Exclusive startup ownership proves this Machine's previous in-process
-    // executions are gone. Settle their claims before any ingress can claim new work.
-    const approvalsStore = createCliApprovalsArtifactStore({ credentials });
-    try {
-        const recovery = await approvalsStore.approvalsRecoverExecuting({ machineId });
-        if (recovery.settled || recovery.failed || recovery.coverage !== 'complete') {
-            logger.debug('[DAEMON RUN] Action approval startup recovery', recovery);
+    // Only the exclusive daemon owner can retire its previous execution claims.
+    // Its caller joins this before opening ingress for new approval work.
+    const approvalRecovery = (async () => {
+        try {
+            const store = createCliApprovalsArtifactStore({ credentials });
+            const recovery = await store.approvalsRecoverExecuting({ machineId });
+            if (recovery.failed || recovery.coverage !== 'complete') {
+                logger.warn('[DAEMON RUN] Action approval startup recovery incomplete', recovery);
+            } else if (recovery.settled) {
+                logger.debug('[DAEMON RUN] Action approval startup recovery', recovery);
+            }
+        } catch {
+            logger.warn('[DAEMON RUN] Action approval startup recovery unavailable', {
+                code: 'approval_recovery_unavailable',
+            });
         }
-    } catch {
-        logger.debug('[DAEMON RUN] Action approval startup recovery unavailable', {
-            code: 'approval_recovery_unavailable',
-        });
-    }
+    })();
 
     return {
         daemonLockHandle,
@@ -133,5 +138,6 @@ export async function prepareDaemonBootstrapContext(
         preflightMachineRegistration,
         machineId,
         deviceLocalSecretStorage,
+        approvalRecovery,
     };
 }

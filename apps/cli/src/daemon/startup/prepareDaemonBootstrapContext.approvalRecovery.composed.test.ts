@@ -32,6 +32,8 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
   const approvalStates = new Map<string, unknown>();
   const approvalKinds = new Map<string, unknown>();
   const selections: URLSearchParams[] = [];
+  let releaseRecovery!: () => void;
+  const recoveryResponse = new Promise<void>(resolve => { releaseRecovery = resolve; });
   const bodySelections: string[][] = [];
   const missingRoutes: string[] = [];
   app.setNotFoundHandler((request, reply) => {
@@ -44,6 +46,7 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
     const url = new URL(request.url, origin);
     selections.push(url.searchParams);
     const states: string[] = JSON.parse(url.searchParams.get('approvalStates') ?? '[]');
+    if (states.includes('executing')) await recoveryResponse;
     const kinds: string[] = JSON.parse(url.searchParams.get('kinds') ?? '[]');
     const selected = [...rows.values()].filter(row => (!states.length || states.includes(String(approvalStates.get(row.id))))
       && (!kinds.length || kinds.includes(String(approvalKinds.get(row.id)))));
@@ -137,11 +140,23 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
       const builtInUnclaimed = await seedBuiltIn(ownMachineId, 'own-built-in-unclaimed', 'approved');
       const appClaim = await seedBuiltIn(undefined, 'app-archive-claimed', 'executing');
       const startupFileReads = vi.spyOn(fsPromises, 'readFile');
-      const bootstrap = await prepareDaemonBootstrapContext({ daemonLockHandle: lock,
+      const bootstrapPromise = prepareDaemonBootstrapContext({ daemonLockHandle: lock,
         initialMachineMetadata: { host: 'fixture', platform: 'linux', happyCliVersion: '0.0.0',
           homeDir: configuration.happyHomeDir, happyHomeDir: configuration.happyHomeDir,
           happyLibDir: configuration.happyHomeDir }, startupSource: 'manual' });
-      expect(bootstrap.machineId).toBe(ownMachineId);
+      let contextReady = false;
+      void bootstrapPromise.then(() => { contextReady = true; }, () => {});
+      try {
+        await vi.waitFor(() => expect(contextReady).toBe(true));
+        const bootstrap = await bootstrapPromise;
+        expect(bootstrap.machineId).toBe(ownMachineId);
+        expect(approvalStates.get(own)).toBe('executing');
+        releaseRecovery();
+        await bootstrap.approvalRecovery;
+      } finally {
+        releaseRecovery();
+        await bootstrapPromise.catch(() => undefined);
+      }
       const states = (selection: URLSearchParams) => selection.get('approvalStates');
       expect(selections.filter(selection => states(selection) === JSON.stringify(['executing'])),
         'Startup must reach its one recovery selection').toHaveLength(1);

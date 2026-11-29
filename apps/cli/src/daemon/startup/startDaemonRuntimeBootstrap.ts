@@ -257,6 +257,7 @@ export type StartDaemonRuntimeBootstrapResult = Readonly<{
   daemonServerWorkScheduler: DaemonServerWorkScheduler;
   setDaemonServerWorkOnline: (online: boolean) => void;
   stopDirectPeerServer: () => Promise<void>;
+  observeInitialTailscaleTransferState: () => Promise<void>;
   stopTailscaleTransferServeLifecycle: () => Promise<void>;
 }>;
 
@@ -316,7 +317,6 @@ export async function startDaemonRuntimeBootstrap(
   const transferLiveWorkProducer: LiveWorkProducerV1 = directPeerServerLifecycle.activity;
 
   const stopDirectPeerServer = async () => { await directPeerServerLifecycle.stop(); };
-  let stopTailscaleTransferServeLifecycle: () => Promise<void> = async () => {};
 
   const { runningRuntime } = params;
   const accountId = readAccountIdFromToken(params.credentials.token);
@@ -344,16 +344,9 @@ export async function startDaemonRuntimeBootstrap(
 
   // The caller completes the final daemon state before persisting it, so keep the
   // local file state and daemon state assembly together here.
-  const initialTailscaleTransferListenerState = await resolveTailscaleTransferListenerState({
-    enabled: tailscaleServeEnabled,
-    transferPort: directPeerRuntimeConfig.directPeer.bindPort,
-    servePath: directPeerRuntimeConfig.tailscaleServe.servePath,
-    httpsPort: directPeerRuntimeConfig.tailscaleServe.httpsPort,
-    env: params.processEnv,
-  });
   const initialTransferState = createDaemonTransferRuntimeState({
     directPeer: directPeerRuntimeConfig.directPeer,
-    tailscaleServe: initialTailscaleTransferListenerState,
+    tailscaleServe: { enabled: tailscaleServeEnabled, configured: false, active: false },
   });
   const initialDaemonState: DaemonState = {
     status: 'offline',
@@ -376,6 +369,30 @@ export async function startDaemonRuntimeBootstrap(
       params.logger.warn(message, error);
     },
   });
+  const tailscaleObservationCancellation = new AbortController();
+  let tailscaleLifecycleStateObserved = false;
+  let initialTailscaleObservation: Promise<void> | undefined;
+  const observeInitialTailscaleTransferState = (): Promise<void> => {
+    if (tailscaleObservationCancellation.signal.aborted || tailscaleLifecycleStateObserved) return Promise.resolve();
+    return initialTailscaleObservation ??= (async () => {
+      try {
+        const state = await resolveTailscaleTransferListenerState({
+          enabled: tailscaleServeEnabled,
+          transferPort: directPeerRuntimeConfig.directPeer.bindPort,
+          servePath: directPeerRuntimeConfig.tailscaleServe.servePath,
+          httpsPort: directPeerRuntimeConfig.tailscaleServe.httpsPort,
+          env: params.processEnv,
+          signal: tailscaleObservationCancellation.signal,
+        });
+        // Direct listener activity owns newer facts if a transfer started during the probe.
+        if (!tailscaleObservationCancellation.signal.aborted && !tailscaleLifecycleStateObserved) {
+          void transferRuntimeStatePublisher?.publishTailscaleTransferListenerState(state);
+        }
+      } catch (error) {
+        if (!tailscaleObservationCancellation.signal.aborted) params.logger.warn('[DAEMON RUN] Tailscale transfer startup observation failed', error);
+      }
+    })();
+  };
   if (tailscaleServeEnabled) {
     tailscaleTransferServeLifecycle = createTailscaleTransferServeLifecycle({
       enabled: tailscaleServeEnabled,
@@ -383,16 +400,19 @@ export async function startDaemonRuntimeBootstrap(
       httpsPort: directPeerRuntimeConfig.tailscaleServe.httpsPort,
       env: params.processEnv,
       onListenerStateChange: (state) => {
+        tailscaleLifecycleStateObserved = true;
         void transferRuntimeStatePublisher?.publishTailscaleTransferListenerState(state);
       },
       warn: (message, error) => {
         params.logger.warn(message, error);
       },
     });
-    stopTailscaleTransferServeLifecycle = async () => {
-      await tailscaleTransferServeLifecycle?.stop();
-    };
   }
+  const stopTailscaleTransferServeLifecycle = async () => {
+    tailscaleObservationCancellation.abort();
+    await initialTailscaleObservation;
+    await tailscaleTransferServeLifecycle?.stop();
+  };
 
   const {
     connectedServiceRefreshCoordinator, connectedServiceRefreshLoopHandle,
@@ -432,6 +452,7 @@ export async function startDaemonRuntimeBootstrap(
     daemonServerWorkScheduler,
     setDaemonServerWorkOnline,
     stopDirectPeerServer,
+    observeInitialTailscaleTransferState,
     stopTailscaleTransferServeLifecycle,
   };
 }

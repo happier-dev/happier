@@ -446,6 +446,8 @@ export async function startDaemon(
   //
   const { requestShutdown, resolvesWhenShutdownRequested } = createDaemonShutdownController();
   const homeTransportCancellation = new AbortController();
+  let approvalRecovery: Promise<void> | undefined;
+  let stopTailscaleTransferServeLifecycle: (() => Promise<void>) | undefined;
   let publicProfileRefreshHandle: SingleFlightIntervalLoopHandle | null = null;
   void resolvesWhenShutdownRequested.then(() => homeTransportCancellation.abort());
 
@@ -654,6 +656,7 @@ export async function startDaemon(
     homeIrohTransport = preparedIrohState.home;
     const readDaemonHomeServerHttpBaseUrl = captureServerHttpBaseUrl();
     daemonLockHandle = bootstrapContext.daemonLockHandle;
+    approvalRecovery = bootstrapContext.approvalRecovery;
     const credentials = bootstrapContext.credentials;
     const api = bootstrapContext.api;
     // Authentication can establish a descriptor for a credential-seeded or
@@ -687,13 +690,13 @@ export async function startDaemon(
     }
     // Missing/refused Project rows leave Project effects unavailable, while
     // unrelated daemon services remain usable with supported older Homes.
-    await readProjectAccountRows({
+    const projectRowsReadiness = readProjectAccountRows({
       credentials,
       publication: 'installed',
       serverId: configuration.activeServerId,
       signal: homeTransportCancellation.signal,
     }).catch((error) => {
-      if (homeTransportCancellation.signal.aborted) throw error;
+      if (homeTransportCancellation.signal.aborted) return;
       logger.warn('[DAEMON RUN] Project Account rows unavailable during startup', {
         message: error instanceof Error ? error.message : String(error),
       });
@@ -892,10 +895,10 @@ export async function startDaemon(
       subscribeMonitoring: listener => machineResourcesPolicy?.subscribeKey('monitoring', listener) ?? (() => {}),
       onTick: () => { machineResourceSummary?.refresh(); daemonGuard?.refreshOnTick(); projectWorkerAdmission?.notifyChanged(); },
     });
-    await machineVitals.start();
+    const machineVitalsReadiness = machineVitals.start();
     const storageVitals = createDaemonStorageVitalsBindings(machineVitals);
     daemonKeepAwake = createDaemonKeepAwake({ policy: machineResourcesPolicy, vitals: machineVitals });
-    await daemonKeepAwake.start();
+    await Promise.all([machineVitalsReadiness, daemonKeepAwake.start()]);
     machineResourceSummary = createMachineResourceSummary({
       sampler: machineVitals,
       readNearlyFull: () => {
@@ -1378,7 +1381,7 @@ export async function startDaemon(
       getMachineId: () => machineId,
     });
     const sshTunnelSupervisor = createSshTunnelSupervisor();
-    await sshTunnelSupervisor.adoptPersistedTunnels();
+
 
     let orphanedDeadDaemonSessions: Awaited<
       ReturnType<typeof reattachTrackedSessionsFromMarkers>
@@ -1399,7 +1402,10 @@ export async function startDaemon(
     const skillStore = createSkillStore({ happyHomeDir: configuration.happyHomeDir,
       readLibraryDigests: () => readSkillLibraryDigests(credentials) });
     const skillUsageRecorder = createSkillUsageRecorder({ credentials, signal: homeTransportCancellation.signal });
-    const startupProcessMarkers = await listSessionMarkers();
+    const [startupProcessMarkers] = await Promise.all([
+      listSessionMarkers(),
+      sshTunnelSupervisor.adoptPersistedTunnels(),
+    ]);
     // Retain known lifecycle facts, not process membership or native handles. All membership is re-read.
     const endedProcessRoots = new Map<string, HappierProcessRootSource>();
     // An ended owner is what lets managed-service recovery act; it re-reads native ownership only then.
@@ -1422,7 +1428,7 @@ export async function startDaemon(
     disconnectedTerminalHostCandidates = startupReattachResult.disconnectedTerminalHostCandidates ?? [];
     unresolvedTerminalHostSessionIds = startupReattachResult.unresolvedTerminalHostSessionIds ?? [];
     heldAgentRespawnCandidates = startupReattachResult.heldAgentRespawnCandidates ?? [];
-    await skillStore.reconcileSkillSessionDirs({
+    const skillCleanupReadiness = skillStore.reconcileSkillSessionDirs({
       liveSessionIds: startupReattachResult.inventoryReliable === true
         ? [...trackedSessionsByKey.values()].map(tracked => tracked.happySessionId).filter((id): id is string => Boolean(id))
         : null,
@@ -2000,6 +2006,29 @@ export async function startDaemon(
         if (forwardSignal.aborted) forget();
         return forward;
     };
+    let machineRegistrationSettled = false;
+    let connectedAccountExportRefreshPending = false;
+    const refreshConnectedAccountExports = async (): Promise<void> => {
+      const signal = homeTransportCancellation.signal;
+      if (signal.aborted) return;
+      try {
+        const accounts = await connectedAccountPurposeBindingRuntime.listCoordinatorAccounts(signal);
+        await Promise.all(accounts.filter(profile => profile.revisionSemantics === 'revisioned').map(async profile => {
+          try {
+            await establishedConnectedAccountRuntimeOwner.refreshExportProjection({ account: profile.ref, signal });
+          } catch (error) {
+            if (!signal.aborted) logger.warn('[DAEMON RUN] Connected Account export metadata publication unavailable', {
+              service: profile.ref.service,
+              error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [credentials.token] }),
+            });
+          }
+        }));
+      } catch (error) {
+        if (!signal.aborted) logger.warn('[DAEMON RUN] Connected Account export metadata inventory unavailable', {
+          error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [credentials.token] }),
+        });
+      }
+    };
     const pluginRuntimeOwner = createDaemonPluginRuntimeOwner({
       automationEventWatcherTransport: {
         async openBroker(request, signal) {
@@ -2141,21 +2170,10 @@ export async function startDaemon(
         establishedConnectedAccountRuntimeOwner,
       reconcileConnectedAccountPurposePublication: async input => {
         await connectedAccountPurposeBindingRuntime.reconcileRegistryPublication(input);
-        // Registry publication is the startup/reload boundary for existing account metadata.
-        // Reuse the coordinator inventory and the ordinary credential owner, without provider work.
-        try {
-          const accounts = await connectedAccountPurposeBindingRuntime.listCoordinatorAccounts(homeTransportCancellation.signal);
-          for (const profile of accounts) {
-            if (profile.revisionSemantics !== 'revisioned') continue;
-            try {
-              await establishedConnectedAccountRuntimeOwner.refreshExportProjection({ account: profile.ref, signal: homeTransportCancellation.signal });
-            } catch (error) {
-              logger.warn('[DAEMON RUN] Connected Account export metadata publication unavailable', { service: profile.ref.service, error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [credentials.token] }) });
-            }
-          }
-        } catch (error) {
-          logger.warn('[DAEMON RUN] Connected Account export metadata inventory unavailable', { error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [credentials.token] }) });
-        }
+        // Export metadata is a projection of the published registry. Purpose
+        // admission above still settles atomically with that publication.
+        if (machineRegistrationSettled) void refreshConnectedAccountExports();
+        else connectedAccountExportRefreshPending = true;
       },
       runtimeActionExecute: browserRuntimeActionExecute,
       managedEndpointRead: async (input) => {
@@ -2189,6 +2207,9 @@ export async function startDaemon(
       ...(pluginRecoveryRequested ? { startupMode: 'pluginRecovery' as const } : {}),
     });
     pluginChangeService = pluginRuntimeOwner.changeService;
+    // Plugin startup can execute Actions and materialize Session resources.
+    await Promise.all([approvalRecovery, projectRowsReadiness, skillCleanupReadiness]);
+    homeTransportCancellation.signal.throwIfAborted();
     const pluginRuntimeInitialization = settleDaemonOptionalCapability(
       'plugin_runtime', pluginRuntimeOwner.initialize(), reportOptionalCapabilityUnavailable,
     );
@@ -3025,7 +3046,10 @@ export async function startDaemon(
     }));
     hasPendingRunnerRestarts = readPendingRunnerRestarts;
     processLeftBehindPass = sessionControlLeftBehindPass;
-    await processLeftBehindPass.firstPass();
+    const [, ceilingCapability] = await Promise.all([
+      processLeftBehindPass.firstPass(),
+      readGuardCeilingCapability(),
+    ]);
     const requesterForProcessOwner: Parameters<typeof createProcessActionExecutor>[0]['requesterForOwner'] = (owner, roots) => {
       const target = machineResourceTarget();
       const serverId = resolveBoundHomeServerIdentityId();
@@ -3124,7 +3148,6 @@ export async function startDaemon(
       const current = machineResourcesPolicy?.read();
       return current?.status === 'ready' ? current.policy.guard : defaultGuardPolicy;
     };
-    const ceilingCapability = await readGuardCeilingCapability();
     const recordGuardSessionReplacement = async (previous: TrackedSession) => {
       const replacement = [...trackedSessionsByKey.values()].find(item => item !== previous
         && item.happySessionId === previous.happySessionId && item.happySessionMetadataFromLocalWebhook
@@ -3833,8 +3856,8 @@ export async function startDaemon(
       directTransferRegistryHost,
       transferRuntimeStatePublisher,
       stopDirectPeerServer,
-      stopTailscaleTransferServeLifecycle,
     } = runtimeBootstrap;
+    stopTailscaleTransferServeLifecycle = runtimeBootstrap.stopTailscaleTransferServeLifecycle;
     stopObservingDependencies = observeSourceRuntimeDependencies(
       process.env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT ?? '', status => {
         if (admissionDrain.isPublicationQuiescing()) return;
@@ -3863,7 +3886,13 @@ export async function startDaemon(
     const machineRegistrationRuntime = startDaemonMachineRegistrationRuntime({
       api,
       credentials,
-      onRegistrationSettled: resolveMachineProviderBindingSettled,
+      onRegistrationSettled: () => {
+        resolveMachineProviderBindingSettled();
+        if (homeTransportCancellation.signal.aborted) return;
+        machineRegistrationSettled = true;
+        if (connectedAccountExportRefreshPending) void refreshConnectedAccountExports();
+        void runtimeBootstrap.observeInitialTailscaleTransferState();
+      },
       metadataForRegistration,
       initialDaemonState,
       processEnv: process.env,
@@ -5040,6 +5069,9 @@ export async function startDaemon(
   } catch (error) {
     stopObservingDependencies();
     homeTransportCancellation.abort();
+    await approvalRecovery;
+    await stopTailscaleTransferServeLifecycle?.().catch(stopError =>
+      logger.warn('[DAEMON RUN] Tailscale transfer retirement failed during startup cleanup', stopError));
     await shutdownProviderAccountSettings();
     await publicProfileRefreshHandle?.stop().catch(stopError =>
       logger.debug('[DAEMON RUN] Public-profile refresh drain failed during startup cleanup', stopError));

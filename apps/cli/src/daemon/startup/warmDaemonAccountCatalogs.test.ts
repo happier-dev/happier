@@ -74,11 +74,14 @@ describe('daemon Account catalog startup readiness', () => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'daemon-plugin-readiness' })).toString('base64url')}.signature`, encryption: null };
     let releaseSettings!: () => void;
     const settingsResponse = new Promise<void>(resolve => { releaseSettings = resolve; });
+    let releaseNotifications!: () => void;
+    const notificationResponse = new Promise<void>(resolve => { releaseNotifications = resolve; });
     let releaseAcp!: () => void;
     const acpResponse = new Promise<void>(resolve => { releaseAcp = resolve; });
     let requestedAcp!: () => void;
     const acpRequested = new Promise<void>(resolve => { requestedAcp = resolve; });
     let acpReads = 0;
+    let notificationReads = 0;
     const acpRecord = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'review', name: 'review', title: 'Review',
       launch: { kind: 'command', command: 'custom-acp', args: ['acp'] }, env: {},
       capabilities: { supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown',
@@ -99,9 +102,13 @@ describe('daemon Account catalog startup readiness', () => {
         await acpResponse;
         return { status: 200, data: { status: 'present', revision: 3, content: { t: 'plain', v: acpRecord } } };
       }
-      if (path === '/v1/account/entity-rows/notification-channels') return { status: 200, data: {
-        status: 'present', revision: 2, content: { t: 'plain', v: { v: 1, channels: [] } },
-      } };
+      if (path === '/v1/account/entity-rows/notification-channels') {
+        notificationReads += 1;
+        await notificationResponse;
+        return { status: 200, data: {
+          status: 'present', revision: 2, content: { t: 'plain', v: { v: 1, channels: [] } },
+        } };
+      }
       throw new Error(`Unexpected daemon activation boundary: ${path}`);
     });
     const warmup = warmDaemonAccountCatalogs({ credentials, signal: new AbortController().signal, logger: { debug() {} } });
@@ -127,10 +134,14 @@ describe('daemon Account catalog startup readiness', () => {
       expect(activations).toBe(0);
       expect(acpReads).toBe(0);
       releaseSettings();
+      await vi.waitFor(() => expect(acpReads).toBe(1));
       await acpRequested;
       expect(activations).toBe(0);
       releaseAcp();
       const admitted = await fixture;
+      await vi.waitFor(() => expect(notificationReads).toBe(1));
+      await warmDaemonAccountCatalogs({ credentials, signal: new AbortController().signal, logger: { debug() {} } });
+      expect(notificationReads).toBe(1);
       expect(admitted.registry.activatedPluginIds.has(plugin.manifest.id)).toBe(true);
       expect(activations).toBe(1);
       expect(settingsAtActivation).toBe(9);
@@ -139,6 +150,7 @@ describe('daemon Account catalog startup readiness', () => {
     } finally {
       releaseSettings();
       releaseAcp();
+      releaseNotifications();
       await warmup;
       await (await fixture).dispose();
     }
