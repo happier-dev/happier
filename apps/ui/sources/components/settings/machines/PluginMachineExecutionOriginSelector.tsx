@@ -27,6 +27,7 @@ import type {
 } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import { ServerScopedMachineSelector } from '@/components/sessions/new/components/ServerScopedMachineSelector';
 import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
+import { PluginMachineExecutionChipFitContext } from './pluginMachineExecutionChipFit';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -329,6 +330,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const { theme } = useUnistyles();
     const localPickerState = React.useState(false);
     const pagePickerState = React.useContext(PluginOriginPickerStateContext);
+    const toolbarFit = React.useContext(PluginMachineExecutionChipFitContext);
     const pagePicker = pagePickerState?.pluginId === props.pluginId ? pagePickerState : null;
     const [pickerOpen, setPickerOpen] = pagePicker ? pagePicker.state : localPickerState;
     const [settlementError, setSettlementError] = React.useState<string | null>(null);
@@ -410,7 +412,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
         const valueLabel = props.selection.state.kind === 'unavailable' && !hasChoice ? undefined : current.titleParts?.name ?? current.title;
         // No Machine to name, remembered or to choose: a chip would be a control with nothing to say or do.
         const showsChip = valueLabel !== undefined || hasCandidates || Boolean(storedTarget);
-        return <>{projectionDemands}{showsChip ? <SelectionListFilterChip filter={{
+        return <>{projectionDemands}{showsChip ? <SelectionListFilterChip compactSuffix={toolbarFit} filter={{
             id: 'plugin-execution',
             open: pickerOpen,
             onOpenChange: setPickerOpen,

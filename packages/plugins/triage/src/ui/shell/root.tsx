@@ -2239,7 +2239,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const freshness = state.kind !== 'window' ? null
     : hostSpeaksForOutage ? (rowCount === 0 ? null : readAge)
     : sourceAttention?.attention !== undefined ? {
-      tone: 'muted' as const, indicator: true, label: sourceAttention.attention,
+      tone: 'muted' as const, indicator: true, label: sourceAttention.attention, attentionCount: sourceAttention.attentionCount,
       ...(sourceAttention.recovery === 'manageSources' ? {
         action: sourceManagementStatusAction, foldedItemId: 'manage-sources',
       } : sourceAttention.recovery === 'retry' && refreshState.kind === 'available' ? {

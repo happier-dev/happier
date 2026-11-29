@@ -541,6 +541,7 @@ function mount(
     reducedMotion?: boolean;
     /** The reader's text size (1 = normal). */
     textScale?: number;
+    surface?: Pick<ReturnType<typeof createSurfaceContext>, 'theme' | 'colorScheme'>;
     dialog?: boolean;
     openKey?: string | null;
     pane?: ReturnType<typeof createPaneHost>;
@@ -556,6 +557,7 @@ function mount(
     HarnessOptions = {},
 ) {
   const context = createSurfaceContext({
+    ...options.surface,
     reducedMotion: options.reducedMotion ?? false,
     ...(options.textScale === undefined ? {} : { textScale: options.textScale }),
   });
@@ -8411,7 +8413,7 @@ describe('the Collection toolbar', () => {
   });
 
   // The cut 58 Triage table toolbar (shell/root.tsx). The table owns Order, and the Tasks scope has no icons.
-  function triageTableToolbar(tasks: boolean, attention?: string): CollectionProps<Entry>['header'] {
+  function triageTableToolbar(tasks: boolean, attention?: string, attentionCount?: number): CollectionProps<Entry>['header'] {
     const press = () => undefined;
     return (slots) => (
       <CollectionToolbar
@@ -8424,7 +8426,7 @@ describe('the Collection toolbar', () => {
         lens={<Button title="Views" variant="plain" onPress={press} />}
         refine={{ label: 'Filters', sheet: { header: 'none', render: () => null } }}
         freshness={attention === undefined ? null : {
-          label: attention, tone: 'muted', indicator: true, foldedItemId: 'manage-sources',
+          label: attention, tone: 'muted', indicator: true, attentionCount, foldedItemId: 'manage-sources',
           action: <Button accessibilityLabel="Manage sources" variant="plain" size="small" onPress={press}>
             <PluginText variant="meta" tone="secondary" value="Manage sources" />
           </Button>,
@@ -8458,6 +8460,92 @@ describe('the Collection toolbar', () => {
       },
     });
   }
+
+  it.each(['dark', 'light'] as const)('uses the same freshness ink with and without a recovery action in %s', async (colorScheme) => {
+    const theme = colorScheme === 'dark' ? SURFACE_CONTEXT_THEME_FIXTURE : {
+      ...SURFACE_CONTEXT_THEME_FIXTURE,
+      colors: { ...SURFACE_CONTEXT_THEME_FIXTURE.colors, surface: '#fafafa', text: '#241f1f', secondaryText: '#615650' },
+    };
+    const label = '4 sources need attention';
+    const header = (action?: React.ReactNode): CollectionProps<Entry>['header'] => (slots) =>
+      <CollectionToolbar slots={slots} testID="toolbar" freshness={{ tone: 'warning', label, action }} />;
+    const view = mount({ search, surface: { theme, colorScheme }, header: header() });
+    try {
+      view.measure(1440);
+      const ink = () => {
+        const status = view.query('toolbar:trail')!.querySelector('[role="status"]')!;
+        const text = [...status.querySelectorAll('div')].find((node) => node.textContent === label && !node.childElementCount)!;
+        return getComputedStyle(text).color;
+      };
+      const ordinary = ink();
+      await view.update({ header: header(<Button title="Manage sources" onPress={() => undefined} />) });
+      expect(ink()).toBe(ordinary);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps the F Tasks table at 1440 with four sources and the full execution Machine name in its accessible label', async () => {
+    const name = 'NLDW3-5-36-33';
+    const origin = name + ' · 2463 Auto';
+    const attention = '4 sources need attention.';
+    const view = mount({
+      search: { ...search, label: 'Search tasks' },
+      header: triageTableToolbar(true),
+      renderPopover: openPopover,
+      pageChrome: {
+        showsTitle: false,
+        renderNavigationActions: (primary, _placement, more, fit?: { compact: boolean; suffixRef: React.Ref<View> }) => (
+          <>{more?.menu}
+            <View accessibilityRole="button" accessibilityLabel={origin}>
+              <PluginText value={name} />
+              {fit?.compact ? null : <View ref={fit?.suffixRef}><PluginText value="· 2463 Auto" /></View>}
+            </View>
+            {primary}</>
+        ),
+      },
+    });
+    try {
+      view.measure(1440);
+      const row = view.query('toolbar')!;
+      const trail = view.query('toolbar:trail')!;
+      const lead = view.query('toolbar:lead')!;
+      const views = view.query('toolbar:views')!;
+      const boxes = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        const status = trail.querySelector('[role="status"]');
+        const compactChip = !trail.textContent!.includes('· 2463 Auto');
+        const compactViews = views.textContent === '';
+        const labelWidth = status === null ? 0 : status.textContent === '4' ? 22 : 148;
+        const width = this === row ? 1300 : this === lead ? 701 : this === trail
+          ? 589 - (compactViews ? 68 : 0) - (compactChip ? 74 : 0) + (status === null ? 0 : 104 + labelWidth)
+          : this === views ? (compactViews ? 82 : 150)
+          : this === status?.parentElement ? labelWidth
+          : this.textContent === '· 2463 Auto' ? 74 : 0;
+        return DOMRect.fromRect({ width, height: width > 0 ? 32 : 0 });
+      });
+      try {
+        const before = row.getBoundingClientRect().height;
+        expect(button(row, 'New task')!.textContent).toBe('New task');
+        expect(button(row, origin)!.textContent).toContain('2463 Auto');
+        await view.update({ header: triageTableToolbar(true, attention, 4) });
+        const assertWide = () => {
+          expect(view.query('toolbar:trail')).toBe(trail);
+          expect(row.getBoundingClientRect().height).toBe(before);
+          expect(trail.querySelector('[aria-label="4 sources need attention."]')?.textContent).toBe('4');
+          expect(button(trail, 'Manage sources')!.textContent).toBe('Manage sources');
+          expect(button(row, origin)!.textContent).toBe(name);
+          expect(button(row, 'New task')!.textContent).toBe('New task');
+        };
+        assertWide();
+        view.measure(1440);
+        assertWide();
+      } finally {
+        boxes.mockRestore();
+      }
+    } finally {
+      view.unmount();
+    }
+  });
 
   it('keeps the Tasks table and its labeled primary in place when source attention arrives at 1440', async () => {
     const view = mountTriageTableToolbar(true);

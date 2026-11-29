@@ -1,4 +1,5 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, type ComponentRef, type ReactNode, type Ref } from 'react';
+import type { View } from 'react-native';
 
 import type { HappierPageHeaderBackRender } from './PageHeader.js';
 
@@ -40,6 +41,9 @@ export type HappierPageLentMenu = Readonly<{
   )>;
 }>;
 
+/** The toolbar can give up a route action’s suffix, using its full rendering’s actual width. */
+type HappierPageRouteActionFit = Readonly<{ compact: boolean; suffixRef: Ref<ComponentRef<typeof View>> }>;
+
 /** Same-realm host binding only; not part of the public page-chrome contract. */
 export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
   /**
@@ -47,7 +51,7 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
    * own actions. `navigation` (the default) lets the host hoist them into navigation chrome that shows the title;
    * `page` keeps them in the page header row, as an entity header keeps its actions by its identity.
    */
-  renderNavigationActions?: (actions: ReactNode, placement?: HappierPageActionsPlacement, more?: HappierPageLentMenu) => ReactNode;
+  renderNavigationActions?: (actions: ReactNode, placement?: HappierPageActionsPlacement, more?: HappierPageLentMenu, routeActionFit?: HappierPageRouteActionFit) => ReactNode;
   /**
    * The navigation's own Back is showing and would return the page to a step it declared rather than leave it,
    * so a pushed detail draws no Back of its own beside it.

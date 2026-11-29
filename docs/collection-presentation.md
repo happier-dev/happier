@@ -644,7 +644,10 @@ takes these actions back into its own bar, so choosing another machine stays usa
 a render the search and the selection control share one row in the pane. When a wide toolbar's freshness has a recovery
 action, the status words and action share one line. The arrangement switch gives up its visible words first when
 its options have icons. Then the status text can truncate, preserving its complete accessible name and the
-recovery action's full width. A table that scrolls with its page is a
+recovery action's full width. If the caller provides an attention count, the toolbar keeps that count visible at
+the narrowest width. Before folding, it can also give up the measured qualifier and Auto suffix of the Machine
+chip, keeping the Machine name visible and its full accessible label. The primary keeps its words on the wide row.
+A table that scrolls with its page is a
 sheet with an edge; a Collection that is the page's body lies flat under the page header. An empty table cell
 reads "—". A dense group band ends with its one trailing fact: its action when it has one, otherwise what its rows
 share. `Collection.collapsedGroups` (caller-owned keys) draws a list or table group as its band alone: title, the

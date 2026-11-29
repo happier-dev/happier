@@ -10,6 +10,7 @@ import {
 } from '@/components/navigation/stackHeaderActions';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
+import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionChipFit } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { NavigationHeaderActions } from '@/components/ui/layout/NavigationHeaderActions';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { usePluginSurfaceInteractionAvailable } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
@@ -51,8 +52,8 @@ function lentRows(items: readonly PluginPageLentItem[], onSelect: (id: string) =
 
 /** The host's `renderNavigationActions` for a plugin page header or Collection toolbar. */
 export function renderPluginNavigationActions(actions: React.ReactNode, placement: PageActionsPlacement = 'navigation',
-  more?: PluginPageLentMenu) {
-  return <PluginPageHeaderActions actions={actions} placement={placement} more={more ?? null} />;
+  more?: PluginPageLentMenu, routeActionFit?: PluginMachineExecutionChipFit) {
+  return <PluginPageHeaderActions actions={actions} placement={placement} more={more ?? null} routeActionFit={routeActionFit} />;
 }
 
 /**
@@ -155,7 +156,7 @@ function PluginArtifactHostingChip(
  * machine is the way out of an offline one and must stay usable.
  */
 function PluginPageHeaderActions(
-  props: Readonly<{ actions: React.ReactNode; placement: PageActionsPlacement; more: PluginPageLentMenu | null }>,
+  props: Readonly<{ actions: React.ReactNode; placement: PageActionsPlacement; more: PluginPageLentMenu | null; routeActionFit?: PluginMachineExecutionChipFit }>,
 ) {
   const chromeShowsTitle = useNavigationTitleChromeShowsTitle() && props.placement === 'navigation';
   const live = usePluginSurfaceInteractionAvailable();
@@ -203,7 +204,9 @@ function PluginPageHeaderActions(
     <>
       {claimed ? null : more?.menu ?? null}
       {hosting ? <PluginArtifactHostingChip status={hosting} /> : null}
-      {routeActions}
+      <PluginMachineExecutionChipFitContext.Provider value={props.routeActionFit}>
+        {routeActions}
+      </PluginMachineExecutionChipFitContext.Provider>
       {claimed ? null : props.actions}
       {/* A plugin page that is a pane host's main column offers Hide like every page header there (D14); it draws nothing elsewhere. */}
       <PaneMainHideButton />

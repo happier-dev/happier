@@ -112,6 +112,8 @@ export type CollectionToolbarFreshness = Readonly<{
   pulsing?: boolean;
   indicator?: boolean;
   action?: ReactNode;
+  /** The count retained when an actionable attention sentence runs out of space. */
+  attentionCount?: number;
   /** The existing More item that carries this label when folded, instead of Refresh. */
   foldedItemId?: string;
 }>;
@@ -290,7 +292,7 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
   const freshnessType = useHappierTypeRoleStyle('meta', theme);
   // A healthy freshness ("Updated just now") or a read in flight ("Refreshing") is the first thing the one row gives up:
   // its words go (Refresh still says them, and spins while it reads) before the toolbar folds, at the row width that needed it and
-  // anything narrower, never cut to "R…". Words that warn are never given up.
+  // anything narrower, never cut to "R…". Actionable attention can shorten, but keeps its recovery control.
   const quietable = freshness != null && freshness.action == null
     && (freshness.tone === 'muted' || freshness.pulsing === true);
   const viewOptions = props.views?.options;
@@ -300,21 +302,26 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
   const [viewLabelFit, setViewLabelFit] = useState<{ key: string; savings: number } | null>(null);
   const viewLabelSavings = viewsKey !== null && viewLabelFit?.key === viewsKey ? viewLabelFit.savings : 0;
   const hasFreshnessAction = freshness != null && freshness.action != null;
-  const freshnessKey = hasFreshnessAction ? JSON.stringify([freshness.label, freshness.indicator, textScale, freshnessType]) : null;
-  const [freshnessFit, setFreshnessFit] = useState<{ key: string; naturalWidth: number; width: number } | null>(null);
+  const attentionCount = hasFreshnessAction && freshness.attentionCount !== undefined ? String(freshness.attentionCount) : null;
+  const freshnessKey = hasFreshnessAction ? JSON.stringify([freshness.label, freshness.indicator, attentionCount, textScale, freshnessType]) : null;
+  const [freshnessFit, setFreshnessFit] = useState<{ key: string; naturalWidth: number; width: number; countOnly: boolean } | null>(null);
   const constrainedFreshness = freshnessKey !== null && freshnessFit?.key === freshnessKey ? freshnessFit : null;
   const naturalRow = canDropViewLabels || hasFreshnessAction;
   const [quietBelowPx, setQuietBelowPx] = useState<number | null>(null);
+  const [routeActionSavings, setRouteActionSavings] = useState(0);
+  const compactRouteAction = hostActions && hasFreshnessAction && routeActionSavings > 0;
   // Folded, the wide row is not drawn: what it learned about its width starts over when it is drawn again.
   useEffect(() => {
     if (!active && quietBelowPx !== null) setQuietBelowPx(null);
-  }, [active, quietBelowPx]);
+    if ((!active || !hasFreshnessAction || !hostActions) && routeActionSavings > 0) setRouteActionSavings(0);
+  }, [active, quietBelowPx, hasFreshnessAction, hostActions, routeActionSavings]);
   const quiet = quietable && quietBelowPx !== null;
   const rowRef = useRef<ComponentRef<typeof View>>(null);
   const leadRef = useRef<ComponentRef<typeof View>>(null);
   const trailRef = useRef<ComponentRef<typeof View>>(null);
   const viewsRef = useRef<ComponentRef<typeof View>>(null);
   const freshnessRef = useRef<ComponentRef<typeof View>>(null);
+  const routeSuffixRef = useRef<ComponentRef<typeof View>>(null);
   // A delivered layout event can describe a box before its siblings settled. Read all three current widths
   // together, including every control in both clusters, rather than mixing independently cached heights.
   // The leading cluster grows into its line's free room: when the trailing cluster wraps, the lead fills that
@@ -326,17 +333,19 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
     if (row === null || lead === null || trail === null) return;
     const views = viewsKey !== null && viewLabelSavings === 0 ? viewsRef.current : null;
     const freshnessBox = freshnessKey === null ? null : freshnessRef.current;
-    const widths: Partial<Record<'row' | 'lead' | 'trail' | 'views' | 'freshness', number>> = {};
+    const routeSuffix = hostActions && hasFreshnessAction && !compactRouteAction ? routeSuffixRef.current : null;
+    const widths: Partial<Record<'row' | 'lead' | 'trail' | 'views' | 'freshness' | 'routeSuffix', number>> = {};
     const heights: Partial<Record<'lead' | 'trail', number>> = {};
     // In-window measurement preserves fractional web widths; `measure` rounds each box independently.
     const record = (name: keyof typeof widths, width: number, height: number) => {
       widths[name] = width;
       if (name === 'lead' || name === 'trail') heights[name] = height;
-      const { row: rowWidth, lead: leadWidth, trail: trailWidth, views: viewsWidth, freshness: freshnessWidth } = widths;
+      const { row: rowWidth, lead: leadWidth, trail: trailWidth, views: viewsWidth, freshness: freshnessWidth, routeSuffix: routeSuffixWidth } = widths;
       const { lead: leadHeight, trail: trailHeight } = heights;
       if (rowWidth === undefined || leadWidth === undefined || trailWidth === undefined || rowWidth <= 0
         || leadHeight === undefined || trailHeight === undefined || (views !== null && viewsWidth === undefined)
-        || (freshnessBox !== null && freshnessWidth === undefined)) return;
+        || (freshnessBox !== null && freshnessWidth === undefined)
+        || (routeSuffix !== null && routeSuffixWidth === undefined)) return;
       // A cluster can fit its share of the row by breaking onto a second line (a pane-narrowed page): twice the height
       // of the other cluster is a wrapped row just as a trailing group below the lead is, and it folds the same way.
       const wrapped = Math.min(leadHeight, trailHeight) > 0 && Math.max(leadHeight, trailHeight) >= Math.min(leadHeight, trailHeight) * 1.5;
@@ -349,20 +358,32 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
           * Math.max(segmentMinWidthPx, labelSlotPx.default + 2 * segmentPaddingHorizontalPx);
         const savings = viewsWidth === undefined ? viewLabelSavings : Math.max(0, viewsWidth - iconTrackWidth);
         const naturalFreshnessWidth = constrainedFreshness?.naturalWidth ?? freshnessWidth ?? 0;
-        const fullNeed = need + viewLabelSavings + naturalFreshnessWidth - (freshnessWidth ?? 0);
+        const fullNeed = need + viewLabelSavings + (compactRouteAction ? routeActionSavings : 0)
+          + naturalFreshnessWidth - (freshnessWidth ?? 0);
         const compactViews = savings > 0 && fullNeed > rowWidth;
         const excess = Math.max(0, fullNeed - (compactViews ? savings : 0) - rowWidth);
-        const labelWidth = naturalFreshnessWidth - excess;
-        // A truncated status still needs room for words alongside its dot, on the same line.
-        const readableWidth = Math.min(naturalFreshnessWidth, (Number(freshnessType.lineHeight) || 0) * textScale);
-        if (wrapped || labelWidth < readableWidth) {
+        // Keep the dot and a readable fragment, or the whole count when the author supplied one. One em
+        // per digit covers proportional figures without guessing the width of the translated sentence.
+        const dotAndGap = Number(freshnessType.lineHeight) || 0;
+        const countWidth = attentionCount === null ? 0 : (Number(freshnessType.fontSize) || 0) * attentionCount.length;
+        const readableWidth = Math.min(naturalFreshnessWidth, (dotAndGap + countWidth) * textScale);
+        const maxLabelSavings = naturalFreshnessWidth - readableWidth;
+        const labelSavings = Math.min(excess, maxLabelSavings);
+        const labelWidth = naturalFreshnessWidth - labelSavings;
+        const needsRouteSavings = excess > labelSavings;
+        const routeSavings = routeSuffixWidth ?? (compactRouteAction ? routeActionSavings : 0);
+        if (wrapped || excess > labelSavings + routeSavings) {
           fit?.overflow(rowWidth);
           return;
         }
         if (viewsKey !== null && compactViews && viewLabelSavings === 0) setViewLabelFit({ key: viewsKey, savings });
         if (!compactViews && viewLabelSavings > 0) setViewLabelFit(null);
-        if (freshnessKey !== null && excess > 0 && constrainedFreshness?.width !== labelWidth) {
-          setFreshnessFit({ key: freshnessKey, naturalWidth: naturalFreshnessWidth, width: labelWidth });
+        if (needsRouteSavings && !compactRouteAction) setRouteActionSavings(routeSavings);
+        if (!needsRouteSavings && compactRouteAction) setRouteActionSavings(0);
+        const countOnly = attentionCount !== null && excess >= maxLabelSavings;
+        if (freshnessKey !== null && excess > 0
+          && (constrainedFreshness?.width !== labelWidth || constrainedFreshness.countOnly !== countOnly)) {
+          setFreshnessFit({ key: freshnessKey, naturalWidth: naturalFreshnessWidth, width: labelWidth, countOnly });
         } else if (excess === 0 && constrainedFreshness !== null) {
           setFreshnessFit(null);
         }
@@ -388,6 +409,7 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
     read('trail', trail);
     if (views !== null) read('views', views);
     if (freshnessBox !== null) read('freshness', freshnessBox);
+    if (routeSuffix !== null) read('routeSuffix', routeSuffix);
   };
   // Giving up the words can leave every box its size (a row wrapped over several lines still fills them), so no
   // layout event follows: the row measures itself again once they are gone, and folds if it still does not fit.
@@ -404,6 +426,20 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
   const primary = props.primary === undefined ? null : <PrimaryControl primary={props.primary} folded={false} />;
   const onLayout = () => measure();
   const clusterStyle = naturalRow ? naturalClusterStyle : wideRowStyle;
+  const status = freshness == null || quiet ? null : (
+    <HappierStatus
+      theme={theme}
+      tone={freshness.tone}
+      isPulsing={freshness.pulsing}
+      indicator={freshness.indicator}
+      label={
+        <HappierText variant="meta" tone="secondary" numberOfLines={hasFreshnessAction ? 1 : undefined}>
+          {constrainedFreshness?.countOnly ? attentionCount : hasFreshnessAction ? freshness.label.replace(/\.$/u, '') : freshness.label}
+        </HappierText>
+      }
+      accessibilityLabel={hasFreshnessAction ? freshness.label : undefined}
+    />
+  );
   return (search) => (
     <View
       ref={rowRef}
@@ -427,26 +463,15 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
       <View key="trail" ref={trailRef} style={[clusterStyle, trailStyle, { gap: spacing.xsmall }]}
         onLayout={onLayout}
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:trail` })}>
-        {freshness == null || quiet ? null : hasFreshnessAction ? (
+        {status !== null && hasFreshnessAction ? (
           <View style={[naturalClusterStyle, { gap: spacing.xsmall }]}>
-            <View ref={freshnessRef} style={{ maxWidth: constrainedFreshness?.width }}>
-              <HappierStatus
-                theme={theme}
-                tone={freshness.tone}
-                isPulsing={freshness.pulsing}
-                indicator={freshness.indicator}
-                label={<HappierText variant="meta" numberOfLines={1}>{freshness.label.replace(/\.$/u, '')}</HappierText>}
-                accessibilityLabel={freshness.label}
-              />
-            </View>
+            <View ref={freshnessRef} style={{ maxWidth: constrainedFreshness?.width }}>{status}</View>
             <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
               <HappierText variant="meta" tone="secondary">·</HappierText>
             </View>
             <View style={{ flexShrink: 0 }}>{freshness.action}</View>
           </View>
-        ) : (
-          <Status tone={freshness.tone} pulsing={freshness.pulsing} indicator={freshness.indicator} label={freshness.label} />
-        )}
+        ) : status}
         {refresh === undefined ? null : (
           <IconButton
             icon={<Icon name="refresh" />}
@@ -470,7 +495,7 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
             items: props.more?.items ?? [],
             onSelect: (id) => props.more?.onSelect(id),
             ...(props.primary === undefined ? {} : { primary: props.primary }),
-          })
+          }, { compact: compactRouteAction, suffixRef: routeSuffixRef })
           : <>{slots?.pageActions ?? null}{primary}</>}
       </View>
     </View>

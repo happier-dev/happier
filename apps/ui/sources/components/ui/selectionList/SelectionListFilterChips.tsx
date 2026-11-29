@@ -29,8 +29,10 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     currentUiContextCommandScope?: string;
     /** Where the chip is drawn: the chip row beneath the field draws `rowValueLabel` when the filter has one. */
     placement?: 'inline' | 'row';
+    /** A containing toolbar may measure and give up the qualifier and note as a single suffix. */
+    compactSuffix?: Readonly<{ compact: boolean; suffixRef: React.Ref<View> }>;
 }>) {
-    const { filter } = props;
+    const { filter, compactSuffix } = props;
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
     // A chip keeps its own width when a narrow row moves it beneath its label; only fields span the row.
@@ -124,6 +126,12 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
         else setOpen(!open);
     }, [commandScope, clearable, toggleable, navigates, open, filter.onClear, filter.onToggle, filter.onPress, setOpen]);
 
+    const suffix = !filter.valueQualifier && !filter.note ? null : (
+        <>
+            {filter.valueQualifier ? <Text style={[styles.label, filter.muted ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, styles.qualifier]} numberOfLines={1}>{`· ${filter.valueQualifier}`}</Text> : null}
+            {filter.note ? <Text style={[styles.label, styles.labelMuted, styles.note]} numberOfLines={1}>{filter.note}</Text> : null}
+        </>
+    );
     return (
         <>
             {commandScope ? <SelectionListCommandHost commands={localCommands} contextKey={commandScope}
@@ -163,8 +171,13 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                     {iconOnly ? null : <>
                     {filter.showLabel ? <Text style={[styles.label, styles.labelMuted, styles.name]} numberOfLines={1}>{filter.label}</Text> : null}
                     <Text style={[styles.label, filter.muted || (toggleable && !toggledOn) ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null]} numberOfLines={1}>{shownValueLabel}</Text>
-                    {filter.valueQualifier ? <Text style={[styles.label, filter.muted ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, styles.qualifier]} numberOfLines={1}>{`· ${filter.valueQualifier}`}</Text> : null}
-                    {filter.note ? <Text style={[styles.label, styles.labelMuted, styles.note]} numberOfLines={1}>{filter.note}</Text> : null}
+                    {compactSuffix === undefined || suffix === null ? suffix : compactSuffix.compact ? null : (
+                        <View ref={compactSuffix.suffixRef} collapsable={false} style={{
+                            flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,
+                            // Include the chip gap the suffix will take with it in the measured width.
+                            marginStart: -theme.space.s6, paddingStart: theme.space.s6,
+                        }}>{suffix}</View>
+                    )}
                     {filter.count !== undefined || filter.reserveCount
                         ? <Text style={[styles.label, styles.labelMuted, styles.count]}>{filter.reserveCount ? reserveCountSlot(filter.count ?? '') : filter.count}</Text> : null}
                     </>}

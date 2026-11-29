@@ -443,6 +443,7 @@ export type TriageListFailureLineV1 = Readonly<{
   label: string;
   /** Short source status for the toolbar. */
   attention?: string;
+  attentionCount?: number;
   recovery: 'retry' | 'manageSources' | null;
 }>;
 
@@ -499,6 +500,7 @@ function readUnpacedListFailureLine(
     return Object.freeze({
       label: [machineReason, retained, attention].filter(Boolean).join(' '),
       attention,
+      attentionCount: count,
       recovery: retained !== null || machineUnreachable || needsConnectionChange ? 'manageSources' : 'retry',
     });
   }
