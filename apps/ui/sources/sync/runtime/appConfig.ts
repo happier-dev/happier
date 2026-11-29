@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo-modules-core';
+import { Platform } from 'react-native';
 
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol';
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
@@ -93,6 +94,17 @@ export function loadAppConfig(): AppConfig {
         }
     } catch (e) {
         console.warn('[loadAppConfig] Error accessing Constants.expoConfig:', e);
+    }
+
+    // Android default for socket transports. Long-polling socket.io handshakes are silently
+    // killed when the OS freezes a backgrounded app, and the RN/okhttp layer delivers no error
+    // event for them, which can wedge Socket.IO's Manager mid-handshake (every later connect
+    // becomes a no-op and times out). Websocket connections surface close/error events and skip
+    // the long-polling handshake churn entirely, so Android defaults to websocket-only.
+    // An explicit manifest value (`extra.app.socketForceWebsocketOnly`) and the
+    // EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET override below still win over this default.
+    if (config.socketForceWebsocketOnly === undefined && Platform.OS === 'android') {
+        config.socketForceWebsocketOnly = true;
     }
 
     // Override with EXPO_PUBLIC_* env vars if present at runtime and different
