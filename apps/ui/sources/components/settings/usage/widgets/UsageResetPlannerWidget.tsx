@@ -125,16 +125,17 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
     if (event.kind === 'reset' && event.window) return [{ account, kind: 'reset' as const, meterId: event.window.meterId }];
     return [];
   });
+  const showNoResets = projection.events.length === 0 && projection.accounts.every(account => account.read?.current);
   return (
     <View style={styles.body} testID={`${props.testID}.resets`}>
-      {projection.events.length === 0 ? projection.accounts.some(account => !account.read?.current) ? null : (
+      {showNoResets ? (
         <UsageBodyInsufficient
           testID={`${props.testID}.noResets`}
           replacesContent={false}
           title={t('usage.board.plans.resetsNone')}
           reason={t('usage.board.plans.resetsNoneReason')}
         />
-      ) : (
+      ) : projection.events.length > 0 ? (
         <>
           {tile || lanes ? <ResetTimeline
             accounts={projection.accounts}
@@ -158,7 +159,7 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
             </>;
           })()}
         </>
-      )}
+      ) : null}
       {selectedEvents.length > 0 ? <UsageCalendarExportButton input={{ query: props.query, selectedEvents }}
         serverId={props.serverId} testID={`${props.testID}.calendarExport`} /> : null}
       {withCredits.length > 0 ? (
@@ -243,7 +244,7 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
       ) : null}
       <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
         onRetry={props.model.refresh} testID={`${props.testID}.state`} replacesContent={projection.events.length === 0}
-        promise={t('usage.board.plans.resetsNoneConnected')} />
+        promise={showNoResets ? undefined : t('usage.board.plans.resetsNoneConnected')} />
     </View>
   );
 }

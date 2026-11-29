@@ -193,6 +193,7 @@ export function UsagePlanAccountStates(props: Readonly<{
    * why nothing can be drawn, it says only what it will show, as {@link UsagePlansNothingRead} does (USAGE-DESIGN-PASS-57 #2).
    */
   promise?: string;
+  showStandaloneUnreadCount?: boolean;
 }>) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const text = usePlanText();
@@ -224,7 +225,7 @@ export function UsagePlanAccountStates(props: Readonly<{
       <Text style={[styles.identityQualifier, text.detail]}>{statement.ownershipNames.join(', ')}</Text>
     </UsagePlanDisclosure>
   ) : null;
-  const unread = !pageHasDetail && props.promise && statement.unreadCount > 0
+  const unread = !pageHasDetail && (props.showStandaloneUnreadCount || props.promise) && statement.unreadCount > 0
     ? t('usage.board.plans.capacityNotRead', { count: statement.unreadCount }) : null;
   const lineReason = unread && statement.kind === 'partial' && statement.unreadCount === statement.accounts
     ? unread : [reason, unread].filter(Boolean).join(' · ');

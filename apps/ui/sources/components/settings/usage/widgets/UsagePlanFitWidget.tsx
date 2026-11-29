@@ -169,7 +169,8 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
       {recordedWeek}
       <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
         onRetry={props.model.refresh} testID={`${props.testID}.state`} replacesContent={drawn.length === 0}
-        promise={t('usage.board.plans.planFitNoneConnected')} />
+        showStandaloneUnreadCount
+        promise={drawn.length === 0 && caveats.length > 0 ? undefined : t('usage.board.plans.planFitNoneConnected')} />
       {paceTargetLink}
     </View>
   );

@@ -1257,14 +1257,15 @@ it.each([
     expect(screen.findHostByTestId('proj.window.work.weekly') !== null).toBe(observed);
     expect(screen.findHostByTestId('fit.plan.work') !== null).toBe(observed);
     if (observed) expect(spokenPlanText(screen.findHostByTestId('proj.projections')!).join(' ')).toContain('70% left');
-    for (const [bodyId, promise] of [
-      ['proj.projections', t('usage.board.plans.projectionsNoneConnected')],
-      ['fit.planFit', t('usage.board.plans.planFitNoneConnected')],
+    if (!observed) expect(screen.findHostByTestId('fit.once')).toBeTruthy();
+    for (const [bodyId, promise, showsPromise] of [
+      ['proj.projections', t('usage.board.plans.projectionsNoneConnected'), onUsagePage && !observed],
+      ['fit.planFit', t('usage.board.plans.planFitNoneConnected'), false],
     ] as const) {
       const copy = spokenPlanText(screen.findHostByTestId(bodyId)!).join(' ');
       const unread = t('usage.board.plans.capacityNotRead', { count });
       expect.soft(copy.includes(unread), `${bodyId} unread count on ${onUsagePage ? 'Usage' : 'a standalone card'}`).toBe(!onUsagePage);
-      expect.soft(copy.includes(promise), `${bodyId} promise on ${onUsagePage ? 'Usage' : 'a standalone card'}`).toBe(onUsagePage && !observed);
+      expect.soft(copy.includes(promise), `${bodyId} promise on ${onUsagePage ? 'Usage' : 'a standalone card'}`).toBe(showsPromise);
     }
   }
 });
@@ -1980,7 +1981,7 @@ it('on the Usage page, Limits keeps the ownership refusal as a failure line with
   const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
   const { UsageWidgetBatchProvider } = await import('../usageWidgetBatch');
   const { readUsageWidgetQueryOverrides } = await import('../../usageWidgetPageContext');
-  const source = { bindingKind: 'account', ref: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'team-work' } };
+  const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'team-work' } };
   const refusal = { source: `quota:${createCanonicalJsonSigningInput(source)}`, status: 'error' as const, errorCode: 'ownership_unproven' };
   const slice = resolveUsagePageAggregation({ queries: [query], nowMs: Date.now(), quota: { status: 'error', sources: [refusal] } },
     bundledUsageModelPriceCatalog).results[0]!;
@@ -2008,6 +2009,39 @@ it('on the Usage page, Limits keeps the ownership refusal as a failure line with
   // Said once: the derived widget says only what it will show.
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.heldBackOwnership'));
   expect(screen.getTextContent()).toContain(t('usage.board.plans.planFitNoneConnected'));
+
+  const caveat = {
+    ...slice,
+    planInsights: {
+      recordedWeek: { status: 'insufficient_basis', reason: 'account_attribution_unavailable' },
+      accounts: [{ source, value: { status: 'insufficient_basis', reason: 'account_attribution_unavailable' },
+        weather: [], modelHeadroom: [], pricePerReset: [] }],
+    } satisfies NonNullable<typeof slice.planInsights>,
+  };
+  await screen.update(wrap(<UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
+    <UsagePlanFitWidget {...body} slice={caveat} id="usage_plan_fit" testID="fit" />
+  </UsageWidgetBatchProvider>));
+  expect(screen.getTextContent()).toContain(t('usage.board.plans.attributionNote'));
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.planFitNoneConnected'));
+});
+
+it('uses the no-upcoming-resets line when the last reading has no reset and its refresh fails', async () => {
+  const { createCanonicalJsonSigningInput } = await import('@happier-dev/protocol/crypto/canonicalJson');
+  const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
+  const { UsageWidgetBatchProvider } = await import('../usageWidgetBatch');
+  const { readUsageWidgetQueryOverrides } = await import('../../usageWidgetPageContext');
+  const now = Date.now();
+  const read = quotaRead('work', now, []);
+  const props = bodyProps([read]);
+  const slice = resolveUsagePageAggregation({
+    queries: [query], nowMs: now, quota: { status: 'partial', value: [read],
+      sources: [{ source: `quota:${createCanonicalJsonSigningInput(read.source)}`, status: 'error' }] },
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const screen = await renderScreen(wrap(<UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
+    <UsageResetPlannerWidget {...props} slice={slice} id="usage_resets" testID="resets" />
+  </UsageWidgetBatchProvider>));
+  expect(screen.findByTestId('resets.noResets')).toBeTruthy();
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.resetsNoneConnected'));
 });
 
 it('says "nothing connected" once: Capacity owns the cause, the widgets derived from it say what they will show (Plans ×4)', async () => {
