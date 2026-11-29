@@ -443,33 +443,49 @@ const automationClaimCandidateSelect = {
     assignments: { select: { machineId: true, admittedMachineInstallationId: true, admittedMachineRole: true } },
 } satisfies Prisma.AutomationRunSelect;
 
-/** Reads only frozen Run state and the recipe-derived assignment index. */
-async function findClaimCandidates(params: {
+type ClaimCandidateRow = Prisma.AutomationRunGetPayload<{
+    select: typeof automationClaimCandidateSelect;
+}>;
+type ClaimCandidateDiscoveryRow = Readonly<{ id: string }>;
+type FindClaimCandidatesParams = Readonly<{
     tx: Tx;
     accountId: string;
     machineId: string;
     now: Date;
     runIds?: readonly string[];
     expectedTriggerKind?: AutomationTriggerKind;
-
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     scope?: "session_scoped" | "workflow" | "execution";
     admittedMachineInstallationId?: string | null;
     allowUnboundMachineAssignment?: boolean;
-}) {
+}>;
+
+/** Reads only frozen Run state and the recipe-derived assignment index. */
+async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<{ idsOnly: true }>): Promise<ClaimCandidateDiscoveryRow[]>;
+async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<{ idsOnly?: false }>): Promise<ClaimCandidateRow[]>;
+async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<{ idsOnly?: boolean }>): Promise<ClaimCandidateDiscoveryRow[] | ClaimCandidateRow[]> {
     if (params.runIds?.length === 0) return [];
     const eligibility = await readAutomationRunClaimEligibilityWhereInTx(params.tx, params);
     if (eligibility === null) return [];
+    const where: Prisma.AutomationRunWhereInput = {
+        ...eligibility,
+        ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
+        ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
+    };
+    const orderBy: Prisma.AutomationRunOrderByWithRelationInput[] = [
+        { automation: { priority: { sort: "desc", nulls: "last" } } },
+        { dueAt: "asc" }, { createdAt: "asc" }, { id: "asc" },
+    ];
+    if (params.idsOnly) {
+        return await params.tx.automationRun.findMany({
+            where,
+            orderBy,
+            select: { id: true },
+        });
+    }
     return await params.tx.automationRun.findMany({
-        where: {
-            ...eligibility,
-            ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
-            ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
-        },
-        orderBy: [
-            { automation: { priority: { sort: "desc", nulls: "last" } } },
-            { dueAt: "asc" }, { createdAt: "asc" }, { id: "asc" },
-        ],
+        where,
+        orderBy,
         select: automationClaimCandidateSelect,
     });
 }
@@ -544,17 +560,21 @@ async function projectClaimedRunWithTriggerCurrentness(
     };
 }
 
-/** Private checkpoint bytes always come from their transition-managed Run owner. */
-async function readSucceededCheckpointTx(tx: Tx, params: Readonly<{
-    accountId: string; runId: string; triggerId: string;
-    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
-}>): Promise<Readonly<{ runId: string; checkpointEnvelope: string }> | undefined> {
-    const previous = await tx.automationRun.findFirst({
-        where: { id: params.runId, accountId: params.accountId, triggerId: params.triggerId, state: "succeeded" },
-        select: { id: true, workflowCheckpointEnvelope: true, workflowCheckpointEnvelopeBytes: true },
-    });
-    if (!previous) return undefined;
-    const checkpointEnvelope = decodeStoredText(previous.workflowCheckpointEnvelope, previous.workflowCheckpointEnvelopeBytes);
+const succeededCheckpointRowSelect = {
+    id: true,
+    workflowCheckpointEnvelope: true,
+    workflowCheckpointEnvelopeBytes: true,
+} satisfies Prisma.AutomationRunSelect;
+
+async function projectSucceededCheckpointTx(
+    tx: Tx,
+    params: Readonly<{
+        accountId: string;
+        previous: Prisma.AutomationRunGetPayload<{ select: typeof succeededCheckpointRowSelect }>;
+        accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
+    }>,
+): Promise<Readonly<{ runId: string; checkpointEnvelope: string }> | undefined> {
+    const checkpointEnvelope = decodeStoredText(params.previous.workflowCheckpointEnvelope, params.previous.workflowCheckpointEnvelopeBytes);
     if (!checkpointEnvelope) return undefined;
     const witness = params.accountCurrentness !== undefined
         ? params.accountCurrentness
@@ -562,10 +582,24 @@ async function readSucceededCheckpointTx(tx: Tx, params: Readonly<{
     const parsed = parseWorkflowStoredContentEnvelopeV1(checkpointEnvelope);
     if (!witness || parsed === null
         || validateWorkflowStoredEnvelopeOuterForModeV1({ mode: witness.mode,
-            binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: previous.id },
+            binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.previous.id },
             envelope: parsed,
         }).kind !== "available") return undefined;
-    return { runId: previous.id, checkpointEnvelope };
+    return { runId: params.previous.id, checkpointEnvelope };
+}
+
+/** Private checkpoint bytes always come from their transition-managed Run owner. */
+async function readSucceededCheckpointTx(tx: Tx, params: Readonly<{
+    accountId: string; runId: string; triggerId: string;
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
+}>): Promise<Readonly<{ runId: string; checkpointEnvelope: string }> | undefined> {
+    const previous = await tx.automationRun.findFirst({
+        where: { id: params.runId, accountId: params.accountId, triggerId: params.triggerId, state: "succeeded" },
+        select: succeededCheckpointRowSelect,
+    });
+    return previous
+        ? await projectSucceededCheckpointTx(tx, { accountId: params.accountId, previous, accountCurrentness: params.accountCurrentness })
+        : undefined;
 }
 
 async function readLastSucceededTriggerRunTx(
@@ -577,11 +611,14 @@ async function readLastSucceededTriggerRunTx(
     // Do not filter missing checkpoints: an uncertified latest success means always review.
     const previous = await tx.automationRun.findFirst({
         where: { accountId: run.accountId, triggerId: run.triggerId, state: "succeeded" },
-        orderBy: [{ finishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }], select: { id: true },
+        orderBy: [{ finishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+        select: succeededCheckpointRowSelect,
     });
     if (!previous) return {};
-    const lastSucceededRun = await readSucceededCheckpointTx(tx, {
-        accountId: run.accountId, runId: previous.id, triggerId: run.triggerId, accountCurrentness,
+    const lastSucceededRun = await projectSucceededCheckpointTx(tx, {
+        accountId: run.accountId,
+        previous,
+        accountCurrentness,
     });
     return lastSucceededRun ? { lastSucceededRun } : {};
 }
@@ -833,7 +870,7 @@ export async function claimAutomationRun(params: {
         // Discover the finite eligible cohort before locking its complete
         // publication audience. Invalid candidates cannot impose a semantic
         // page ceiling on this request's one Run/receipt outcome.
-        const discovered = await findClaimCandidates({ ...candidateSearch, now: new Date() });
+        const discovered = await findClaimCandidates({ ...candidateSearch, now: new Date(), idsOnly: true });
         const candidateRunIds = discovered.map(candidate => candidate.id);
         const claimRequestNonceDigest = params.claimRequest
             ? deriveClaimRequestNonceDigest({
@@ -1013,6 +1050,7 @@ export async function claimAutomationRun(params: {
                     executionInputEnvelope: candidate.executionInputEnvelope,
                     expectedExecutionDispatchState: candidate.executionDispatchState,
                     accountCurrentness: preclaimCurrentness,
+                    accountFence,
                     now,
                 });
                 continue;

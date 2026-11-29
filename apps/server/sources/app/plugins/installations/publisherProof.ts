@@ -103,7 +103,9 @@ function assertPublisherProofFresh(proof: PluginInstallationManifestPublisherHea
 }
 
 export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: Readonly<{
-    accountId: string;
+    accountId: string | null;
+    expectedMachineId?: string;
+    onResolvedMachineAccountId?: (accountId: string) => void;
     request: Readonly<{
         method?: string;
         headers?: Record<string, string | string[] | undefined>;
@@ -129,12 +131,22 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             "Plugin installation publisher proof request binding is invalid",
         );
     }
+    if (params.expectedMachineId !== undefined && proof.machineId !== params.expectedMachineId) {
+        throw new PluginInstallationPublisherProofError(
+            "invalid",
+            "Plugin installation publisher proof machine mismatch",
+        );
+    }
+    const resolveAccountId = params.accountId === null || params.onResolvedMachineAccountId !== undefined;
     const machine = await db.machine.findFirst({
-        where: {
-            accountId: params.accountId,
-            id: proof.machineId,
-        },
+        where: params.accountId === null
+            ? { id: proof.machineId }
+            : {
+                accountId: params.accountId,
+                id: proof.machineId,
+            },
         select: {
+            ...(resolveAccountId ? { accountId: true } : {}),
             installationId: true,
             installationPublicKey: true,
             replacedByMachineId: true,
@@ -187,6 +199,9 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             "Plugin installation publisher proof signature is invalid",
         );
     }
+    if (params.onResolvedMachineAccountId) {
+        params.onResolvedMachineAccountId((machine as Readonly<{ accountId: string }>).accountId);
+    }
     return {
         publisher: {
             machineId: proof.machineId,
@@ -222,7 +237,9 @@ export function verifyPluginInstallationPublisherBodyBinding(params: Readonly<{
  * proof phases to the one canonical owner.
  */
 export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
-    accountId: string;
+    accountId: string | null;
+    expectedMachineId?: string;
+    onResolvedMachineAccountId?: (accountId: string) => void;
     requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
     settlement?: PluginInstallationPublisherSettlementCaller;
     request: Readonly<{
@@ -233,14 +250,36 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     path: string;
     required?: boolean;
 }>): Promise<VerifiedPluginInstallationPublisher | null> {
-    const preBodyProof = await verifyPluginInstallationPublisherHeaderBeforeBody(params);
+    let resolvedMachineAccountId: string | undefined;
+    const trackResolvedMachineAccountId = params.accountId === null || params.onResolvedMachineAccountId !== undefined;
+    const preBodyProof = await verifyPluginInstallationPublisherHeaderBeforeBody({
+        ...params,
+        ...(trackResolvedMachineAccountId
+            ? {
+                onResolvedMachineAccountId: (accountId: string) => {
+                    resolvedMachineAccountId = accountId;
+                    params.onResolvedMachineAccountId?.(accountId);
+                },
+            }
+            : {}),
+    });
     if (!preBodyProof) return null;
     const publisher = verifyPluginInstallationPublisherBodyBinding({
         proof: preBodyProof,
         body: params.request.body,
     });
+    const effectiveAccountId = params.accountId ?? resolvedMachineAccountId;
+    if (!effectiveAccountId) {
+        if (params.requesterOperation) {
+            throw new PluginInstallationPublisherProofError(
+                "invalid",
+                "Plugin installation publisher account is required",
+            );
+        }
+        return publisher;
+    }
     return await verifyPluginInstallationPublisherRequesterOperation({
-        publisher, accountId: params.accountId, requesterOperation: params.requesterOperation,
+        publisher, accountId: effectiveAccountId, requesterOperation: params.requesterOperation,
         ...(params.settlement ? { settlement: params.settlement } : {}),
     });
 }

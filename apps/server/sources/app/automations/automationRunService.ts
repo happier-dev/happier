@@ -6,16 +6,19 @@ import { publishQueuedAutomationRuleMachineWakesInTx } from '@/app/workflows/wor
 import { invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { AutomationRunResultStoredV1Schema, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1, type AutomationRunResultStoredV1 } from '@happier-dev/protocol/automations/event';
 import { parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type ExecutionRunWaitResult } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { type SessionServerStartDispatchResultV1 } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import {
+    acquireAccountEncryptionTransitionFenceInTx,
+    type AccountEncryptionTransitionFenceResult,
+} from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 
 import { emitAutomationRunTransition, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
-import { fetchAutomationAccountCurrentnessWitnessTx } from "./automationAccountCurrentness";
+import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import {
     decodeAutomationRunCause,
@@ -47,22 +50,6 @@ export type AutomationExecutionDispatchOutcome =
         sidechainId: string;
         wait?: ExecutionRunWaitResult;
     }>;
-
-/**
- * The shared Protocol owner compares the mode/key that can open this content.
- * Unrelated Account publications are not revocation. Exact machine/attempt/
- * revision/state/lease Run authority remains with each transition's CAS.
- */
-async function hasCompatibleAutomationAccountEncryptionTx(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    expected: AutomationAccountCurrentnessWitnessV1 | undefined;
-}>): Promise<boolean> {
-    if (!params.expected) return true;
-    const observed = await fetchAutomationAccountCurrentnessWitnessTx(params.tx, params.accountId);
-    return observed !== null
-        && sameAutomationAccountContentIdentityV1(observed, params.expected);
-}
 
 /**
  * The per-transition Run audit trail. `AutomationRun` keeps only the current
@@ -190,7 +177,7 @@ export async function retainAutomationRunProducedSession(params: {
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return null;
 
-        const run = await tx.automationRun.findFirst({
+        const runRow = await tx.automationRun.findFirst({
             where: {
                 id: params.runId,
                 accountId: params.accountId,
@@ -203,15 +190,9 @@ export async function retainAutomationRunProducedSession(params: {
                 // too.
                 state: { in: ["running", "cancelled", "outcome_uncertain"] },
             },
-            select: {
-                originKind: true,
-                automationId: true,
-                state: true,
-                executionInputEnvelope: true,
-                producedSessionId: true,
-                revision: true,
-            },
+            select: automationRunItemSelect,
         });
+        const run = runRow ? projectAutomationOriginRun(runRow) : null;
         if (!run) return null;
 
         const session = await findStrictNewSessionByRunCreationTagTx({
@@ -228,13 +209,7 @@ export async function retainAutomationRunProducedSession(params: {
         }
 
         if (run.producedSessionId !== null) {
-            return run.producedSessionId === session.id
-                ? await fetchRunForAccount({
-                    tx,
-                    accountId: params.accountId,
-                    runId: params.runId,
-                })
-                : null;
+            return run.producedSessionId === session.id ? run : null;
         }
 
         const now = new Date();
@@ -258,11 +233,12 @@ export async function retainAutomationRunProducedSession(params: {
         });
         if (retained.count !== 1) return null;
 
-        return await fetchRunForAccount({
-            tx,
-            accountId: params.accountId,
-            runId: params.runId,
-        });
+        return {
+            ...run,
+            producedSessionId: session.id,
+            revision: run.revision + 1,
+            updatedAt: now,
+        };
     }, { transactionClass: "automation-run-produced-session-retain" });
 }
 
@@ -435,9 +411,10 @@ async function settleSucceededAutomationRun(params: {
         // Account write that advanced `Account.seq` past S, as does any
         // unrelated Account mutation, so that post-effect report compares
         // Account encryption identity instead of the stale sequence.
-        if (!await hasCompatibleAutomationAccountEncryptionTx({
-            tx, accountId: params.accountId, expected: params.accountCurrentness,
-        })) return null;
+        if (
+            params.accountCurrentness
+            && !matchesAutomationAccountContentIdentityAtFence(accountFence, params.accountCurrentness)
+        ) return null;
         const strictNewSession = deriveStrictNewSessionCreationTag({
             originKind: preflight.originKind,
             automationId: preflight.automationId,
@@ -566,12 +543,18 @@ async function settleSucceededAutomationRun(params: {
             return null;
         }
 
-        const run = await fetchRunForAccount({
-            tx,
-            accountId: params.accountId,
-            runId: params.runId,
-        });
-        if (!run) return null;
+        const run: AutomationRunItem = {
+            ...preflight,
+            state: "succeeded",
+            finishedAt: now,
+            resultEnvelope,
+            summaryCiphertext: null,
+            producedSessionId,
+            errorCode: null,
+            errorMessage: null,
+            revision: preflight.revision + 1,
+            updatedAt: now,
+        };
         return await applyAutomationRunTerminalEffectsTx({
             tx,
             state: "succeeded",
@@ -584,6 +567,7 @@ async function settleSucceededAutomationRun(params: {
                 machineId: params.machineId,
                 producedSessionId: producedSessionId ?? null,
             },
+            prefetchedRun: run,
         });
     }, { transactionClass: "automation-run-succeed" });
 }
@@ -605,11 +589,7 @@ async function startAutomationRunInternal(params: {
             tx, accountId: params.accountId, machineId: params.machineId,
         }) !== "available") return null;
 
-        if (!await hasCompatibleAutomationAccountEncryptionTx({
-            tx,
-            accountId: params.accountId,
-            expected: params.accountCurrentness,
-        })) {
+        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, params.accountCurrentness)) {
             return null;
         }
         const now = new Date();
@@ -680,12 +660,21 @@ async function startAutomationRunInternal(params: {
             return null;
         }
 
-        const run = await fetchRunForAccount({
-            tx,
-            accountId: params.accountId,
-            runId: params.runId,
-        });
-        if (!run) return null;
+        const run: AutomationRunItem = {
+            ...candidate,
+            state: "running",
+            startedAt: now,
+            ...(isExecutionRun
+                ? {
+                    executionDispatchState: "dispatchPermitted" as const,
+                    executionAttempt: candidate.executionAttempt + 1,
+                    executionDispatchCommittedAt: now,
+                    executionDispatchDueAt: null,
+                }
+                : {}),
+            revision: candidate.revision + 1,
+            updatedAt: now,
+        };
         await appendRunEventTx({
             tx,
             runId: run.id,
@@ -777,7 +766,7 @@ async function retainSupersededExecutionDispatchIdentityTx(params: Readonly<{
     now: Date;
 }>): Promise<AutomationRunItem | null> {
     if (params.outcome.kind !== "started") return null;
-    const superseded = await params.tx.automationRun.findFirst({
+    const supersededRow = await params.tx.automationRun.findFirst({
         where: {
             id: params.runId,
             accountId: params.accountId,
@@ -791,8 +780,9 @@ async function retainSupersededExecutionDispatchIdentityTx(params: Readonly<{
             executionNativeRunId: null,
             workflowCustodyState: null,
         },
-        select: { revision: true },
+        select: automationRunItemSelect,
     });
+    const superseded = supersededRow ? projectAutomationOriginRun(supersededRow) : null;
     if (!superseded) return null;
     const retained = await params.tx.automationRun.updateMany({
         where: {
@@ -818,12 +808,14 @@ async function retainSupersededExecutionDispatchIdentityTx(params: Readonly<{
         },
     });
     if (retained.count !== 1) return null;
-    const run = await fetchRunForAccount({
-        tx: params.tx,
-        accountId: params.accountId,
-        runId: params.runId,
-    });
-    if (!run || run.state !== "outcome_uncertain") return null;
+    const run: AutomationRunItem = {
+        ...superseded,
+        executionNativeRunId: params.outcome.runId,
+        executionNativeCallId: params.outcome.callId,
+        executionNativeSidechainId: params.outcome.sidechainId,
+        revision: superseded.revision + 1,
+        updatedAt: params.now,
+    };
     const cursor = await markRunAutomationChanged({
         tx: params.tx,
         accountId: params.accountId,
@@ -832,12 +824,12 @@ async function retainSupersededExecutionDispatchIdentityTx(params: Readonly<{
     afterTx(params.tx, () => {
         emitAutomationRunTransition({
             accountId: params.accountId,
-            run: run as AutomationRunItem,
+            run,
             previousState: "outcome_uncertain",
             cursor: cursor.resolveCursor(),
         });
     });
-    return run as AutomationRunItem;
+    return run;
 }
 
 /**
@@ -857,12 +849,10 @@ export async function settleAutomationExecutionDispatch(params: Readonly<{
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return null;
-        if (!await hasCompatibleAutomationAccountEncryptionTx({
-            tx, accountId: params.accountId, expected: params.accountCurrentness,
-        })) return null;
+        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, params.accountCurrentness)) return null;
 
         const now = new Date();
-        const candidate = await tx.automationRun.findFirst({
+        const candidateRow = await tx.automationRun.findFirst({
             where: {
                 id: params.runId,
                 accountId: params.accountId,
@@ -876,12 +866,9 @@ export async function settleAutomationExecutionDispatch(params: Readonly<{
                 executionDispatchState: "dispatchPermitted",
                 workflowCustodyState: null,
             },
-            select: {
-                automationId: true,
-                revision: true,
-                executionAttempt: true,
-            },
+            select: automationRunItemSelect,
         });
+        const candidate = candidateRow ? projectAutomationOriginRun(candidateRow) : null;
         if (!candidate) {
             return await retainSupersededExecutionDispatchIdentityTx({
                 tx,
@@ -961,16 +948,43 @@ export async function settleAutomationExecutionDispatch(params: Readonly<{
         });
         if (updated.count !== 1) return null;
 
-        const run = await fetchRunForAccount({
-            tx,
-            accountId: params.accountId,
-            runId: params.runId,
-        });
-        if (!run) return null;
+        const run: AutomationRunItem = shouldRetry
+            ? {
+                ...candidate,
+                state: "queued",
+                executionDispatchState: "retryWaiting",
+                executionDispatchDueAt: now,
+                dueAt: now,
+                claimedAt: null,
+                claimedByMachineId: null,
+                leaseExpiresAt: null,
+                startedAt: null,
+                errorCode,
+                errorMessage: null,
+                revision: candidate.revision + 1,
+                updatedAt: now,
+            }
+            : {
+                ...candidate,
+                state: terminalState,
+                executionDispatchState: dispatchState,
+                executionDispatchDueAt: null,
+                executionNativeRunId: params.outcome.kind === "started" ? params.outcome.runId : null,
+                executionNativeCallId: params.outcome.kind === "started" ? params.outcome.callId : null,
+                executionNativeSidechainId: params.outcome.kind === "started" ? params.outcome.sidechainId : null,
+                finishedAt: now,
+                claimedByMachineId: null,
+                leaseExpiresAt: null,
+                errorCode,
+                errorMessage: null,
+                revision: candidate.revision + 1,
+                updatedAt: now,
+            };
         if (!shouldRetry) return await applyAutomationRunTerminalEffectsTx({
             tx, accountId: params.accountId, runId: run.id, previousState: "running",
             state: terminalState, now,
             eventPayload: { machineId: params.machineId, executionAttempt: candidate.executionAttempt, outcome: params.outcome.kind },
+            prefetchedRun: run,
         });
         await appendRunEventTx({
             tx,
@@ -1014,6 +1028,7 @@ export async function markAbandonedAutomationExecutionDispatchOutcomeUnknownTx(p
     executionInputEnvelope: string | null;
     expectedExecutionDispatchState: "dispatchPermitted" | null;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+    accountFence?: AccountEncryptionTransitionFenceResult;
     now: Date;
 }>): Promise<AutomationRunItem | null> {
     // Lease expiry is a post-effect decision: the dispatch lease was already
@@ -1025,11 +1040,9 @@ export async function markAbandonedAutomationExecutionDispatchOutcomeUnknownTx(p
     // sequence-only change does not.  The exact Run/machine/attempt/revision
     // CAS below remains the linearization point and prevents stale lease
     // recovery from mutating a newer attempt.
-    if (!await hasCompatibleAutomationAccountEncryptionTx({
-        tx: params.tx,
-        accountId: params.accountId,
-        expected: params.accountCurrentness,
-    })) {
+    const accountFence = params.accountFence
+        ?? await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
+    if (!matchesAutomationAccountContentIdentityAtFence(accountFence, params.accountCurrentness)) {
         return null;
     }
     const updated = await params.tx.automationRun.updateMany({
@@ -1213,11 +1226,10 @@ async function failAutomationRunInternal(params: {
             });
             const cancelledRun = cancelledRunRow ? projectAutomationOriginRun(cancelledRunRow) : null;
             if (!cancelledRun) return null;
-            if (!await hasCompatibleAutomationAccountEncryptionTx({
-                tx,
-                accountId: params.accountId,
-                expected: params.accountCurrentness,
-            })) {
+            if (
+                params.accountCurrentness
+                && !matchesAutomationAccountContentIdentityAtFence(accountFence, params.accountCurrentness)
+            ) {
                 return null;
             }
 
@@ -1233,11 +1245,7 @@ async function failAutomationRunInternal(params: {
             if (!producedSessionId) return null;
             if (cancelledRun.producedSessionId !== null) {
                 return cancelledRun.producedSessionId === producedSessionId
-                    ? await fetchRunForAccount({
-                        tx,
-                        accountId: params.accountId,
-                        runId: params.runId,
-                    })
+                    ? cancelledRun
                     : null;
             }
             const retained = await tx.automationRun.updateMany({
@@ -1259,12 +1267,12 @@ async function failAutomationRunInternal(params: {
                 },
             });
             if (retained.count !== 1) return null;
-            const run = await fetchRunForAccount({
-                tx,
-                accountId: params.accountId,
-                runId: params.runId,
-            });
-            if (!run || run.state !== cancelledRun.state) return null;
+            const run: AutomationRunItem = {
+                ...cancelledRun,
+                producedSessionId,
+                revision: cancelledRun.revision + 1,
+                updatedAt: now,
+            };
             const cursor = await markRunAutomationChanged({
                 tx,
                 accountId: params.accountId,
@@ -1273,22 +1281,21 @@ async function failAutomationRunInternal(params: {
             afterTx(tx, () => {
                 emitAutomationRunTransition({
                     accountId: params.accountId,
-                    run: run as AutomationRunItem,
+                    run,
                     previousState: cancelledRun.state,
                     cursor: cursor.resolveCursor(),
                 });
             });
-            return run as AutomationRunItem;
+            return run;
         }
         // Failure never releases target work. Both a post-start outcome and a
         // pre-start refusal must survive unrelated Account publications;
         // encryption identity protects the detail, while the exact Run claim
         // and CAS below retain settlement authority.
-        if (!await hasCompatibleAutomationAccountEncryptionTx({
-            tx,
-            accountId: params.accountId,
-            expected: params.accountCurrentness,
-        })) {
+        if (
+            params.accountCurrentness
+            && !matchesAutomationAccountContentIdentityAtFence(accountFence, params.accountCurrentness)
+        ) {
             return null;
         }
 
@@ -1314,6 +1321,10 @@ async function failAutomationRunInternal(params: {
             executionInputEnvelope: previousRun.executionInputEnvelope,
             producedSessionId: retainedStrictSessionId ?? params.producedSessionId,
         });
+        const terminalState = params.terminalState ?? "failed";
+        const normalizedErrorCode = typeof params.errorCode === "string" && params.errorCode.trim().length > 0
+            ? params.errorCode.trim().slice(0, 128)
+            : null;
         // A cross-machine success may already have attached the canonical
         // Session before its outer acknowledgement was lost. A later terminal
         // error owns Run terminality, but must not erase that committed output.
@@ -1329,12 +1340,10 @@ async function failAutomationRunInternal(params: {
                 leaseExpiresAt: { gt: now },
             },
             data: {
-                state: params.terminalState ?? "failed",
+                state: terminalState,
                 ...(previousRun.workflowCustodyState !== null ? { workflowCustodyState: "settled" } : {}),
                 finishedAt: now,
-                errorCode: typeof params.errorCode === "string" && params.errorCode.trim().length > 0
-                    ? params.errorCode.trim().slice(0, 128)
-                    : null,
+                errorCode: normalizedErrorCode,
                 errorMessage,
                 producedSessionId,
                 revision: { increment: 1 },
@@ -1344,9 +1353,21 @@ async function failAutomationRunInternal(params: {
         if (updated.count !== 1) {
             return null;
         }
+        const failedRun: AutomationRunItem = {
+            ...previousRun,
+            state: terminalState,
+            ...(previousRun.workflowCustodyState !== null ? { workflowCustodyState: "settled" as const } : {}),
+            finishedAt: now,
+            errorCode: normalizedErrorCode,
+            errorMessage,
+            producedSessionId,
+            revision: previousRun.revision + 1,
+            updatedAt: now,
+        };
         return await applyAutomationRunTerminalEffectsTx({ tx, accountId: params.accountId,
-            runId: params.runId, previousState: previousRun.state, state: params.terminalState ?? "failed",
+            runId: params.runId, previousState: previousRun.state, state: terminalState,
             now, eventPayload: { machineId: params.machineId, errorCode: params.errorCode ?? null },
+            prefetchedRun: failedRun,
         });
     }, { transactionClass: "automation-run-fail" });
 }

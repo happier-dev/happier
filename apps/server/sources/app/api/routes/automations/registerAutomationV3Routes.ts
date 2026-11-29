@@ -104,17 +104,24 @@ async function getCurrentAutomationAccountCurrentness(accountId: string) {
 }
 
 async function toCurrentAutomationRunListDto(
-    accountId: string,
+    _accountId: string,
     run: AutomationRunItem,
 ) {
-    if (run.triggerId === null) return toAutomationRunV3ListApiDto(run);
-    const current = await getAutomationRun({
-        accountId,
-        automationId: run.automationId,
-        runId: run.id,
+    if (run.triggerId === null) {
+        return toAutomationRunV3ListApiDto({ ...run, triggerRetired: false });
+    }
+    const trigger = await db.automationTrigger.findFirst({
+        where: {
+            id: run.triggerId,
+            automationId: run.automationId,
+            deletedAt: null,
+        },
+        select: { id: true },
     });
-    if (!current) throw new Error("Automation Run disappeared during response projection");
-    return toAutomationRunV3ListApiDto(current);
+    return toAutomationRunV3ListApiDto({
+        ...run,
+        triggerRetired: trigger === null,
+    });
 }
 
 function sendStoredContentFailure(reply: { code(code: number): { send(body: unknown): unknown } }) {

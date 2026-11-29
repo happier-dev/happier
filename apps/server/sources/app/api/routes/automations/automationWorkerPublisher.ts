@@ -30,13 +30,10 @@ export type ExactAutomationWorkerPublisher = Readonly<{
     proofExpiresAt: Date;
 }>;
 
-/**
- * Binds one worker HTTP request to the exact current machine-installation
- * publisher. Missing or invalid proof never establishes worker authority.
- */
-export async function resolveExactAutomationWorkerPublisher(params: Readonly<{
+async function resolveExactVerifiedPublisher(params: Readonly<{
     dependencies: AutomationWorkerPublisherDependencies;
-    accountId: string;
+    accountId: string | null;
+    onResolvedMachineAccountId?: (accountId: string) => void;
     request: Readonly<{
         method?: string;
         headers?: Record<string, string | string[] | undefined>;
@@ -48,6 +45,8 @@ export async function resolveExactAutomationWorkerPublisher(params: Readonly<{
     try {
         const publisher = await params.dependencies.verifyPublisher({
             accountId: params.accountId,
+            expectedMachineId: params.machineId,
+            ...(params.onResolvedMachineAccountId ? { onResolvedMachineAccountId: params.onResolvedMachineAccountId } : {}),
             request: params.request,
             path: params.path,
             required: true,
@@ -82,25 +81,66 @@ export async function resolveExactAutomationWorkerPublisher(params: Readonly<{
     }
 }
 
+/**
+ * Binds one worker HTTP request to the exact current machine-installation
+ * publisher. Missing or invalid proof never establishes worker authority.
+ */
+export async function resolveExactAutomationWorkerPublisher(params: Readonly<{
+    dependencies: AutomationWorkerPublisherDependencies;
+    accountId: string;
+    request: Readonly<{
+        method?: string;
+        headers?: Record<string, string | string[] | undefined>;
+        body?: unknown;
+    }>;
+    path: string;
+    machineId: string;
+}>): Promise<ExactAutomationWorkerPublisher | null> {
+    return resolveExactVerifiedPublisher(params);
+}
+
+async function resolvePublisherWithMachineAccount(params: Parameters<typeof resolveExactAutomationWorkerPublisher>[0]): Promise<Readonly<{
+    publisher: ExactAutomationWorkerPublisher;
+    machineAccountId: string;
+}> | null> {
+    let resolvedMachineAccountId: string | undefined;
+    const publisher = await resolveExactVerifiedPublisher({
+        ...params,
+        accountId: null,
+        onResolvedMachineAccountId: (accountId) => {
+            resolvedMachineAccountId = accountId;
+        },
+    });
+    if (!publisher) return null;
+    if (resolvedMachineAccountId === undefined) {
+        // Fallback only for injected test verifier mocks that ignore `onResolvedMachineAccountId`.
+        const machine = await db.machine.findUnique({
+            where: { id: publisher.machineId },
+            select: { accountId: true },
+        });
+        if (!machine) return null;
+        resolvedMachineAccountId = machine.accountId;
+    }
+    return { publisher, machineAccountId: resolvedMachineAccountId };
+}
+
 /** The requester bearer owns content; the admitted installation supplies executor identity. */
 export async function resolveWorkflowAutomationWorkerPublisher(params: Parameters<typeof resolveExactAutomationWorkerPublisher>[0] & Readonly<{
     runId?: string;
     purpose?: 'admission' | 'claim' | 'custody_refusal';
 }>): Promise<ExactAutomationWorkerPublisher | null> {
-    const machine = await db.machine.findUnique({ where: { id: params.machineId },
-        select: { accountId: true } });
-    if (!machine) return null;
-    const publisher = await resolveExactAutomationWorkerPublisher({ ...params, accountId: machine.accountId });
-    if (!publisher) return null;
+    const verified = await resolvePublisherWithMachineAccount(params);
+    if (!verified) return null;
+    const { publisher, machineAccountId } = verified;
     if (params.purpose === 'admission' || params.purpose === 'claim') return publisher;
     const custodyRefusal = params.purpose === 'custody_refusal';
-    if (custodyRefusal && params.accountId !== machine.accountId) return null;
-    if (!params.runId) return machine.accountId === params.accountId && !custodyRefusal ? publisher : null;
+    if (custodyRefusal && params.accountId !== machineAccountId) return null;
+    if (!params.runId) return machineAccountId === params.accountId && !custodyRefusal ? publisher : null;
     const assignment = await db.automationRunAssignment.findFirst({ where: {
         machineId: params.machineId,
-        ...(params.runId ? { runId: params.runId } : {}),
+        runId: params.runId,
         OR: [{ admittedMachineInstallationId: publisher.machineInstallationId },
-            ...(!custodyRefusal && machine.accountId === params.accountId
+            ...(!custodyRefusal && machineAccountId === params.accountId
                 ? [{ admittedMachineInstallationId: null }] : [])],
         run: { ...(custodyRefusal ? {} : { accountId: params.accountId }),
             workflowCustodyState: { not: null } },
@@ -112,9 +152,39 @@ export async function resolveWorkflowAutomationWorkerPublisher(params: Parameter
 export async function resolveAutomationRunWorkerPublisher(params: Parameters<typeof resolveExactAutomationWorkerPublisher>[0] & Readonly<{
     runId: string;
 }>): Promise<ExactAutomationWorkerPublisher | null> {
-    const run = await db.automationRun.findFirst({ where: { id: params.runId, accountId: params.accountId },
-        select: { workflowCustodyState: true } });
-    return run?.workflowCustodyState !== null && run !== null
-        ? resolveWorkflowAutomationWorkerPublisher(params)
-        : resolveExactAutomationWorkerPublisher(params);
+    const verified = await resolvePublisherWithMachineAccount(params);
+    if (!verified) return null;
+    const { publisher, machineAccountId } = verified;
+    if (machineAccountId !== params.accountId) {
+        const assignment = await db.automationRunAssignment.findFirst({
+            where: {
+                runId: params.runId,
+                machineId: params.machineId,
+                admittedMachineInstallationId: publisher.machineInstallationId,
+                run: { accountId: params.accountId, workflowCustodyState: { not: null } },
+            },
+            select: { runId: true },
+        });
+        return assignment ? publisher : null;
+    }
+    // Same custodian account: allow legacy Runs and missing-Run 404 pass-through;
+    // reject only an active Workflow Run whose assignment does not match this installation.
+    const deniedWorkflowRun = await db.automationRun.findFirst({
+        where: {
+            id: params.runId,
+            accountId: params.accountId,
+            workflowCustodyState: { not: null },
+            assignments: {
+                none: {
+                    machineId: params.machineId,
+                    OR: [
+                        { admittedMachineInstallationId: publisher.machineInstallationId },
+                        { admittedMachineInstallationId: null },
+                    ],
+                },
+            },
+        },
+        select: { id: true },
+    });
+    return deniedWorkflowRun ? null : publisher;
 }

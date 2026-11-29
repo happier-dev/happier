@@ -289,7 +289,14 @@ async function assertCurrentWorkflowAccountModeTx(
     return current.mode;
 }
 
-type OriginDeliverySignal = Readonly<{ state: string; originSessionId: string | null; revision: number; originDeliveryAckRevision: number | null; attention: boolean }>;
+type OriginDeliverySignal = Readonly<{
+    state: string;
+    originSessionId: string | null;
+    revision: number;
+    originDeliveryAckRevision: number | null;
+    attention: boolean;
+    invocationAttention?: boolean;
+}>;
 
 const ORIGIN_DELIVERY_SIGNAL_ROW_SELECT = {
     accountId: true,
@@ -309,6 +316,7 @@ async function resolveOriginDeliverySignalFromRowTx(
     runId: string,
     row: OriginDeliverySignalRow,
 ): Promise<OriginDeliverySignal> {
+    let invocationAttention: boolean | undefined;
     let attention = false;
     if (row.state !== "cancelled") {
         if (workflowRunFailureUnseen(row, accountId)) {
@@ -318,7 +326,8 @@ async function resolveOriginDeliverySignalFromRowTx(
                 where: { runId, lifecycle: { in: [...WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1] } },
                 select: { id: true },
             });
-            attention = held !== null;
+            invocationAttention = held !== null;
+            attention = invocationAttention;
         }
     }
     return {
@@ -327,6 +336,7 @@ async function resolveOriginDeliverySignalFromRowTx(
         revision: row.revision,
         originDeliveryAckRevision: row.originDeliveryAckRevision,
         attention,
+        ...(invocationAttention !== undefined ? { invocationAttention } : {}),
     };
 }
 
@@ -934,7 +944,9 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
             data: { workflowCheckpointEnvelope: storedCheckpoint.value, workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes, state: "running", startedAt: new Date(), revision: { increment: 1 } },
             select: workflowRunSelect,
         });
-        await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
+        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false, undefined, {
+            prefetchedRun: parent as WorkflowRunFullRow,
+        });
         afterTx(tx, () => log({ event: 'workflow_run_phase', runId: params.runId,
             phase: 'run_initialization', timestamp: new Date().toISOString() }));
         // The executor opens this root as its starting row instead of reading it back.
@@ -993,7 +1005,7 @@ export async function admitWorkflowInvocations(params: Readonly<{
         }
         const current = await tx.automationRun.findFirst({
             where: { id: params.runId, accountId: params.accountId, claimedByMachineId: params.machineId, attempt: params.parentAttempt, assignments: { some: { machineId: params.machineId } }, workflowCustodyState: "pending", workflowCheckpointEnvelope: { not: null } },
-            select: { revision: true, workflowCheckpointEnvelope: true, workflowCheckpointEnvelopeBytes: true },
+            select: { ...workflowRunMutationRowSelect, workflowCheckpointEnvelope: true, workflowCheckpointEnvelopeBytes: true },
         });
         if (!current) throw new WorkflowRunServiceError("currentness_conflict");
         const existingRows = await tx.workflowRunInvocation.findMany({ where: { id: { in: invocationIds } }, select: invocationSelect }) as InvocationRow[];
@@ -1041,20 +1053,31 @@ export async function admitWorkflowInvocations(params: Readonly<{
             OR: newSlots.map((invocation) => ({ parentRecordId: invocation.parentRecordId, memberOrdinal: invocation.memberOrdinal })),
         } });
         if (occupiedSlots !== 0) throw new WorkflowRunServiceError("currentness_conflict");
-        for (const invocation of params.invocations) {
-            if (!invocation.replaces) continue;
-            const previous = await tx.workflowRunInvocation.findFirst({ where: { id: invocation.replaces.id,
-                runId: params.runId, parentRecordId: invocation.parentRecordId, memberOrdinal: invocation.memberOrdinal,
-                attempt: invocation.replaces.attempt, contentRevision: invocation.replaces.contentRevision, lifecycle: "waiting_for_review" }, select: invocationSelect }) as InvocationRow | null;
-            if (!previous) throw new WorkflowRunServiceError("currentness_conflict");
-            await assertCurrentWorkflowInvocationTx(tx, previous);
+        const replacements = params.invocations.filter((invocation) => invocation.replaces !== undefined);
+        if (replacements.length > 0) {
+            const previousRows = await tx.workflowRunInvocation.findMany({
+                where: {
+                    runId: params.runId,
+                    OR: replacements.map((invocation) => ({
+                        id: invocation.replaces!.id,
+                        parentRecordId: invocation.parentRecordId,
+                        memberOrdinal: invocation.memberOrdinal,
+                        attempt: invocation.replaces!.attempt,
+                        contentRevision: invocation.replaces!.contentRevision,
+                        lifecycle: "waiting_for_review",
+                    })),
+                },
+                select: invocationSelect,
+            }) as InvocationRow[];
+            if (previousRows.length !== replacements.length) throw new WorkflowRunServiceError("currentness_conflict");
+            await assertCurrentWorkflowInvocationsBatchTx(tx, params.runId, previousRows);
         }
         const max = await tx.workflowRunInvocation.aggregate({ where: { runId: params.runId }, _max: { sequence: true } });
         const nextSequence = (max._max.sequence ?? -1n) + 1n;
         if (params.invocations.some((invocation, index) => invocation.sequence !== nextSequence + BigInt(index))) {
             throw new WorkflowRunServiceError("currentness_conflict");
         }
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
+        const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, current);
         const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
         const changed = await tx.automationRun.updateMany({ where: { ...workflowInputAdmissionWhere(params), revision: params.expectedRevision }, data: { workflowCheckpointEnvelope: storedCheckpoint.value, workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes, revision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
@@ -1082,7 +1105,9 @@ export async function admitWorkflowInvocations(params: Readonly<{
         // capacity/review change is immediately visible.
         if (params.invocations.some(invocation => invocation.replaces
             || invocation.lifecycle === "waiting_for_capacity" || invocation.lifecycle === "running")) {
-            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore);
+            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
+                prefetchedRun: { ...current, revision: params.expectedRevision + 1 },
+            });
         }
         return { invocations: created.map(projectInvocation), parentRevision: params.expectedRevision + 1, disposition: "created" as const };
     }, {
@@ -2152,6 +2177,22 @@ async function assertCurrentWorkflowInvocationTx(tx: Tx, row: InvocationRow): Pr
     if (!await isCurrentWorkflowInvocationTx(tx, row)) throw new WorkflowRunServiceError("currentness_conflict");
 }
 
+async function assertCurrentWorkflowInvocationsBatchTx(tx: Tx, runId: string, rows: readonly InvocationRow[]): Promise<void> {
+    if (rows.length === 0) return;
+    const newer = await tx.workflowRunInvocation.findFirst({
+        where: {
+            runId,
+            OR: rows.map((row) => ({
+                parentRecordId: row.parentRecordId,
+                memberOrdinal: row.memberOrdinal,
+                attempt: { gt: row.attempt },
+            })),
+        },
+        select: { id: true },
+    });
+    if (newer !== null) throw new WorkflowRunServiceError("currentness_conflict");
+}
+
 /** Structural running ancestors do not prevent parking; only exact current custody does. */
 async function assertWorkflowReviewParkableTx(tx: Tx, runId: string): Promise<void> {
     let afterSequence: bigint | undefined;
@@ -2162,8 +2203,24 @@ async function assertWorkflowReviewParkableTx(tx: Tx, runId: string): Promise<vo
                 ...(afterSequence === undefined ? {} : { sequence: { gt: afterSequence } }) },
             orderBy: { sequence: "asc" }, take: WORKFLOW_PAGE_DATABASE_BATCH_ROWS, select: invocationSelect,
         }) as InvocationRow[];
+        const supersededRows = rows.length === 0
+            ? []
+            : await tx.workflowRunInvocation.findMany({
+                where: {
+                    runId,
+                    OR: rows.map((row) => ({
+                        parentRecordId: row.parentRecordId,
+                        memberOrdinal: row.memberOrdinal,
+                        attempt: { gt: row.attempt },
+                    })),
+                },
+                select: { parentRecordId: true, memberOrdinal: true, attempt: true },
+            });
         for (const row of rows) {
-            if (!await isCurrentWorkflowInvocationTx(tx, row)) continue;
+            if (supersededRows.some((newer) =>
+                newer.parentRecordId === row.parentRecordId
+                && newer.memberOrdinal === row.memberOrdinal
+                && newer.attempt > row.attempt)) continue;
             if (row.lifecycle !== "waiting_for_review") throw new WorkflowRunServiceError("currentness_conflict");
             held = true;
         }
@@ -2197,7 +2254,17 @@ async function loadWorkflowReviewMutationTx(tx: Tx, input: WorkflowReviewMutatio
         v: 1, purpose: "invocation_progress", accountId: ownerAccountId, runId: input.runId, recordId: row.id,
         sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString(),
     } });
-    const deliveryBefore = await readOriginDeliverySignalTx(tx, ownerAccountId, input.runId);
+    const rowInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some((lifecycle) => lifecycle === row.lifecycle);
+    const deliveryBefore = run.state !== "cancelled" && rowInAttention
+        ? {
+            state: run.state,
+            originSessionId: run.originSessionId,
+            revision: run.revision,
+            originDeliveryAckRevision: run.originDeliveryAckRevision,
+            attention: true,
+            invocationAttention: true,
+        }
+        : await resolveOriginDeliverySignalFromRowTx(tx, ownerAccountId, input.runId, run);
     return { ownerAccountId, run, row, deliveryBefore };
 }
 
@@ -2208,13 +2275,22 @@ export async function publishWorkflowInvocationDraft(input: WorkflowReviewMutati
         if (!isWorkflowDraftPublicationLifecycleV1(current.row.lifecycle as WorkflowInvocationLifecycleV1)) throw new WorkflowRunServiceError("ineligible_state");
         if (current.row.contentEnvelope === input.contentEnvelope) return { invocation: { index: projectInvocation(current.row),
             contentEnvelope: current.row.contentEnvelope }, parentRevision: current.run.revision };
+        const now = new Date();
         const changed = await tx.workflowRunInvocation.updateMany({ where: { id: current.row.id, runId: input.runId,
             attempt: input.invocationAttempt, lifecycle: current.row.lifecycle, contentRevision: input.expectedContentRevision },
-            data: { contentEnvelope: input.contentEnvelope, contentRevision: { increment: 1 } } });
+            data: { contentEnvelope: input.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        const row = await tx.workflowRunInvocation.findUniqueOrThrow({ where: { id: current.row.id }, select: invocationSelect }) as InvocationRow;
+        const row: InvocationRow = {
+            ...current.row,
+            contentEnvelope: input.contentEnvelope,
+            contentRevision: current.row.contentRevision + 1n,
+            updatedAt: now,
+        };
         await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore, false, {
             summaryChanged: false, attentionChanged: WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === row.lifecycle),
+        }, {
+            prefetchedRun: current.run,
+            prefetchedDeliveryAfter: current.deliveryBefore,
         });
         return { invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope }, parentRevision: current.run.revision };
     }, {
@@ -2230,28 +2306,65 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
         const current = await loadWorkflowReviewMutationTx(tx, input);
         if (current.row.lifecycle !== "waiting_for_review") throw new WorkflowRunServiceError("currentness_conflict");
         const wake = current.run.state === "waiting_for_review";
+        const now = new Date();
+        const nextLifecycle = input.mode === "use_result" ? "completed" : "waiting_for_review";
         const parentChanged = await tx.automationRun.updateMany({ where: { id: input.runId, accountId: current.ownerAccountId,
             revision: current.run.revision, state: current.run.state, workflowCustodyState: "pending" },
-            data: { revision: { increment: 1 }, ...(wake ? { state: "queued", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}) } });
+            data: { revision: { increment: 1 }, updatedAt: now, ...(wake ? { state: "queued", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}) } });
         if (parentChanged.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         const changed = await tx.workflowRunInvocation.updateMany({ where: { id: current.row.id, runId: input.runId,
             attempt: input.invocationAttempt, lifecycle: "waiting_for_review", contentRevision: input.expectedContentRevision },
-            data: { lifecycle: input.mode === "use_result" ? "completed" : "waiting_for_review",
-                contentEnvelope: input.contentEnvelope, contentRevision: { increment: 1 } } });
+            data: { lifecycle: nextLifecycle,
+                contentEnvelope: input.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        const [row, run] = await Promise.all([
-            tx.workflowRunInvocation.findUniqueOrThrow({ where: { id: current.row.id }, select: invocationSelect }),
-            tx.automationRun.findUniqueOrThrow({ where: { id: input.runId }, select: workflowRunSelect }),
-        ]);
-        const cursor = await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore);
+        const row: InvocationRow = {
+            ...current.row,
+            lifecycle: nextLifecycle,
+            contentEnvelope: input.contentEnvelope,
+            contentRevision: current.row.contentRevision + 1n,
+            updatedAt: now,
+        };
+        const run: WorkflowRunFullRow = {
+            ...current.run,
+            state: wake ? "queued" : current.run.state,
+            ...(wake ? { claimedByMachineId: null } : {}),
+            revision: current.run.revision + 1,
+            updatedAt: now,
+            _count: {
+                ...current.run._count,
+                workflowInvocations: nextLifecycle === "waiting_for_review"
+                    ? current.run._count.workflowInvocations
+                    : Math.max(0, current.run._count.workflowInvocations - 1),
+            },
+        };
+        let reconciledDelivery = null as OriginDeliverySignal | null;
+        const cursor = await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore, false, undefined, {
+            prefetchedRun: run,
+            ...(nextLifecycle === "waiting_for_review"
+                ? {
+                    prefetchedDeliveryAfter: {
+                        state: run.state,
+                        originSessionId: run.originSessionId,
+                        revision: run.revision,
+                        originDeliveryAckRevision: run.originDeliveryAckRevision,
+                        attention: true,
+                        invocationAttention: true,
+                    },
+                }
+                : {}),
+            onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
+        });
         if (wake) await publishManagedRunWakeInTx(tx, { accountId: current.ownerAccountId, runId: input.runId, cursor });
         const live = current.run.state === "claimed" || current.run.state === "running" || current.run.state === "pause_requested";
         const machineId = run.assignments[0]?.machineId;
         if (machineId && (wake || live)) await publishWorkflowRunMachineWakeInTx(tx, {
-            accountId: current.ownerAccountId, run: run as WorkflowRunFullRow, cursor,
+            accountId: current.ownerAccountId, run, cursor,
             ...(live ? { workflowControl: "review_resolved" } : {}),
         });
-        return { run: await projectRunInTx(tx, run as WorkflowRunProjectionRow, input.accountId), invocation: { index: projectInvocation(row as InvocationRow), contentEnvelope: row.contentEnvelope },
+        const invocationAttention = reconciledDelivery?.invocationAttention === undefined
+            ? undefined
+            : reconciledDelivery.invocationAttention ? new Set([input.runId]) : new Set<string>();
+        return { run: await projectRunInTx(tx, run, input.accountId, invocationAttention), invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope },
             disposition: input.mode === "use_result" ? "completed" as const : "generation_requested" as const };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
@@ -2786,7 +2899,7 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
         const session = await tx.session.findFirst({ where: { id: params.originSessionId, accountId: params.accountId }, select: { id: true } });
         if (!session) throw new WorkflowRunServiceError("run_not_found");
         const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
-        const parent = await tx.automationRun.findFirst({ where: { ...workflowRunIdentityWhere(params), originSessionId: params.originSessionId }, select: { state: true, revision: true } });
+        const parent = await tx.automationRun.findFirst({ where: { ...workflowRunIdentityWhere(params), originSessionId: params.originSessionId }, select: workflowRunMutationRowSelect });
         if (!parent) throw new WorkflowRunServiceError("run_not_found");
         if (parent.revision !== params.expectedRevision) throw new WorkflowRunServiceError("currentness_conflict");
         const current = await tx.workflowRunInvocation.findFirst({ where: { id: params.invocationRecordId, runId: params.runId }, select: invocationSelect }) as InvocationRow | null;
@@ -2801,11 +2914,19 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
         if (current.lifecycle === lifecycle) return { index: projectInvocation(current) };
         const expectedLifecycle = ORIGIN_INPUT_CANDIDATE_LIFECYCLES.find((state) => state === current.lifecycle);
         if (!expectedLifecycle) throw new WorkflowRunServiceError("currentness_conflict");
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
-        const changed = await tx.workflowRunInvocation.updateMany({ where: { id: current.id, attempt: current.attempt, lifecycle: expectedLifecycle, contentRevision: current.contentRevision }, data: { lifecycle, contentRevision: { increment: 1 } } });
+        const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, parent);
+        const now = new Date();
+        const changed = await tx.workflowRunInvocation.updateMany({ where: { id: current.id, attempt: current.attempt, lifecycle: expectedLifecycle, contentRevision: current.contentRevision }, data: { lifecycle, contentRevision: { increment: 1 }, updatedAt: now } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        const updated = await tx.workflowRunInvocation.findUniqueOrThrow({ where: { id: current.id }, select: invocationSelect }) as InvocationRow;
-        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore);
+        const updated: InvocationRow = {
+            ...current,
+            lifecycle,
+            contentRevision: current.contentRevision + 1n,
+            updatedAt: now,
+        };
+        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
+            prefetchedRun: parent,
+        });
         return { index: projectInvocation(updated) };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
@@ -2817,49 +2938,87 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
 export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; errorCode?: string | null; checkpointEnvelope: string; resultEnvelope?: string | null; custodyState?: WorkflowCustodyState; settleCustodyWhenClear?: true; discussionRound?: WorkflowDiscussionRoundProgressV1; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }>) {
     return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId, params.discussionRound?.discussionId);
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
-        if (params.resultEnvelope) assertWorkflowStoredEnvelopeOuterForMode({ raw: params.resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: params.runId } });
-        const parksForReview = params.state === "waiting_for_review";
-        if (parksForReview) {
-            if (params.custodyState !== undefined && params.custodyState !== "pending") throw new WorkflowRunServiceError("currentness_conflict");
-            const parent = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: params.accountId,
-                revision: params.expectedRevision, attempt: params.parentAttempt, claimedByMachineId: params.machineId,
-                assignments: { some: { machineId: params.machineId } }, state: { in: ["claimed", "running"] }, workflowCustodyState: "pending" },
-                select: { id: true } });
-            if (!parent) throw new WorkflowRunServiceError("currentness_conflict");
-            await assertWorkflowReviewParkableTx(tx, params.runId);
-        }
-        const reconciledTerminalInvocationIds: string[] = [];
-        let allInvocationTransitionsTerminalIdempotent = true;
-        for (const transition of params.invocationTransitions ?? []) {
-            const current = await tx.workflowRunInvocation.findFirst({
-                where: { id: transition.id, runId: params.runId },
-                select: invocationSelect,
-            });
-            if (transition.expectedContentRevision < 0n || transition.expectedContentRevision > MAX_DATABASE_BIGINT) throw new WorkflowRunServiceError("invalid_input");
-            if (!current || current.lifecycle !== transition.expectedLifecycle || current.contentRevision !== transition.expectedContentRevision) {
-                throw new WorkflowRunServiceError("currentness_conflict");
-            }
-            const terminal = isTerminalWorkflowInvocationLifecycleV1(current.lifecycle);
-            if (terminal && transition.lifecycle !== current.lifecycle) {
-                throw new WorkflowRunServiceError("currentness_conflict");
-            }
-            if (!terminal || transition.lifecycle !== current.lifecycle) {
-                allInvocationTransitionsTerminalIdempotent = false;
-            }
-            await assertCurrentWorkflowInvocationTx(tx, current as InvocationRow);
-            if (
-                terminal
-                || isTerminalWorkflowInvocationLifecycleV1(transition.lifecycle)
-            ) reconciledTerminalInvocationIds.push(transition.id);
-        }
         const transitionsToTerminal = AUTOMATION_RUN_TERMINAL_STATES.some(
             (candidate) => candidate === params.state,
         );
         if (params.settleCustodyWhenClear && (params.custodyState !== undefined || !transitionsToTerminal)) {
             throw new WorkflowRunServiceError("invalid_input");
+        }
+        const requestedTransitions = params.invocationTransitions ?? [];
+        for (const transition of requestedTransitions) {
+            if (transition.expectedContentRevision < 0n || transition.expectedContentRevision > MAX_DATABASE_BIGINT) {
+                throw new WorkflowRunServiceError("invalid_input");
+            }
+        }
+        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId, params.discussionRound?.discussionId);
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
+        if (params.resultEnvelope) assertWorkflowStoredEnvelopeOuterForMode({ raw: params.resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: params.runId } });
+        const parksForReview = params.state === "waiting_for_review";
+        if (parksForReview && params.custodyState !== undefined && params.custodyState !== "pending") {
+            throw new WorkflowRunServiceError("currentness_conflict");
+        }
+        const previous = await tx.automationRun.findFirst({
+            where: {
+                id: params.runId,
+                accountId: params.accountId,
+                claimedByMachineId: params.machineId,
+                attempt: params.parentAttempt,
+                assignments: { some: { machineId: params.machineId } },
+                revision: params.expectedRevision,
+                workflowCustodyState: { not: null },
+            },
+            select: workflowRunSelect,
+        }) as WorkflowRunFullRow | null;
+        if (!previous) throw new WorkflowRunServiceError("currentness_conflict");
+        let deliveryBefore: OriginDeliverySignal;
+        if (parksForReview) {
+            if (previous.workflowCustodyState !== "pending" || (previous.state !== "claimed" && previous.state !== "running")) {
+                throw new WorkflowRunServiceError("currentness_conflict");
+            }
+            await assertWorkflowReviewParkableTx(tx, params.runId);
+            deliveryBefore = {
+                state: previous.state,
+                originSessionId: previous.originSessionId,
+                revision: previous.revision,
+                originDeliveryAckRevision: previous.originDeliveryAckRevision,
+                attention: true,
+                invocationAttention: true,
+            };
+        } else {
+            deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, previous);
+        }
+        const reconciledTerminalInvocationIds: string[] = [];
+        let allInvocationTransitionsTerminalIdempotent = true;
+        let heldDelta = 0;
+        if (requestedTransitions.length > 0) {
+            const currentRows = await tx.workflowRunInvocation.findMany({
+                where: { id: { in: requestedTransitions.map((transition) => transition.id) }, runId: params.runId },
+                select: invocationSelect,
+            }) as InvocationRow[];
+            const currentById = new Map(currentRows.map((row) => [row.id, row]));
+            const verifiedRows: InvocationRow[] = [];
+            for (const transition of requestedTransitions) {
+                const current = currentById.get(transition.id);
+                if (!current || current.lifecycle !== transition.expectedLifecycle || current.contentRevision !== transition.expectedContentRevision) {
+                    throw new WorkflowRunServiceError("currentness_conflict");
+                }
+                const terminal = isTerminalWorkflowInvocationLifecycleV1(current.lifecycle);
+                if (terminal && transition.lifecycle !== current.lifecycle) {
+                    throw new WorkflowRunServiceError("currentness_conflict");
+                }
+                if (!terminal || transition.lifecycle !== current.lifecycle) {
+                    allInvocationTransitionsTerminalIdempotent = false;
+                }
+                if (current.lifecycle !== transition.lifecycle) {
+                    if (current.lifecycle === "waiting_for_review") heldDelta -= 1;
+                    if (transition.lifecycle === "waiting_for_review") heldDelta += 1;
+                }
+                verifiedRows.push(current);
+                if (terminal || isTerminalWorkflowInvocationLifecycleV1(transition.lifecycle)) {
+                    reconciledTerminalInvocationIds.push(transition.id);
+                }
+            }
+            await assertCurrentWorkflowInvocationsBatchTx(tx, params.runId, verifiedRows);
         }
         // A terminal worker may ask this owner to settle custody when nothing
         // remains unsettled. Live accepted inputs or review holds keep custody
@@ -2877,28 +3036,6 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
             }
         }
         const now = new Date();
-        const previous = await tx.automationRun.findFirst({
-            where: {
-                id: params.runId,
-                accountId: params.accountId,
-                claimedByMachineId: params.machineId,
-                attempt: params.parentAttempt,
-                assignments: { some: { machineId: params.machineId } },
-                revision: params.expectedRevision,
-                workflowCustodyState: { not: null },
-            },
-            select: {
-                state: true,
-                errorCode: true,
-                originKind: true,
-                workflowCheckpointEnvelope: true,
-                workflowCheckpointEnvelopeBytes: true,
-                resultEnvelope: true,
-                resultEnvelopeBytes: true,
-                workflowCustodyState: true,
-            },
-        });
-        if (!previous) throw new WorkflowRunServiceError("currentness_conflict");
         const sameTerminalCustodySettlement = transitionsToTerminal
             && previous.state === params.state
             && AUTOMATION_RUN_TERMINAL_STATES.some((candidate) => candidate === previous.state)
@@ -2934,7 +3071,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                     : { state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] }, workflowCustodyState: { not: null } }),
             },
             data: sameTerminalCustodySettlement
-                ? { workflowCustodyState: "settled", revision: { increment: 1 } }
+                ? { workflowCustodyState: "settled", revision: { increment: 1 }, updatedAt: now }
                 : {
                     state: params.state,
                     ...(errorCode !== undefined ? { errorCode } : {}),
@@ -2943,17 +3080,18 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                     ...(storedResult !== undefined ? { resultEnvelope: storedResult.value, resultEnvelopeBytes: storedResult.bytes } : {}),
                     ...(custodyState ? { workflowCustodyState: custodyState } : {}),
                     revision: { increment: 1 },
+                    updatedAt: now,
                     ...(parksForReview ? { workflowCustodyState: "pending", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
                     ...(transitionsToTerminal ? { finishedAt: now } : {}),
                 },
         });
         if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         if (!sameTerminalCustodySettlement) {
-            for (const transition of params.invocationTransitions ?? []) {
+            for (const transition of requestedTransitions) {
                 if (transition.lifecycle === transition.expectedLifecycle) continue;
                 const changed = await tx.workflowRunInvocation.updateMany({
                     where: { id: transition.id, runId: params.runId, lifecycle: transition.expectedLifecycle, contentRevision: transition.expectedContentRevision },
-                    data: { lifecycle: transition.lifecycle, contentRevision: { increment: 1 } },
+                    data: { lifecycle: transition.lifecycle, contentRevision: { increment: 1 }, updatedAt: now },
                 });
                 if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
             }
@@ -2970,16 +3108,47 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 eventPayload: { machineId: params.machineId },
             });
         }
-        const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
+        const row: WorkflowRunFullRow = terminalAutomationState
+            ? await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect }) as WorkflowRunFullRow
+            : {
+                ...previous,
+                state: sameTerminalCustodySettlement ? previous.state : params.state,
+                errorCode: sameTerminalCustodySettlement
+                    ? previous.errorCode
+                    : errorCode !== undefined ? errorCode : previous.errorCode,
+                ...(sameTerminalCustodySettlement
+                    ? { workflowCustodyState: "settled" as const }
+                    : {
+                        workflowCheckpointEnvelope: storedCheckpoint.value,
+                        workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes,
+                        ...(storedResult !== undefined ? { resultEnvelope: storedResult.value, resultEnvelopeBytes: storedResult.bytes } : {}),
+                        workflowCustodyState: parksForReview ? "pending" as const : custodyState ?? previous.workflowCustodyState,
+                        ...(parksForReview ? { claimedByMachineId: null } : {}),
+                        ...(transitionsToTerminal ? { finishedAt: now } : {}),
+                    }),
+                revision: previous.revision + 1,
+                updatedAt: now,
+                _count: {
+                    ...previous._count,
+                    workflowInvocations: Math.max(0, previous._count.workflowInvocations + (sameTerminalCustodySettlement ? 0 : heldDelta)),
+                },
+            };
         if (params.discussionRound) await updateDiscussionRoundOutcomeInTx(tx, { ...params.discussionRound, runId: params.runId,
             settled: row.state === 'succeeded' && row.workflowCustodyState === 'settled' });
-        const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, { prefetchedRun: row });
+        let reconciledDelivery = null as OriginDeliverySignal | null;
+        const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
+            prefetchedRun: row,
+            onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
+        });
         if (!terminalAutomationState && row.automationId !== null
             && occupiesAutomationRuleSlot(previous.state, previous.workflowCustodyState)
             && !occupiesAutomationRuleSlot(row.state, row.workflowCustodyState)) {
             await publishQueuedAutomationRuleMachineWakesInTx(tx, { accountId: params.accountId, automationId: row.automationId, cursor });
         }
-        return await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId);
+        const invocationAttention = reconciledDelivery?.invocationAttention === undefined
+            ? undefined
+            : reconciledDelivery.invocationAttention ? new Set([params.runId]) : new Set<string>();
+        return await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, invocationAttention);
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
@@ -2996,7 +3165,7 @@ async function controlWorkflowRun(params: Readonly<{
         const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: params.accountId, runId: params.runId });
         const ownerAccountId = access.ownerAccountId;
         await loadAccountModeTx(tx, ownerAccountId, params.runId);
-        const current = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: ownerAccountId }, select: { id: true, revision: true, state: true, workflowCustodyState: true } });
+        const current = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: ownerAccountId }, select: workflowRunSelect }) as WorkflowRunFullRow | null;
         if (!current) throw new WorkflowRunServiceError("run_not_found");
         if (current.revision !== params.expectedRevision) throw new WorkflowRunServiceError("currentness_conflict");
         const continuation = params.transitions.some(transition => transition.recordResume)
@@ -3004,8 +3173,9 @@ async function controlWorkflowRun(params: Readonly<{
         const transitions = params.transitions.filter(transition => transition.eligibleStates.some(state => state === current.state)
             && (!transition.recordResume || current.state !== "interrupted" || continuation.has(current.id)));
         if (transitions.length === 0) throw new WorkflowRunServiceError("ineligible_state");
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, ownerAccountId, params.runId);
-        let matched = false;
+        const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, ownerAccountId, params.runId, current);
+        const now = new Date();
+        let matched: (typeof transitions)[number] | null = null;
         for (const transition of transitions) {
             const changed = await tx.automationRun.updateMany({ where: {
                 id: params.runId,
@@ -3017,21 +3187,36 @@ async function controlWorkflowRun(params: Readonly<{
                 state: transition.state,
                 ...(current.state === "interrupted" ? { errorCode: null } : {}),
                 revision: { increment: 1 },
+                updatedAt: now,
                 workflowResumeRequestedRevision: transition.recordResume ? params.expectedRevision + 1 : null,
                 ...(transition.clearClaim ? { claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
             } });
-            if (changed.count === 1) { matched = true; break; }
+            if (changed.count === 1) { matched = transition; break; }
         }
         if (!matched) throw new WorkflowRunServiceError("currentness_conflict");
-        const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-        const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore);
+        const row: WorkflowRunFullRow = {
+            ...current,
+            state: matched.state,
+            ...(current.state === "interrupted" ? { errorCode: null } : {}),
+            revision: current.revision + 1,
+            updatedAt: now,
+            ...(matched.clearClaim ? { claimedByMachineId: null } : {}),
+        };
+        let reconciledDelivery = null as OriginDeliverySignal | null;
+        const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore, false, undefined, {
+            prefetchedRun: row,
+            onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
+        });
         if (row.state === "queued") {
             await publishManagedRunWakeInTx(tx, { accountId: ownerAccountId, runId: params.runId, cursor });
             const machineId = row.assignments[0]?.machineId;
             if (machineId) await publishWorkflowRunMachineWakeInTx(tx, { accountId: ownerAccountId,
-                run: row as WorkflowRunFullRow, cursor });
+                run: row, cursor });
         }
-        return await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId);
+        const invocationAttention = reconciledDelivery?.invocationAttention === undefined
+            ? undefined
+            : reconciledDelivery.invocationAttention ? new Set([params.runId]) : new Set<string>();
+        return await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, invocationAttention);
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
@@ -3094,7 +3279,7 @@ export async function cancelWorkflowRunTx(
         return { run: await projectRunInTx(tx, { ...current, ...cancelled }),
             intent: "cancelled" as const };
     }
-    const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
+    const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, current);
     const beforeRootAdmission = current.workflowInvocations.length === 0
         && (
             current.state === "queued"
@@ -3175,7 +3360,11 @@ export async function cancelWorkflowRunTx(
         });
     }
     const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-    const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore);
+    let reconciledDelivery = null as OriginDeliverySignal | null;
+    const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
+        prefetchedRun: row as WorkflowRunFullRow,
+        onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
+    });
     if (!settlesCustody) {
         const machineId = row.assignments[0]?.machineId;
         if (machineId) await publishWorkflowRunMachineWakeInTx(tx, {
@@ -3185,8 +3374,11 @@ export async function cancelWorkflowRunTx(
             workflowControl: "cancel_requested",
         });
     }
+    const invocationAttention = reconciledDelivery?.invocationAttention === undefined
+        ? undefined
+        : reconciledDelivery.invocationAttention ? new Set([params.runId]) : new Set<string>();
     return {
-        run: await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId),
+        run: await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, invocationAttention),
         intent: settlesNow ? "cancelled" as const : "cancel_requested" as const,
     };
 }

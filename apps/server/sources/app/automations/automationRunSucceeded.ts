@@ -58,12 +58,18 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     eventPayload?: Readonly<Record<string, unknown>>;
     prepareWorkflowReplyHandoff?: boolean;
     transitionCause?: Parameters<typeof emitAutomationRunTransition>[0]["transitionCause"];
+    prefetchedRun?: AutomationRunItem | null;
 }>): Promise<AutomationRunItem | null> {
-    const stored = await params.tx.automationRun.findFirst({
-        where: { id: params.runId, accountId: params.accountId },
-        select: automationRunItemSelect,
-    });
-    let run = stored ? projectAutomationOriginRun(stored) : null;
+    let run: AutomationRunItem | null;
+    if (params.prefetchedRun !== undefined) {
+        run = params.prefetchedRun;
+    } else {
+        const stored = await params.tx.automationRun.findFirst({
+            where: { id: params.runId, accountId: params.accountId },
+            select: automationRunItemSelect,
+        });
+        run = stored ? projectAutomationOriginRun(stored) : null;
+    }
     if (
         !run
         || run.state !== params.state
@@ -90,28 +96,38 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
                     accountId: params.accountId,
                     machineId: run.replyHandoffTargetMachineId,
                 }) === "revoked";
+                const replyHandoffState = suppressed ? "suppressed" : "ready";
+                const replyHandoffDueAt = suppressed ? null : params.now;
                 await params.tx.automationRun.update({
                     where: { id: run.id },
                     data: {
-                        replyHandoffState: suppressed ? "suppressed" : "ready",
-                        replyHandoffDueAt: suppressed ? null : params.now,
+                        replyHandoffState,
+                        replyHandoffDueAt,
+                        updatedAt: params.now,
                     },
                 });
+                run = {
+                    ...run,
+                    replyHandoffState,
+                    replyHandoffDueAt,
+                    updatedAt: params.now,
+                };
             } else if (params.state !== "succeeded") {
                 await params.tx.automationRun.update({
                     where: { id: run.id },
                     data: {
                         replyHandoffState: "blocked",
                         replyHandoffDueAt: null,
+                        updatedAt: params.now,
                     },
                 });
+                run = {
+                    ...run,
+                    replyHandoffState: "blocked",
+                    replyHandoffDueAt: null,
+                    updatedAt: params.now,
+                };
             }
-            const reloaded = await params.tx.automationRun.findUniqueOrThrow({
-                where: { id: params.runId },
-                select: automationRunItemSelect,
-            });
-            run = projectAutomationOriginRun(reloaded);
-            if (!run) throw new Error("Automation Run has invalid origin correspondence");
         }
     }
 
