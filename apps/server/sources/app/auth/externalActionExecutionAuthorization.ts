@@ -10,7 +10,7 @@ import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/reboot
 import { isManagedReferenceCensusActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineDeploymentReferencesInputV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
-import { MachinePoolListInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as collectionSharingIds,
@@ -1761,6 +1761,17 @@ function isProjectPrepareReviewEffect(rootActionId: string, effectActionId: stri
     return rootActionId === PROJECT_PREPARE_ACTION_ID_V1 && effectActionId === ACTION_OPERATION_GET_ACTION_ID_V1;
 }
 
+/** Finite Project execution verifies worker pool membership under its containing Action's authority. */
+function isProjectExecutionPoolReadEffect(rootActionId: string, effectActionId: string,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    return (rootActionId === 'projects.compute.exec' || rootActionId === 'projects.script.run')
+        && effectActionId === 'machines.pools.get'
+        && proof.method.toUpperCase() === 'POST'
+        && proof.path === machinePoolActionEndpointPathV1('machines.pools.get')
+        && MachinePoolGetInputV1Schema.safeParse(proof.body).success
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, proof.body));
+}
+
 /** An installed exec controller can spend one exact reviewed wake before native command IO. */
 function readManagedExecWakePurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, proof: ExternalActionExecutionRequestProof) {
@@ -1908,6 +1919,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         deploymentRead: isDeploymentReadPreparation(binding, effectActionId),
         spawnTeamCredentialCatalog: isSpawnTeamCredentialCatalogRead(binding, effectActionId, proof),
         projectPrepareReview: isProjectPrepareReviewEffect(binding.actionId, effectActionId),
+        projectExecutionPoolRead: isProjectExecutionPoolReadEffect(binding.actionId, effectActionId, proof),
         reviewScmPreparation: isReviewScmPreparationEffectV1(binding.actionId, effectActionId),
         reviewTeamVisibility: isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
         reviewWorkflowAction: binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
@@ -1938,7 +1950,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const crossesEffectFamily = managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
-        || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose || sibling.projectPrepareReview || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
+        || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
     const effectFamilyAdmitted = (hasMatchingExecutionEffectFamily(binding.actionId, effectActionId) || crossesEffectFamily)
         && (binding.actionId === effectActionId || !binding.handoffContinuation && !binding.handoffPreflight
             && (isContributedActionRoot(binding.actionId)
@@ -1946,7 +1958,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
     const usesRootCredential = managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
-        || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
+        || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead;
     return { effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, managedExecWake, databaseReadAccessBindings,
         createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
@@ -5275,6 +5287,9 @@ export async function verifyExternalActionDomainExecutionRequest(
             if (!transport || method !== transport.method
                 || !/^\/v1\/machines\/[^/]+\/access$/u.test(path)) return refuse('machine_access_transport');
         }
+    } else if (verified.signedChildPurpose.sibling.projectExecutionPoolRead) {
+        // The signed child purpose bound this read-only pool lookup to the finite Project root.
+        // The Machine Pool route still enforces the original requester's own pool ACL.
     } else if (isProjectAccountMetadataHttpPurpose(verified, proof)) {
         // The installed signature spends the unchanged root as its original
         // requester, not the daemon's ambient bearer or a new Account grant.
