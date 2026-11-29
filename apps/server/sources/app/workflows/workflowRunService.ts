@@ -558,12 +558,12 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
                 throw new WorkflowRunServiceError('run_access_denied');
             }
             if (!isExactWorkflowAdmission(existing as WorkflowRunListRow, params)) throw new WorkflowRunServiceError("currentness_conflict");
-            const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+            const mode = await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness);
             assertWorkflowStoredEnvelopeOuterForMode({ raw: existing.workflowAcceptedSnapshotEnvelope!, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: params.runId } });
             await assertWorkflowRunAdmissionKeysUnchangedTx(tx, params.accountId, params.runId, mode, params.recipientKeyEnvelopes ?? []);
             return { kind: "existing", run: await projectRunInTx(tx, existing as WorkflowRunProjectionRow, params.accountId) };
         }
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+        const mode = await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness);
         const managedBirth = params.managedCreation ? await validateManagedCreationBirthInTx(tx, {
             accountId: params.accountId, birth: params.managedCreation, executionMachineId: params.machineId,
         }) : undefined;
@@ -621,11 +621,21 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
         if (params.discussionRoundPattern && discussionOrigin) await initializeDiscussionRoundOutcomeInTx(tx, {
             discussionId: discussionOrigin.discussion.discussionId, runId: params.runId, pattern: params.discussionRoundPattern,
         });
-        const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
+        const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false, undefined, {
+            prefetchedRun: row as WorkflowRunMutationRow,
+            skipLifecycleAdmission: true,
+        });
         await publishManagedRunWakeInTx(tx, { accountId: params.accountId, runId: params.runId, cursor });
         await publishWorkflowRunMachineWakeInTx(tx, { accountId: params.accountId,
             run: row as WorkflowRunFullRow, cursor, admittedTargets: [admission] });
-        return { kind: "created", run: await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId) };
+        return {
+            kind: "created",
+            run: projectRun({
+                ...(row as WorkflowRunProjectionRow),
+                invocationAttentionRequired: false,
+                frontierContinuationAvailable: false,
+            }, params.accountId),
+        };
 }
 
 async function findUnsettledWorkflowInvocationInTx(tx: Tx, runId: string, reconciledTerminalInvocationIds: readonly string[] = []) {
@@ -772,7 +782,9 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication, consentFor,
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) },
         }));
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+        const mode = unresolved
+            ? await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness)
+            : await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
         const predecessor = readRetainedAutomationRunExecutionInputForWorkflowAdmission({ raw: params.definitionEnvelope, mode });
         if (predecessor === null) {
             const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({ raw: params.definitionEnvelope, mode });
@@ -868,7 +880,9 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
         // projection: the checkpoint, result and root are still absent.
         const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
             { actorAccountId: params.accountId, runId: params.runId }, workflowRunSelect));
-        await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
+        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false, undefined, {
+            prefetchedRun: row as WorkflowRunMutationRow,
+        });
         return {
             disposition: "created" as const,
             acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope!,
@@ -1542,19 +1556,21 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         })).map(row => [row.id, row.workflowAcceptedSnapshotEnvelope]));
         const candidateRows = snapshots === null ? displayCandidates
             : displayCandidates.map(row => snapshots.has(row.id) ? { ...row, workflowAcceptedSnapshotEnvelope: snapshots.get(row.id) ?? null } : row);
-        const progress = await readWorkflowRunProjectionProgressInTx(tx, candidateRows,
-            publicSelection ? "membership" : includeHeld ? "held" : "root");
         const candidateIds = new Set(candidateRows.map(row => row.id));
         const selectedReferences = params.invocationProvenance?.filter(ref => candidateIds.has(ref.runId)
             && ref.invocationRecordIds.length > 0) ?? [];
-        // This is one exact-index query over visible page members, never a history traversal.
-        const selectedInvocations = selectedReferences.length === 0 ? [] : await tx.workflowRunInvocation.findMany({
-            where: { OR: selectedReferences.map(ref => ({ runId: ref.runId, id: { in: [...ref.invocationRecordIds] } })) },
-            select: invocationSelect,
-        });
-        const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, candidateRows);
-        const pageKeys = readPageKeys && privateRows.length > 0
-            ? await withWorkflowRunAccess(() => readPageKeys(tx, privateRows.map(candidate => candidate.id))) : null;
+        const [progress, selectedInvocations, continuation, pageKeys] = await Promise.all([
+            readWorkflowRunProjectionProgressInTx(tx, candidateRows,
+                publicSelection ? "membership" : includeHeld ? "held" : "root"),
+            // This is one exact-index query over visible page members, never a history traversal.
+            selectedReferences.length === 0 ? Promise.resolve([]) : tx.workflowRunInvocation.findMany({
+                where: { OR: selectedReferences.map(ref => ({ runId: ref.runId, id: { in: [...ref.invocationRecordIds] } })) },
+                select: invocationSelect,
+            }),
+            readWorkflowRunFrontierContinuationsInTx(tx, candidateRows),
+            readPageKeys && privateRows.length > 0
+                ? withWorkflowRunAccess(() => readPageKeys(tx, privateRows.map(candidate => candidate.id))) : Promise.resolve(null),
+        ]);
         return { candidateRows, ...progress, selectedInvocations, continuation, pageKeys, batchHasMore: rows.length > batchSize };
     };
     // Exact page bytes depend on validation. Capture request visibility once,
@@ -1710,19 +1726,32 @@ function workflowSummaryPage<Summary, Page>(params: Readonly<{
     summarize: (id: string) => Summary;
     page: (summaries: Summary[], remainingIds: string[]) => Page;
 }>): Page {
+    const emptyEnvelopeBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1(params.page([], []));
+    const idBytes = params.ids.map(id => Buffer.byteLength(JSON.stringify(id), "utf8"));
+    let remainingBytes = idBytes.reduce((total, size) => total + size, 0) + Math.max(0, idBytes.length - 1);
+    let summariesBytes = 0;
     const summaries: Summary[] = [];
     for (const [index, id] of params.ids.entries()) {
         const summary = params.summarize(id);
-        const candidate = params.page([...summaries, summary], params.ids.slice(index + 1));
-        if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(candidate) > params.pageByteLimit) {
+        const summaryBytes = Buffer.byteLength(JSON.stringify(summary), "utf8");
+        const nextSummariesBytes = summariesBytes + summaryBytes + (summaries.length > 0 ? 1 : 0);
+        const remainingCountBefore = params.ids.length - index;
+        const nextRemainingBytes = remainingCountBefore <= 1 ? 0 : remainingBytes - idBytes[index]! - 1;
+        if (emptyEnvelopeBytes + nextSummariesBytes + nextRemainingBytes > params.pageByteLimit) {
             if (summaries.length === 0) throw new WorkflowRunServiceError("content_unavailable");
             const page = params.page(summaries, params.ids.slice(index));
             if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(page) > params.pageByteLimit) throw new WorkflowRunServiceError("content_unavailable");
             return page;
         }
         summaries.push(summary);
+        summariesBytes = nextSummariesBytes;
+        remainingBytes = nextRemainingBytes;
     }
-    return params.page(summaries, []);
+    const page = params.page(summaries, []);
+    if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(page) > params.pageByteLimit) {
+        throw new WorkflowRunServiceError("content_unavailable");
+    }
+    return page;
 }
 
 async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
@@ -1867,51 +1896,68 @@ async function summarizeCombinedWorkflowRuns(params: CombinedSummaryReadParams):
             // One visibility snapshot covers both explicit sourceArtifactIds and
             // Automations whose Runs may belong to any visible source or none.
             const visibility = await workflowSummaryVisibilityInTx(tx, accountId);
-            const sourceRows = params.sourceArtifactIds.length === 0
-                ? []
-                : await querySourceSummaryRowsInTx(tx, {
-                    accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
-                });
-            const automationRows = actualAutomationIds.length === 0
-                ? []
-                : await queryLatestTriggerableRowsInTx(tx, {
-                    accountId, groupingColumn: "automationId", actualIds: actualAutomationIds, visibility,
-                });
+            const [sourceRows, automationRows] = await Promise.all([
+                params.sourceArtifactIds.length === 0
+                    ? Promise.resolve([])
+                    : querySourceSummaryRowsInTx(tx, {
+                        accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
+                    }),
+                actualAutomationIds.length === 0
+                    ? Promise.resolve([])
+                    : queryLatestTriggerableRowsInTx(tx, {
+                        accountId, groupingColumn: "automationId", actualIds: actualAutomationIds, visibility,
+                    }),
+            ]);
             return { sourceRows, automationRows };
         },
         materialize: async captured => await timeWebLatencyPhase("workflow.summaries.materialize", () => {
             const summarizeSource = buildSourceSummarizer(captured.sourceRows, params.recent);
             const lastAutomationRun = buildTriggerableLastRunProjector(captured.automationRows, id => [id]);
+            const emptyEnvelopeBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1({
+                summaries: [],
+                remainingSourceArtifactIds: [],
+                automationSummaries: [],
+                remainingAutomationIds: [],
+            });
+            const sourceIdBytes = params.sourceArtifactIds.map(id => Buffer.byteLength(JSON.stringify(id), "utf8"));
+            let remainingSourceBytes = sourceIdBytes.reduce((total, size) => total + size, 0) + Math.max(0, sourceIdBytes.length - 1);
+            const automationIdBytes = params.automationIds.map(id => Buffer.byteLength(JSON.stringify(id), "utf8"));
+            let remainingAutomationBytes = automationIdBytes.reduce((total, size) => total + size, 0) + Math.max(0, automationIdBytes.length - 1);
+
             const summaries: WorkflowRunSourceSummariesResultV1["summaries"][number][] = [];
-            let remainingSourceArtifactIds = [...params.sourceArtifactIds];
+            let summariesBytes = 0;
+            let sourceConsumedCount = 0;
             for (const [index, sourceArtifactId] of params.sourceArtifactIds.entries()) {
                 const summary = summarizeSource(sourceArtifactId);
-                const nextRemaining = params.sourceArtifactIds.slice(index + 1);
-                const candidate: WorkflowRunCombinedSummariesResultV1 = {
-                    summaries: [...summaries, summary],
-                    remainingSourceArtifactIds: nextRemaining,
-                    automationSummaries: [],
-                    remainingAutomationIds: [...params.automationIds],
-                };
-                if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(candidate) > pageByteLimit) break;
+                const summaryBytes = Buffer.byteLength(JSON.stringify(summary), "utf8");
+                const nextSummariesBytes = summariesBytes + summaryBytes + (summaries.length > 0 ? 1 : 0);
+                const remainingCountBefore = params.sourceArtifactIds.length - index;
+                const nextRemainingSourceBytes = remainingCountBefore <= 1 ? 0 : remainingSourceBytes - sourceIdBytes[index]! - 1;
+                if (emptyEnvelopeBytes + nextSummariesBytes + nextRemainingSourceBytes + remainingAutomationBytes > pageByteLimit) break;
                 summaries.push(summary);
-                remainingSourceArtifactIds = nextRemaining;
+                summariesBytes = nextSummariesBytes;
+                remainingSourceBytes = nextRemainingSourceBytes;
+                sourceConsumedCount = index + 1;
             }
+            const remainingSourceArtifactIds = params.sourceArtifactIds.slice(sourceConsumedCount);
+
             const automationSummaries: WorkflowRunAutomationSummariesResultV1["automationSummaries"][number][] = [];
-            let remainingAutomationIds = [...params.automationIds];
+            let automationSummariesBytes = 0;
+            let automationConsumedCount = 0;
             for (const [index, automationId] of params.automationIds.entries()) {
                 const summary = { automationId, lastRun: lastAutomationRun(automationId) };
-                const nextRemaining = params.automationIds.slice(index + 1);
-                const candidate: WorkflowRunCombinedSummariesResultV1 = {
-                    summaries,
-                    remainingSourceArtifactIds,
-                    automationSummaries: [...automationSummaries, summary],
-                    remainingAutomationIds: nextRemaining,
-                };
-                if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(candidate) > pageByteLimit) break;
+                const summaryBytes = Buffer.byteLength(JSON.stringify(summary), "utf8");
+                const nextAutomationSummariesBytes = automationSummariesBytes + summaryBytes + (automationSummaries.length > 0 ? 1 : 0);
+                const remainingCountBefore = params.automationIds.length - index;
+                const nextRemainingAutomationBytes = remainingCountBefore <= 1 ? 0 : remainingAutomationBytes - automationIdBytes[index]! - 1;
+                if (emptyEnvelopeBytes + summariesBytes + remainingSourceBytes + nextAutomationSummariesBytes + nextRemainingAutomationBytes > pageByteLimit) break;
                 automationSummaries.push(summary);
-                remainingAutomationIds = nextRemaining;
+                automationSummariesBytes = nextAutomationSummariesBytes;
+                remainingAutomationBytes = nextRemainingAutomationBytes;
+                automationConsumedCount = index + 1;
             }
+            const remainingAutomationIds = params.automationIds.slice(automationConsumedCount);
+
             const page: WorkflowRunCombinedSummariesResultV1 = {
                 summaries, remainingSourceArtifactIds, automationSummaries, remainingAutomationIds,
             };
@@ -1981,8 +2027,8 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
     const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
     if (params.cursor && (!afterDate || !afterId)) throw new WorkflowRunServiceError("invalid_input");
-    const page = await inTx(async (tx) => {
-        await loadAccountModeTx(tx, params.accountId);
+    const page = await inReadSnapshot(async (tx) => {
+        await readAccountModeTx(tx, params.accountId);
         const wanted = params.limit ?? Number.POSITIVE_INFINITY;
         let pageAfterDate = afterDate;
         let pageAfterId = afterId;
@@ -2031,9 +2077,12 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
                 take: batchSize + 1,
                 select: workflowRunProjectionSelect,
             }) as WorkflowRunProjectionRow[];
-            const invocationAttention = await readWorkflowRunInvocationAttentionInTx(tx, rows.slice(0, batchSize).map(row => row.id));
-            const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, rows.slice(0, batchSize));
-            const candidates = rows.slice(0, batchSize).map(row => ({ ...row, invocationAttentionRequired: invocationAttention.has(row.id), frontierContinuationAvailable: continuation.has(row.id) }));
+            const batchRows = rows.slice(0, batchSize);
+            const [invocationAttention, continuation] = await Promise.all([
+                readWorkflowRunInvocationAttentionInTx(tx, batchRows.map(row => row.id)),
+                readWorkflowRunFrontierContinuationsInTx(tx, batchRows),
+            ]);
+            const candidates = batchRows.map(row => ({ ...row, invocationAttentionRequired: invocationAttention.has(row.id), frontierContinuationAvailable: continuation.has(row.id) }));
             const batchHasMore = rows.length > batchSize;
             const bounded = appendBoundedPage({
                 existing: collected,
@@ -2055,7 +2104,7 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
             pageAfterDate = last.createdAt.toISOString();
             pageAfterId = last.id;
         }
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-list-runs-for-recovery" });
+    }, { transactionClass: "workflow-list-runs-for-recovery" });
     const last = page.rows.at(-1);
     return {
         candidates: page.rows.map((row) => ({
@@ -2172,10 +2221,6 @@ function projectWorkflowInvocationProgress(row: WorkflowRootProjectionRow | null
 }
 
 async function isCurrentWorkflowInvocationTx(tx: Tx, row: InvocationRow): Promise<boolean> {
-    // A Workflow Run has a single root invocation (parentRecordId=null, attempt=0); it never acquires a higher attempt.
-    if (row.parentRecordId === null && row.sequence === 0n && row.memberOrdinal === 0n && row.attempt === 0n) {
-        return true;
-    }
     const newer = await tx.workflowRunInvocation.findFirst({
         where: { runId: row.runId, parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal, attempt: { gt: row.attempt } },
         select: { id: true },

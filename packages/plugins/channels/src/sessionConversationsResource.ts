@@ -13,7 +13,9 @@ import {
   isChannelStateJsonRecord,
   readConversationBindingManagementRows,
   readConversationConnectionManagementPage,
+  readConversationConnectionManagementRows,
   type ConversationBindingManagementRow,
+  type ConversationConnectionManagementRow,
 } from './accountLocalBindingPolicy.js';
 import {
   classifySessionConversation,
@@ -53,6 +55,7 @@ import { observeConversationSessionCollections } from './sessionCollectionObserv
  */
 type ChannelsSessionConversationsSnapshot = Readonly<{
   bindings: readonly ConversationBindingManagementRow[];
+  connections?: readonly ConversationConnectionManagementRow[];
   attention: readonly ConversationSessionBindingAttentionV1[];
   externalConversations: readonly ConversationExternalConversationV1[];
   lastDeliveries?: readonly ConversationSessionLastDeliveryV1[];
@@ -164,12 +167,19 @@ async function fetchChannelsSessionConversationsSnapshot(
       throw cause;
     }
   }
-  if (bindings.length === 0) return { bindings, attention: [], externalConversations: [] };
+  if (bindings.length === 0) {
+    if (!includeLastDeliveries) return { bindings, attention: [], externalConversations: [] };
+    const { connections } = await readConversationConnectionManagementRows({ collection, signal });
+    return { bindings, connections, attention: [], externalConversations: [] };
+  }
 
   const uniqueConnectionIds = [...new Set(bindings.map(binding => binding.connectionId))];
-  const [connectionPages, frontierRows, deliveries] = await Promise.all([
-    Promise.all(uniqueConnectionIds.map(connectionId =>
-      readConversationConnectionManagementPage({ collection, connectionId, signal }))),
+  const [connections, frontierRows, deliveries] = await Promise.all([
+    includeLastDeliveries
+      ? readConversationConnectionManagementRows({ collection, signal }).then(page => page.connections)
+      : Promise.all(uniqueConnectionIds.map(connectionId =>
+        readConversationConnectionManagementPage({ collection, connectionId, signal })))
+        .then(pages => pages.flatMap(page => page.connections)),
     Promise.all(bindings.map(binding => collection.get(
       createConversationSessionProjectionFrontierRowId(binding.bindingId), { signal },
     ))),
@@ -194,7 +204,6 @@ async function fetchChannelsSessionConversationsSnapshot(
     });
   }
 
-  const connections = connectionPages.flatMap(page => page.connections);
   const connectionsById = new Map(connections.map(connection => [connection.connectionId, connection]));
   const transcriptHistoryGapBindingIds = new Set<string>();
   const transcriptHistoryGapFrontierRevisions = new Map<string, number>();
@@ -226,6 +235,7 @@ async function fetchChannelsSessionConversationsSnapshot(
   }
   return {
     bindings,
+    ...(includeLastDeliveries ? { connections } : {}),
     externalConversations: bindings.flatMap(binding => {
       const connection = connectionsById.get(binding.connectionId);
       return connection === undefined ? [] : [{

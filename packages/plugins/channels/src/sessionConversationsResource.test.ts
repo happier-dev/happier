@@ -514,6 +514,11 @@ describe('Channels Session conversations Resource', () => {
         enabled: true,
         deletionState: 'none',
       }],
+      connections: [expect.objectContaining({
+        connectionId: 'connection-1',
+        providerPluginId: CONNECTION_AUTHORITY.providerPluginId,
+        deletionState: 'none',
+      })],
       attention: [],
       externalConversations: [{ bindingId: 'binding-a', providerPluginId: CONNECTION_AUTHORITY.providerPluginId,
         conversationDisplayName: 'External conversation' }],
@@ -521,6 +526,27 @@ describe('Channels Session conversations Resource', () => {
     expect(resourceText(serialized)).not.toContain('session-b');
     expect(resourceText(serialized)).not.toContain('principal-private');
     expect(resourceText(serialized)).not.toContain('recipe-private');
+  });
+
+  it('projects connected bots on the Session conversations resource even when no conversation is linked yet', async () => {
+    const { state, deliveries } = await seedBoundSession();
+
+    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session', sessionId: 'session-unbound' },
+      accountStorage: accountStorageFor(state, deliveries),
+    }));
+
+    expect(JSON.parse(resourceText(serialized))).toEqual({
+      bindings: [],
+      connections: [expect.objectContaining({
+        connectionId: 'connection-1',
+        providerPluginId: CONNECTION_AUTHORITY.providerPluginId,
+        deletionState: 'none',
+      })],
+      attention: [],
+      externalConversations: [],
+    });
   });
 
   it('names the exact conversation and reason when its connection lost provider authority', async () => {
@@ -670,6 +696,7 @@ describe('Channels Session conversations Resource', () => {
     }
     await expect(refreshed).resolves.toEqual({
       bindings: expect.any(Array),
+      connections: [expect.objectContaining({ connectionId: 'connection-1', enabled: false })],
       attention: [{ bindingId: 'binding-a', reason: 'connectionDisabled' }],
       externalConversations: [{ bindingId: 'binding-a', providerPluginId: CONNECTION_AUTHORITY.providerPluginId,
         conversationDisplayName: 'External conversation' }],
@@ -768,8 +795,11 @@ describe('Channels Session conversations Resource', () => {
         bindings: readonly unknown[];
       };
       expect(initial.bindings).toEqual([]);
-      // Observe + first read must share the single session-binding query instead of querying twice.
-      expect(stateQuerySpy).toHaveBeenCalledTimes(1);
+      // Observe + first read must share the single session-binding query instead of querying twice
+      // (plus the 1 connection query that projects connected bots for the empty-state link button).
+      const bindingQueries = stateQuerySpy.mock.calls.filter(([query]) => JSON.stringify(query).includes('session-empty'));
+      expect(bindingQueries).toHaveLength(1);
+      expect(stateQuerySpy).toHaveBeenCalledTimes(2);
 
       // A genuine binding arrival invalidates the observer and is visible on the next read.
       await state.put(createCurrentConversationConnectionFixture({

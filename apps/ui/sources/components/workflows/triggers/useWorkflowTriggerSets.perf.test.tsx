@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     listWorkflowTriggerPage: vi.fn(),
     settledFocusedRead: false,
     activeLifetime: null as ServerAccountScopeLifetime | null,
+    homeAccountChangeListeners: new Set<(event: { serverId: string; workflowTriggersAffect?: boolean }) => void>(),
 }));
 
 vi.mock('@/sync/domains/workflows/workflowTriggerActions', () => ({
@@ -17,7 +18,10 @@ vi.mock('@/sync/domains/workflows/workflowTriggerActions', () => ({
 
 vi.mock('@/sync/runtime/orchestration/homeAccountChange', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/runtime/orchestration/homeAccountChange')>()),
-    subscribeHomeAccountChange: () => () => {},
+    subscribeHomeAccountChange: (listener: (event: { serverId: string; workflowTriggersAffect?: boolean }) => void) => {
+        mocks.homeAccountChangeListeners.add(listener);
+        return () => { mocks.homeAccountChangeListeners.delete(listener); };
+    },
 }));
 
 vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
@@ -73,6 +77,7 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         standardCleanup();
         mocks.listWorkflowTriggerPage.mockReset();
         mocks.settledFocusedRead = false;
+        mocks.homeAccountChangeListeners.clear();
     });
 
     it('retains focused account_all settlement even when explicit accountLifetime equals the focused Account', async () => {
@@ -131,5 +136,36 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
         expect(fourth.getCurrent().attachedPage?.skippedNotSharedCount).toBe(2);
         await fourth.unmount();
+    });
+
+    it('invalidates cached attachedPage when an Account change arrives while unmounted and revalidates on remount', async () => {
+        const lifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = lifetime;
+        mocks.listWorkflowTriggerPage
+            .mockResolvedValueOnce({ sets: [], attached: [], nextCursor: null, skippedNotSharedCount: 2 })
+            .mockResolvedValueOnce({ sets: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 });
+
+        const subject = { kind: 'session' as const, serverId: 'home-1', sessionId: 'sess-unmounted-change' };
+        const first = await renderHook(() => useWorkflowTriggerSets({ subject }, lifetime));
+        await flushHookEffects({ cycles: 4 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+        expect(first.getCurrent().attachedPage?.skippedNotSharedCount).toBe(2);
+        await first.unmount();
+
+        // While no consumer is mounted, an Account change/revocation arrives for this Home.
+        for (const listener of [...mocks.homeAccountChangeListeners]) {
+            listener({ serverId: 'home-1', workflowTriggersAffect: true });
+        }
+
+        // Remounting must revalidate instead of serving the stale cached attachedPage.
+        const second = await renderHook(() => useWorkflowTriggerSets({ subject }, lifetime));
+        await flushHookEffects({ cycles: 4 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(2);
+        expect(second.getCurrent().attachedPage?.skippedNotSharedCount).toBe(0);
+        await second.unmount();
+
+        // Retiring the lifetime releases the lifetime-level Account change subscription.
+        lifetime.retire();
+        expect(mocks.homeAccountChangeListeners.size).toBe(0);
     });
 });

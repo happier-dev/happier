@@ -115,6 +115,21 @@ describe('workflow Run storage client', () => {
     } finally { hint.mockRestore(); }
   });
 
+  it('validates transition workflowCustodyState against the canonical schema before notifying Follow', async () => {
+    const transport = await import('../controlHttp');
+    const hint = vi.spyOn(transport, 'daemonPost').mockResolvedValue({ ok: true });
+    const boundary = createWorkflowRunStorageTestkit({ runId: 'workflow-follow', machineId: 'machine-1',
+      origin: { kind: 'direct', originSessionId: 'c111111111111111111111111' }, state: 'succeeded' });
+    const invalidCustody = { ...boundary.run(), revision: 4, workflowCustodyState: 'active' };
+    const client = createWorkflowRunStorageClient({ token: 'token', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test',
+      createPublisherHeader: async () => 'signed-publisher' });
+    try {
+      post.mockResolvedValueOnce({ data: invalidCustody });
+      await expect(client.execute({ operation: 'transition', runId: invalidCustody.id })).resolves.toEqual(invalidCustody);
+      expect(hint).not.toHaveBeenCalled();
+    } finally { hint.mockRestore(); }
+  });
+
   it('uses the incumbent signed Automation-worker HTTP corridor', async () => {
     post.mockResolvedValue({ data: { run: { id: 'run-1' } } });
     const createPublisherHeader = vi.fn(async () => 'signed-publisher');

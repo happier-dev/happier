@@ -138,6 +138,7 @@ import {
   ConversationStartResultV1Schema,
 } from '@happier-dev/channels-protocol/v1';
 
+import { CONVERSATION_BINDING_BATCH_READ_ACTION_ID } from '../actionIds.js';
 import {
   CHANNEL_DELIVERIES_COLLECTION,
   CHANNEL_STATE_COLLECTION,
@@ -217,6 +218,7 @@ import {
   parseBindingsResource,
   parseBindingsValue,
   parseConnectionsResource,
+  parseConnectionsValue,
   providerReadinessLabel,
   shortRowIdentity,
   useAccountLocalBindingRows,
@@ -260,6 +262,8 @@ const INBOUND_GROUPING_PRESETS_MS = Object.freeze([0, 250, 500, 750, 1_000, 2_00
 /** One decoded Session-conversation Resource, consumed by both visible rows and attention. */
 type ParsedSessionConversations = Readonly<{
   bindings: ParsedBindings;
+  /** Session-scoped bot metadata projected by the producer (optional; absent from older daemons). */
+  connections: readonly ChannelsConnection[] | null;
   attention: readonly ConversationSessionBindingAttentionV1[];
   /** The newest outward delivery custody row per binding (optional sibling; absent from older daemons). */
   lastDeliveries: ReadonlyMap<string, ConversationSessionLastDeliveryV1>;
@@ -599,16 +603,20 @@ function parseSessionConversationAttention(
  */
 function parseSessionConversationsResource(resource: ResourceContent): ParsedSessionConversations {
   if (resource.contentType !== 'application/json') {
-    return { bindings: { kind: 'invalid', reason: 'contentType' }, attention: [], lastDeliveries: NO_LAST_DELIVERIES };
+    return { bindings: { kind: 'invalid', reason: 'contentType' }, connections: null, attention: [], lastDeliveries: NO_LAST_DELIVERIES };
   }
   let decoded: unknown;
   try {
     decoded = JSON.parse(new TextDecoder().decode(resource.bytes));
   } catch {
-    return { bindings: { kind: 'invalid', reason: 'invalidJson' }, attention: [], lastDeliveries: NO_LAST_DELIVERIES };
+    return { bindings: { kind: 'invalid', reason: 'invalidJson' }, connections: null, attention: [], lastDeliveries: NO_LAST_DELIVERIES };
   }
+  const parsedConnections = isRecord(decoded) && Array.isArray(decoded.connections)
+    ? parseConnectionsValue(decoded)
+    : null;
   return {
     bindings: parseBindingsValue(decoded),
+    connections: parsedConnections?.kind === 'ready' ? parsedConnections.connections : null,
     attention: parseSessionConversationAttention(decoded),
     lastDeliveries: parseSessionLastDeliveries(decoded),
   };
@@ -2127,7 +2135,6 @@ function routerDetailOf(detail: BindingDetailState): RouterDetailState {
     : { kind: 'unavailable' };
 }
 
-const CONVERSATION_BINDING_BATCH_READ_ACTION_ID = 'binding/batch-read-v1' as const;
 const LOADING_BINDING_DETAIL: BindingDetailState = { kind: 'loading' };
 
 /**
@@ -14898,11 +14905,12 @@ function SessionConversationsSurface(props: Readonly<{
     [resource.value],
   );
   const parsed = sessionConversations?.bindings;
+  const connections = sessionConversations?.connections ?? null;
   const presentations = React.useMemo(() => buildBindingPresentations(
     parsed?.kind === 'ready' ? parsed.bindings : [],
-    [],
+    connections ?? [],
     t,
-  ), [parsed, t]);
+  ), [connections, parsed, t]);
   const attentionByBindingId = React.useMemo(() => new Map(
     (sessionConversations?.attention ?? []).map((entry) => [entry.bindingId, entry] as const),
   ), [sessionConversations]);
@@ -14940,7 +14948,7 @@ function SessionConversationsSurface(props: Readonly<{
       presentations={presentations}
       attentionByBindingId={attentionByBindingId}
       lastDeliveries={sessionConversations?.lastDeliveries ?? NO_LAST_DELIVERIES}
-      connections={null}
+      connections={connections}
       resource={resource}
       offline={false}
       inInspector={props.inInspector}

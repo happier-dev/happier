@@ -84,7 +84,7 @@ it('commits an idempotent invocation fact with constant query cost across assign
     }
     console.info('INVOCATION_FACT_COMMIT_QUERIES', counts);
     expect(counts[1]).toBe(counts[0]);
-    expect(counts[0]).toBeLessThanOrEqual(10);
+    expect(counts[0]).toBeLessThanOrEqual(11);
 });
 
 function retainedInvocationFixture() {
@@ -763,4 +763,56 @@ it('parks a Workflow Run for Review and transitions invocations without contentE
         expect(select).not.toHaveProperty('workflowAcceptedSnapshotEnvelope');
         expect(select).not.toHaveProperty('executionInputEnvelope');
     }
+});
+
+it('rejects commits against a superseded seq-0 root invocation when a higher root attempt exists', async () => {
+    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPY_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', `srv_${'a'.repeat(32)}`);
+    const accountId = 'owner';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const rootInvocationId = '22222222-2222-4222-8222-222222222222';
+    const recoveredRootId = '33333333-3333-4333-8333-333333333333';
+    const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+            recordId: rootInvocationId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+            blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootInvocationId },
+    }));
+    const now = new Date();
+    const run = { id: runId, accountId, originKind: 'direct', automationId: null, causeKind: null,
+        sourceArtifactId: null, visibleTeamId: null, originSessionId: null, producedSessionId: null,
+        executionInputEnvelope: null, account: { encryptionMode: 'plain' }, workflowCustodyState: 'pending',
+        state: 'running', revision: 2, attempt: 0, claimedByMachineId: 'm0', originDeliveryAckRevision: null,
+        assignments: [{ machineId: 'm0' }] };
+    const supersededRoot = { id: rootInvocationId, runId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n,
+        attempt: 0n, contentRevision: 0n, lifecycle: 'running', contentEnvelope: envelope, createdAt: now, updatedAt: now };
+    boundary.tx = {
+        $queryRawUnsafe: async (query: string) => {
+            if (query.includes('FROM "ManagedMachine"')) return [];
+            if (query.includes('FROM "Machine"')) return [{ accountId }];
+            return [{ id: accountId }];
+        },
+        account: { findUnique: async () => ({ id: accountId, seq: 1, publicKey: 'ab'.repeat(32), encryptionMode: 'plain',
+            contentPublicKey: null, contentPublicKeySig: null, settings: null, settingsVersion: 0 }) },
+        automationRun: { findMany: async () => [run], findFirst: async () => run, findUniqueOrThrow: async () => run },
+        automationTrigger: { findMany: async () => [] },
+        sessionFollowEdge: { findMany: async () => [] },
+        session: { findMany: async () => [] },
+        machine: { findMany: async () => [{ accountId }] },
+        managedMachine: { findFirst: async () => null, findMany: async () => [] },
+        workflowRunInvocation: {
+            findFirst: async ({ where }: { where: { attempt?: unknown } }) => {
+                if (typeof where.attempt === 'object') return { id: recoveredRootId };
+                return supersededRoot;
+            },
+        },
+    };
+    await expect(commitWorkflowInvocationFact({
+        accountId, runId, machineId: 'm0', parentAttempt: 0,
+        invocationId: rootInvocationId, invocationAttempt: 0n, expectedContentRevision: 0n,
+        expectedLifecycle: 'running', lifecycle: 'running', contentEnvelope: envelope,
+        accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    })).rejects.toMatchObject({ code: 'currentness_conflict' });
 });

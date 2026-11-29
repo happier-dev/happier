@@ -600,6 +600,15 @@ describe('Channels target-persisting binding management', () => {
     expect(collection.batches).toEqual([]);
   });
 
+  it('keeps an unknown target typed unavailable through the batched binding read Action', async () => {
+    const current = bindingRow(sessionTarget);
+    const collection = createCollection([{ ...current, value: { ...current.value,
+      payload: { ...current.value.payload, target: { kind: 'future-target' } } } }]);
+    await expect(management.readConversationBindingsBatchForInvocation({ bindingIds: [current.rowId] }, context(collection, vi.fn())))
+      .rejects.toMatchObject({ code: 'channels_binding_target_unavailable', retryable: false });
+    expect(collection.batches).toEqual([]);
+  });
+
   it('reads only one exact retained binding, distinguishes absence, and fails corrupt rows closed', async () => {
     const read = Reflect.get(management, 'readConversationBindingForInvocation');
     expect(read).toEqual(expect.any(Function));

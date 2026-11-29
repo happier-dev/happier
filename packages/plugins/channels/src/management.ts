@@ -875,7 +875,7 @@ export async function resolveConversationBindingForInvocation(
     : resolution;
 }
 
-export const CONVERSATION_BINDING_BATCH_READ_ACTION_ID = 'binding/batch-read-v1' as const;
+export { CONVERSATION_BINDING_BATCH_READ_ACTION_ID } from './actionIds.js';
 
 export const CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA = {
   type: 'object',
@@ -904,6 +904,27 @@ export const CONVERSATION_BINDING_BATCH_READ_OUTPUT_JSON_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+function projectRetainedBindingReadRow(
+  bindingId: string,
+  row: StateRow | null,
+): ConversationBindingReadResultV1 {
+  if (row === null) return { kind: 'notFound' };
+  try {
+    const current = readConversationBindingUpdateRow({ row, bindingId });
+    return ConversationBindingReadResultV1Schema.parse({
+      kind: 'ready',
+      revision: row.revision,
+      binding: current.binding,
+    });
+  } catch (cause) {
+    if (isPluginError(cause) && cause.code === 'channels_binding_target_unavailable') throw cause;
+    throw new PluginError({
+      code: 'channels_binding_read_corrupt',
+      message: 'Binding read target is not a complete valid retained binding.',
+    }, { cause });
+  }
+}
+
 /**
  * Batched retained-binding reader for multi-row views (such as a Thread
  * Router's child threads). Reuses the exact per-row canonical reader.
@@ -921,28 +942,7 @@ export async function readConversationBindingsBatchForInvocation(
   const bindings: Record<string, ConversationBindingReadResultV1> = {};
   for (let index = 0; index < uniqueIds.length; index += 1) {
     const bindingId = uniqueIds[index]!;
-    const row = rows[index] ?? null;
-    if (row === null) {
-      bindings[bindingId] = { kind: 'notFound' };
-      continue;
-    }
-    try {
-      const current = readConversationBindingUpdateRow({ row, bindingId });
-      bindings[bindingId] = ConversationBindingReadResultV1Schema.parse({
-        kind: 'ready',
-        revision: row.revision,
-        binding: current.binding,
-      });
-    } catch (cause) {
-      if (isPluginError(cause) && cause.code === 'channels_binding_target_unavailable') {
-        bindings[bindingId] = { kind: 'notFound' };
-        continue;
-      }
-      throw new PluginError({
-        code: 'channels_binding_read_corrupt',
-        message: 'Binding read target is not a complete valid retained binding.',
-      }, { cause });
-    }
+    bindings[bindingId] = projectRetainedBindingReadRow(bindingId, rows[index] ?? null);
   }
   return { kind: 'ready', bindings };
 }
@@ -966,21 +966,7 @@ export async function readConversationBindingForInvocation(
   }
   const row = await collection.get(readInput.bindingId, { signal: context.signal });
   assertNotAborted(context.signal);
-  if (row === null) return { kind: 'notFound' };
-  try {
-    const current = readConversationBindingUpdateRow({ row, bindingId: readInput.bindingId });
-    return ConversationBindingReadResultV1Schema.parse({
-      kind: 'ready',
-      revision: row.revision,
-      binding: current.binding,
-    });
-  } catch (cause) {
-    if (isPluginError(cause) && cause.code === 'channels_binding_target_unavailable') throw cause;
-    throw new PluginError({
-      code: 'channels_binding_read_corrupt',
-      message: 'Binding read target is not a complete valid retained binding.',
-    }, { cause });
-  }
+  return projectRetainedBindingReadRow(readInput.bindingId, row);
 }
 
 

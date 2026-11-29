@@ -3,7 +3,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 export type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunCustodyStateV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowRunFollowEventV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
@@ -107,7 +107,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
               ? data.origin as Record<string, unknown> : null;
             const originSessionId = origin && (typeof origin.originSessionId === 'string' || origin.originSessionId === null)
               ? origin.originSessionId : null;
-            if (id && revision > 0 && (custody === 'active' || custody === 'pending' || custody === 'settled')
+            if (id && revision > 0 && WorkflowRunCustodyStateV1Schema.safeParse(custody).success
               && state !== null && attentionRequired !== null && origin !== null) {
               return { runId: id, revision, originSessionId, event: resolveWorkflowRunFollowEventV1({ state, attentionRequired }) };
             }

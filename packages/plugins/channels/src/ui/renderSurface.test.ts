@@ -4968,7 +4968,7 @@ describe('Channels mounted binding creation', () => {
       if (action === 'session.list') {
         return createSessionCandidatePageFixture({ sessions: [{ id: 'session-1', title: 'Project review' }], nextCursor: null });
       }
-      if (action === 'automation.conversation.targets.list') {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList) {
         if ((input as Readonly<{ cursor?: unknown }>).cursor === undefined) {
           return {
             items: [{
@@ -5024,14 +5024,14 @@ describe('Channels mounted binding creation', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: 'automation.conversation.targets.list',
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
           input: { limit: 100 },
         }));
       });
       await fixture.press(await fixture.getByRole('button', { name: 'Show more Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: 'automation.conversation.targets.list',
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
           input: { limit: 100, cursor: 'automation-1' },
         }));
       });
@@ -5119,7 +5119,7 @@ describe('Channels mounted binding creation', () => {
         }
         return createSessionCandidatePageFixture({ sessions: [], nextCursor: null });
       }
-      if (action === 'automation.conversation.targets.list') {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList) {
         const cursor = (input as Readonly<{ cursor?: unknown }>).cursor;
         if (cursor === undefined) {
           return {
@@ -5172,14 +5172,14 @@ describe('Channels mounted binding creation', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: 'automation.conversation.targets.list',
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
           input: { limit: 100 },
         }));
       });
       await fixture.press(await fixture.getByRole('button', { name: 'Show more Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: 'automation.conversation.targets.list',
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
           input: { limit: 100, cursor: 'page-1' },
         }));
       });
@@ -5249,7 +5249,7 @@ describe('Channels mounted binding creation', () => {
       if (action === 'session.list') {
         return createSessionCandidatePageFixture({ sessions: [{ id: 'session-1', title: 'Project review' }], nextCursor: null });
       }
-      if (action === 'automation.conversation.targets.list') {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList) {
         return {
           items: [{
             automationId: 'automation-2',
@@ -10213,18 +10213,22 @@ describe('Channels Session tab (round 2)', () => {
     deletionState: 'none',
     ...overrides,
   });
-  const botConnections = (() => {
+  const botConnectionsList = (() => {
     const decoded = JSON.parse(new TextDecoder().decode(connectionsResource.bytes)) as { connections: Record<string, unknown>[] };
-    return jsonResource({
-      connections: decoded.connections.map((connection) => ({ ...connection, integrationPrincipalLabel: '@happier_ops_bot' })),
-    }, 'c');
+    return decoded.connections.map((connection) => ({ ...connection, integrationPrincipalLabel: '@happier_ops_bot' }));
   })();
+  const withSessionConnections = (resource: ResourceContent): ResourceContent => {
+    const decoded = JSON.parse(new TextDecoder().decode(resource.bytes)) as Record<string, unknown>;
+    if ('connections' in decoded) return resource;
+    return { ...resource, bytes: new TextEncoder().encode(JSON.stringify({ ...decoded, connections: botConnectionsList })) };
+  };
   const threeConversations = jsonResource({
     bindings: [
       sessionBinding({ bindingId: 'binding-need', endpoint: { audience: 'direct', label: 'Leeroy Brun' } }),
       sessionBinding({ bindingId: 'binding-live', endpoint: { audience: 'shared', label: 'happier-dev' } }),
       sessionBinding({ bindingId: 'binding-paused', endpoint: { audience: 'shared', label: 'Ops on-call' }, enabled: false }),
     ],
+    connections: botConnectionsList,
     attention: [
       { bindingId: 'binding-need', reason: 'providerCredentialInvalid' },
       { bindingId: 'binding-paused', reason: 'bindingDisabled' },
@@ -10256,8 +10260,10 @@ describe('Channels Session tab (round 2)', () => {
         },
         readResource: async ({ resource }) => {
           const localId = resourceFixtureLocalId(resource);
-          if (localId === 'session-conversations-v1') return input.readConversations?.() ?? input.conversations;
-          if (localId === CONNECTIONS_RESOURCE.localId) return botConnections;
+          if (localId === 'session-conversations-v1') {
+            const resolved = await (input.readConversations?.() ?? input.conversations);
+            return withSessionConnections(resolved);
+          }
           throw new Error(`Unexpected Resource: ${localId}`);
         },
       },

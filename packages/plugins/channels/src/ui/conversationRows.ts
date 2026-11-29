@@ -327,17 +327,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
 }
 
 /** The Resource producer owns its row schema; this is a fail-closed UI boundary parser. */
-export function parseConnectionsResource(resource: ResourceContent): ParsedConnections {
-  if (resource.contentType !== 'application/json') {
-    return { kind: 'invalid', reason: 'contentType' };
-  }
-
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(new TextDecoder().decode(resource.bytes));
-  } catch {
-    return { kind: 'invalid', reason: 'invalidJson' };
-  }
+export function parseConnectionsValue(decoded: unknown): ParsedConnections {
   if (!isRecord(decoded) || !Array.isArray(decoded.connections)) {
     return { kind: 'invalid', reason: 'shape' };
   }
@@ -349,6 +339,20 @@ export function parseConnectionsResource(resource: ResourceContent): ParsedConne
     connections.push(connection);
   }
   return { kind: 'ready', connections };
+}
+
+export function parseConnectionsResource(resource: ResourceContent): ParsedConnections {
+  if (resource.contentType !== 'application/json') {
+    return { kind: 'invalid', reason: 'contentType' };
+  }
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(new TextDecoder().decode(resource.bytes));
+  } catch {
+    return { kind: 'invalid', reason: 'invalidJson' };
+  }
+  return parseConnectionsValue(decoded);
 }
 
 export function isBindingEndpointAudience(value: unknown): value is BindingEndpointAudience {

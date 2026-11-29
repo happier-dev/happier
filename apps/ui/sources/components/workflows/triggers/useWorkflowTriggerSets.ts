@@ -43,7 +43,15 @@ function getSharedAttachedEntry(lifetime: ServerAccountScopeLifetime, queryKey: 
     if (!byQuery) {
         byQuery = new Map();
         sharedAttachedPagesByLifetime.set(lifetime, byQuery);
+        const unsubscribe = subscribeHomeAccountChange(event => {
+            if (!areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)) return;
+            if (event.workflowTriggersAffect === false) return;
+            const entries = sharedAttachedPagesByLifetime.get(lifetime);
+            if (!entries) return;
+            for (const entry of entries.values()) entry.stale = true;
+        });
         lifetime.onRetire(() => {
+            unsubscribe();
             const entries = sharedAttachedPagesByLifetime.get(lifetime);
             if (entries) {
                 for (const entry of entries.values()) {
@@ -203,15 +211,11 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
             if (!areServerProfileIdentifiersEquivalent(event.serverId, accountLifetime.scope.serverId)) return;
             // Consume the producer's admitted source/definition decision, including mixed pages.
             if (event.workflowTriggersAffect === false) return;
-            if (shareAttachedPage) {
-                const entry = sharedAttachedPagesByLifetime.get(accountLifetime)?.get(queryKey);
-                if (entry) entry.stale = true;
-            }
             retry();
         }, { reconnect: { readNotCurrent: () => readNotCurrent.current } });
         const retirement = accountLifetime.onRetire(unsubscribe);
         return () => { retirement.dispose(); unsubscribe(); };
-    }, [readDemanded, accountLifetime, retainFocusedSettlement, shareAttachedPage, queryKey, retry]);
+    }, [readDemanded, accountLifetime, retainFocusedSettlement, retry]);
     React.useEffect(() => {
         if (!readDemanded) {
             if (addressed && !retainFocusedSettlement) settledRead.current = null;
