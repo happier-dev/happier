@@ -227,4 +227,23 @@ describe('splitMarkdownRenderSegments', () => {
         expect(first[0]?.type).toBe('special-block');
         expect(next[0]?.key).toBe(first[0]?.key);
     });
+
+    it('keeps the parsed table across prose growth and refreshes it when a row changes', () => {
+        const table = ['| Name | Value |', '| --- | --- |', '| Alpha | 1 |'].join('\n');
+        const split = (markdown: string, previousSegments?: ReturnType<typeof splitMarkdownRenderSegments>) =>
+            splitMarkdownRenderSegments({ markdown, streamingMode: 'streaming', previousSegments });
+        const initial = split(`${table}\n\nDraft`);
+        const extended = split(`${table}\n\nDraft tail`, initial);
+        const edited = split(`${table.replace('Alpha', 'Beta')}\n\nDraft tail`, extended);
+        const [previousTable] = initial;
+        const [currentTable] = extended;
+        if (previousTable?.type !== 'special-block' || currentTable?.type !== 'special-block') {
+            throw new Error('Expected a leading table');
+        }
+        expect(previousTable.blocks[0]?.type).toBe('table');
+        expect(currentTable.blocks).toBe(previousTable.blocks);
+        expect(extended[1]?.markdown).toBe('Draft tail');
+        expect(edited).toEqual(split(`${table.replace('Alpha', 'Beta')}\n\nDraft tail`));
+        expect(edited[0]).not.toEqual(currentTable);
+    });
 });

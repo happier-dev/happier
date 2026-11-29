@@ -202,10 +202,12 @@ export function splitMarkdownRenderSegments(params: Readonly<{
             });
             continue;
         }
-        // A complete top-level fence depends only on its own source.
+        // Closed fences and parsed tables depend only on their own source.
         const previous = params.previousSegments?.[segments.length];
-        const settledFence = source.blockType === 'FencedCode' && !source.incompleteKind
+        const settledBlock = !source.incompleteKind
             && previous?.type === 'special-block' && previous.markdown === source.source
+            && (source.blockType === 'FencedCode'
+                || (source.blockType === 'Table' && previous.blocks[0]?.type === 'table'))
             ? previous : undefined;
         segments.push({
             type: 'special-block',
@@ -215,7 +217,7 @@ export function splitMarkdownRenderSegments(params: Readonly<{
             sourceHash: source.sourceHash,
             sourceRange: source.sourceRange,
             markdown: source.source,
-            blocks: settledFence?.blocks ?? (params.imagesEnabled && source.imageBlock
+            blocks: settledBlock?.blocks ?? (params.imagesEnabled && source.imageBlock
                 ? [source.imageBlock]
                 : parseMarkdownBlockSource(source)),
         });
