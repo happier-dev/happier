@@ -1,5 +1,6 @@
 import { TriageTaskOriginReviewV1Schema } from '../../actions/taskReviewProtocol.js';
 import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { SessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/plugin-sdk/sessions';
 import { CORPUS_COLLECTION_MIGRATIONS } from './migrations.js';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -64,6 +65,7 @@ const boundedText = (maxLength: number): PluginJsonSchema => ({
 });
 
 const IDENTIFIER_SCHEMA = boundedText(MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1);
+const SESSION_ID_SCHEMA = boundedText(SessionIndexedIdentifierMaxLengthV1);
 // Canonical public Plugin and contribution-local ids are each at most 256
 // ASCII bytes; the slash-qualified projection therefore reaches 513 bytes.
 const SOURCE_QUALIFIED_ID_SCHEMA = boundedText(513);
@@ -152,7 +154,7 @@ export const CORPUS_SESSION_LINKS_COLLECTION = defineAccountCollection({
         properties: {
             [CORPUS_SESSION_LINKS_FIELD.linkTag]: IDENTITY_TAG_SCHEMA,
             [CORPUS_SESSION_LINKS_FIELD.entryTag]: IDENTITY_TAG_SCHEMA,
-            [CORPUS_SESSION_LINKS_FIELD.sessionId]: IDENTIFIER_SCHEMA,
+            [CORPUS_SESSION_LINKS_FIELD.sessionId]: SESSION_ID_SCHEMA,
             [CORPUS_SESSION_LINKS_FIELD.linkedAtMs]: TIMESTAMP_MS_SCHEMA,
             [CORPUS_SESSION_LINKS_FIELD.entryRef]: TriageEntryRefV1JsonSchema,
             [CORPUS_SESSION_LINKS_FIELD.identityEntryRef]: TriageEntryRefV1JsonSchema,
@@ -202,7 +204,7 @@ export const CORPUS_SESSION_LINKS_COLLECTION = defineAccountCollection({
         parameters: {
             [CORPUS_SESSION_LINKS_FIELD.sessionId]: {
                 kind: 'string',
-                maxUtf8Bytes: MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
+                maxUtf8Bytes: SessionIndexedIdentifierMaxLengthV1,
             },
         },
         prefix: [{ kind: 'parameter', parameterId: CORPUS_SESSION_LINKS_FIELD.sessionId }],

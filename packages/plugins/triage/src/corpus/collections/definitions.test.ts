@@ -3,11 +3,13 @@ import {
     normalizePluginAccountCollectionContractV1,
 } from '@happier-dev/protocol';
 import {
+    MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
     MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
     TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
     TriageReadFixPullRequestsResultV1Schema,
     TriageSetFixPullRequestInputV1Schema,
 } from '@happier-dev/triage-protocol/v1';
+import { SessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/plugin-sdk/sessions';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
 import { describe, expect, it } from 'vitest';
@@ -126,6 +128,25 @@ describe('durable Collection declarations', () => {
         // The pre-skip writer can serve reads; publishing the widening admits current writes.
         expect(resolvePluginCollectionContractAccessV1({ currentWriter: incumbent, requested: current })).toBe('readOnly');
         expect(isPluginCollectionSchemaWideningV1({ source: narrowed, target: current })).toBe(true);
+    });
+
+    it('widens retained fallback links to admit the canonical Session ID without rewriting rows', () => {
+        const declaration = PluginAccountCollectionContributionV1Schema.parse(
+            projectPluginAccountCollectionDeclaration(CORPUS_SESSION_LINKS_COLLECTION.id, CORPUS_SESSION_LINKS_COLLECTION));
+        const schema = structuredClone(declaration.schema);
+        schema.properties!.sessionId!.maxLength = MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1;
+        const retained = normalizePluginAccountCollectionContractV1({ pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+            contribution: { ...declaration, schema } });
+        const current = admit(CORPUS_SESSION_LINKS_COLLECTION);
+        expect(isPluginCollectionSchemaWideningV1({ source: retained, target: current })).toBe(true);
+
+        const entryRef = testkitEntryRef();
+        const sessionId = 's'.repeat(SessionIndexedIdentifierMaxLengthV1);
+        const value = toCorpusStoredValue({
+            linkTag: `a${'2'.repeat(42)}`, entryTag: `a${'3'.repeat(42)}`, sessionId,
+            linkedAtMs: 1, entryRef, identityEntryRef: entryRef, displayPathAtLink: 'Linked issue',
+        });
+        expect(isValidPluginJsonSchemaValue(compilePluginJsonSchema(current.schema), value)).toBe(true);
     });
 
     it.each(['plain', 'e2ee'] as const)('round-trips durable mark and link displays beyond source text limits through the measured %s Collection envelope', (encryptionMode) => {
