@@ -1277,9 +1277,27 @@ describe('deployment scoped read transport', () => {
         const identity = await transport.readEnvironmentTargetIdentity(scope, environmentHeader.id, targetHeader.id, options);
         expect(identity).toMatchObject({ ok: true, value: { name: detail.content.name } });
         expect(identity.ok && identity.value).not.toHaveProperty('platform');
+        const exactArtifactPath = `/v1/artifacts/${receiptHeader.contentArtifactId}`;
+        const exactArtifactReads = (after: number) => homes.requests.slice(after).filter(request =>
+            request.path === exactArtifactPath || (request.path === '/v1/artifacts/read'
+                && JSON.stringify(request.input) === JSON.stringify({ artifactIds: [receiptHeader.contentArtifactId] })));
+        const beforeExactReceipt = homes.requests.length;
         expect(await transport.readReceipt(scope, environmentHeader.id, receiptHeader.id, options))
             .toEqual({ ok: true, value: { ...receiptDetail, cancellable: false,
                 cancellationConsequence: { kind: 'service-down-until-rollback' } } });
+        expect(exactArtifactReads(beforeExactReceipt)).toHaveLength(0);
+        homes.answer(serverId, `/v1/deployments/receipts/${receiptHeader.id}`,
+            { body: { ok: false, error: 'deployment_content_unavailable' } });
+        const beforeRefusal = homes.requests.length;
+        expect(await transport.readReceipt(scope, environmentHeader.id, receiptHeader.id, options))
+            .toMatchObject({ ok: false, failure: { code: 'deployment_content_unavailable' } });
+        expect(exactArtifactReads(beforeRefusal)).toHaveLength(0);
+        homes.answer(serverId, `/v1/deployments/receipts/${receiptHeader.id}`, { body: { ok: true,
+            deployment: { ...receiptHeader, contentBodyVersion: 2 }, cancellable: false } });
+        const beforeChangedReceipt = homes.requests.length;
+        expect(await transport.readReceipt(scope, environmentHeader.id, receiptHeader.id, options))
+            .toMatchObject({ ok: false, failure: { code: 'deployment_conflict' } });
+        expect(exactArtifactReads(beforeChangedReceipt)).toHaveLength(1);
         const headerOnly = { ...receiptHeader, state: 'running' as const, contentArtifactId: null };
         homes.answer(serverId, `/v1/deployments/receipts/${receiptHeader.id}`,
             { body: { ok: true, deployment: headerOnly, cancellable: true } });

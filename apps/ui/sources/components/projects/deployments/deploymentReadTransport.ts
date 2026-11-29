@@ -32,6 +32,7 @@ import { captureLazyActionAccountContext, type LazyActionAccountContext } from '
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { domainHealthObserver, environmentCollectionHealthObserver, environmentHealthObserver } from './observeEnvironmentHealth';
 import { projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentReceiptSourceFactsV1,
     deploymentDataTargetOperands, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
@@ -173,6 +174,11 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
     const execute = createFrontDoorUiActionExecutor(undefined, {
         serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
     });
+    let latestHistory: {
+        credentialKey: string;
+        accountMode: Awaited<ReturnType<LazyActionAccountContext['resolveAccountMode']>>;
+        documents: ReadonlyMap<string, NonNullable<Parameters<typeof readDeploymentReceiptArtifactV1>[1]>>;
+    } | undefined;
     async function scoped<T>(scope: DeploymentReadScopeV1, options: DeploymentReadOptionsV1,
         read: (account: LazyActionAccountContext) => Promise<DeploymentReadResultV1<T>>): Promise<DeploymentReadResultV1<T>> {
         let account: LazyActionAccountContext | undefined;
@@ -265,8 +271,15 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         if (!hasDeploymentReceiptContentV1(receipt.deployment)) {
             return { ok: true, value: { deployment: receipt.deployment, content: null, ...cancellation } };
         }
-        const artifact = await account.readArtifactContent(receipt.deployment.contentArtifactId, { signal: options.signal });
-        const content = readDeploymentReceiptArtifactV1(receipt.deployment, artifact);
+        // The exact Home read admits the current receipt and supplies viewer-specific cancellation.
+        // The Artifact reader can reuse an already opened document only at that admitted revision.
+        const history = latestHistory;
+        const retained = history?.credentialKey === resolveAuthCredentialsScopeKey(account.credentials)
+            ? history.documents.get(receipt.deployment.contentArtifactId) : undefined;
+        const opened = retained ? readDeploymentReceiptArtifactV1(receipt.deployment, retained) : null;
+        const current = opened?.ok ? await account.resolveAccountEncryption(options.signal) : null;
+        const content = opened?.ok && current?.accountMode === history?.accountMode ? opened : readDeploymentReceiptArtifactV1(receipt.deployment,
+            await account.readArtifactContent(receipt.deployment.contentArtifactId, { signal: options.signal }));
         if (!content.ok) return failure(content.error);
         const cancellationConsequence = projectDeploymentCancellationConsequenceV1({
             deployment: receipt.deployment, content: content.content,
@@ -748,8 +761,17 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             // Open this one page in a batch through the mode-aware Account owner, never one request per row.
             const contents = await readArtifactsByRow(page.items.map(row => row.contentArtifactId),
                 ids => account.readArtifactContents(ids, { signal: options.signal }));
-            return { ok: true, value: projectDeploymentReceiptHistoryPageV1(page,
-                contents.map(read => read?.status === 'fulfilled' ? read.value : null)) };
+            const documents = contents.map(read => read?.status === 'fulfilled' ? read.value : null);
+            const value = projectDeploymentReceiptHistoryPageV1(page, documents);
+            const opened = new Map(documents.flatMap(document => document ? [[document.artifactId, {
+                artifactId: document.artifactId, header: document.header, body: document.body, revision: document.revision,
+            }] as const] : []));
+            latestHistory = opened.size ? {
+                credentialKey: resolveAuthCredentialsScopeKey(account.credentials),
+                accountMode: await account.resolveAccountMode(options.signal),
+                documents: opened,
+            } : undefined;
+            return { ok: true, value };
         }),
         readReceipt,
     } satisfies DeploymentReadTransportV1;
