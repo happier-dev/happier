@@ -2111,11 +2111,16 @@ export async function authorizeMachineRpcRequest(
           ? request.receivingMachineAdmission
           : verifiedAdmission && typeof verifiedAdmission === 'object'
             ? verifiedAdmission.receivingMachineAdmission : undefined;
-        const receivingManager = receivingAdmission?.role === 'manage'
+        const receivingManager = (receivingAdmission?.role === 'manage'
           && receivingAdmission.actorAccountId === context.actorAccountId
           && receivingAdmission.actorAccountId === request.callerInputAuthorization?.binding.accountId
           && receivingAdmission.machineId === machine.machineId
-          && receivingAdmission.installationId === installationId;
+          && receivingAdmission.installationId === installationId)
+          || (handoffRootTargetBootstrap
+            && context.role === 'manage'
+            && context.actorAccountId === request.callerInputAuthorization?.binding.accountId
+            && context.machineId === machine.machineId
+            && context.installationId === installationId);
         const identity = selectHostRequesterExecutionIdentity({
           actionContext: {
             authority: request.callerAuthority,
@@ -2138,7 +2143,8 @@ export async function authorizeMachineRpcRequest(
           ...(request.callerInputAuthorization &&
           (sourceRouting ||
             seedRouting ||
-            (writerTargetRouting && !isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTargetRouting.target.phase)))
+            (writerTargetRouting && !isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTargetRouting.target.phase)) ||
+            handoffRootTargetBootstrap)
             ? {
                 verifiedReceivingChild: {
                   actorAccountId: context.actorAccountId,

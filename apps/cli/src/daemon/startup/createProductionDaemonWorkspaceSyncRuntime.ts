@@ -1011,6 +1011,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const handoffInstallation = isBootstrapMethod && handoffRoot?.binding.actionId === 'session.handoff'
         && !handoffRoot.binding.handoffContinuation
         && !handoffRoot.binding.handoffPreflight
+        && handoffRoot.binding.accountId === handoffRoot.binding.custodianAccountId
         && handoffRoot.binding.serverIdentityId === semanticServerId
         && handoffRoot.binding.machineId === input.localMachineId
         && handoffRoot.binding.handoffAdmission?.sourceMachineId === input.localMachineId
@@ -2129,6 +2130,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           const handoffRoot = requester.context.localActionContext?.externalActionExecutionAuthorization;
           if (handoffRoot?.binding.actionId === 'session.handoff' && !handoffRoot.binding.handoffContinuation
             && !handoffRoot.binding.handoffPreflight
+            && handoffRoot.binding.accountId === handoffRoot.binding.custodianAccountId
             && handoffRoot.binding.serverIdentityId === semanticServerId
             && handoffRoot.binding.machineId === input.localMachineId
             && handoffRoot.binding.handoffAdmission?.sourceMachineId === input.localMachineId

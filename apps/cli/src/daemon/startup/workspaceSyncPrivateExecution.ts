@@ -37,19 +37,42 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
   const prepare: PrivateProjectSyncNetwork['prepareSourceSeed'] = async seed => {
     const openCarrier = dependencies.openMachineCarrierTunnel;
     const context = request.getTargetPhaseContext();
-    if ((seed.sourceMachineId !== request.targetMachineId && !openCarrier) || !context || !dependencies.callWorkspaceSeedExport) {
+    const seedRequest = {
+      t: 'workspace_sync_seed_v1' as const, operationId: seed.operationId, sourceWorkspaceRefId: seed.sourceWorkspaceRefId,
+      targetMachineId: request.targetMachineId, contentPolicy: seed.contentPolicy,
+      ...(seed.exclusionCandidates ? { exclusionCandidates: seed.exclusionCandidates } : {}),
+    };
+    const isHandoffSourceRoot = context?.workspaceSyncSourceWriterTargetRouting === undefined
+      && context?.callerInputAuthorization?.binding.actionId === 'session.handoff'
+      && !context.callerInputAuthorization.binding.handoffContinuation
+      && !context.callerInputAuthorization.binding.handoffPreflight
+      && context.callerInputAuthorization.binding.machineId === seed.sourceMachineId
+      && context.callerInputAuthorization.binding.handoffAdmission?.sourceMachineId === seed.sourceMachineId
+      && context.callerInputAuthorization.binding.handoffAdmission?.targetMachineId === request.targetMachineId
+      && (!context.machineAdmission
+        || context.callerInputAuthorization.binding.accountId === context.machineAdmission.actorAccountId);
+    if ((seed.sourceMachineId !== request.targetMachineId && !openCarrier)
+      || !context || (!isHandoffSourceRoot && !dependencies.callWorkspaceSeedExport)) {
       throw unavailable();
     }
-    const { result: raw, tunnel: issuedTunnel } = await prepareSignedWorkspaceSyncSeed({
-      sourceMachineId: seed.sourceMachineId,
-      request: {
-        t: 'workspace_sync_seed_v1', operationId: seed.operationId, sourceWorkspaceRefId: seed.sourceWorkspaceRefId,
-        targetMachineId: request.targetMachineId, contentPolicy: seed.contentPolicy,
-        ...(seed.exclusionCandidates ? { exclusionCandidates: seed.exclusionCandidates } : {}),
-      },
-      context, callExport: dependencies.callWorkspaceSeedExport, openTunnel: openCarrier,
-      ...(seed.signal ? { signal: seed.signal } : {}),
-    });
+    const { result: raw, tunnel: issuedTunnel } = isHandoffSourceRoot
+      ? {
+          result: await dependencies.callMachineRpc({
+            credentials: request.credentials,
+            machineId: seed.sourceMachineId,
+            method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
+            request: seedRequest,
+            timeoutMs: null,
+            ...(seed.signal ? { signal: seed.signal } : {}),
+          }),
+          tunnel: undefined,
+        }
+      : await prepareSignedWorkspaceSyncSeed({
+          sourceMachineId: seed.sourceMachineId,
+          request: seedRequest,
+          context, callExport: dependencies.callWorkspaceSeedExport!, openTunnel: openCarrier,
+          ...(seed.signal ? { signal: seed.signal } : {}),
+        });
     try {
       assertWorkspaceSyncSeedExportSucceeded(raw);
       const parsed = parsePreparedDirectTransferExport({

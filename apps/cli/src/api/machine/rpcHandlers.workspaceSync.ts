@@ -144,6 +144,9 @@ export function resolvePrivateWorkspaceSyncTargetExecution(
         ? adapter.resolvePrivateExecution?.({ operationId: admission.sourceOperationId }) : null)
       ?? ((routing.phase === 'prepare' || routing.phase === 'release')
         ? adapter.listPrivateExecutions?.().find(entry => entry.input.action.kind !== 'copy_once'
+          && entry.execution.accountRowsCustody.accountId === admission.context.actorAccountId
+          && entry.execution.accountRowsCustody.serverId === routing.accountServerId
+          && entry.input.targetMachineId === routing.targetMachineId
           && deriveWorkspaceSyncRelationshipId(entry.input.operationId) === routing.operationId) ?? null
         : null);
   if (!capture) {

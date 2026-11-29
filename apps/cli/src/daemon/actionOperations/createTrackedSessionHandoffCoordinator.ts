@@ -717,6 +717,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         };
       })() } : root?.binding.actionId === 'session.handoff' && !root.binding.handoffContinuation
         && !root.binding.handoffPreflight
+        && root.binding.accountId === root.binding.custodianAccountId
         && root.binding.machineId === source.sourceMachineId
         && root.binding.handoffAdmission?.sourceMachineId === source.sourceMachineId
         && root.binding.handoffAdmission?.targetMachineId === targetMachineId

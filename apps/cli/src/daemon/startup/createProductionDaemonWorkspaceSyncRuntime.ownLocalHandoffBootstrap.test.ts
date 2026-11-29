@@ -19,7 +19,11 @@ import { createProductionDaemonWorkspaceSyncRuntime } from './createProductionDa
 import { createWorkspaceSyncTargetAuthority, type WorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
-import { resolvePrivateWorkspaceSyncTargetExecution } from '@/api/machine/rpcHandlers.workspaceSync';
+import {
+  registerMachineWorkspaceSyncRpcHandlers,
+  resolvePrivateWorkspaceSyncTargetExecution,
+} from '@/api/machine/rpcHandlers.workspaceSync';
+import { createPrivateWorkspaceSyncSourceSeedPreparation } from './workspaceSyncPrivateExecution';
 import { createWorkspaceSyncExecutionRegistry } from '@/workspaces/sync/workspaceSyncExecutionRegistry';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -578,5 +582,277 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     expect(observedHeaders).toHaveLength(1);
     expect(observedHeaders[0]?.authorization).toBe('Bearer requester-bearer-token');
     expect(observedHeaders[0]?.['x-happier-external-action-authorization']).toBeUndefined();
+  });
+
+  it('executes real rpcHandlers.workspaceSync BOOTSTRAP_PREPARE -> prepareSourceSeed for Can use P03/P05 without peer_unavailable (BL221c Break 2A)', async () => {
+    const root = makeHandoffRoot();
+    const policy = createDefaultWorkspaceContentPolicyV1();
+    const policyDigest = computeWorkspaceSyncPolicyDigest(policy);
+    const requesterCredentials = { token: 'requester-own-bearer', encryption: null };
+    const registry = createWorkspaceSyncExecutionRegistry();
+
+    let boundContext: RpcHandlerContext | undefined;
+    const rpcCalls: Array<{ credentials: unknown; machineId: string; method: string; request: unknown }> = [];
+    const signedSeedCalls: unknown[] = [];
+    const openedCarriers: unknown[] = [];
+    let carrierClosed = false;
+
+    const prepareSourceSeed = createPrivateWorkspaceSyncSourceSeedPreparation({
+      targetMachineId: 'target-guest-1',
+      credentials: requesterCredentials,
+      getTargetPhaseContext: () => boundContext,
+    }, {
+      openMachineCarrierTunnel: (async (req: unknown) => {
+        openedCarriers.push(req);
+        return { localPort: 44123, observedPath: 'direct' as const, close: async () => { carrierClosed = true; } };
+      }) as never,
+      callWorkspaceSeedExport: async (_req, context) => {
+        signedSeedCalls.push(context);
+        if (!context.workspaceSyncSourceWriterTargetRouting || !context.workspaceSyncTargetRouting) {
+          throw Object.assign(new Error('Workspace seed authority is unavailable'), { code: 'peer_unavailable' });
+        }
+        return { success: true };
+      },
+      callMachineRpc: async req => {
+        rpcCalls.push({ credentials: req.credentials, machineId: req.machineId, method: req.method, request: req.request });
+        if (req.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE) {
+          return {
+            success: true,
+            transferId: 'handoff-op-p03-seed',
+            sizeBytes: 16,
+            manifestHash: 'sha256:seed-manifest',
+            endpointCandidates: [{
+              kind: 'http',
+              url: 'http://exporter.invalid:9999/seed',
+              authorizationToken: 'seed-auth-token',
+              expiresAt: Date.now() + 60_000,
+            }],
+          };
+        }
+        return { success: true };
+      },
+    });
+
+    registry.retain({
+      input: {
+        operationId: 'handoff-op-p03-seed',
+        accountServerId: SERVER_ID,
+        sourceSessionId: 'sess-1',
+        action: { kind: 'copy_once', contentPolicy: policy },
+        sourceMachineId: 'source-own-local',
+        sourceWorkspaceRefId: 'ws-src',
+        sourceRootPath: '/src',
+        targetMachineId: 'target-guest-1',
+        targetWorkspaceRefId: 'ws-tgt',
+        targetRootPath: '/srv/happier/members/u/tgt',
+      },
+      execution: {
+        credentials: requesterCredentials,
+        accountRowsCustody: { serverId: SERVER_ID, accountId: 'requester-1', serverHttpBaseUrl: 'https://home.invalid', isCurrent: async () => true },
+        executionIdentity: {
+          kind: 'isolated',
+          separationRequired: true,
+          requester: { serverId: 'profile-1', accountId: 'requester-1', machineId: 'target-guest-1', installationId: 'target-inst-1' },
+        },
+        bindTargetPhaseContext: ctx => { boundContext = ctx; },
+        nativeSync: {
+          prepareBootstrapHere: async (req) => {
+            const seed = await prepareSourceSeed({
+              operationId: req.bootstrapOperationId,
+              sourceMachineId: 'source-own-local',
+              sourceWorkspaceRefId: 'ws-src',
+              contentPolicy: policy,
+            });
+            const payload = await seed.openPayload({ transferId: req.bootstrapOperationId });
+            expect(new URL(payload.endpointCandidates[0]!.url).origin).toBe('http://127.0.0.1:44123');
+            await payload.dispose();
+            await seed.dispose();
+            return {
+              v: 1 as const,
+              bootstrapOperationId: req.bootstrapOperationId,
+              targetWorkspaceRefId: req.targetWorkspaceRefId,
+              policyDigest: req.policyDigest,
+              state: 'ready' as const,
+              created: true,
+              rootFingerprint: 'a'.repeat(64),
+            };
+          },
+        } as never,
+        assertTransferCurrent: async () => undefined,
+        release: async () => undefined,
+      },
+    });
+
+    const handlers = new Map<string, (raw: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
+    registerMachineWorkspaceSyncRpcHandlers({
+      rpcHandlerManager: {
+        registerHandler: (method, handler) => { handlers.set(method, handler); },
+      } as never,
+    });
+
+    const machineAdmission = {
+      actorAccountId: 'requester-1',
+      custodianAccountId: 'custodian-owner',
+      machineId: 'target-guest-1',
+      installationId: 'target-inst-1',
+      encryptionMode: 'plain' as const,
+      role: 'use' as const,
+    };
+    const prepareParams = {
+      v: 1 as const,
+      bootstrapOperationId: 'handoff-op-p03-seed',
+      owner: {
+        kind: 'copy_once' as const,
+        operation: {
+          v: 1 as const,
+          operationId: 'handoff-op-p03-seed',
+          controllerMachineId: 'source-own-local',
+          alphaWorkspaceRefId: 'ws-src',
+          betaWorkspaceRefId: 'ws-tgt',
+          contentPolicy: policy,
+        },
+      },
+      targetWorkspaceRefId: 'ws-tgt',
+      endpointRole: 'beta' as const,
+      policyDigest,
+      createIfMissing: true,
+      targetBootstrap: 'materialize_from_source_workspace' as const,
+    };
+
+    const auth = await authorizeMachineRpcRequest({
+      method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
+      params: prepareParams,
+      machineAdmission,
+      callerInputAuthorization: root,
+    }, {
+      machineId: 'target-guest-1',
+      resolveInstallationId: () => 'target-inst-1',
+      resolveCustodianAccountId: async () => 'custodian-owner',
+      resolveHomeServerIdentityId: async () => SERVER_ID,
+      readAgentIsolation: () => ({ enabled: true, mode: 'linuxUsersV1' } as never),
+      verifyMachineAdmission: async () => true,
+      resolvePrivateWorkspaceSyncTargetExecution: admission =>
+        resolvePrivateWorkspaceSyncTargetExecution({
+          resolvePrivateExecution: q => registry.resolve(q),
+          listPrivateExecutions: () => registry.list(),
+        }, admission),
+    });
+    expect(auth).toMatchObject({ ok: true });
+    if (!auth.ok) throw new Error('expected ok');
+
+    const handler = handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE);
+    expect(handler).toBeDefined();
+    const prepared = await handler!(prepareParams, {
+      signal: new AbortController().signal,
+      machineAdmission,
+      callerInputAuthorization: root,
+      workspaceSyncPrivateExecution: auth.workspaceSyncPrivateExecution,
+    });
+    expect(prepared).toMatchObject({ state: 'ready', bootstrapOperationId: 'handoff-op-p03-seed' });
+    expect(signedSeedCalls).toEqual([]);
+    expect(openedCarriers).toHaveLength(1);
+    expect(carrierClosed).toBe(true);
+    expect(rpcCalls.map(c => ({ credentials: c.credentials, machineId: c.machineId, method: c.method }))).toEqual([
+      { credentials: requesterCredentials, machineId: 'source-own-local', method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE },
+      { credentials: requesterCredentials, machineId: 'source-own-local', method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE },
+    ]);
+  });
+
+  it('admits session.handoff source root BOOTSTRAP_PREPARE/RELEASE on owner own second machine and shared Manage target without member capture (BL221c Break 2B)', async () => {
+    const root = makeHandoffRoot();
+    const policy = createDefaultWorkspaceContentPolicyV1();
+    const policyDigest = computeWorkspaceSyncPolicyDigest(policy);
+    const emptyRegistry = createWorkspaceSyncExecutionRegistry();
+
+    const prepareParams = {
+      v: 1 as const,
+      bootstrapOperationId: 'handoff-op-own-or-manage',
+      owner: {
+        kind: 'copy_once' as const,
+        operation: {
+          v: 1 as const,
+          operationId: 'handoff-op-own-or-manage',
+          controllerMachineId: 'source-own-local',
+          alphaWorkspaceRefId: 'ws-src',
+          betaWorkspaceRefId: 'ws-tgt',
+          contentPolicy: policy,
+        },
+      },
+      targetWorkspaceRefId: 'ws-tgt',
+      endpointRole: 'beta' as const,
+      policyDigest,
+      createIfMissing: true,
+      targetBootstrap: 'materialize_from_source_workspace' as const,
+    };
+    const releaseParams = {
+      v: 1 as const,
+      bootstrapOperationId: 'handoff-op-own-or-manage',
+      targetWorkspaceRefId: 'ws-tgt',
+      reason: 'copy_committed' as const,
+    };
+
+    const makeBoundary = (custodianAccountId: string) => ({
+      machineId: 'target-guest-1',
+      resolveInstallationId: () => 'target-inst-1',
+      resolveCustodianAccountId: async () => custodianAccountId,
+      resolveHomeServerIdentityId: async () => SERVER_ID,
+      readAgentIsolation: () => ({ enabled: true, mode: 'linuxUsersV1' } as never),
+      verifyMachineAdmission: async () => true,
+      resolvePrivateWorkspaceSyncTargetExecution: (admission: Parameters<typeof resolvePrivateWorkspaceSyncTargetExecution>[1]) =>
+        resolvePrivateWorkspaceSyncTargetExecution({
+          resolvePrivateExecution: q => emptyRegistry.resolve(q),
+          listPrivateExecutions: () => emptyRegistry.list(),
+        }, admission),
+    });
+
+    // 1. Owner's own second machine (actor === custodian, role: manage, no member capture)
+    const ownAdmission = {
+      actorAccountId: 'requester-1',
+      custodianAccountId: 'requester-1',
+      machineId: 'target-guest-1',
+      installationId: 'target-inst-1',
+      encryptionMode: 'plain' as const,
+      role: 'manage' as const,
+    };
+    const ownPrepare = await authorizeMachineRpcRequest({
+      method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
+      params: prepareParams,
+      machineAdmission: ownAdmission,
+      callerInputAuthorization: root,
+    }, makeBoundary('requester-1'));
+    expect(ownPrepare).toMatchObject({ ok: true });
+
+    const ownRelease = await authorizeMachineRpcRequest({
+      method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`,
+      params: releaseParams,
+      machineAdmission: ownAdmission,
+      callerInputAuthorization: root,
+    }, makeBoundary('requester-1'));
+    expect(ownRelease).toMatchObject({ ok: true });
+
+    // 2. Shared Manage grantee (actor !== custodian, role: manage, no member capture)
+    const manageAdmission = {
+      actorAccountId: 'requester-1',
+      custodianAccountId: 'custodian-owner',
+      machineId: 'target-guest-1',
+      installationId: 'target-inst-1',
+      encryptionMode: 'plain' as const,
+      role: 'manage' as const,
+    };
+    const managePrepare = await authorizeMachineRpcRequest({
+      method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
+      params: prepareParams,
+      machineAdmission: manageAdmission,
+      callerInputAuthorization: root,
+    }, makeBoundary('custodian-owner'));
+    expect(managePrepare).toMatchObject({ ok: true });
+
+    const manageRelease = await authorizeMachineRpcRequest({
+      method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`,
+      params: releaseParams,
+      machineAdmission: manageAdmission,
+      callerInputAuthorization: root,
+    }, makeBoundary('custodian-owner'));
+    expect(manageRelease).toMatchObject({ ok: true });
   });
 });
