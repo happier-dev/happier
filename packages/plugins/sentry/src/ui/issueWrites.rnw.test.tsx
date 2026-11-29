@@ -288,9 +288,9 @@ describe('Sentry issue writes in the detail panel', () => {
     { observed: 'active' as const, live: 'resolved', offered: false },
   ])('offers writes from live $live instead of observed $observed', async ({ observed, live, offered }) => {
     const summary = { status: 200, body: { ...issueDetail.body, status: live } };
-    const reads = providerBoundary([summary, summary, { status: 200, body: [] }, { status: 200, body: [], headers: teamsExhausted }]);
+    const reads = providerBoundary([summary]);
     const page = await mountOverview(observed, providerBoundary([]), { count: 0 }, 'actions', reads);
-    await vi.waitFor(() => expect(reads.requests.length).toBe(4));
+    await vi.waitFor(() => expect(reads.requests.length).toBe(1));
     await vi.waitFor(() => expect(page.byTitle('Resolve') !== undefined).toBe(offered));
     expect(page.byTitle('Archive') !== undefined).toBe(offered);
   });
@@ -321,15 +321,15 @@ describe('Sentry issue writes in the detail panel', () => {
     ]);
     const boundary = providerBoundary([]);
     const page = await mountOverview('active', boundary, { count: 0 }, 'actions', reads);
+    const trigger = await vi.waitFor(async () => await page.fixture.getByRole('button', { name: 'Assignee, Assignee One' }));
+    expect(reads.requests).toHaveLength(1);
+    await act(async () => { await page.fixture.press(trigger); });
     await expect(page.fixture.getByText('Loading people…')).resolves.toBeDefined();
-    const loading = await page.fixture.getByRole('button', { name: 'Assignee, Assignee One' });
-    expect(loading.state?.disabled).toBe(true);
     await act(async () => { release({ status: 403, body: {} }); });
     await vi.waitFor(async () => expect(await page.fixture.getByText('Could not load people.')).toBeDefined());
     await act(async () => { await page.fixture.press(await page.fixture.getByRole('button', { name: 'Details' })); });
     await expect(page.fixture.getByText('Request ID')).resolves.toBeDefined();
     await expect(page.fixture.getByText(page.readRequestIds.at(-1)!)).resolves.toBeDefined();
-    expect((await page.fixture.getByRole('button', { name: 'Assignee, Assignee One' })).state?.disabled).toBe(true);
     await act(async () => { await page.fixture.press(await page.fixture.getByRole('button', { name: 'Retry' })); });
     expect(await page.fixture.queryByText('Could not load people.')).toBeUndefined();
     await vi.waitFor(async () => expect(await page.fixture.getByText('No one to assign in Example Project')).toBeDefined());
@@ -357,7 +357,7 @@ describe('Sentry issue writes in the detail panel', () => {
     await vi.waitFor(async () => expect((await page.fixture.getByRole('button', { name: 'Assignee, Unassigned' })).state?.disabled).not.toBe(true));
     const assignee = await page.fixture.getByRole('button', { name: 'Assignee, Unassigned' });
     await act(async () => { await page.fixture.press(assignee); });
-    await expect(page.fixture.getByText('Member')).resolves.toBeDefined();
+    await vi.waitFor(async () => expect(await page.fixture.getByText('Member')).toBeDefined());
     await expect(page.fixture.getByText('Team')).resolves.toBeDefined();
     await act(async () => { await page.fixture.press(await page.fixture.getByRole('menuitemradio', { name: 'Ada · Member' })); });
     await vi.waitFor(async () => expect(await page.fixture.getByRole('button', { name: 'Assignee, Ada' })).toBeDefined());
@@ -376,6 +376,7 @@ describe('Sentry issue writes in the detail panel', () => {
     const page = await mountOverview('active', boundary, completions, 'actions', reads);
     await vi.waitFor(async () => expect((await page.fixture.getByRole('button', { name: 'Assignee, Assignee One' })).state?.disabled).not.toBe(true));
     await act(async () => { await page.fixture.press(await page.fixture.getByRole('button', { name: 'Assignee, Assignee One' })); });
+    await vi.waitFor(async () => expect(await page.fixture.getByRole('menuitem', { name: 'Unassigned' })).toBeDefined());
     await act(async () => { await page.fixture.press(await page.fixture.getByRole('menuitem', { name: 'Unassigned' })); });
     await vi.waitFor(async () => expect(await page.fixture.getByRole('button', { name: 'Assignee, Unassigned' })).toBeDefined());
     expect(boundary.requests.map(request => request.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET']);
@@ -465,6 +466,45 @@ describe('Sentry issue writes in the detail panel', () => {
     expect(page.prepared.at(-1)).toBeNull();
     expect(boundary.requests).toHaveLength(3);
     expect(completions.count).toBe(1);
+  });
+
+  it('defers assignment directory reads until the person opens the Assignee picker, then loads and assigns cleanly', async () => {
+    const member = { type: 'user', id: '88', name: 'Ada' };
+    const summary = { status: 200, body: { ...issueDetail.body, assignedTo: null } };
+    const reads = providerBoundary([
+      summary,
+      summary,
+      { status: 200, body: [{ id: 'membership-4', user: { id: '88', name: 'Ada' } }] },
+      { status: 200, body: [{ id: '7', name: 'Payments' }], headers: teamsExhausted },
+      { status: 200, body: { ...issueDetail.body, assignedTo: member } },
+      { status: 200, body: [{ id: 'membership-4', user: { id: '88', name: 'Ada' } }] },
+      { status: 200, body: [{ id: '7', name: 'Payments' }], headers: teamsExhausted },
+    ]);
+    const boundary = providerBoundary([
+      summary, { status: 200, body: {} }, { status: 200, body: { ...issueDetail.body, assignedTo: member } },
+    ]);
+    const completions = { count: 0 };
+    const page = await mountOverview('active', boundary, completions, 'actions', reads);
+
+    // At rest, only the overview read ran; zero assignment directory reads fired.
+    const assignee = await vi.waitFor(async () => await page.fixture.getByRole('button', { name: 'Assignee, Unassigned' }));
+    expect(assignee.state?.disabled).not.toBe(true);
+    expect(reads.requests).toHaveLength(1);
+    expect(page.producerResults.filter(
+      (result) => (result as Readonly<{ kind?: string }>).kind === 'assignment',
+    )).toHaveLength(0);
+
+    // Opening the Assignee picker triggers the assignment read on demand and populates choices.
+    await act(async () => { await page.fixture.press(assignee); });
+    await vi.waitFor(async () => expect(await page.fixture.getByRole('menuitemradio', { name: 'Ada · Member' })).toBeDefined());
+    expect(reads.requests).toHaveLength(4);
+
+    // Selecting a candidate commits through the assign Action and refreshes the confirmed value.
+    await act(async () => { await page.fixture.press(await page.fixture.getByRole('menuitemradio', { name: 'Ada · Member' })); });
+    await vi.waitFor(async () => expect(await page.fixture.getByRole('button', { name: 'Assignee, Ada' })).toBeDefined());
+    expect(boundary.requests.map((request) => request.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET']);
+    expect(completions.count).toBe(1);
+    expect(reads.requests).toHaveLength(7);
   });
 
   it('offers no state write on a resolved issue', async () => {
