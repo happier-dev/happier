@@ -7,7 +7,7 @@ export type BotTemplateRevision = Readonly<{ headerVersion: number; bodyVersion:
 /** Unconfirmed authoring inputs travel with the pane/page buffer, never the saved template. */
 export type BotTemplateNeedAuthoring = Readonly<{
     open: boolean;
-    kind: keyof BotTemplateDraftV1['content']['needs'];
+    kind: keyof Pick<BotTemplateDraftV1['content']['needs'], 'software' | 'connectedAccounts' | 'mcpServers'>;
     name: string;
     purpose: string;
     skipConsequence: string;

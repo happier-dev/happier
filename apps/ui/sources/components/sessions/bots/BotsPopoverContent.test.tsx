@@ -1176,7 +1176,7 @@ describe('Bots roster', () => {
     const catalogEntries = buildAppRailEntries(resolveCompactAppDestinations({
       builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [],
     }));
-    const entries = { app: catalogEntries.app.filter(entry => entry.activation === 'botsRoster'), plugins: [], account: [],
+    const entries = { ...catalogEntries, app: catalogEntries.app.filter(entry => entry.activation === 'botsRoster'), plugins: [], account: [],
       bots: rows.map((session, index): AppRailBotEntry => ({ id: `overflow-${index}`, serverId, sessionId: session.id, face: { seed: session.id, face: null }, session })) };
     // Layout is the browser boundary: notify real RNW's observer of the short rail, without replacing a UI owner.
     let notifyLayout: ((entries: Array<{ target: Element }>) => void) | undefined;

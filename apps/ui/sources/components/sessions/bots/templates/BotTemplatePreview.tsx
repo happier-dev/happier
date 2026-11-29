@@ -179,7 +179,7 @@ export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true }
                 subtitle={t('botTemplates.needsNothingHint')} icon={<Icon name="check-circle" />} showChevron={false} mode="info" />}
             {channels.map(need => <Item key={need.key} testID={`bot-template-need:channels:${need.key}`}
                 title={need.name} subtitle={previewNeedLine(need, t('botTemplateRecipient.conversations'))}
-                icon={<Icon name="send" />} mode="info" showChevron={false} />)}
+                icon={<Icon name="paper-plane" />} mode="info" showChevron={false} />)}
         </ItemGroup> : null}
         <BotTemplateSuggestedAutomationRows workflows={content.pausedWorkflows} />
         <BotTemplateInstructions>

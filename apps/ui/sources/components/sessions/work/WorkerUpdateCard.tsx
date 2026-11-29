@@ -258,8 +258,11 @@ function WorkerUpdateMuteAction(props: Readonly<{ receiverSessionId: string; ser
     const [state, setState] = React.useState<'idle' | 'busy' | 'muted' | 'failed'>('idle');
     const change = (actionId: 'session.delivery.mute.set' | 'session.delivery.mute.remove') => {
         setState('busy');
-        fireAndForget(executeSessionFollowAction(actionId, { receiver: { kind: 'session', sessionId: props.receiverSessionId }, scope: props.scope },
-            props.serverId).then((result) => setState(result.kind === 'ok'
+        fireAndForget(executeSessionFollowAction({
+            actionId,
+            input: { receiver: { kind: 'session', sessionId: props.receiverSessionId }, scope: props.scope },
+            serverId: props.serverId,
+        }).then((result) => setState(result.kind === 'ok'
                 ? (actionId === 'session.delivery.mute.set' ? 'muted' : 'idle') : 'failed'),
             () => setState('failed')), { tag: `WorkerUpdateMuteAction.${actionId}` });
     };

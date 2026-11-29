@@ -45,7 +45,18 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
 const initialState = storage.getState();
 let screen: RenderScreenResult | null = null;
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
-beforeEach(async () => { home = await serveSessionActionHome(); });
+const mutePath = '/v2/sessions/lead/delivery-mutes';
+beforeEach(async () => {
+    home = await serveSessionActionHome({
+        homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: 'session-account', currentAccount: true }],
+        route: request => {
+            if (request.path !== mutePath) return undefined;
+            if (request.method === 'PUT') return Response.json({ changed: true, disposition: 'muted' });
+            if (request.method === 'DELETE') return Response.json({ changed: true, disposition: 'unmuted' });
+            return undefined;
+        },
+    });
+});
 afterEach(async () => {
     await screen?.unmount();
     screen = null;
@@ -66,6 +77,29 @@ function workerMessage(id: string, update: WorkerUpdateV1): WorkerMessage {
 }
 
 describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
+    it('mutes the exact worker for the receiving Session and exposes Undo', async () => {
+        const { serverId } = home;
+        act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, active: true })]));
+        const update: WorkerUpdateV1 = {
+            v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'settled',
+            wake: 'finished', headline: 'Worker finished', canInspect: false,
+        };
+        screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
+            <WorkerUpdateCard update={update} messageId="update" serverId={serverId} at={1} />
+        </AppSessionTranscriptSourceProvider>);
+        const card = screen;
+        const muteRequests = () => home.requests.filter(request => request.path === mutePath)
+            .map(({ method, accountId, body }) => ({ method, accountId, body }));
+        const body = { scope: { kind: 'sender_session', sessionId: 'worker' } };
+        expect(muteRequests()).toEqual([]);
+        await card.pressByTestIdAsync('worker-update-mute');
+        await vi.waitFor(() => expect(card.findByTestId('worker-update-muted')).not.toBeNull());
+        expect(muteRequests()).toEqual([{ method: 'PUT', accountId: 'session-account', body }]);
+        await card.pressByTestIdAsync('worker-update-unmute');
+        await vi.waitFor(() => expect(card.findByTestId('worker-update-mute')).not.toBeNull());
+        expect(muteRequests()).toEqual([{ method: 'PUT', accountId: 'session-account', body }, { method: 'DELETE', accountId: 'session-account', body }]);
+    });
+
     it.each([
         { state: 'interrupted', code: 'connected_service_run_materialization_blocked' },
         { state: 'failed', code: 'connected_service_run_materialization_blocked' },

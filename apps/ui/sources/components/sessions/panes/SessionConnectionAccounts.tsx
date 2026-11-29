@@ -49,7 +49,7 @@ export function SessionConnectionAccountsContent(props: Readonly<{ accounts: rea
         titleAccessory={props.loading ? undefined : <Text variant="meta" style={styles.count}>{props.accounts.length}</Text>}
         description={t('sessionWork.connections.accountsDescription')}>
         {props.accounts.map(account => <Item key={account.key} testID={`session-connections.account:${account.key}`}
-            icon={account.service ? <ConnectedServiceMark service={account.service} size="inline" /> : <Icon name="key" />}
+            icon={account.service ? <ConnectedServiceMark legacyServiceId={null} service={account.service} size="inline" /> : <Icon name="key" />}
             title={account.title} titleQualifier={account.qualifier} subtitle={account.subtitle}
             {...(account.attention ? { subtitleStyle: workStatusWordStyle('danger') } : {})}
             onPress={account.onOpen} showChevron={Boolean(account.onOpen)}

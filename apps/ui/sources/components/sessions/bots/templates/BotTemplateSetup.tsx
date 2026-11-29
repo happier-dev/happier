@@ -69,7 +69,7 @@ export function BotTemplateConnectionsSetup(props: ConnectionProps) {
     return <>
         {channels?.length ? <ItemGroup title={t('botTemplateRecipient.conversations')} description={t('botTemplateRecipient.connectAfterCreation')}>
             {channels.map(need => <Item key={need.key} testID={`bot-template-channel-${need.key}`} title={need.name}
-                subtitle={botTemplateNeedLine(need)} icon={<Icon name="send" />} mode="info" showChevron={false} />)}
+                subtitle={botTemplateNeedLine(need)} icon={<Icon name="paper-plane" />} mode="info" showChevron={false} />)}
         </ItemGroup> : null}
         {connectedAccounts.length ? <ItemGroup title={t('botTemplates.accounts')}>
             {connectedAccounts.map(need => {
