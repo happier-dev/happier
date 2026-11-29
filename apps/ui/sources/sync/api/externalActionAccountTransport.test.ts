@@ -521,7 +521,9 @@ describe('captured Account Action response decoding', () => {
             expectedRevision: 0, intent, ...(intent === 'delete' ? { reviewedDependencies: true } : {}) };
         const actionPath = `/v1/actions/${actionId}`;
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
-            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+            if (!parsed.success) throw parsed.error;
+            const request = parsed.data;
             return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-delete-proof', binding: {
                 ...binding, actionId, requestId, machineId: 'machine-1', installationId: 'installation-1',
                 custodianAccountId: 'custodian', accountEncryptionMode: accountMode,
@@ -533,7 +535,9 @@ describe('captured Account Action response decoding', () => {
         let boundaryFailure: unknown;
         homes.answer(serverId, actionPath, { select: body => {
             try {
-            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+            if (!parsed.success) throw parsed.error;
+            const request = parsed.data;
             const authorization = request.executionAuthorization;
             if (!authorization) throw new Error('Missing admitted managed control');
             const recipient = { authorization, serverIdentityId: binding.serverIdentityId, machineId: 'machine-1',
@@ -551,11 +555,16 @@ describe('captured Account Action response decoding', () => {
                 : { v: 1, actionId, requestId, execution } };
             } catch (error) { boundaryFailure = error; throw error; }
         } });
+        const requestParse = vi.spyOn(ExternalActionExecutionAuthorizationRequestV1Schema, 'parse');
         const result = await executeOriginalAccountActionTransport({ account, binding: { ...binding, actionId, requestId }, input,
             ...(material ? { material } : {}),
             authority: 'present_user', invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
             machineCustody: { accountMode, installationId: 'installation-1', installationPublicKey: keys.publicKey,
                 custodian: { accountId: 'custodian' } },
+        }).finally(() => {
+            const parsedRequestCount = requestParse.mock.calls.length;
+            requestParse.mockRestore();
+            expect(parsedRequestCount).toBe(1);
         });
         expect(boundaryFailure).toBeUndefined();
         expect(result).toMatchObject({ ok: true, result: { kind: 'accepted', managedId: input.managedId } });

@@ -210,8 +210,7 @@ function readCurrentOwnActionMachine(account: LazyActionAccountContext, machineI
     return row?.access?.custodian.accountId === account.accountId ? row : null;
 }
 
-/** Reuses the external Action codecs; caller admission and result schemas stay with their owners. */
-export async function executeOriginalAccountActionTransport(params: DeploymentReviewTransport & Readonly<{
+type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly<{
     account: LazyActionAccountContext;
     binding: ExternalActionEncryptionBindingV2;
     input: unknown;
@@ -239,7 +238,15 @@ export async function executeOriginalAccountActionTransport(params: DeploymentRe
     reviewedChild?: ReviewedActionChildHttpProofV1;
     onTransportIssued?: () => void;
     onHostResourceFrame?: HostResourceFrameReceiver;
-}>): Promise<ActionExecuteResult> {
+}>;
+
+/** Reuses the external Action codecs; caller admission and result schemas stay with their owners. */
+export async function executeOriginalAccountActionTransport(params: OriginalAccountActionTransportParams): Promise<ActionExecuteResult> {
+    return await executeOriginalAccountActionTransportWithAdmission(params);
+}
+
+async function executeOriginalAccountActionTransportWithAdmission(params: OriginalAccountActionTransportParams,
+    admitted?: Readonly<{ spawnInput?: Parameters<typeof admitSessionSpawnNewActionInputV2>[0] }>): Promise<ActionExecuteResult> {
     const { account, binding } = params;
     const headers = { 'Content-Type': 'application/json',
         ...(params.reviewedChild ? { [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: binding.actionId,
@@ -250,7 +257,7 @@ export async function executeOriginalAccountActionTransport(params: DeploymentRe
     const invalid = params.invalidResponseCode ?? 'invalid_action_output';
     const custody = params.machineCustody;
     if (binding.actionId === 'session.agent.transition' && !params.invocation) return failure('admission_unavailable');
-    if (params.invocation && (account.credentialAuthorityKind !== 'account'
+    if (!admitted && params.invocation && (account.credentialAuthorityKind !== 'account'
         || !ExternalActionRequesterInvocationV1Schema.safeParse(params.invocation).success)) return failure('admission_unavailable');
     const finite = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, binding.actionId);
     const retainedResource = params.resourceContinuation !== undefined || params.machineServiceLogsGeneration !== undefined
@@ -296,7 +303,7 @@ export async function executeOriginalAccountActionTransport(params: DeploymentRe
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
     };
     const spawnInput = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.target.kind === 'machine'
-        ? admitSessionSpawnNewActionInputV2(projectSessionSpawnHome(SessionSpawnNewActionInputV2Schema.parse(input),
+        ? admitSessionSpawnNewActionInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewActionInputV2Schema.parse(input),
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
     const presetAcquisition = spawnInput?.sessionPlacement?.kind === 'preset'
         ? params.invocation?.sessionCreationDefaults?.managedPresetAcquisition : undefined;
@@ -314,12 +321,12 @@ export async function executeOriginalAccountActionTransport(params: DeploymentRe
     let request: unknown = envelope;
     if (custody || telemetryRead) {
         if (binding.target.kind !== 'machine' || !('authentication' in binding)) return failure('admission_unavailable');
+        const mintRequest = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
+            machineId: binding.target.machineId, envelope,
+            ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
+            ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
         const mint = await account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
-            method: 'POST', headers,
-            body: JSON.stringify(ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
-                machineId: binding.target.machineId, envelope,
-                ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
-                ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) })),
+            method: 'POST', headers, body: JSON.stringify(mintRequest),
             ...(params.signal ? { signal: params.signal } : {}),
         }, { includeAuth: true, retry: 'none' });
         let minted: unknown;
@@ -347,7 +354,7 @@ export async function executeOriginalAccountActionTransport(params: DeploymentRe
             || !('authentication' in root)
             || root.authentication.tokenEpoch !== binding.authentication.tokenEpoch
             || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId: binding.actionId,
-                machineId: binding.target.machineId, envelope })) return failure('admission_unavailable');
+                machineId: mintRequest.machineId, envelope: mintRequest.envelope })) return failure('admission_unavailable');
         const { telemetryReadInstallationPublicKey, ...signedAuthorization } = authorization.data;
         let executionAuthorization = signedAuthorization;
         if (root.deploymentCandidatePublication && !root.deploymentCandidatePublication.reviewed) {
@@ -420,8 +427,9 @@ export async function executeOriginalAccountActionTransport(params: DeploymentRe
                 tellRequesterMachineUseOnce(account, binding.serverIdentityId, wake.target.controller.machineId);
             }
         }
-        request = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: binding.target.machineId,
-            envelope, executionAuthorization });
+        // Relay only the admitted envelope and authorization. Mint-only operands have already
+        // served their request and would be rejected if carried into the relay.
+        request = { v: 1, machineId: mintRequest.machineId, envelope: mintRequest.envelope, executionAuthorization } satisfies ExternalActionExecutionAuthorizationRequestV1;
         account.assertCurrent();
         params.signal?.throwIfAborted();
     }
@@ -710,9 +718,10 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     if (!telemetryRead && needsCustody && !custody?.installationId) return failure('content_unavailable');
     if (!telemetryRead && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
     if (!telemetryRead && accountMode === 'e2ee' && !encryption) return failure('content_unavailable');
-    const input = sessionInput
-        ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : params.input;
-    return await executeOriginalAccountActionTransport({ account, input, authority: params.authority,
+    const preparedSpawnInput = sessionInput
+        ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
+    const transport: OriginalAccountActionTransportParams = {
+        account, input: preparedSpawnInput ?? params.input, authority: params.authority,
         ...(workflowPlacement ? { workflowPlacement } : {}),
         ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
         ...(params.responseRecovery ? { responseRecovery: params.responseRecovery } : {}),
@@ -740,5 +749,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             custodian: custody.custodian,
         } } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
-    });
+    };
+    // Managed placement can change the invocation's target and request identity.
+    return await executeOriginalAccountActionTransportWithAdmission(transport, workflowPlacement ? undefined
+        : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined });
 }
