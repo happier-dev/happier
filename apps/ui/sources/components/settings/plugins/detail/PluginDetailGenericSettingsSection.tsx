@@ -1053,7 +1053,7 @@ const PluginSettingsSectionDisclosure = React.memo(function PluginSettingsSectio
     summary: string;
     forceExpanded: boolean;
     showDivider: boolean;
-    children: React.ReactNode;
+    renderRows: () => React.ReactNode;
 }>) {
     const [expanded, setExpanded] = React.useState(false);
     return (
@@ -1072,10 +1072,14 @@ const PluginSettingsSectionDisclosure = React.memo(function PluginSettingsSectio
                 />
             )}
         >
-            {props.children}
+            <PluginSettingsDisclosureBody renderRows={props.renderRows} />
         </ExpandableItem>
     );
 });
+
+function PluginSettingsDisclosureBody(props: Readonly<{ renderRows: () => React.ReactNode }>) {
+    return props.renderRows();
+}
 
 function expressionUsesHostFeature(value: unknown): boolean {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -1285,18 +1289,12 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
         error: scopedSettings.state.error !== null,
     }), [ordinaryFields, values, props.perActiveServerIdentityId, scopedSettings.state.revision,
         scopedSettings.state.ready, scopedSettings.state.loading, scopedSettings.state.writePending, scopedSettings.state.error]);
-    const visibleGroups = React.useMemo(() => sortedGroups.flatMap((group) => {
-        const visibleFields = group.fields.filter((field) => (
-            field.presentation?.hidden !== true
-            && evaluatePluginUiPolicy(
-                { availability: field.availability },
-                { ...props.policyContext, data: values },
-            ).visible
-        ));
+    const asDisclosures = props.presentation?.kind === 'disclosures';
+    const orderedSections = React.useMemo(() => sortedGroups.flatMap((group) => {
         if (group.presentation.sections.length === 0) {
-            return [{ ...group, fields: visibleFields }];
+            return [{ ...group, fields: [...group.fields].sort(compareSettingsFields) }];
         }
-        const fieldById = new Map(visibleFields.map((field) => [field.key, field] as const));
+        const fieldById = new Map(group.fields.map((field) => [field.key, field] as const));
         return group.presentation.sections.map((section) => ({
             ...group,
             id: `${group.id}/${section.id}`,
@@ -1305,9 +1303,30 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
             fields: section.fields.flatMap((fieldId) => {
                 const field = fieldById.get(fieldId);
                 return field ? [field] : [];
-            }),
+            }).sort(compareSettingsFields),
         }));
-    }), [props.policyContext, sortedGroups, values]);
+    }), [sortedGroups]);
+    const { visibleGroups, policies, changedByGroup } = React.useMemo(() => {
+        const policies = new Map<PluginProjectionEditableSettingField, ReturnType<typeof evaluatePluginUiPolicy>>();
+        const changedByGroup = new Map<string, number>();
+        const context = { ...props.policyContext, data: values };
+        const visibleGroups = orderedSections.map((group) => {
+            const fields = group.fields.filter((field) => {
+                if (field.presentation?.hidden === true) return false;
+                let policy = policies.get(field);
+                if (!policy) {
+                    policy = evaluatePluginUiPolicy({ availability: field.availability }, context);
+                    policies.set(field, policy);
+                }
+                return policy.visible;
+            });
+            if (asDisclosures) {
+                changedByGroup.set(group.id, countChangedSettings(fields, values, props.perActiveServerIdentityId ?? null));
+            }
+            return { ...group, fields };
+        });
+        return { visibleGroups, policies, changedByGroup };
+    }, [asDisclosures, orderedSections, props.perActiveServerIdentityId, props.policyContext, values]);
     const hasHydratedCurrentScope = scopedOperationsAvailable && props.target !== null && (
         adapterFields.length === 0 || scopedSettings.state.ready
     );
@@ -1427,7 +1446,6 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
     // simply has none on its page. A read failure still shows, with its Retry, in the first group.
     const groupsWithFields = visibleGroups.filter((group) => group.fields.length > 0);
     const shownGroups = groupsWithFields.length === 0 && loadError ? visibleGroups.slice(0, 1) : groupsWithFields;
-    const asDisclosures = props.presentation?.kind === 'disclosures';
     const disclosureTitle = props.presentation?.kind === 'disclosures' ? props.presentation.title : undefined;
     const loadErrorRow = (
         <Item
@@ -1441,7 +1459,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
         />
     );
     const sectionElements = shownGroups.map((group, groupIndex) => {
-                const fields = [...group.fields].sort(compareSettingsFields);
+                const fields = group.fields;
                 const groupOutcomeUnknown = fields.some(
                     (field) => fieldModelByKey.get(field.key)?.error === 'outcomeUnknown',
                 );
@@ -1458,7 +1476,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                     ? 'settingsPlugins.genericSettingsAccountFooter'
                     : 'settingsPlugins.genericSettingsFooter');
                 // An array, not a fragment: the section counts its rows for corners and dividers.
-                const rows = [
+                const renderRows = () => [
                         !observeOnly && groupIndex === 0 && loadError && !asDisclosures ? (
                             <Item
                                 key="load-error"
@@ -1474,10 +1492,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                         ...fields.map((field) => {
                             if (observeOnly && (!requiresPluginSettingSetup(field)
                                 || (!isAccountSavedSecretField(field) && !isDaemonCustodiedSecretField(field)))) return null;
-                            const policy = evaluatePluginUiPolicy(
-                                { availability: field.availability },
-                                { ...props.policyContext, data: values },
-                            );
+                            const policy = policies.get(field)!;
                             const secretLifetimeIdentity = `${props.sourceLifetimeIdentity}:${scopedPluginSettingsFieldDeclarationIdentity(field)}`;
                             if (isAccountSavedSecretField(field)) {
                                 return (
@@ -1607,9 +1622,9 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                             );
                         }),
                 ];
-                if (observeOnly) return <React.Fragment key={group.id}>{rows}</React.Fragment>;
+                if (observeOnly) return <React.Fragment key={group.id}>{renderRows()}</React.Fragment>;
                 if (asDisclosures) {
-                    const changed = countChangedSettings(fields, values, props.perActiveServerIdentityId ?? null);
+                    const changed = changedByGroup.get(group.id) ?? 0;
                     return (
                         <PluginSettingsSectionDisclosure
                             key={group.id}
@@ -1621,9 +1636,8 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                                 : t('settingsPlugins.genericSettingsDefaults')}
                             forceExpanded={groupHasSaveError}
                             showDivider={groupIndex < shownGroups.length - 1}
-                        >
-                            {rows}
-                        </PluginSettingsSectionDisclosure>
+                            renderRows={renderRows}
+                        />
                     );
                 }
                 return (
@@ -1632,7 +1646,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                         title={group.title}
                         description={groupDescription ? `${groupDescription}\n${scopeDescription}` : scopeDescription}
                     >
-                        {rows}
+                        {renderRows()}
                     </ItemGroup>
                 );
             });

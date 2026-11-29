@@ -793,6 +793,7 @@ async function renderSection(
         uiPlatform?: 'ios' | 'android' | 'web';
         daemonOnly?: boolean;
         presentation?: Readonly<{ kind: 'disclosures'; title: string }>;
+        policyContext?: React.ComponentProps<typeof import('./PluginDetailGenericSettingsSection').PluginDetailGenericSettingsSection>['policyContext'];
     }> = {},
 ) {
     await publishSettingsDeclaration(projection, options.daemonOnly);
@@ -815,6 +816,7 @@ async function renderSection(
             daemonOperationsAvailable={options.daemonOperationsAvailable ?? true}
             isDaemonTargetCurrent={options.isDaemonTargetCurrent}
             presentation={options.presentation}
+            policyContext={options.policyContext}
         />
     );
     const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
@@ -935,7 +937,16 @@ describe('PluginDetailGenericSettingsSection', () => {
     it('summarises each section as a closed disclosure on a page about something else, and opens it on a save failure', async () => {
         machinePluginSettingsSetMock.mockResolvedValue(unsupportedSetResult);
         const disclosureId = `settings.plugins.detail.${PLUGIN_ID}.settings.${GROUP_ID}.disclosure`;
-        const { screen } = await renderSection(createProjection(1), {
+        const isFeatureEnabled = vi.fn(() => false);
+        const endpoint = {
+            ...SETTINGS_FIELDS[0]!,
+            availability: {
+                disabledWhen: { fact: 'host.feature', operator: 'enabled', value: 'acme.feature' },
+                disabledReason: { key: 'acme.disabled', fallback: 'Temporarily unavailable' },
+            },
+        } satisfies PluginProjectionEditableSettingField;
+        const { element, screen } = await renderSection(createProjection(1, [endpoint, ...SETTINGS_FIELDS.slice(1)]), {
+            policyContext: { isFeatureEnabled },
             presentation: { kind: 'disclosures', title: 'Plugin settings' },
         });
         const header = () => screen.findAll((node) => (
@@ -947,9 +958,15 @@ describe('PluginDetailGenericSettingsSection', () => {
         expect(header()?.props.detail).toContain('settingsPlugins.genericSettingsChangedCount');
         expect(screen.findByTestId(ENDPOINT_INPUT_ID)).toBeNull();
 
+        expect(isFeatureEnabled).toHaveBeenCalled();
+        isFeatureEnabled.mockClear();
+        await screen.update(React.cloneElement(element));
+        expect(isFeatureEnabled).toHaveBeenCalledTimes(0);
+
         await act(async () => {
             header()?.props.onPress();
         });
+        expect(screen.findByTestId(ENDPOINT_INPUT_ID)?.props.editable).toBe(true);
         await act(async () => {
             screen.changeTextByTestId(ENDPOINT_INPUT_ID, 'https://api.next.test');
         });
