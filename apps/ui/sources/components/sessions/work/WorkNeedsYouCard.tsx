@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_WORK_PANE_METRICS,
   HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX,
+  HappierPressable,
   HappierWorkUpdateCard,
   joinHappierFacts,
 } from '@happier-dev/plugin-ui/presentation';
@@ -20,7 +21,7 @@ import {
   WORK_HOST,
 } from '@/components/work/map/WorkMapView';
 import { workTextStyle } from '@/components/work/workTextStyle';
-import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { t } from '@/text';
 
@@ -75,16 +76,14 @@ export function describeWorkerAsks(
 export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
   props: Readonly<{
     item: WorkItem;
-    sessionId: string;
-    serverId: string;
     onOpen: (item: WorkItem) => void;
-  }>,
+  }> & SessionAddress,
 ) {
   const { theme } = useUnistyles();
   const workTheme = useWorkTheme();
   const { item, onOpen } = props;
-  const address = React.useMemo(
-    () => normalizeSessionAddress(props.serverId, props.sessionId),
+  const address = React.useMemo<SessionAddress>(
+    () => ({ serverId: props.serverId, sessionId: props.sessionId }),
     [props.serverId, props.sessionId],
   );
   const { session, prompts } = useSessionPendingPrompts(address);
@@ -124,13 +123,13 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
           </View>
         }
         meta={
-          <Pressable
+          <HappierPressable
             testID={`session-work-needs-you-open:${item.key}`}
             accessibilityRole="link"
             accessibilityLabel={t('sessionWork.needsYou.showInChat')}
             hitSlop={8}
             onPress={open}
-            style={({ hovered }: { hovered?: boolean }) => [
+            style={({ hovered }) => [
               styles.open,
               hovered ? styles.openHovered : null,
             ]}
@@ -143,7 +142,7 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
               size={12}
               color={theme.colors.text.secondary}
             />
-          </Pressable>
+          </HappierPressable>
         }
       >
         {session && prompts ? (

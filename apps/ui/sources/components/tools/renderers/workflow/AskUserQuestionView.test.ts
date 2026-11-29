@@ -1888,6 +1888,7 @@ describe('AskUserQuestionView', () => {
             items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages: [], pendingUserActionRequests: [request],
         })[0];
         if (pending?.kind !== 'pending-user-action') throw new Error('Expected an uncommitted question in the transcript');
+        const pendingRequest = pending.request;
         const transcript = makeToolViewProps(makeFreeformTool({ permission: { id: 'toolu_1', status: 'pending', turnId: 'tray-turn' } }), { sessionId: 's1' });
         let advance: React.Dispatch<React.SetStateAction<number>> = () => {};
         function SessionScreen() {
@@ -1905,7 +1906,7 @@ describe('AskUserQuestionView', () => {
                 })) : null,
                 phase === 3 ? React.createElement(AskUserQuestionView, { ...transcript, key: 'committed' }) :
                     React.createElement(UserActionPromptCard, { key: phase === 0 ? 'pending-first' : 'pending-remount',
-                        questionPresentation: 'transcript', sessionId: 's1', serverId: account.serverId, request: pending.request,
+                        questionPresentation: 'transcript', sessionId: 's1', serverId: account.serverId, request: pendingRequest,
                         location: null, metadata: null, canApprovePermissions: true }),
             );
         }
@@ -1917,7 +1918,7 @@ describe('AskUserQuestionView', () => {
         await act(async () => advance(1));
         expect(screen.findByTestId('ask-user-question.answering-in-tray')).toBeTruthy();
         // The folded transcript line keeps what was asked; the tray says that the turn waits on it.
-        expect(screen.findByTestId('ask-user-question.answering-in-tray.question').props.children).toBe('Which file should I inspect?');
+        expect(screen.findByTestId('ask-user-question.answering-in-tray.question')?.props.children).toBe('Which file should I inspect?');
         expect(screen.findByTestId('user-action-prompt-card.waits')).toBeTruthy();
         expect(fields()).toHaveLength(1);
         expect(fields()[0]?.props).toMatchObject({ editable: true, value: 'kept across surfaces' });

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks, promptRegistriesRouterPushSpy } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
@@ -13,8 +13,29 @@ const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovern
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { Directory } = await import('./StoreKindPage');
 const { default: StoreBotsKindSurface } = await import('./StoreBotsKindSurface');
+const { useStoreBotTemplateItem } = await import('./catalog/useStoreBotTemplateItem');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { resolveCompactAppDestinations, resolveDestinationRefFromHref } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+
+it('leaves a vendor plugin with no Happier listing out of Bot template selection', async () => {
+    const serverUrl = 'https://store-bot-vendor.test';
+    const sourceUrl = 'https://raw.githubusercontent.com/owner/market/main/.claude-plugin/marketplace.json';
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, { key: 'registry-sources', value: {
+        v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Vendor catalog', format: 'claude-marketplace',
+            kinds: ['plugin'], url: sourceUrl, enabled: true, addedAt: 1 }],
+    } }, 'updated', {
+        handleExternalRequest: async href => href === sourceUrl ? Response.json({ plugins: [
+            { name: 'vendor-tool', source: { source: 'github', repo: 'owner/tool' } },
+        ] }) : null,
+    });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    const item = { sourceId, itemId: 'vendor-tool' };
+    const hook = await renderHook(() => useStoreBotTemplateItem(item, true));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().read.item?.summary.itemId).toBe(item.itemId));
+    expect(hook.getCurrent().templates).toEqual([]);
+    expect(hook.getCurrent().onlySource).toBeNull();
+});
 
 it.each(['open', 'add', 'bundled'] as const)('reaches the shared preview from the %s Store entry without installation', async path => {
     const serverUrl = `https://store-bot-${path}.test`;

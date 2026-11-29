@@ -9,7 +9,7 @@ it('uses connected Session channels and excludes disabled, deleting and orphaned
         deliveryMode: 'repliesOnly', approval: { kind: 'off' },
     });
     const external = (bindingId: string, providerPluginId: string) => ({ bindingId, providerPluginId, conversationDisplayName: bindingId });
-    const value = { contentType: 'application/json', bytes: new TextEncoder().encode(JSON.stringify({
+    const value = { contentType: 'application/json', digest: 'sha256:channel-bindings', bytes: new TextEncoder().encode(JSON.stringify({
         bindings: [row('ready'), row('off', { enabled: false }), row('deleting', { deletionState: 'finalizingDelete' }),
             { ...row('other-session'), target: { kind: 'session', summary: 'Orchard', sessionId: 'orchard' } }],
         externalConversations: [external('ready', 'happier.channel.slack'), external('off', 'happier.channel.discord'),

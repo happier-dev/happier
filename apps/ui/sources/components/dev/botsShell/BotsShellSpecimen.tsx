@@ -472,7 +472,7 @@ function useSeededWorkerSessions(serverId: string): boolean {
 }
 
 const NO_TITLE_TAILS: ReadonlyMap<string, number> = new Map();
-const NO_ROWS: ReadonlyMap<never, never> = new Map();
+const NO_ROWS: ReadonlyMap<never, never> = new Map<never, never>();
 
 /** Work › Needs you and Working (lab `work-W1`) through Work's own state sections, in a Work-pane-wide column. */
 function WorkScene(props: Readonly<{ phone: boolean }>) {

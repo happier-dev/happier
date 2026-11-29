@@ -30,9 +30,10 @@ export function useStoreBotTemplateItem(
     },
     enabled && selected !== null,
   );
+  const itemPayload = read.item?.payload;
   const payload =
-    selected && !read.stale && read.item?.payload.kind === 'plugin'
-      ? read.item.payload
+    selected && !read.stale && itemPayload?.kind === 'plugin' && 'listing' in itemPayload
+      ? itemPayload
       : null;
   const templates = payload?.listing.summary.botTemplates ?? NO_TEMPLATES;
   const version = read.stale ? undefined : read.item?.summary.version;

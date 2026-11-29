@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
-import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { SelectionList } from '@/components/ui/selectionList/SelectionList';
@@ -175,7 +175,7 @@ describe('PutUnderSessionModal captured scope', () => {
         { note: 'Please review the patch', conflict: true, sends: false },
     ])('sends a typed note only after a successful relation change ($note, conflict=$conflict)', async (scenario) => {
         conflict = scenario.conflict;
-        const relation = Promise.withResolvers<void>();
+        const relation = createDeferred<void>();
         settleManager = relation.promise;
         const state = getStorage().getState();
         getStorage().setState({ sessions: { ...state.sessions,
