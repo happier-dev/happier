@@ -1,4 +1,4 @@
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { admitPluginListFilterFieldV1 } from '@happier-dev/plugin-sdk/ui';
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 import { formatMomentRange } from '@/utils/datetime/formatMoment';
@@ -19,6 +19,17 @@ function p95Field() {
   if (admitted.kind !== 'admitted') throw new Error('Expected public field admission');
   return { title: 'p95', source: 'Telemetry', field: admitted.field };
 }
+
+it('reuses the locale formatter for repeated exact readings', () => {
+  const field = p95Field();
+  const numberFormat = vi.spyOn(Intl, 'NumberFormat');
+  try {
+    for (let read = 0; read < 20; read++) {
+      expect(serviceFieldReadout(field, { value: 4750.125 }, 'en-GB', now)).toContain('4,750.125 ms');
+    }
+    expect(numberFormat).toHaveBeenCalledTimes(1);
+  } finally { numberFormat.mockRestore(); }
+});
 
 it('names the service, not its raw instance, and says a 24 h window as a real range', () => {
   const window = { since: now - day, until: now };

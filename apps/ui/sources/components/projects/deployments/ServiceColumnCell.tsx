@@ -12,6 +12,20 @@ import { useServiceColumnValue, type ServiceColumnValue } from './ServiceColumnR
 import { formatServiceCheckLatency, formatServiceCheckShare } from './serviceCheckPresentation';
 import { ServiceTrendChart } from './ServiceTrendChart';
 
+const numberOptions = {
+  exact: { maximumSignificantDigits: 21 },
+  percent: { style: 'percent', maximumSignificantDigits: 21 },
+  compact: undefined,
+} satisfies Record<string, Intl.NumberFormatOptions | undefined>;
+type ServiceNumberStyle = keyof typeof numberOptions;
+let serviceNumberFormats: { locale: string; formats: Partial<Record<ServiceNumberStyle, Intl.NumberFormat>> } | undefined;
+
+function formatServiceNumber(value: number, locale: string, style: ServiceNumberStyle): string {
+  if (serviceNumberFormats?.locale !== locale) serviceNumberFormats = { locale, formats: {} };
+  const formatter = serviceNumberFormats.formats[style] ??= new Intl.NumberFormat(locale, numberOptions[style]);
+  return formatter.format(value);
+}
+
 /**
  * The one readout of a contributed Services fact, for a column cell and a folded byline fact alike: its title, the
  * producer's full value and unit, where it comes from, its window and producers, and how complete the measurement is.
@@ -20,12 +34,11 @@ export function serviceFieldReadout(fact: Pick<DeploymentEnvironmentBylineFact, 
   field: AdmittedPluginListFilterFieldV1 }>, value: ServiceColumnValue | null, locale: string, nowMs: number): string {
   const scalar = value?.value;
   const declared = fact.field.declaration.value;
-  const full = new Intl.NumberFormat(locale, { maximumSignificantDigits: 21 });
   const fullValue = scalar === null || scalar === undefined ? t('common.unavailable')
     : typeof scalar === 'number' && declared.kind === 'number'
-      ? declared.unit === '1' ? new Intl.NumberFormat(locale, { style: 'percent', maximumSignificantDigits: 21 }).format(scalar)
-        : declared.unit === '{request}' ? t('projects.deployments.monitoring.keyFlowRequests', { count: scalar, formatted: full.format(scalar) })
-          : declared.unit === '{issue}' ? full.format(scalar) : `${full.format(scalar)} ${declared.unit}`
+      ? declared.unit === '1' ? formatServiceNumber(scalar, locale, 'percent')
+        : declared.unit === '{request}' ? t('projects.deployments.monitoring.keyFlowRequests', { count: scalar, formatted: formatServiceNumber(scalar, locale, 'exact') })
+          : declared.unit === '{issue}' ? formatServiceNumber(scalar, locale, 'exact') : `${formatServiceNumber(scalar, locale, 'exact')} ${declared.unit}`
       : Array.isArray(scalar) ? scalar.join(', ') : String(scalar);
   const measurement = value?.provenance;
   // Producers are named by service and version; an instance id is the collector's key, and its replicas are one producer.
@@ -47,7 +60,7 @@ export function ServiceColumnCell(props: Readonly<{ column: DeploymentEnvironmen
   const locale = getPreferredLanguage();
   const scalar = value?.value;
   const text = scalar === null || scalar === undefined ? '—' : typeof scalar === 'number'
-    ? new Intl.NumberFormat(locale, { maximumSignificantDigits: 21 }).format(scalar) : Array.isArray(scalar) ? scalar.join(', ') : String(scalar);
+    ? formatServiceNumber(scalar, locale, 'exact') : Array.isArray(scalar) ? scalar.join(', ') : String(scalar);
   const label = serviceFieldReadout(props.column, value, locale, Date.now());
   const points = React.useMemo(() => (value?.trend ?? []).map(interval => ({
     id: String(interval.at), x: interval.at, y: interval.value,
@@ -79,8 +92,8 @@ export function ServiceBylineFact(props: Readonly<{ fact: DeploymentEnvironmentB
   const text = typeof scalar === 'number' && declared.kind === 'number'
     ? declared.unit === 'ms' ? formatServiceCheckLatency(scalar)
       : declared.unit === '1' ? formatServiceCheckShare(scalar)
-        : declared.unit === '{issue}' ? new Intl.NumberFormat(locale).format(scalar)
-          : `${new Intl.NumberFormat(locale).format(scalar)} ${declared.unit}`
+        : declared.unit === '{issue}' ? formatServiceNumber(scalar, locale, 'compact')
+          : `${formatServiceNumber(scalar, locale, 'compact')} ${declared.unit}`
     : Array.isArray(scalar) ? scalar.join(', ') : String(scalar);
   const readout = serviceFieldReadout(props.fact, value, locale, Date.now());
   // The fact keeps its own width and gives way last: the deploy text before it ellipsizes first (lab phone row).
