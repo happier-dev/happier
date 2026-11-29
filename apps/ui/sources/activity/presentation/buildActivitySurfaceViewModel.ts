@@ -10,6 +10,7 @@ import {
     createActivitySurfaceSessionTarget,
 } from '@/activity/actions/activitySurfaceTargets';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
+import { buildLiveActivitySessionFacts, type LiveActivityPendingAction, type LiveActivitySessionFacts } from './buildLiveActivitySessionFacts';
 import { resolveSessionContextLine } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { readSessionListPresentationDisplay } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -96,7 +97,7 @@ export function resolvePrimaryActivitySurfaceTarget(
 export type ActivitySurfaceCandidatePrivacyModeResolver =
     (candidate: SessionActivityAttention) => ActivitySurfacePolicy['privacyMode'] | null | undefined;
 
-export function buildActivitySurfaceViewModel(params: Readonly<{
+type BuildActivitySurfaceViewModelParams = Readonly<{
     candidate: SessionActivityAttention;
     policy: ActivitySurfacePolicy;
     showMachinePath: boolean;
@@ -106,13 +107,26 @@ export function buildActivitySurfaceViewModel(params: Readonly<{
     isPrimary: boolean;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
-}>): ActivitySurfaceSessionViewModel {
+}>;
+
+type LiveActivityPresentation = Readonly<{
+    readPendingAction?: (requestId: string) => LiveActivityPendingAction | null;
+}>;
+
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
+    liveActivity: LiveActivityPresentation;
+}): ActivitySurfaceSessionViewModel & { liveActivity: LiveActivitySessionFacts };
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams): ActivitySurfaceSessionViewModel;
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
+    liveActivity?: LiveActivityPresentation;
+}): ActivitySurfaceSessionViewModel & { liveActivity?: LiveActivitySessionFacts } {
     const privacyMode = params.resolveCandidatePrivacyMode?.(params.candidate) ?? params.policy.privacyMode;
     const isStatusOnly = params.candidate.session.viewer?.attention.presentation === 'status_only';
     const contentReadable = isSessionAwarenessContentReadableV1(params.candidate.awareness.encryption);
     const mayShowPrivateContent = !isStatusOnly && contentReadable;
     const mayShowWorkspace = params.showMachinePath && mayShowPrivateContent && privacyMode === 'include_preview';
     const statusText = params.candidate.workStatus.word;
+    const liveActivityStatusOnly = params.liveActivity !== undefined && (privacyMode === 'status_only' || isStatusOnly);
     const contextLine = resolveSessionContextLine(params.candidate.context, {
         showWorkspace: mayShowWorkspace,
         showHome: params.showHome,
@@ -124,7 +138,7 @@ export function buildActivitySurfaceViewModel(params: Readonly<{
         serverName: params.candidate.serverName ?? null,
         sessionId: params.candidate.sessionId,
         contextLine,
-        title: resolveViewModelTitle({
+        title: liveActivityStatusOnly ? statusText : resolveViewModelTitle({
             candidate: params.candidate,
             mayShowPrivateContent,
             candidateNamesContent: contentReadable,
@@ -163,6 +177,14 @@ export function buildActivitySurfaceViewModel(params: Readonly<{
         canExecuteDirectActions: params.candidate.directActionCapability?.canExecute ?? false,
         updatedAt: params.candidate.presentationSource?.lifecycle.updatedAt ?? params.candidate.session.updatedAt,
         isPrimary: params.isPrimary,
+        ...(params.liveActivity ? { liveActivity: buildLiveActivitySessionFacts({
+            candidate: params.candidate,
+            showIdentity: mayShowPrivateContent && !liveActivityStatusOnly,
+            showSummary: mayShowPrivateContent && privacyMode === 'include_preview' && params.showPreviewText,
+            allowActions: contentReadable && params.policy.liveActivities.allowActionButtons
+                && params.candidate.directActionCapability?.canExecute === true,
+            readPendingAction: params.liveActivity.readPendingAction,
+        }) } : {}),
     };
 }
 

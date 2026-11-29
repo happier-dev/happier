@@ -3,9 +3,10 @@ import type { ActivityOverviewSnapshot, SessionActivityAttention } from '@/activ
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { ACTIVITY_SURFACE_TARGETS, createActivitySurfaceSessionTarget } from '@/activity/actions/activitySurfaceTargets';
 import {
-    buildActivitySurfaceViewModels,
+    buildActivitySurfaceViewModel,
     type ActivitySurfaceCandidatePrivacyModeResolver,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
+import type { LiveActivityPendingAction, LiveActivitySessionFacts } from '@/activity/presentation/buildLiveActivitySessionFacts';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
 import { createLiveActivitySelectionSpec } from '@/activity/selection/activitySurfaceSelectionTypes';
 import { resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
@@ -24,7 +25,7 @@ const LIVE_ACTIVITY_STALE_AFTER_MS = 30 * 60_000;
 
 export type LiveActivitySnapshotFreshness = 'fresh' | 'stale';
 
-export type LiveActivitySnapshot = Readonly<{
+export type LiveActivitySnapshot = Partial<LiveActivitySessionFacts> & Readonly<{
     version: 1;
     generatedAt: number;
     staleAt: number;
@@ -50,6 +51,10 @@ export type LiveActivitySnapshot = Readonly<{
         openLabel: string;
         inboxLabel: string;
         attentionLabel: string;
+        replyLabel?: string;
+        sendingLabel?: string;
+        doneLabel?: string;
+        failedLabel?: string;
     }>;
 }>;
 
@@ -62,7 +67,8 @@ export function buildLiveActivitySnapshots(params: Readonly<{
     preferredPrimaryAddress?: SessionAddress | null;
     preferredPrimaryActivityInstanceKey?: string | null;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
-}>): readonly LiveActivitySnapshot[] {
+    readPendingAction?: (candidate: SessionActivityAttention, requestId: string) => LiveActivityPendingAction | null;
+}>): readonly (LiveActivitySnapshot & LiveActivitySessionFacts)[] {
     const nowMs = params.nowMs ?? Date.now();
     const staleAfterMs = typeof params.staleAfterMs === 'number' && Number.isFinite(params.staleAfterMs)
         ? Math.max(0, params.staleAfterMs)
@@ -81,16 +87,18 @@ export function buildLiveActivitySnapshots(params: Readonly<{
         eligibleSessions: slots.eligibleSessions,
         preferredPrimaryActivityInstanceKey: params.preferredPrimaryActivityInstanceKey ?? null,
     });
-    const cards = buildActivitySurfaceViewModels({
-        candidates: selectedSessions,
-        policy: params.policy,
-        showMachinePath: true,
-        showPreviewText: params.policy.liveActivities.showPreviewText,
-        nowMs,
-        resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
-    });
-
-    return cards.map((card) => {
+    return selectedSessions.map((candidate, index) => {
+        const card = buildActivitySurfaceViewModel({
+            candidate,
+            policy: params.policy,
+            showMachinePath: true,
+            showPreviewText: params.policy.liveActivities.showPreviewText,
+            nowMs,
+            isPrimary: index === 0,
+            resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
+            liveActivity: { readPendingAction: params.readPendingAction
+                ? requestId => params.readPendingAction?.(candidate, requestId) ?? null : undefined },
+        });
         const identity = buildHappierFocusLiveActivityIdentity({
             serverId: card.serverId,
             sessionId: card.sessionId,
@@ -101,6 +109,7 @@ export function buildLiveActivitySnapshots(params: Readonly<{
         });
 
         return {
+            ...card.liveActivity,
             version: 1,
             generatedAt: nowMs,
             staleAt: nowMs + staleAfterMs,
@@ -122,10 +131,14 @@ export function buildLiveActivitySnapshots(params: Readonly<{
             totalAttentionCount: overview.counts.totalAttention,
             allowActionButtons: params.policy.liveActivities.allowActionButtons,
             labels: {
-                title: t('settingsNotifications.activitySurfaces.liveActivities.title'),
+                title: 'Happier',
                 openLabel: t('common.open'),
                 inboxLabel: t('tabs.inbox'),
                 attentionLabel: t('settingsNotifications.activitySurfaces.widgets.attentionTitle'),
+                replyLabel: t('notifications.actions.questionReply'),
+                sendingLabel: t('planOutput.sending'),
+                doneLabel: t('common.done'),
+                failedLabel: t('inbox.failed'),
             },
         };
     });
