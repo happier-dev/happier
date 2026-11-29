@@ -3749,9 +3749,15 @@ export function createCodexAppServerRuntime(
       context.signal.throwIfAborted();
       return await run(await ensureClient());
     }),
-    usageLimitRecovery: createCodexUsageLimitRecoveryControl(async (context, run) => {
+    usageLimitRecovery: createCodexUsageLimitRecoveryControl(async (context) => {
       context.signal.throwIfAborted();
-      return await run(await ensureClient());
+      const appServerClient = await ensureClient();
+      const operationIdentity = latestConnectedServiceRuntimeIdentity;
+      const { rawSnapshot } = await readCodexRuntimeRateLimitsSnapshot({
+        request: (method, requestParams) => appServerClient.request(method, requestParams, { signal: context.signal }),
+      });
+      void recordProviderAccountUsageSnapshot(rawSnapshot, { operationIdentity });
+      return rawSnapshot;
     }),
     realtimeConversation,
     prepareProviderCliAttach,

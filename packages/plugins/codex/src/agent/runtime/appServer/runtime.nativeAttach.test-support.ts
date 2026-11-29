@@ -78,6 +78,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   permissionMode?: AgentSessionConfigurationSnapshot['permissionIntent']['value'];
   interactions?: CodexAppServerRuntimeHost['ui'];
   models?: AgentSessionRuntimeContext['session']['services']['models'];
+  accountUsage?: AgentSessionRuntimeContext['session']['services']['accountUsage'];
   modelListResponse?: unknown;
   accountRead?: () => unknown | Promise<unknown>;
   rateLimitsRead?: () => unknown | Promise<unknown>;
@@ -474,6 +475,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         session: { id: 'actual-happier-session',
           ...(options.sessionExecutionRunId ? { executionRunId: options.sessionExecutionRunId } : {}),
           services: { models: options.models,
+          ...(options.accountUsage ? { accountUsage: options.accountUsage } : {}),
           ...(options.runtimeAuthHost?.nativeHome ? { nativeHome: options.runtimeAuthHost.nativeHome } : {}),
         } },
         workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-goal' }) }) },

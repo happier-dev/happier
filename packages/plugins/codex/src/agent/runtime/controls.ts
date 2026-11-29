@@ -192,7 +192,12 @@ const createCatalog = (readSessionCatalog: (sessionId: string) => CodexSessionCa
 });
 
 export function createCodexUsageLimitRecoveryControl(
-  withClient: typeof withControlClient = withControlClient,
+  readSnapshot: (context: AgentSessionControlContext) => Promise<unknown> = async (context) =>
+    await withControlClient(context, async (client) => (
+      await readCodexRuntimeRateLimitsSnapshot({
+        request: (method, params) => client.request(method, params, { signal: context.signal }),
+      })
+    ).rawSnapshot),
 ): AgentSessionUsageLimitRecoveryControl {
   return {
     async execute(request, context) {
@@ -200,11 +205,7 @@ export function createCodexUsageLimitRecoveryControl(
         return { status: 'unsupported', diagnostic: diagnostic('codex_reset_credit_unsupported') };
       }
       try {
-        const snapshot = await withClient(context, async (client) => (
-          await readCodexRuntimeRateLimitsSnapshot({
-            request: (method, params) => client.request(method, params, { signal: context.signal }),
-          })
-        ).rawSnapshot);
+        const snapshot = await readSnapshot(context);
         const readiness = readCodexRateLimitReadiness(snapshot);
         if (readiness.status === 'ready') return readiness;
         const { resetAtMs } = readiness;

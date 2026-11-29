@@ -1,11 +1,44 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentSessionControlContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAccountUsageService, AgentSessionControlContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { withCodexNativeAttachFixture } from './appServer/runtime.nativeAttach.test-support.js';
 import { createCodexNativeSessionControls } from './controls.js';
 import { createCodexAgentRuntime } from './engine.js';
 
 describe('Codex Session usage checks', () => {
+  it('publishes fresh live check evidence without waiting for the usage service', async () => {
+    let usedPercent = 20;
+    const publication = Promise.withResolvers<Awaited<ReturnType<AgentAccountUsageService['recordSnapshot']>>>();
+    const recordSnapshot = vi.fn<AgentAccountUsageService['recordSnapshot']>(async ({ snapshot }) =>
+      snapshot.meters.some(meter => meter.utilizationPct === 73) ? await publication.promise : { status: 'recorded' },
+    );
+    try {
+      await withCodexNativeAttachFixture(async fixture => {
+        const session = await fixture.openConfiguredSession();
+        await vi.waitFor(() => expect(recordSnapshot).toHaveBeenCalled());
+        recordSnapshot.mockClear();
+        usedPercent = 73;
+        const context = {
+          signal: new AbortController().signal, services: { exec: fixture.exec },
+          session: { id: 'actual-happier-session', cwd: fixture.directory, activity: 'active',
+            connectedAccounts: [], launchEnvironment: fixture.launchEnvironment },
+        } as unknown as AgentSessionControlContext;
+        expect(await session.usageLimitRecovery!.execute({ kind: 'checkNow' }, context)).toEqual({ status: 'ready' });
+        await vi.waitFor(() => expect(recordSnapshot.mock.calls.flatMap(([{ snapshot }]) => snapshot.meters))
+          .toContainEqual(expect.objectContaining({ utilizationPct: 73 })));
+      }, {
+        accountUsage: {
+          resolveSourceContext: async () => null,
+          recordSnapshot,
+          adoptProvisionalRecord: async () => ({ status: 'adopted' }),
+        },
+        rateLimitsRead: () => ({ rateLimits: { primary: { usedPercent } } }),
+      });
+    } finally {
+      publication.resolve({ status: 'recorded' });
+    }
+  });
+
   it('reads fresh quota through the owning live client with zero new processes and retains it after failure', async () => {
     const engine = await createCodexAgentRuntime({
       plugin: { id: 'happier.agent.codex', version: '0.0.0' }, agent: { id: 'codex' }, signal: new AbortController().signal,
