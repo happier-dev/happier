@@ -16,6 +16,7 @@ import {
   ProviderGatewayPlacementV1Schema,
 } from '../providers/connections/v1.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
+import { MANAGED_PURPOSE_BINDING_INPUT_ISSUE } from '../actions/executor/actionInputValidation.js';
 import {
   ProviderConnectionSecurityFingerprintV1Schema,
   ProviderCompatibilityFingerprintV1Schema,
@@ -585,6 +586,20 @@ const ProviderConnectionMutationBaseV1Schema = lazyZodSchema(() => z.object({
   connectionId: ProviderConnectionIdSchema,
 }));
 
+const ProviderConnectionPurposeBindingDefaultsInputV1Schema = lazyZodSchema(() => {
+  const defaults = ProviderConnectionPurposeBindingDefaultsV1Schema;
+  const target = QualifiedConnectedAccountPurposeBindingTargetV1Schema;
+  return z.core.clone(defaults, {
+    ...defaults._zod.def,
+    valueType: z.core.clone(target, {
+      ...target._zod.def,
+      error: ({ input }: { input: unknown }) => typeof input === 'object' && input !== null
+        && 'kind' in input && input.kind === 'team_resource'
+        ? MANAGED_PURPOSE_BINDING_INPUT_ISSUE.code : undefined,
+    }),
+  });
+});
+
 const DaemonProviderConnectionDeploymentUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion(
   'kind',
   [
@@ -592,7 +607,7 @@ const DaemonProviderConnectionDeploymentUpdateV1Schema = lazyZodSchema(() => z.d
     z.strictObject({
       kind: z.literal('managedLocal'),
       purposeBindingDefaults:
-        ProviderConnectionPurposeBindingDefaultsV1Schema,
+        ProviderConnectionPurposeBindingDefaultsInputV1Schema,
     }),
   ],
 ));

@@ -12,6 +12,33 @@ afterEach(() => vi.restoreAllMocks());
 
 const agentTargetKey = 'agent:happier.agent.codex/codex';
 
+it('explains why a Team resource cannot fill a managed Provider purpose slot', async () => {
+  const execute = createActionExecutor({});
+  const input = {
+    action: 'update',
+    machineId: 'machine-a',
+    connectionId: 'gateway-a',
+    expectedRevision: 1,
+    deployment: { kind: 'managedLocal', purposeBindingDefaults: {
+      upstream: { kind: 'team_resource', teamId: 'team-a',
+        selection: { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' } },
+    } },
+  };
+  const result = await execute.execute('providers.connections.update', input, {
+    surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+    serverId: 'test-home', machineId: 'machine-a',
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    errorCode: 'invalid_parameters',
+    details: { issues: expect.arrayContaining([expect.objectContaining({
+      code: 'managed_purpose_bindings_invalid',
+      path: ['deployment', 'purposeBindingDefaults', 'upstream'],
+      message: expect.stringContaining('owned'),
+    })]) },
+  });
+});
+
 it('refreshes an exact connection source through the existing refresh Action without requiring an Agent', async () => {
   const operand = { machineId: 'machine-a', connectionId: 'gateway-a', forceRefresh: true };
   const request = parseProviderActionRequestV1('providers.models.refresh', operand);

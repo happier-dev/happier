@@ -6307,6 +6307,8 @@ Normalization re-reads a caller's mutable schema on every use. A schema whose
 whole graph is frozen data (an admitted manifest declaration) is proven once,
 on its first admission, and later reads of that identity return the admitted
 schema; per-dispatch Action invocations then reuse the same validator and parser.
+When a Plugin Action settles, the target invocation registry returns its result
+or typed refusal and logs any failure releasing its private resources separately.
 Persistence-only projections use the same internal definition lifetime at
 [`json/storedReadSchema.ts`](../packages/protocol/src/json/storedReadSchema.ts).
 Recursive derivation waits for the first read or schema inspection, retains

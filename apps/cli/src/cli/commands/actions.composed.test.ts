@@ -83,6 +83,33 @@ it('preserves invitation token guidance at actions invoke dispatch', async () =>
 });
 
 describe('public Action failure evidence', () => {
+  it('preserves the managed purpose-binding ownership issue at invoke output', async () => {
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+      output += String(chunk);
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    await handleActionsCommand(['invoke', 'providers.connections.update', '--input-json', JSON.stringify({
+      action: 'update', connectionId: 'pc_managed', machineId: 'machine-a', expectedRevision: 1,
+      deployment: { kind: 'managedLocal', purposeBindingDefaults: {
+        upstream: { kind: 'team_resource', teamId: 'team-a',
+          selection: { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' } },
+      } },
+    }), '--json']);
+
+    expect(JSON.parse(output)).toMatchObject({ ok: false, error: {
+      code: 'invalid_arguments',
+      message: expect.stringContaining('connected account or group owned by the Account'),
+      details: { issues: [{
+        code: 'managed_purpose_bindings_invalid',
+        path: ['deployment', 'purposeBindingDefaults', 'upstream'],
+      }] },
+    } });
+    expect(output).not.toContain('resource-a');
+  });
+
   it.each(['failed', 'executed'] as const)('projects a %s plugin approval decision at the CLI boundary', async status => {
     const failure = { errorCode: 'plugin_change_failed', error: 'Plugin requires installation review before it can be enabled',
       failureCause: { phase: 'plugins.change.apply', errorClass: 'Error', errorCode: null, httpStatus: null } } as const;

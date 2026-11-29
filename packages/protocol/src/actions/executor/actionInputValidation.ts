@@ -36,6 +36,11 @@ const { localeError: formatSchemaIssue } = z.locales.en();
 
 const safeRefinementMessage = Symbol('safe Action input refinement message');
 
+export const MANAGED_PURPOSE_BINDING_INPUT_ISSUE = {
+  code: 'managed_purpose_bindings_invalid',
+  message: 'Choose a connected account or group owned by the Account configuring this Provider.',
+} as const;
+
 /** Declare a schema-authored repair message. The message must be independent of the submitted input. */
 export function actionInputRefinementMessage(message: string, path?: (string | number)[]) {
   return { message, path, params: { [safeRefinementMessage]: message } };
@@ -54,6 +59,11 @@ function projectIssueMessage(issue: core.$ZodIssue): string {
 }
 
 function projectIssue(issue: core.$ZodIssue, parentPath: readonly (string | number)[] = []): ActionInputIssue[] {
+  const path = [...parentPath, ...issue.path.filter((part): part is string | number => typeof part === 'string' || typeof part === 'number')];
+  if (issue.code === 'invalid_union' && issue.discriminator === 'kind'
+    && issue.message === MANAGED_PURPOSE_BINDING_INPUT_ISSUE.code) {
+    return [{ ...MANAGED_PURPOSE_BINDING_INPUT_ISSUE, path: path.slice(0, -1) }];
+  }
   if (issue.message === 'theme_document_invalid') {
     return [{ code: 'theme_document_invalid', path: issue.path.filter((part): part is string | number => typeof part === 'string' || typeof part === 'number') }];
   }
@@ -63,7 +73,6 @@ function projectIssue(issue: core.$ZodIssue, parentPath: readonly (string | numb
   const values = issue.code === 'invalid_value' ? issue.values
     : issue.code === 'invalid_union' && 'options' in issue ? issue.options : undefined;
   const acceptedValues = values?.filter(isJsonPrimitive);
-  const path = [...parentPath, ...issue.path.filter((part): part is string | number => typeof part === 'string' || typeof part === 'number')];
   const constraint = issue.code === 'custom' ? BotFaceShapeConstraintSchema.safeParse(issue.params?.constraint) : undefined;
   return [{
     code: issue.code,

@@ -1526,18 +1526,10 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     const abortFromOperation = () => { lifetime.settleContext(); };
                     options?.signal?.addEventListener('abort', abortFromOperation, { once: true });
                     if (options?.signal?.aborted) abortFromOperation();
-                    runPromise = prepared.run().then(async result => {
-                        result = await settleAutomation(result);
+                    const completeAfterSettlement = async () => {
                         try {
-                            if (invocation.readObservation && result.status === 'executed' && !lifetime.signal.aborted) {
-                                // A successful observation retains target-owned services until
-                                // its Resource demand or the target occurrence retires.
-                                lifetime.signal.addEventListener('abort', () => { void complete().catch(() => {}); }, { once: true });
-                            } else await complete();
-                        } catch (error) {
-                            // An issued, validated native fact remains true
-                            // when releasing its private local lease fails.
-                            if (result.status !== 'executed') throw error;
+                            await complete();
+                        } catch {
                             logger.warn('Plugin invocation private cleanup failed', {
                                 code: 'plugin_invocation_private_cleanup_failed',
                                 pluginId: diagnosticScope.pluginId,
@@ -1545,12 +1537,25 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                                 correlationId: diagnosticScope.correlationId,
                             });
                         }
-                        return readSetFailures && result.status === 'executed' ? { ...result,
-                            value: { kind: 'sessionReadSet', result: result.value ?? null, failures: readSetFailures } } : result;
-                    }, async error => {
-                        await complete();
-                        throw error;
-                    }).finally(() => { options?.signal?.removeEventListener('abort', abortFromOperation); });
+                    };
+                    runPromise = (async () => {
+                        let retainObservation = false;
+                        try {
+                            const result = await settleAutomation(await prepared.run());
+                            retainObservation = Boolean(invocation.readObservation
+                                && result.status === 'executed' && !lifetime.signal.aborted);
+                            if (retainObservation) {
+                                // A successful observation retains target-owned services until
+                                // its Resource demand or the target occurrence retires.
+                                lifetime.signal.addEventListener('abort', () => { void completeAfterSettlement(); }, { once: true });
+                            }
+                            return readSetFailures && result.status === 'executed' ? { ...result,
+                                value: { kind: 'sessionReadSet', result: result.value ?? null, failures: readSetFailures } } : result;
+                        } finally {
+                            if (!retainObservation) await completeAfterSettlement();
+                            options?.signal?.removeEventListener('abort', abortFromOperation);
+                        }
+                    })();
                     return runPromise;
                 },
             });

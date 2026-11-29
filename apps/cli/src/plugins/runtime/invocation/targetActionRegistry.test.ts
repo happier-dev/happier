@@ -2580,9 +2580,9 @@ describe('target action invocation registry', () => {
         expect(invalidResult).toHaveBeenCalledTimes(1);
     });
 
-    it('preserves validated success but rejects schema-invalid settlements when private cleanup fails', async () => {
+    it('preserves the settled Action result when private cleanup fails', async () => {
         const unavailableServices = createUnavailablePluginServicesFactory();
-        for (const validResult of [true, false]) {
+        for (const result of ['executed', 'invalid', 'failed'] as const) {
             // The disposer is the genuine private-file OS boundary. Registry,
             // result validation and invocation lifetime remain real.
             const removalFailure = Object.assign(new Error('Private lease removal refused'), { code: 'EACCES' });
@@ -2591,13 +2591,18 @@ describe('target action invocation registry', () => {
                     seed.retainCleanup!({ dispose: async () => { throw removalFailure; } });
                     return unavailableServices(seed, binding);
                 },
-                actions: [{ ...action(), handler: async (): Promise<JsonValue> => validResult ? { echoed: 'x' } : { wrong: true } }],
+                actions: [{ ...action(), handler: async (): Promise<JsonValue> => {
+                    if (result === 'failed') throw new PluginError({ code: 'upstream_refusal', message: 'Upstream refused' });
+                    return result === 'executed' ? { echoed: 'x' } : { wrong: true };
+                } }],
             });
             const invocation = registry.invoke({
                 pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli',
             });
-            if (validResult) await expect(invocation).resolves.toEqual({ status: 'executed', value: { echoed: 'x' } });
-            else await expect(invocation).rejects.toMatchObject({ name: 'AggregateError', errors: [removalFailure] });
+            if (result === 'executed') await expect(invocation).resolves.toEqual({ status: 'executed', value: { echoed: 'x' } });
+            else await expect(invocation).resolves.toMatchObject({
+                status: result, code: result === 'invalid' ? 'plugin_action_result_schema_invalid' : 'upstream_refusal',
+            });
         }
     });
 

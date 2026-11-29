@@ -826,7 +826,10 @@ presentation adds no delay or fallback declaration authority. Account gateway
 descriptions use the shared managed-purpose binding resolver to retain
 `managed_purpose_bindings_missing` before a Machine is selected. Machine enable
 and explicit local start preserve that same reason when a required Account or
-group binding is missing. Provider failure
+group binding is missing. Managed connection updates reject a Team resource
+reference at the purpose slot with a field issue explaining that the slot needs
+a connected account or group owned by the Account configuring the Provider.
+Provider failure
 normalization consumes the shared Action failure carrier and keeps its typed
 cause and optional request ID. A daemon cause without a Provider recovery code
 remains in `failureCause`, including across a subsequent Action wrapper; raw
