@@ -1,11 +1,12 @@
-import { readExternalSessionFollowPolicyV1, readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readExternalSessionsSettingsV1 } from '@happier-dev/protocol/sessions/external/followLifecycleV1';
 
 import { readStoredCredentials } from '@/persistence';
+import { fetchSessionRecordsBatch } from '@/session/transport/http/sessionsHttp';
 import {
-    fetchSessionsPage,
-    type RawSessionListRow,
-} from '@/session/transport/http/sessionsHttp';
+    getExternalSessionFollowInventory,
+    readOptedInExternalSessionLink,
+} from '@/api/session/external/backgroundFollow/externalSessionFollowInventory';
+import { startDaemonExternalSessionIdentityBackfill } from '@/daemon/startup/externalSessionIdentityBackfill';
 import {
     tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -38,22 +39,12 @@ import type {
 import {
     resolveExternalSessionObservationLinkInput,
     type ExternalSessionObservationLinkInput,
-    type ExternalSessionObservationLinkedSession,
 } from './resolveExternalSessionObservationLinkInput';
 
-const PASSIVE_OBSERVATION_PAGE_SIZE = 200;
 const PASSIVE_OBSERVATION_RESOLVE_CONCURRENCY = 8;
 
 type Credentials = NonNullable<Awaited<ReturnType<typeof readStoredCredentials>>>;
-type FetchPage = (params: Readonly<{
-    token: string;
-    cursor?: string;
-    limit: number;
-}>) => Promise<{
-    sessions: RawSessionListRow[];
-    nextCursor: string | null;
-    hasNext: boolean;
-}>;
+type FollowCandidates = ReturnType<ReturnType<typeof getExternalSessionFollowInventory>['capture']>;
 
 export type ExternalSessionPassivePolicy = Readonly<{
     sessionId: string;
@@ -81,7 +72,8 @@ export async function listCurrentExternalSessionPassivePolicies(params: Readonly
     machineId: string;
     signal: AbortSignal;
     readCredentials?: () => Promise<Credentials | null>;
-    fetchPage?: FetchPage;
+    readFollowedSessionIds?: (credentials: Credentials) => Promise<FollowCandidates>;
+    fetchExact?: typeof fetchSessionRecordsBatch;
     decryptOwnerMetadataView?: typeof tryDecryptSessionOwnerMetadataView;
     getAccountEncryptionCurrentness?: () => Promise<AccountEncryptionCurrentnessResponse>;
     resolveLinkInput?: typeof resolveExternalSessionObservationLinkInput;
@@ -90,69 +82,73 @@ export async function listCurrentExternalSessionPassivePolicies(params: Readonly
     const credentials = await readCredentials();
     if (!credentials || params.signal.aborted) return [];
 
-    const fetchPage = params.fetchPage ?? fetchSessionsPage;
+    const candidates = params.readFollowedSessionIds
+        ? await params.readFollowedSessionIds(credentials)
+        : await (async () => {
+            const inventory = getExternalSessionFollowInventory(credentials, params.machineId);
+            if (!inventory.isBootstrapComplete()) {
+                await startDaemonExternalSessionIdentityBackfill({
+                    credentials,
+                    machineId: params.machineId,
+                    reloadController: pluginReloadController,
+                    signal: params.signal,
+                });
+            }
+            return inventory.capture();
+        })();
+    if (params.signal.aborted || candidates.sessionIds.length === 0) return [];
+
+    const fetchExact = params.fetchExact ?? fetchSessionRecordsBatch;
     const decryptOwnerMetadataView = params.decryptOwnerMetadataView
         ?? tryDecryptSessionOwnerMetadataView;
     const resolveLinkInput = params.resolveLinkInput
         ?? resolveExternalSessionObservationLinkInput;
-    const accountEncryptionCurrentness = await (
-        params.getAccountEncryptionCurrentness
-        ?? (async () => await fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }))
-    )();
-    const linked: Array<Readonly<{
-        sessionId: string;
-        linked: ExternalSessionObservationLinkedSession;
-    }>> = [];
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-    while (true) {
-        if (params.signal.aborted) return [];
-        const page = await fetchPage({
+    const [rows, currentness] = await Promise.all([
+        fetchExact({ token: credentials.token, sessionIds: candidates.sessionIds, signal: params.signal }),
+        params.getAccountEncryptionCurrentness?.() ?? fetchAccountEncryptionCurrentness({
+            credentials,
             token: credentials.token,
-            ...(cursor ? { cursor } : {}),
-            limit: PASSIVE_OBSERVATION_PAGE_SIZE,
-        });
-        for (const rawSession of page.sessions) {
-            if (params.signal.aborted) return [];
-            if (
-                typeof rawSession.archivedAt === 'number'
-                && Number.isFinite(rawSession.archivedAt)
-            ) {
-                continue;
-            }
-            const metadata = decryptOwnerMetadataView({
-                credentials,
-                rawSession,
-                accountEncryptionMode: accountEncryptionCurrentness.mode,
-            });
-            const persisted = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
-            if (!persisted || persisted.machineId !== params.machineId) continue;
-            if (
-                readExternalSessionFollowPolicyV1(persisted.followPolicyV1, 'stored')?.policy
-                !== 'background_follow'
-            ) {
-                continue;
-            }
-            linked.push({
-                sessionId: rawSession.id,
-                linked: {
-                    agentId: persisted.agentId,
-                    linkGeneration: String(persisted.linkedAtMs),
-                    metadata: metadata ?? {},
-                    remoteSessionId: persisted.remoteSessionId,
-                    source: persisted.source,
-                },
-            });
-        }
-        if (!page.hasNext) break;
-        const nextCursor = page.nextCursor?.trim();
-        if (!nextCursor || seenCursors.has(nextCursor)) {
-            throw new Error('External Session passive observation inventory cursor did not advance');
-        }
-        seenCursors.add(nextCursor);
-        cursor = nextCursor;
-    }
+            signal: params.signal,
+        }),
+    ]);
+    if (params.signal.aborted) return [];
 
+    const discardedIds = new Set<string>();
+    const linked = candidates.sessionIds.flatMap((sessionId) => {
+        const rawSession = rows.get(sessionId);
+        if (!rawSession) {
+            if (rawSession === null) discardedIds.add(sessionId);
+            return [];
+        }
+        const metadata = decryptOwnerMetadataView({
+            credentials,
+            rawSession,
+            accountEncryptionMode: currentness.mode,
+        });
+        if (!metadata) return [];
+        const persisted = readOptedInExternalSessionLink(metadata);
+        if (persisted === undefined) return [];
+        if (persisted === null || persisted.machineId !== params.machineId) {
+            discardedIds.add(sessionId);
+            return [];
+        }
+        if (typeof rawSession.archivedAt === 'number' && Number.isFinite(rawSession.archivedAt)) return [];
+        return [{
+            sessionId,
+            linked: {
+                agentId: persisted.agentId,
+                linkGeneration: String(persisted.linkedAtMs),
+                metadata,
+                remoteSessionId: persisted.remoteSessionId,
+                source: persisted.source,
+            },
+        }];
+    });
+    try {
+        candidates.prune(discardedIds);
+    } catch (error) {
+        logExternalSessionsInternalError('external_session.passive_inventory_cleanup', error);
+    }
     const resolved: ExternalSessionPassivePolicy[] = [];
     for (
         let offset = 0;
@@ -160,10 +156,7 @@ export async function listCurrentExternalSessionPassivePolicies(params: Readonly
         offset += PASSIVE_OBSERVATION_RESOLVE_CONCURRENCY
     ) {
         if (params.signal.aborted) return [];
-        const batch = linked.slice(
-            offset,
-            offset + PASSIVE_OBSERVATION_RESOLVE_CONCURRENCY,
-        );
+        const batch = linked.slice(offset, offset + PASSIVE_OBSERVATION_RESOLVE_CONCURRENCY);
         const batchResults = await Promise.all(batch.map(async (candidate) => ({
             sessionId: candidate.sessionId,
             observation: await resolveLinkInput({
@@ -261,14 +254,9 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                     ? { state: 'missing' }
                     : { state: 'unavailable' };
             }
-            const persistedLink = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(
-                persistedLoad.session.metadata,
-            );
-            const backgroundFollow =
-                readExternalSessionFollowPolicyV1(
-                    persistedLink?.followPolicyV1,
-                    'stored',
-                )?.policy === 'background_follow';
+            const optedInLink = readOptedInExternalSessionLink(persistedLoad.session.metadata);
+            if (optedInLink === undefined) return { state: 'unavailable' };
+            const backgroundFollow = optedInLink !== null;
             const archived =
                 typeof persistedLoad.session.rawSession.archivedAt === 'number'
                 && Number.isFinite(
@@ -322,11 +310,15 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
     let observedRestoreEnabled = isRestoreEnabled();
     let observedAccountScopeKey = readPassiveRestoreAccountScopeKey();
 
-    const restoreFollowPolicy = params.restoreFollowPolicy
-        ?? (params.followLeaseManager
+    const restoreFollowPolicy: ((
+        sessionId: string, signal: AbortSignal, expectedLinkGeneration?: string,
+    ) => Promise<boolean | void>) | undefined = params.restoreFollowPolicy
+        ? (sessionId, signal) => params.restoreFollowPolicy!(sessionId, signal)
+        : (params.followLeaseManager
             ? async (
                 sessionId: string,
                 signal: AbortSignal,
+                expectedLinkGeneration?: string,
             ): Promise<boolean> => {
                 const credentials = await readStoredCredentials();
                 if (!credentials || signal.aborted) return false;
@@ -334,8 +326,14 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                     credentials,
                     sessionId,
                     machineId: params.machineId,
+                    signal,
                 });
-                if (!loaded.ok || signal.aborted) return false;
+                if (
+                    !loaded.ok
+                    || signal.aborted
+                    || (expectedLinkGeneration !== undefined && loaded.session.linkGeneration !== expectedLinkGeneration)
+                    || !readOptedInExternalSessionLink(loaded.session.metadata)
+                ) return false;
                 const { providerOps, resource } =
                     await resolveOccurrenceBoundExternalSessionFollowSurface(
                         loaded.session.agentId,
@@ -344,6 +342,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                 const observation = await resolveExternalSessionObservationLinkInput({
                     linked: loaded.session,
                     sessionId,
+                    signal,
                 });
                 const canObserveTranscript =
                     canAttemptCanonicalExternalSessionLiveFollow({
@@ -703,6 +702,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                         await restoreFollowPolicy?.(
                             policy.sessionId,
                             signal,
+                            policy.observation?.link.linkGeneration,
                         ).catch(() => false);
                     if (restoreIsStale()) {
                         if (policy.observation && observeBeforeFollow) {
@@ -1003,7 +1003,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                 }
 
                 const followEstablished =
-                    await restoreFollowPolicy?.(sessionId, controller.signal);
+                    await restoreFollowPolicy?.(sessionId, controller.signal, observation.link.linkGeneration);
                 if (controller.signal.aborted || isStale()) {
                     if (observeBeforeFollow) {
                         await releaseStaleProjection(

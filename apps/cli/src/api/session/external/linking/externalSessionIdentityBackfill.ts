@@ -11,6 +11,10 @@ import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-d
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
+import {
+  type createExternalSessionFollowInventory,
+  readOptedInExternalSessionLink,
+} from '@/api/session/external/backgroundFollow/externalSessionFollowInventory';
 import type { ExternalSessionSourceKeyOwner } from '@/plugins/projection/registry/externalSessionSources';
 import { logger } from '@/utils/logger';
 
@@ -155,12 +159,16 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
   machineId: string;
   signal?: AbortSignal;
   nowMs?: () => number;
+  followInventory?: ReturnType<typeof createExternalSessionFollowInventory>;
 }>, deps: ExternalSessionIdentityBackfillDeps): Promise<ExternalSessionIdentityBackfillResult> {
-  if (await isExternalSessionIdentityBackfillComplete({
+  const identitiesComplete = await isExternalSessionIdentityBackfillComplete({
     credentials: params.credentials,
     machineId: params.machineId,
     ...(params.signal ? { signal: params.signal } : {}),
-  })) {
+  });
+  const pendingInventory = params.followInventory?.isBootstrapComplete() === false
+    ? params.followInventory : undefined;
+  if (identitiesComplete && !pendingInventory) {
     return { status: 'already_complete' };
   }
   const currentness = await fetchAccountEncryptionCurrentness({
@@ -169,12 +177,17 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
   });
   const counts = { rows: 0, claimed: 0, alreadyClaimed: 0, conflicts: 0, unresolved: 0 };
+  const followedSessionIds: string[] = [];
   for await (const row of readExternalSessionAccountRows({
     credentials: params.credentials,
     accountEncryptionMode: currentness.mode,
     ...(params.signal ? { signal: params.signal } : {}),
   })) {
     counts.rows += 1;
+    if (pendingInventory && readOptedInExternalSessionLink(row.metadata)?.machineId === params.machineId) {
+      followedSessionIds.push(row.sessionId);
+    }
+    if (identitiesComplete) continue;
     const identity = await deriveRowIdentity(row, params.machineId, deps, params.signal);
     if (!identity) continue;
     if (identity.kind === 'unresolved') {
@@ -192,12 +205,16 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
     else if (claimed === 'already_claimed') counts.alreadyClaimed += 1;
     else counts.conflicts += 1;
   }
-  await markExternalSessionIdentityBackfillComplete({
-    credentials: params.credentials,
-    machineId: params.machineId,
-    nowMs: (params.nowMs ?? Date.now)(),
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  params.signal?.throwIfAborted();
+  pendingInventory?.completeBootstrap(followedSessionIds);
+  if (!identitiesComplete) {
+    await markExternalSessionIdentityBackfillComplete({
+      credentials: params.credentials,
+      machineId: params.machineId,
+      nowMs: (params.nowMs ?? Date.now)(),
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+  }
   logger.debug('[externalSessions.identity] backfill completed', counts);
   return { status: 'completed', ...counts };
 }

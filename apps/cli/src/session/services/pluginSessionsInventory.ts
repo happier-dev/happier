@@ -22,6 +22,7 @@ import type { StoredCredentials } from '@/persistence';
 import { tryDecryptSessionOwnerMetadata, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
   fetchSessionById,
+  fetchSessionRecordsBatch,
   fetchSessionsPage,
   type RawSessionListRow,
   type RawSessionRecord,
@@ -125,6 +126,13 @@ export type PluginSessionsInventoryParams = Readonly<{
     serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
     signal?: AbortSignal;
   }>) => Promise<RawSessionRecord | null>;
+  /** Watch reads: every Session id one feed delivery changed, in one read. Missing ids map to null. */
+  fetchByIds?: (params: Readonly<{
+    token: string;
+    sessionIds: readonly string[];
+    serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+    signal?: AbortSignal;
+  }>) => Promise<ReadonlyMap<string, RawSessionRecord | null>>;
   /** The daemon's already-retained snapshot for this exact Home. */
   resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
   messageWatchRetryIntervalMs?: number;
@@ -372,6 +380,7 @@ export function createPluginSessionsInventory(
 ): SessionsService {
   const fetchPage = params.fetchPage ?? (async (request) => await fetchSessionsPage(request));
   const fetchById = params.fetchById ?? (async (request) => await fetchSessionById({ ...request, reason: 'session-query' }));
+  const fetchByIds = params.fetchByIds ?? (async (request) => await fetchSessionRecordsBatch(request));
   const resolveServerFeaturesSnapshot = params.resolveServerFeaturesSnapshot;
   const readStoragePolicy = params.readStoragePolicy
     ?? (async () => readStoragePolicyFromSnapshot(resolveServerFeaturesSnapshot?.()));
@@ -967,26 +976,29 @@ export function createPluginSessionsInventory(
     void (async () => {
       const credentials = await readCurrentCredentials(signal);
       if (disposed) return;
-      const loadOne = async (id: string, accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'], signal: AbortSignal) => {
+      const loadMany = async (sessionIds: readonly string[], accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'], signal: AbortSignal) => {
         const serverFeaturesSnapshot = resolveServerFeaturesSnapshot?.();
-        const [raw, storagePolicy] = await Promise.all([
-          callInventoryBoundary(() => fetchById({ token: credentials.token, sessionId: id, signal,
+        const [raws, storagePolicy] = await Promise.all([
+          callInventoryBoundary(() => fetchByIds({ token: credentials.token, sessionIds, signal,
             ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}) })), callInventoryBoundary(readStoragePolicy),
         ]);
         assertNotAborted(signal);
-        return raw ? { item: projectSessionSummary({ credentials, raw, storagePolicy, accountEncryptionMode }), activeAt: raw.activeAt } : null;
+        return new Map(sessionIds.map(id => {
+          const raw = raws.get(id);
+          return [id, raw ? { item: projectSessionSummary({ credentials, raw, storagePolicy, accountEncryptionMode }), activeAt: raw.activeAt } : null] as const;
+        }));
       };
       subscription = observePluginSessionInventory({ credentials, serverBaseUrl, sessionId,
         async loadSnapshot(accountEncryptionMode, signal) {
           if (sessionId !== undefined) {
-            const row = await loadOne(sessionId, accountEncryptionMode, signal);
+            const row = (await loadMany([sessionId], accountEncryptionMode, signal)).get(sessionId);
             return row ? [row] : [];
           }
           const storagePolicy = await callInventoryBoundary(readStoragePolicy);
           return await scanSessionInventory({ query: {}, credentials, storagePolicy, accountEncryptionMode,
             fetchPage, signal, assertCurrent: () => assertNotAborted(signal), accepts: () => true });
         },
-        loadOne,
+        loadMany,
       }, (event, isCurrent) => {
         delivery = delivery.then(async () => {
           if (disposed) return;

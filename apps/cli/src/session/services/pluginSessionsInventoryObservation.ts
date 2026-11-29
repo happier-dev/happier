@@ -23,7 +23,8 @@ type InventoryInput = Readonly<{
   serverBaseUrl: string;
   sessionId?: string;
   loadSnapshot(mode: AccountEncryptionIdentity['mode'], signal: AbortSignal): Promise<readonly ObservedPluginSession[]>;
-  loadOne(id: string, mode: AccountEncryptionIdentity['mode'], signal: AbortSignal): Promise<ObservedPluginSession | null>;
+  /** One read for every Session id a feed delivery changed; a missing id reads as removed. */
+  loadMany(ids: readonly string[], mode: AccountEncryptionIdentity['mode'], signal: AbortSignal): Promise<ReadonlyMap<string, ObservedPluginSession | null>>;
 }>;
 type SharedInventory = Readonly<{
   credentials: StoredCredentials;
@@ -131,7 +132,7 @@ function createInventory(input: InventoryInput, retire: () => void): SharedInven
           const expected = await observation!.read(captured.signal);
           const nextRows: Array<{ id: string; row: ObservedPluginSession | null }> = await waitForObservation(runWithServerHttpBaseUrl(input.serverBaseUrl, () => snapshot
             ? input.loadSnapshot(expected.mode, captured.signal).then(rows => rows.map(row => ({ id: row.item.id, row })))
-            : Promise.all(ids.map(async id => ({ id, row: await input.loadOne(id, expected.mode, captured.signal) })))), captured.signal);
+            : input.loadMany(ids, expected.mode, captured.signal).then(rows => ids.map(id => ({ id, row: rows.get(id) ?? null })))), captured.signal);
           if (!current()) continue;
           if (!observation!.isCurrent(expected)) throw new Error('Session inventory Account observation retired');
           identity = expected;

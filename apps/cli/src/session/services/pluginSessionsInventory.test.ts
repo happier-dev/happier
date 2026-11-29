@@ -119,8 +119,12 @@ function createTestPluginSessionsInventory(
       ...(params.createHandleCapabilities?.(context) ?? {}),
     })
   );
+  const { fetchById } = params;
   return createPluginSessionsInventory({
     ...params,
+    // Fixtures that only model per-id reads serve the watch's batch read from that same seam.
+    ...(!params.fetchByIds && fetchById ? { fetchByIds: async ({ sessionIds, ...request }) => new Map(await Promise.all(
+      sessionIds.map(async sessionId => [sessionId, await fetchById({ ...request, sessionId })] as const))) } : {}),
     createHandleCapabilities,
     external,
     executeMessageAction: params.executeMessageAction ?? (async ({ request }) => ({
@@ -560,6 +564,40 @@ describe('plugin sessions inventory public service boundary', () => {
       expect(events).toHaveLength(2);
       expect(events).not.toContainEqual(expect.objectContaining({ item: expect.objectContaining({ updatedAtMs: 40 }) }));
     } finally { release(); watch.dispose(); await channel.close(); }
+  });
+
+  it('reads every Session changed by one feed delivery through one batch read', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'l2a-batch' })).toString('base64url')}.signature`;
+    let rows = ['batch-a', 'batch-b', 'batch-c'].map(id => rawSession({ id }));
+    let cursor = 1;
+    const fetchById = vi.fn(async ({ sessionId }: { sessionId: string }) => rows.find(row => row.id === sessionId) ?? null);
+    const fetchByIds = vi.fn(async ({ sessionIds }: { sessionIds: readonly string[] }) =>
+      new Map(sessionIds.map(id => [id, rows.find(row => row.id === id) ?? null] as const)));
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const requestUrl = new URL(url);
+      if (requestUrl.pathname === '/v1/account/encryption/currentness') return { status: 200, data: plainAccountEncryptionCurrentness };
+      if (requestUrl.pathname === '/v2/changes') {
+        const after = Number(requestUrl.searchParams.get('after') ?? 0);
+        return { status: 200, data: { nextCursor: cursor, changes: cursor > 1 && after < cursor
+          ? rows.map((row, index) => ({ kind: 'session', entityId: row.id, cursor: cursor - 2 + index, changedAt: cursor })) : [] } };
+      }
+      throw new Error(`Unexpected inventory HTTP ${url}`);
+    });
+    const events: SessionWatchEvent[] = [];
+    const watch = createTestPluginSessionsInventory({ credentials: { token, encryption: null }, currentSessionId: null,
+      isCurrent: () => true, readStoragePolicy: async () => 'optional', fetchById, fetchByIds,
+      fetchPage: async ({ archivedOnly }) => ({ sessions: archivedOnly ? [] : rows, nextCursor: null, hasNext: false }),
+    }).watch({}, event => events.push(event));
+    try {
+      await vi.waitFor(() => expect(events[0]).toMatchObject({ kind: 'snapshot' }));
+      rows = rows.map(row => ({ ...row, updatedAt: 50 }));
+      cursor = 4; await channel.hintAccountChange(cursor);
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'upserted')).toHaveLength(3));
+      expect({ singleReads: fetchById.mock.calls.length, batchReads: fetchByIds.mock.calls.length })
+        .toEqual({ singleReads: 0, batchReads: 1 });
+      expect(fetchByIds.mock.calls[0]?.[0].sessionIds).toEqual(['batch-a', 'batch-b', 'batch-c']);
+    } finally { watch.dispose(); await channel.close(); }
   });
 
   it('reports a terminal watch authentication failure and settles without re-polling', async () => {

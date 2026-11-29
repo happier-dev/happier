@@ -1451,17 +1451,37 @@ async function readSessionListDocuments(params: Omit<SessionSnapshotBatchParams,
   rows: readonly RawCompactSessionListRow[];
 }>): Promise<RawSessionRecord[]> {
   const parts = await fetchSessionSnapshotsBatch({ ...params, sessionIds: params.rows.map(row => row.id) });
-  return params.rows.map(row => {
-    const detail = parts.get(row.id)?.detail;
-    if (!detail) throw invalidSessionReadBatchResponse();
-    if (detail.status !== 200) {
-      const code = 'code' in detail.body && typeof detail.body.code === 'string' ? detail.body.code
-        : 'error' in detail.body ? detail.body.error : detail.body.kind;
-      throw Object.assign(createHttpStatusError(detail.status, 'Session document read unavailable', code),
-        { sessionId: row.id, part: 'detail', failure: detail.body });
-    }
-    return detail.body.session;
-  });
+  return params.rows.map(row => readSessionDocumentPart(row.id, parts.get(row.id)));
+}
+
+function readSessionDocumentPart(sessionId: string, part: SessionReadBatchPart | undefined): RawSessionRecord {
+  const detail = part?.detail;
+  if (!detail) throw invalidSessionReadBatchResponse();
+  if (detail.status !== 200) {
+    const code = 'code' in detail.body && typeof detail.body.code === 'string' ? detail.body.code
+      : 'error' in detail.body ? detail.body.error : detail.body.kind;
+    throw Object.assign(createHttpStatusError(detail.status, 'Session document read unavailable', code),
+      { sessionId, part: 'detail', failure: detail.body });
+  }
+  return detail.body.session;
+}
+
+/**
+ * Batch counterpart of `fetchSessionById` for callers that observe changed ids: one read-batch
+ * request per HTTP-body chunk; a Session the caller can no longer read (404) maps to null.
+ */
+export async function fetchSessionRecordsBatch(params: Omit<SessionSnapshotBatchParams, 'accessProjectionVersion'> & Readonly<{
+  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+}>): Promise<ReadonlyMap<string, RawSessionRecord | null>> {
+  const { serverFeaturesSnapshot, ...request } = params;
+  const accessProjectionVersion = resolveRequestedSessionDetailAccessProjectionVersion({
+    ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}) });
+  const parts = await fetchSessionSnapshotsBatch({ ...request,
+    ...(accessProjectionVersion === undefined ? {} : { accessProjectionVersion }) });
+  return new Map(params.sessionIds.map(id => {
+    const part = parts.get(id);
+    return [id, part?.detail?.status === 404 ? null : readSessionDocumentPart(id, part)] as const;
+  }));
 }
 
 /**

@@ -1,5 +1,7 @@
 import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 
+import { getExternalSessionFollowInventory } from '@/api/session/external/backgroundFollow/externalSessionFollowInventory';
 import { resolveHostedExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionIdentity';
 import { runExternalSessionIdentityBackfill } from '@/api/session/external/linking/externalSessionIdentityBackfill';
 import type { StoredCredentials } from '@/persistence';
@@ -14,12 +16,36 @@ import { logger } from '@/ui/logger';
  * Agent projection; a hosted Session's source is the configured source that
  * holds its native id, resolved by the current global External Sessions owner.
  */
-export async function startDaemonExternalSessionIdentityBackfill(input: Readonly<{
+type BackfillInput = Readonly<{
   credentials: StoredCredentials;
   machineId: string;
   reloadController: PluginReloadController;
   signal: AbortSignal;
-}>): Promise<void> {
+}>;
+
+const pendingBackfills = new WeakMap<
+  ReturnType<typeof getExternalSessionFollowInventory>,
+  Readonly<{ signal: AbortSignal; work: Promise<void> }>
+>();
+
+export async function startDaemonExternalSessionIdentityBackfill(input: BackfillInput): Promise<void> {
+  input.signal.throwIfAborted();
+  const followInventory = getExternalSessionFollowInventory(input.credentials, input.machineId);
+  const pending = pendingBackfills.get(followInventory);
+  if (pending && !pending.signal.aborted) return await raceWithAbort(pending.work, input.signal);
+  const work = backfill(input, followInventory);
+  pendingBackfills.set(followInventory, { signal: input.signal, work });
+  try {
+    await raceWithAbort(work, input.signal);
+  } finally {
+    if (pendingBackfills.get(followInventory)?.work === work) pendingBackfills.delete(followInventory);
+  }
+}
+
+async function backfill(
+  input: BackfillInput,
+  followInventory: ReturnType<typeof getExternalSessionFollowInventory>,
+): Promise<void> {
   const resolveSourceKeyOwner = async (agentId: ExternalSessionsAgentId, source: ExternalSessionsSource) => {
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ controller: input.reloadController });
     try {
@@ -33,6 +59,7 @@ export async function startDaemonExternalSessionIdentityBackfill(input: Readonly
     credentials: input.credentials,
     machineId: input.machineId,
     signal: input.signal,
+    followInventory,
   }, {
     resolveSourceKeyOwner,
     resolveHostedIdentityTag: async ({ agentId, remoteSessionId, signal }) => {

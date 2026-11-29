@@ -8556,6 +8556,14 @@ before issuance. Enable both features on that Home and start a new pairing reque
 
 ## External Sessions secure refresh and publication
 
+The daemon keeps a local list of followed Session IDs scoped to its Account and
+Machine. On upgrade, the existing client-side identity backfill also discovers
+legacy opt-ins by opening stored Session metadata. Once that local bootstrap
+completes, passive restore reads only the candidate IDs and checks the current
+link, Machine and opt-in from the client-opened metadata. The same flow uses
+stored Plain metadata for Plain Accounts. Follow opt-in for encrypted Sessions
+stays inside the encrypted metadata.
+
 In 0.3 development, historical import preparation uses the existing Session
 message encryption idempotency key, scoped to the destination Session and
 stable historical local id. Repeated source records with identical content

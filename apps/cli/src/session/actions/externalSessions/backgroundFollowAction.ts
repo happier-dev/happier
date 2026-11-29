@@ -1,6 +1,7 @@
 import { ExternalSessionBackgroundFollowActionInputV1Schema, ExternalSessionFollowPolicySetRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { ExternalSessionFollowPolicySetResponse } from '@happier-dev/protocol';
 import { updateSessionMetadataWithExternalSessionFollowPolicy } from '@/api/session/external/backgroundFollow/externalSessionBackgroundFollowMetadata';
+import { getExternalSessionFollowInventory } from '@/api/session/external/backgroundFollow/externalSessionFollowInventory';
 import { canAttemptCanonicalExternalSessionLiveFollow } from '@/api/session/external/leases/acquireCanonicalExternalSessionFollowLease';
 import { resolveExternalSessionObservationLinkInput } from '@/api/session/external/leases/resolveExternalSessionObservationLinkInput';
 import { validateExternalMachineSource } from '@/api/session/external/security/validateExternalMachineSource';
@@ -8,7 +9,7 @@ import { loadLinkedExternalSessionFromRaw, loadPersistedLinkedExternalSession } 
 import { readStoredCredentials } from '@/persistence';
 import type { ExternalSessionActionContext } from './externalSessionActionContext';
 import { resolveOccurrenceBoundExternalSessionFollowSurface } from './providerOpsResolution';
-import { externalSessionsError, internalErrorResponse, mapExternalSessionCorridorFailureToExternalSessionsError } from './responseErrors';
+import { externalSessionsError, internalErrorResponse, logExternalSessionsInternalError, mapExternalSessionCorridorFailureToExternalSessionsError } from './responseErrors';
 
 export async function executeExternalSessionFollowPolicySetAction(
     raw: unknown,
@@ -55,17 +56,20 @@ export async function executeExternalSessionFollowPolicySetAction(
             ...admitted,
         };
         const updatedAtMs = Date.now();
+        const followInventory = getExternalSessionFollowInventory(credentials, persisted.session.machineId);
         const persistFollowPolicy = async (): Promise<ExternalSessionFollowPolicySetResponse | null> => {
             try {
-                await updateSessionMetadataWithExternalSessionFollowPolicy({
-                    token: credentials.token,
-                    credentials,
-                    sessionId: request.sessionId,
-                    rawSession,
-                    policy: request.enabled ? 'background_follow' : 'attached_only',
-                    updatedAtMs,
-                    expectedLinkGeneration: persisted.session.linkGeneration,
-                });
+                await followInventory.writePolicy(request.sessionId, request.enabled, async () => {
+                    await updateSessionMetadataWithExternalSessionFollowPolicy({
+                        token: credentials.token,
+                        credentials,
+                        sessionId: request.sessionId,
+                        rawSession,
+                        policy: request.enabled ? 'background_follow' : 'attached_only',
+                        updatedAtMs,
+                        expectedLinkGeneration: persisted.session.linkGeneration,
+                    });
+                }, (error) => logExternalSessionsInternalError('external_session.passive_inventory_cleanup', error));
                 return null;
             } catch (error) {
                 if (

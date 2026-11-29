@@ -11,9 +11,12 @@ import {
     resetActiveAccountSettingsSnapshotForTests,
     setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { encodeBase64, encrypt } from '@/api/encryption';
 
 const defaultRestoreMocks = vi.hoisted(() => ({
     fetchSessionById: vi.fn(),
+    fetchSessionsPage: vi.fn(),
+    fetchSessionRecordsBatch: vi.fn(),
     fetchAccountEncryptionCurrentness: vi.fn(),
     readCredentials: vi.fn(),
     loadLinkedExternalSession: vi.fn(),
@@ -38,6 +41,8 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
         typeof import('@/session/transport/http/sessionsHttp')
     >(),
     fetchSessionById: defaultRestoreMocks.fetchSessionById,
+    fetchSessionsPage: defaultRestoreMocks.fetchSessionsPage,
+    fetchSessionRecordsBatch: defaultRestoreMocks.fetchSessionRecordsBatch,
 }));
 
 vi.mock('@/api/session/external/takeover/loadLinkedExternalSession', async (
@@ -237,24 +242,73 @@ describe('startExternalSessionPassiveObservation', () => {
         }
     });
 
-    it('loads only explicit unarchived background-follow policies through the canonical paginated inventory', async () => {
-        const fetchPage = vi.fn()
-            .mockResolvedValueOnce({
-                sessions: [
-                    { id: 'session-local' },
-                    { id: 'session-implicit' },
-                    { id: 'session-other-machine' },
-                    { id: 'session-archived', archivedAt: 2_000 },
-                    { id: 'session-hosted' },
-                ],
-                hasNext: true,
-                nextCursor: 'page-2',
-            })
-            .mockResolvedValueOnce({
-                sessions: [{ id: 'session-local-2' }],
-                hasNext: false,
-                nextCursor: null,
+    it.each(['account encryption currentness', 'exact Session documents'] as const)(
+        'ends a pending %s read on disconnect and restarts on reconnect',
+        async (phase) => {
+            defaultRestoreMocks.readCredentials.mockResolvedValue({ token: 'token' });
+            const currentness = {
+                mode: 'plain',
+                version: 1,
+                signingKeyFingerprint: null,
+                contentKeyFingerprint: null,
+                updatedAt: 1,
+            };
+            const missingRows = new Map([['session-one', null]]);
+            defaultRestoreMocks.fetchSessionRecordsBatch.mockResolvedValue(missingRows);
+            const accountRead = phase === 'account encryption currentness';
+            const boundary = accountRead
+                ? defaultRestoreMocks.fetchAccountEncryptionCurrentness
+                : defaultRestoreMocks.fetchSessionRecordsBatch;
+            const started = Promise.withResolvers<AbortSignal | undefined>();
+            const pending = Promise.withResolvers<never>();
+            boundary.mockImplementationOnce(({ signal }: { signal?: AbortSignal }) => {
+                signal?.addEventListener('abort', () => pending.reject(signal.reason), { once: true });
+                started.resolve(signal);
+                return pending.promise;
             });
+            const reconcileLink = vi.fn(async () => ({ state: 'observing' }));
+            const lifecycle = startExternalSessionPassiveObservation({
+                machineId: 'machine-1',
+                projection: {
+                    reconcileLink,
+                    removeLink: vi.fn(async () => ({ removed: true })),
+                    releaseLink: vi.fn(async () => ({ removed: true })),
+                },
+                listCurrentLinks: (input) => listCurrentExternalSessionPassivePolicies({
+                    ...input,
+                    readFollowedSessionIds: async () => ({ sessionIds: ['session-one'], prune: vi.fn() }),
+                }),
+                startPaused: true,
+                isRestoreEnabled: () => true,
+            });
+            const firstRestore = lifecycle.resume();
+            try {
+                const signal = await started.promise;
+                await lifecycle.pause();
+                expect(signal?.aborted).toBe(true);
+                await firstRestore;
+                boundary.mockResolvedValue(accountRead ? currentness : missingRows);
+                await lifecycle.resume();
+                expect(boundary).toHaveBeenCalledTimes(2);
+                expect(reconcileLink).not.toHaveBeenCalled();
+            } finally {
+                pending.reject(new Error('Test cleanup'));
+                await firstRestore;
+                await lifecycle.dispose();
+            }
+        },
+    );
+
+    it('prunes detached, missing, and moved Sessions while retaining archived follows', async () => {
+        const rows = [
+            { id: 'session-local' },
+            { id: 'session-implicit' },
+            { id: 'session-other-machine' },
+            { id: 'session-archived', archivedAt: 2_000 },
+            { id: 'session-hosted' },
+            { id: 'session-local-2' },
+        ];
+        const prune = vi.fn();
         const metadataById = new Map<string, Record<string, unknown>>([
             ['session-local', {
                 externalSessionV1: {
@@ -336,27 +390,62 @@ describe('startExternalSessionPassiveObservation', () => {
             machineId: 'machine-1',
             signal: new AbortController().signal,
             readCredentials: async () => ({ token: 'token' } as never),
-            fetchPage: fetchPage as never,
+            readFollowedSessionIds: async () => ({
+                sessionIds: [...rows.map((row) => row.id), 'session-deleted'],
+                prune,
+            }),
+            fetchExact: async () => new Map([
+                ...rows.map((row) => [row.id, row as never] as const),
+                ['session-deleted', null] as const,
+            ]),
             decryptOwnerMetadataView: ({ rawSession }) => (
                 metadataById.get((rawSession as { id: string }).id) ?? null
             ),
             resolveLinkInput: resolveLinkInput as never,
         });
 
-        expect(fetchPage).toHaveBeenNthCalledWith(1, {
-            token: 'token',
-            limit: 200,
-        });
-        expect(fetchPage).toHaveBeenNthCalledWith(2, {
-            token: 'token',
-            cursor: 'page-2',
-            limit: 200,
-        });
+        expect(prune).toHaveBeenCalledWith(new Set([
+            'session-implicit', 'session-other-machine', 'session-hosted', 'session-deleted',
+        ]));
         expect(links.map((policy) => policy.sessionId)).toEqual([
             'session-local',
             'session-local-2',
         ]);
         expect(resolveLinkInput).toHaveBeenCalledTimes(2);
+    });
+
+    it('opens only the followed Session documents when the Account inventory grows', async () => {
+        const followed = ['follow-one', 'follow-two'];
+        const rows = new Map([...followed, ...Array.from({ length: 300 }, (_, index) => `other-${index}`)]
+            .map((id) => [id, { id }]));
+        const fetchExact = vi.fn(async ({ sessionIds }: { sessionIds: readonly string[] }) =>
+            new Map(sessionIds.map((id) => [id, rows.get(id) ?? null])));
+        const decryptOwnerMetadataView = vi.fn(({ rawSession }: { rawSession: { id: string } }) =>
+            followed.includes(rawSession.id) ? {
+                externalSessionV1: {
+                    v: 1,
+                    agentId: 'opencode',
+                    machineId: 'machine-1',
+                    remoteSessionId: `native-${rawSession.id}`,
+                    source: { kind: 'opencodeServer', directory: '/tmp/project' },
+                    linkedAtMs: 1,
+                    followPolicyV1: { v: 1, policy: 'background_follow', updatedAtMs: 1 },
+                },
+            } : {});
+        const links = await listCurrentExternalSessionPassivePolicies({
+            readFollowedSessionIds: async () => ({ sessionIds: followed, prune: vi.fn() }),
+            fetchExact: fetchExact as never,
+            machineId: 'machine-1',
+            signal: new AbortController().signal,
+            readCredentials: async () => ({ token: 'token' } as never),
+            decryptOwnerMetadataView,
+            resolveLinkInput: async ({ sessionId }) => resolvedInput(sessionId),
+        });
+
+        expect(links.map((policy) => policy.sessionId)).toEqual(followed);
+        expect(decryptOwnerMetadataView).toHaveBeenCalledTimes(followed.length);
+        expect(defaultRestoreMocks.fetchSessionsPage).not.toHaveBeenCalled();
+        expect(fetchExact.mock.calls.flatMap(([request]) => request.sessionIds)).toEqual(followed);
     });
 
     it('loads a layout-v1 background-follow policy from the owner metadata view', async () => {
@@ -411,11 +500,8 @@ describe('startExternalSessionPassiveObservation', () => {
                 token: 'token',
                 encryption: { type: 'legacy', secret },
             }),
-            fetchPage: async () => ({
-                sessions: rawSessions,
-                hasNext: false,
-                nextCursor: null,
-            }),
+            readFollowedSessionIds: async () => ({ sessionIds: [rawSessions[0]!.id], prune: vi.fn() }),
+            fetchExact: async () => new Map(rawSessions.map((row) => [row.id, row])),
             resolveLinkInput: resolveLinkInput as never,
         });
 
@@ -424,6 +510,49 @@ describe('startExternalSessionPassiveObservation', () => {
             observation: resolvedInput('session-layout-1'),
         }]);
         expect(resolveLinkInput).toHaveBeenCalledOnce();
+    });
+
+    it('opens a 0.2-written directSessionV1 opt-in with legacy Account encryption', async () => {
+        const secret = new Uint8Array(32).fill(17);
+        const sessionId = 'legacy-direct-follow';
+        const rawSession = V2SessionRecordSchema.parse({
+            id: sessionId,
+            seq: 1,
+            createdAt: 1_000,
+            updatedAt: 1_000,
+            active: false,
+            activeAt: 1_000,
+            encryptionMode: 'e2ee',
+            metadataVersion: 1,
+            metadata: encodeBase64(encrypt(secret, 'legacy', {
+                directSessionV1: {
+                    v: 1,
+                    providerId: 'codex',
+                    machineId: 'machine-1',
+                    remoteSessionId: 'legacy-native',
+                    source: { kind: 'codexHome', home: 'user' },
+                    linkedAtMs: 1_000,
+                    followPolicyV1: { v: 1, policy: 'background_follow', updatedAtMs: 1_500 },
+                },
+            })),
+            share: null,
+            agentState: null,
+            agentStateVersion: 1,
+            dataEncryptionKey: null,
+        });
+        defaultRestoreMocks.fetchAccountEncryptionCurrentness.mockResolvedValueOnce({
+            mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        });
+        const policies = await listCurrentExternalSessionPassivePolicies({
+            machineId: 'machine-1',
+            signal: new AbortController().signal,
+            readCredentials: async () => ({ token: 'token', encryption: { type: 'legacy', secret } }),
+            readFollowedSessionIds: async () => ({ sessionIds: [sessionId], prune: vi.fn() }),
+            fetchExact: async () => new Map([[sessionId, rawSession]]),
+            resolveLinkInput: async () => resolvedInput(sessionId),
+        });
+
+        expect(policies).toEqual([{ sessionId, observation: resolvedInput(sessionId) }]);
     });
 
     it('restores every persisted policy when more than 100 are valid', async () => {
@@ -435,11 +564,8 @@ describe('startExternalSessionPassiveObservation', () => {
             machineId: 'machine-1',
             signal: new AbortController().signal,
             readCredentials: async () => ({ token: 'token' } as never),
-            fetchPage: async () => ({
-                sessions: sessions as never,
-                hasNext: false,
-                nextCursor: null,
-            }),
+            readFollowedSessionIds: async () => ({ sessionIds: sessions.map(({ id }) => id), prune: vi.fn() }),
+            fetchExact: async () => new Map(sessions.map((row) => [row.id, row as never])),
             decryptOwnerMetadataView: ({ rawSession }) => ({
                 externalSessionV1: {
                     v: 1,
@@ -462,44 +588,6 @@ describe('startExternalSessionPassiveObservation', () => {
         expect(policies.map((policy) => policy.sessionId)).toEqual(
             sessions.map((session) => session.id),
         );
-    });
-
-    it('consumes canonical session pagination beyond 25 pages', async () => {
-        const fetchPage = vi.fn(async ({ cursor }: { cursor?: string }) => {
-            const pageIndex = cursor ? Number(cursor.slice('page-'.length)) : 0;
-            const isLast = pageIndex === 25;
-            return {
-                sessions: isLast ? [{ id: 'policy-after-page-25' }] as never : [],
-                hasNext: !isLast,
-                nextCursor: isLast ? null : `page-${pageIndex + 1}`,
-            };
-        });
-
-        const policies = await listCurrentExternalSessionPassivePolicies({
-            machineId: 'machine-1',
-            signal: new AbortController().signal,
-            readCredentials: async () => ({ token: 'token' } as never),
-            fetchPage: fetchPage as never,
-            decryptOwnerMetadataView: ({ rawSession }) => ({
-                externalSessionV1: {
-                    v: 1,
-                    agentId: 'opencode',
-                    machineId: 'machine-1',
-                    remoteSessionId: (rawSession as { id: string }).id,
-                    source: { kind: 'opencodeServer', directory: '/tmp/project' },
-                    linkedAtMs: 1_000,
-                    followPolicyV1: {
-                        v: 1,
-                        policy: 'background_follow',
-                        updatedAtMs: 1_500,
-                    },
-                },
-            }),
-            resolveLinkInput: async ({ sessionId }) => resolvedInput(sessionId),
-        });
-
-        expect(fetchPage).toHaveBeenCalledTimes(26);
-        expect(policies.map((policy) => policy.sessionId)).toEqual(['policy-after-page-25']);
     });
 
     it('restores file-backed passive observation before transcript follow only after connectivity resumes', async () => {
@@ -561,7 +649,10 @@ describe('startExternalSessionPassiveObservation', () => {
         expect(reconcileCallOrder).toBeLessThan(restoreCallOrder);
     });
 
-    it('restores grouping-only Codex background follow through canonical descriptor admission', async () => {
+    it.each([
+        { current: true, name: 'acquires the current grouping-only Codex follow' },
+        { current: false, name: 'rejects a replacement link after observation admission' },
+    ])('$name', async ({ current }) => {
         const sessionId = 'session-codex-grouping-restore';
         const source = {
             kind: 'codexHome',
@@ -613,9 +704,19 @@ describe('startExternalSessionPassiveObservation', () => {
                 agentId: 'codex',
                 machineId: 'machine-1',
                 remoteSessionId: 'codex-thread-restore',
-                linkGeneration: 'link-codex-restore',
+                linkGeneration: current ? 'link-codex-restore' : 'replacement-link',
                 source,
-                metadata: {},
+                metadata: {
+                    externalSessionV1: {
+                        v: 1,
+                        agentId: 'codex',
+                        machineId: 'machine-1',
+                        remoteSessionId: 'codex-thread-restore',
+                        linkedAtMs: 1_000,
+                        source,
+                        followPolicyV1: { v: 1, policy: 'background_follow', updatedAtMs: 1_500 },
+                    },
+                },
             },
         });
         defaultRestoreMocks.resolveExternalSessionObservationLinkInput
@@ -665,12 +766,12 @@ describe('startExternalSessionPassiveObservation', () => {
 
         await lifecycle.resume();
 
-        expect(transcriptDemand).toEqual([true]);
-        expect(followLeaseManager.hasBackgroundFollowLease(sessionId)).toBe(true);
+        expect(transcriptDemand).toEqual(current ? [true] : []);
+        expect(followLeaseManager.hasBackgroundFollowLease(sessionId)).toBe(current);
 
         await lifecycle.dispose();
         await followLeaseManager.dispose();
-        expect(transcriptDemand).toEqual([true, false]);
+        expect(transcriptDemand).toEqual(current ? [true, false] : []);
     });
 
     it('does zero passive work until the canonical account opt-in is enabled and releases it when disabled', async () => {
