@@ -473,7 +473,7 @@ export type CaptureExceptionOccurrence = Readonly<{
  httpStatusCode?: number | null; durationMs?: number | null;
 }>;
 export type CaptureExceptionEvent = CaptureExceptionOccurrence & Readonly<{ kind: 'exception'; detail: Readonly<Record<string, unknown>> }>;
-export type CaptureMetricEvent = Readonly<{id:string;worktree:string;kind:'metric';source:'otlp';at:number;metric:NormalizedMetricPoint}>;
+export type CaptureMetricEvent = Readonly<{ worktree: string; kind: 'metric'; metric: NormalizedMetricPoint }>;
 export type CaptureEvent = (CaptureSummaryEvent | CaptureExceptionEvent | CaptureMetricEvent) & Readonly<{ physicalRootIdentity?: string }>;
 export type CaptureExceptionGroup = Readonly<{
  fingerprint: string; count: number; firstAt: number; lastAt: number; lastId: string;

@@ -1,6 +1,5 @@
 import { maskPostgresqlObservationError } from '@happier-dev/databases/postgresql';
 import type { DeploymentTelemetryAssignmentV1 } from '@happier-dev/plugin-sdk';
-import { metricPointId } from './store/metrics.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { createCaptureStore, type CaptureEvent, type CaptureExceptionEvent, type CapturePublish } from './store/capture.js';
@@ -38,8 +37,7 @@ export function createCaptureRuntime(input: {
  const store = createCaptureStore(input.database, input.publish);
  const ingest = createCaptureIngest(store.write, (_coverage, partitions) => input.publish(partitions));
  const normalizeBatch = (batch: NormalizedTelemetryBatch, context: CapturePartition, deployed: boolean): CaptureEvent[] => [
-  ...(batch.metrics ?? []).map(metric => ({ id: metricPointId(metric), worktree: context.partition,
-   kind: 'metric' as const, source: 'otlp' as const, at: Number(BigInt(metric.timeUnixNano) / 1_000_000n), metric })),
+  ...(batch.metrics ?? []).map(metric => ({ worktree: context.partition, kind: 'metric' as const, metric })),
   ...batch.spans.map(span => ({
    id: `span:${span.traceId}:${span.spanId}`, worktree: context.partition, kind: span.database ? 'query' as const : 'span' as const, source: 'otlp' as const,
    physicalRootIdentity: context.physicalRootIdentity,

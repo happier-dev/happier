@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Hash } from 'node:crypto';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -259,10 +260,14 @@ describe('capture runtime through real HTTP and SQLite', () => {
                 histogram: { aggregationTemporality: 1, dataPoints },
             }] }],
         }] });
+        const hashUpdate = vi.spyOn(Hash.prototype, 'update');
         try {
             const response = await post(receiver.endpoint, 'metrics', metrics([point, { ...point, timeUnixNano: '0' }]));
             expect(response.status).toBe(200);
             expect(await response.json()).toMatchObject({ partialSuccess: { rejectedDataPoints: '1' } });
+            const metricHashes = hashUpdate.mock.calls.filter(([data]) =>
+                typeof data === 'string' && data.includes('http.server.request.duration'));
+            expect(metricHashes).toHaveLength(1);
             expect(await f.runtime.store.metricPoints({ worktree: partition, since: 1_700_000_000_000, until: 1_700_000_001_000 })).toHaveLength(1);
             expect(f.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 1, reason: 'invalid_telemetry' });
             expect(f.publications).toEqual([[partition]]);
@@ -283,6 +288,7 @@ describe('capture runtime through real HTTP and SQLite', () => {
             expect(await f.runtime.store.detail(partition, 'coverage')).toEqual({ lostObservations: 2, reason: 'invalid_telemetry' });
             expect(f.publications).toEqual([[partition], [partition]]);
         } finally {
+            hashUpdate.mockRestore();
             await receiver.release();
             f.close();
         }

@@ -132,9 +132,9 @@ describe('retained regression Actions', () => {
                 dimensions: { 'http.request.method': 'POST', 'http.route': '/checkout', 'http.response.status_code': 200 },
             });
             await lease.runtime.store.write([
-                { id: 'before', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 2000, metric: histogram(1000, 2000, 'old', ['1', '0', '0']) },
-                { id: 'after', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 3000, metric: histogram(2000, 3000, 'live', ['0', '1', '0']) },
-                { id: 'late', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 4000, metric: histogram(3000, 4000, 'live', ['1', '0', '0']) },
+                { worktree: 'environment:env', kind: 'metric', metric: histogram(1000, 2000, 'old', ['1', '0', '0']) },
+                { worktree: 'environment:env', kind: 'metric', metric: histogram(2000, 3000, 'live', ['0', '1', '0']) },
+                { worktree: 'environment:env', kind: 'metric', metric: histogram(3000, 4000, 'live', ['1', '0', '0']) },
             ]);
             fixture.statements.length = 0;
             const compare = () => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId: 'env',
@@ -178,7 +178,7 @@ describe('retained regression Actions', () => {
             fixedFinish = 4000;
             vi.setSystemTime(5000);
             await lease.runtime.store.write([
-                { id: 'fixed', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 5000,
+                { worktree: 'environment:env', kind: 'metric',
                     metric: histogram(4000, 5000, 'fixed', ['0', '1', '0']) },
             ]);
             expect(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'fixed', previousDeploymentId: 'live',

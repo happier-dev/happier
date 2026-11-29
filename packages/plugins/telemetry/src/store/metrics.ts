@@ -9,10 +9,7 @@ export function metricSeriesKey(point: NormalizedMetricPoint): string {
   point.resourceSchemaUrl,point.scopeSchemaUrl,point.serviceName,point.serviceVersion,point.serviceInstanceId,point.streamIdentity,
   Object.entries(point.dimensions).sort(([a],[b]) => a.localeCompare(b)), point.metricType === 'sum' ? point.isMonotonic : null]);
 }
-export function metricPointId(point: NormalizedMetricPoint): string {
- return pointId(metricSeriesKey(point), point);
-}
-function pointId(series: string, point: NormalizedMetricPoint): string {
+function metricPointId(series: string, point: NormalizedMetricPoint): string {
  return createHash('sha256').update(JSON.stringify([series,point.startTimeUnixNano,point.timeUnixNano])).digest('hex');
 }
 export const metricMigration: DaemonDatabaseMigration = { version: 4, id: 'metric-points', async up(tx) {
@@ -31,7 +28,7 @@ export type MetricPointsInput = Readonly<{worktree:string;since:number;until:num
 /** Bucket rows preserve full histograms within the host's per-statement bounds, without a detail preview. */
 export async function writeMetricPoint(tx: DaemonDatabaseTransaction, worktree: string, point: NormalizedMetricPoint): Promise<boolean> {
  const series = metricSeriesKey(point);
- const id = pointId(series, point);
+ const id = metricPointId(series, point);
  const at = Number(BigInt(point.timeUnixNano)) / 1_000_000;
  const body = point.metricType === 'histogram' ? JSON.stringify({...point,bucketCounts:undefined,explicitBounds:undefined}) : JSON.stringify(point);
  const result = await tx.execute('INSERT INTO metricPoints(worktree,id,at,series,name,serviceName,serviceVersion,body) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(worktree,id) DO UPDATE SET body=excluded.body WHERE body IS NOT excluded.body',

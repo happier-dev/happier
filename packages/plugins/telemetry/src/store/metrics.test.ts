@@ -3,7 +3,6 @@ import { analyzeMetricWindow } from '../analysis/metrics.js';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 import { captureDatabaseDefinition, captureMigrations, createCaptureStore, type CaptureEvent } from './capture.js';
-import { metricPointId } from './metrics.js';
 
 async function fixture() {
  const sqlite=createCaptureSqliteFixture();
@@ -13,7 +12,7 @@ async function fixture() {
  return {...sqlite,store,publications};
 }
 function event(worktree:string,metric:NormalizedMetricPoint):CaptureEvent {
- return {id:metricPointId(metric),worktree,kind:'metric',source:'otlp',at:Number(BigInt(metric.timeUnixNano))/1e6,metric};
+ return { worktree, kind: 'metric', metric };
 }
 describe('metric retained storage contracts',()=> {
  it('reads a page of histograms without a bucket query per point',async()=> {

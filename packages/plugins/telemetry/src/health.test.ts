@@ -59,15 +59,13 @@ describe('published selected key-flow reads', () => {
             metricType: 'gauge', name, unit, serviceName: 'metrics-only', serviceVersion, serviceInstanceId: 'one',
             startTimeUnixNano: '1000000000', timeUnixNano: '1500000000', temporality: 'unspecified', dimensions: {}, value,
         });
-        const stored = (id: string, worktree: string, metric: NormalizedMetricPoint) => ({
-            id, worktree, metric, kind: 'metric' as const, source: 'otlp' as const, at: 1_500,
-        });
+        const stored = (worktree: string, metric: NormalizedMetricPoint) => ({ worktree, metric, kind: 'metric' as const });
         try {
             await lease.runtime.store.write([
-                stored('heap-current', 'environment:app', gauge('v8js.memory.heap.used', 'By', 'v2', 128)),
-                stored('heap-previous', 'environment:app', gauge('v8js.memory.heap.used', 'By', 'v1', 32)),
-                stored('active', 'environment:app', gauge('http.server.active_requests', '{request}', 'v2', 4)),
-                stored('neighbor', 'environment:neighbor', gauge('v8js.memory.heap.used', 'By', 'foreign', 512)),
+                stored('environment:app', gauge('v8js.memory.heap.used', 'By', 'v2', 128)),
+                stored('environment:app', gauge('v8js.memory.heap.used', 'By', 'v1', 32)),
+                stored('environment:app', gauge('http.server.active_requests', '{request}', 'v2', 4)),
+                stored('environment:neighbor', gauge('v8js.memory.heap.used', 'By', 'foreign', 512)),
             ]);
             const selection = {
                 view: 'overview', serverId: 'home', environmentId: 'app', serviceName: 'metrics-only', serviceVersion: 'v2',
@@ -89,7 +87,7 @@ describe('published selected key-flow reads', () => {
             // name, so a query that loses its partition predicate reads their rows as well as the selected service.
             const otherSeries = Array.from({ length: 996 }, (_, index) => {
                 const partition = `environment:neighbor-${index % 98}`;
-                return stored(`series-${index}`, partition, { ...gauge('v8js.memory.heap.used', 'By', 'v2', 512),
+                return stored(partition, { ...gauge('v8js.memory.heap.used', 'By', 'v2', 512),
                     serviceInstanceId: `instance-${index}` });
             });
             await lease.runtime.store.write(otherSeries);
@@ -117,12 +115,12 @@ describe('published selected key-flow reads', () => {
         try {
             const metric = histogram(200, ['1', '0', '0']);
             await lease.runtime.store.write([
-                { id: 'frontend', worktree: 'environment:app', kind: 'metric', source: 'otlp', at: 2000, metric },
-                { id: 'worker', worktree: 'environment:app', kind: 'metric', source: 'otlp', at: 2000,
+                { worktree: 'environment:app', kind: 'metric', metric },
+                { worktree: 'environment:app', kind: 'metric',
                     metric: { ...metric, serviceName: 'worker', unit: 'ms', explicitBounds: [10], bucketCounts: ['2', '0'], count: '2' } },
-                { id: 'zero', worktree: 'environment:quiet', kind: 'metric', source: 'otlp', at: 2000,
+                { worktree: 'environment:quiet', kind: 'metric',
                     metric: { ...metric, bucketCounts: ['0', '0', '0'], count: '0' } },
-                { id: 'unselected', worktree: 'environment:unselected', kind: 'metric', source: 'otlp', at: 2000, metric },
+                { worktree: 'environment:unselected', kind: 'metric', metric },
             ]);
             const result = await host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                 serverId: 'home', environmentIds: ['app', 'quiet', 'empty'], since: 1000, until: 2000,
@@ -170,8 +168,7 @@ describe('published selected key-flow reads', () => {
             const point = (status: number, count: number, at: number): NormalizedMetricPoint => ({ ...histogram(status, ['0', '0', String(count)]),
                 temporality: 'cumulative', count: String(count), timeUnixNano: String(at * 1_000_000) });
             const points = [point(200, 1, 2000), point(200, 2, 3000), point(500, 1, 2000), point(500, 1, 3000)];
-            await lease.runtime.store.write(points.map((metric, index) => ({ id: `point-${index}`, worktree: 'environment:env',
-                kind: 'metric' as const, source: 'otlp' as const, at: Number(metric.timeUnixNano) / 1_000_000, metric })));
+            await lease.runtime.store.write(points.map(metric => ({ worktree: 'environment:env', kind: 'metric' as const, metric })));
             expect(await readKeyFlowWindow(lease.runtime, { environmentId: 'env', serviceName: 'checkout', since: 2000, until: 3000,
                 measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'errorRate' } }))
                 .toMatchObject({ measurements: { value: 0, errorRate: 0, requestCount: 1, completeness: 'complete' },
@@ -248,9 +245,9 @@ describe('published selected key-flow reads', () => {
         try {
             const good = histogram(200, ['1', '0', '0']), error = histogram(500, ['0', '1', '0']);
             await lease.runtime.store.write([
-                { id: 'ok', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 2000, metric: good },
-                { id: 'error', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 2000, metric: error },
-                { id: 'other', worktree: 'environment:other', kind: 'metric', source: 'otlp', at: 2000, metric: good },
+                { worktree: 'environment:env', kind: 'metric', metric: good },
+                { worktree: 'environment:env', kind: 'metric', metric: error },
+                { worktree: 'environment:other', kind: 'metric', metric: good },
             ]);
             fixture.statements.length = 0;
             const result = await host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
@@ -263,11 +260,11 @@ describe('published selected key-flow reads', () => {
             expect(admissions).toBe(1);
             expect(fixture.statements.every(sql => !/^\s*(INSERT|UPDATE|DELETE)/i.test(sql))).toBe(true);
             await lease.runtime.store.write([
-                { id: 'second-route', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 2000,
+                { worktree: 'environment:env', kind: 'metric',
                     metric: { ...good, dimensions: { ...good.dimensions, 'http.route': '/status' } } },
-                { id: 'another-service', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 2000,
+                { worktree: 'environment:env', kind: 'metric',
                     metric: { ...good, serviceName: 'another-service' } },
-                { id: 'outside-window', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 4000,
+                { worktree: 'environment:env', kind: 'metric',
                     metric: { ...good, startTimeUnixNano: '3000000000', timeUnixNano: '4000000000' } },
             ]);
             const readHttp = (statistic: 'p95' | 'errorRate' | 'requests', serviceName = 'checkout') => host.invokeAction(
@@ -300,7 +297,7 @@ describe('published selected key-flow reads', () => {
             const gauge: NormalizedMetricPoint = { metricType: 'gauge', name: 'process.cpu.time', unit: 's', temporality: 'unspecified',
                 serviceName: 'checkout', serviceInstanceId: 'one', dimensions: {}, value: 2.5,
                 startTimeUnixNano: '0', timeUnixNano: '1500250000' };
-            await lease.runtime.store.write([{ id: 'runtime', worktree: 'environment:env', kind: 'metric', source: 'otlp', at: 1500, metric: gauge }]);
+            await lease.runtime.store.write([{ worktree: 'environment:env', kind: 'metric', metric: gauge }]);
             expect(await host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                 serverId: 'home', environmentId: 'env', serviceName: 'checkout', since: 1000, until: 2000,
                 measure: { kind: 'runtime', metricName: gauge.name, statistic: 'latest' },
