@@ -546,6 +546,47 @@ test('an admitted parent reuses its reservation for its own nested compiler desp
     assert.equal((await fixture.native.brokerStatus()).activeCount, 0);
   });
 
+test('an admitted launcher payload nests hstack-exec without a second broker acquisition',
+  { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
+    const fixture = await restartFixture(t);
+    const trace = fixture.path('acquisitions');
+    const preload = fixture.path('observe-socket.mjs');
+    // Observe only the OS socket write boundary; the real broker and launcher run unchanged.
+    await writeFile(preload, `import { Socket } from 'node:net';
+import { appendFileSync } from 'node:fs';
+const write = Socket.prototype.write;
+Socket.prototype.write = function (chunk, ...args) {
+  if (typeof chunk === 'string' && chunk.startsWith('{"kind":"acquire"')) {
+    appendFileSync(${JSON.stringify(trace)}, chunk);
+  }
+  return write.call(this, chunk, ...args);
+};
+`);
+    await writeFile(trace, '');
+    await fixture.native.setMemoryObservation({ availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 });
+    const bin = fixture.path('bin');
+    const { NODE_TEST_CONTEXT, ...env } = buildNativeAdmissionFixtureEnv();
+    writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
+    const smoke = fixture.path('nested.test.mjs');
+    await writeFile(smoke, 'console.log("nested");');
+    const parent = fixture.own(spawn('/bin/sh', [fixture.native.launcher,
+      '--heavyweight-admission', '--class=focused-validation', '--machine=worker', '--',
+      '/bin/bash', '-c', 'set -eu; /bin/sh "$1" --heavyweight-admission --class=focused-validation --require-inherited -- /usr/bin/printf inherited; exec /bin/sh "$1" --local -- "$2" --test "$3"',
+      'nested-admission', fixture.native.launcher, process.execPath, smoke],
+    { env: { ...env, PATH: `${bin}:${process.env.PATH}`,
+      NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload).href}`,
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_DEV_TARGET_EXECUTION: '1' }, stdio: ['ignore', 'pipe', 'pipe'] }));
+    let stdout = '', stderr = '';
+    parent.child.stdout.on('data', value => { stdout += value; });
+    parent.child.stderr.on('data', value => { stderr += value; });
+    assert.deepEqual(await parent.closed, [0, null], stderr);
+    assert.match(stdout, /inherited/);
+    assert.match(stdout, /nested/, stderr);
+    assert.equal((await readFile(trace, 'utf8')).trim().split('\n').length, 1,
+      'one outer acquisition and zero nested acquisitions');
+    assert.equal((await fixture.native.brokerStatus()).activeCount, 0, 'payload exit releases the reservation');
+  });
+
 test('a malformed broker response fails instead of reconnecting a finite read',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);
