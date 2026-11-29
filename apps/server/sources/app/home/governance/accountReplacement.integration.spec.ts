@@ -237,30 +237,57 @@ describe("Provider-reset Account replacement", () => {
             select: { seq: true },
         })).seq;
         const replacementAccountId = nextId("acc-replacement");
-        let retired = false;
-
-        const result = await inTx(async (tx) => await replaceAccountForProviderResetInTx(tx, {
-            oldAccountId,
-            replacement: { accountId: replacementAccountId, publicKey: nextId("replacement-key") },
-            desiredUsername: "ada",
-            retireReplacedAccountInTx: async (tx) => {
-                retired = true;
-                const result = await setAccountStatusInTx(tx, {
-                    actorAccountId: replacementAccountId,
-                    targetAccountId: oldAccountId,
-                    status: "disabled",
-                    authority: "provider_account_replacement",
-                });
-                if (result.status === "rejected") throw new Error(result.code);
-            },
-        }), { isolationLevel: "Serializable" });
+        const costs = { targetReads: 0, ownerCounts: 0 };
+        const result = await inTx(tx => {
+            // Observe the Prisma boundary while forwarding every read to the
+            // real transaction. The lifecycle status lookup shares the guard's
+            // projection, while replacement preflight selects extra fields.
+            const account = {
+                findUnique: (query: Parameters<typeof tx.account.findUnique>[0]) => {
+                    if (query.where.id === oldAccountId && query.select?.homeRole && query.select.status
+                        && Object.keys(query.select).length === 3) costs.targetReads++;
+                    return tx.account.findUnique(query);
+                },
+                count: (query: Parameters<typeof tx.account.count>[0]) => {
+                    const where = query?.where;
+                    if (where?.homeRole === "owner" && where.status === "active"
+                        && typeof where.id === "object" && where.id.not === oldAccountId) costs.ownerCounts++;
+                    return tx.account.count(query);
+                },
+            };
+            const observed = new Proxy(tx, {
+                get(target, key) {
+                    if (key !== "account") return Reflect.get(target, key, target);
+                    return new Proxy(target.account, {
+                        get(delegate, method) {
+                            if (method === "findUnique" || method === "count") return account[method];
+                            return Reflect.get(delegate, method, delegate);
+                        },
+                    });
+                },
+            });
+            return replaceAccountForProviderResetInTx(observed, {
+                oldAccountId,
+                replacement: { accountId: replacementAccountId, publicKey: nextId("replacement-key") },
+                desiredUsername: "ada",
+                retireReplacedAccountInTx: async (retireTx) => {
+                    const result = await setAccountStatusInTx(retireTx, {
+                        actorAccountId: replacementAccountId,
+                        targetAccountId: oldAccountId,
+                        status: "disabled",
+                        authority: "provider_account_replacement",
+                    });
+                    if (result.status === "rejected") throw new Error(result.code);
+                },
+            });
+        }, { isolationLevel: "Serializable" });
+        expect(costs).toEqual({ targetReads: 2, ownerCounts: 1 });
 
         expect(result).toEqual({
             status: "replaced",
             replacementAccountId,
             transferredTeamMembershipCount: 1,
         });
-        expect(retired).toBe(true);
         expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId: viewerAccountId, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID,
         } } })).toMatchObject({ hint: null, cursor: viewerSeqBefore + 1 });

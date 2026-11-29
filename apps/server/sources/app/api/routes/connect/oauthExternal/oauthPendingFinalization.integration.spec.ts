@@ -369,6 +369,42 @@ describe("OAuth pending finalization mutation boundary", () => {
         await expect(db.account.count()).resolves.toBe(0);
     });
 
+    it("rolls back a provider reset when retirement refuses to remove the last active Home owner", async () => {
+        const { account: replaced, pending, submit } = await fixture("keyed", { providerReset: true });
+        const owner = await db.account.update({
+            where: { id: replaced.id },
+            data: { homeRole: "owner", username: "octocat" },
+        });
+        const team = await db.team.create({ data: { name: "Owner's Team" } });
+        const membership = await db.teamMembership.create({
+            data: { accountId: owner.id, teamId: team.id, role: "owner" },
+        });
+        vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+
+        // Construct the otherwise unreachable refusal with the real storage
+        // engine: the replacement exists, but it cannot be the surviving owner.
+        await db.$executeRaw`CREATE TRIGGER demote_oauth_replacement_owner
+            AFTER INSERT ON Account WHEN NEW.homeRole = 'owner'
+            BEGIN UPDATE Account SET homeRole = 'member' WHERE id = NEW.id; END`;
+        let response: Awaited<ReturnType<typeof submit>>;
+        try {
+            response = await submit();
+        } finally {
+            await db.$executeRaw`DROP TRIGGER demote_oauth_replacement_owner`;
+        }
+
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json()).toEqual({ error: "home_owner_transfer_required" });
+        await expect(db.account.findMany()).resolves.toEqual([owner]);
+        await expect(db.teamMembership.findUnique({ where: { id: membership.id } })).resolves.toEqual(membership);
+        await expect(db.accountIdentity.findFirst({ where: { provider: "github", providerUserId: "987" } }))
+            .resolves.toMatchObject({ accountId: owner.id });
+        await expect(db.repeatKey.findUnique({ where: { key: pending } })).resolves.not.toBeNull();
+
+        const retry = await submit();
+        expect(retry.statusCode, retry.body).toBe(200);
+    });
+
     it("rolls back provider replacement when the replacement credential cannot be minted", async () => {
         const { account: replaced, pending, submit } = await fixture("keyed", { providerReset: true });
         vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));

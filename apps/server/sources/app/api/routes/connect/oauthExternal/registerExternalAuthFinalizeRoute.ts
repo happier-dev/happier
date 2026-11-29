@@ -40,11 +40,10 @@ import {
 } from "@/app/encryption/accountContentKeyAdmission";
 import { inTx } from "@/storage/inTx";
 import {
-    HomeGovernanceInvariantError,
     replaceAccountForProviderResetInTx,
     type ProviderResetAccountReplacementResult,
 } from "@/app/home/governance/accountReplacement";
-import { acquireAccountLifecycleAdmissionInTx, setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
+import { acquireAccountLifecycleAdmissionInTx, setAccountStatusInTx, type AccountLifecycleResult } from "@/app/home/governance/accountLifecycle";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import { isCurrentAccountDirectoryOAuthTarget } from "./accountDirectoryOAuthTarget";
 import {
@@ -67,7 +66,7 @@ import {
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 type ProviderResetAccountReplacementRejection = Extract<
-    ProviderResetAccountReplacementResult,
+    ProviderResetAccountReplacementResult | AccountLifecycleResult,
     Readonly<{ status: "rejected" }>
 >;
 
@@ -88,7 +87,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                 200: ExternalOAuthFinalizeAuthSuccessResponseSchema,
                 400: z.object({ error: z.enum(["invalid-pending", "invalid-proof", "invalid-public-key", "invalid-signature", "username-required", "invalid-username"]) }),
                 403: z.union([
-                    z.object({ error: z.enum(["signup-provider-disabled", "forbidden", "not-eligible", RECOVERY_DISABLED_ERROR, "team_authentication_required"]) }),
+                    z.object({ error: z.enum(["signup-provider-disabled", "forbidden", "not-eligible", RECOVERY_DISABLED_ERROR, "team_authentication_required", "home_governance_forbidden"]) }),
                     AccountDirectoryRouteErrorResponseV1Schema,
                 ]),
                 503: z.object({ error: z.literal("team_authentication_unavailable") }),
@@ -99,6 +98,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     z.object({ error: z.literal("username-taken") }),
                     z.object({ error: z.literal(PROVIDER_ALREADY_LINKED_ERROR), provider: z.string() }),
                     z.object({ error: z.literal("content_public_key_mismatch") }),
+                    z.object({ error: z.literal("home_owner_transfer_required") }),
                     // An ambiguous duplicate membership is a merge, not a
                     // transfer. It is refused before any row is mutated and is
                     // reported as a typed conflict rather than a new success
@@ -469,11 +469,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
 
             let replacementOutcome:
                 | Readonly<{ status: "replaced"; token: string }>
-                | Readonly<{
-                    status: "rejected";
-                    code: "home_account_not_found" | "home_account_inactive" | "team_membership_transfer_conflict";
-                    details?: Readonly<{ teamIds: readonly string[] }>;
-                }>;
+                | ProviderResetAccountReplacementRejection;
             try {
                 const prepared = await prepareExternalIdentityConnection({
                     reference: parsedValue.securityBinding?.provider,
@@ -493,12 +489,8 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     })) throw new OAuthProviderConfigurationChangedError(pendingKey);
                     if (!await consumeValidOAuthPendingInTx(tx, pending)) throw new Error('invalid-pending');
 
-                    // One canonical coordinator owns the whole replacement:
-                    // Home role inheritance, membership-lifetime transfer with
-                    // its collision refusal, the last-active-owner guard, and
-                    // the canonical lifecycle retirement of the replaced
-                    // Account. This route contributes only its own social and
-                    // identity domains.
+                    // Transfer Home ownership and memberships before the
+                    // lifecycle writer decides whether retirement can proceed.
                     const replacement = await replaceAccountForProviderResetInTx(tx, {
                         oldAccountId,
                         replacement: {
@@ -517,9 +509,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                                 authority: "provider_account_replacement",
                             });
                             if (retired.status === "rejected") {
-                                throw new HomeGovernanceInvariantError(
-                                    `Provider reset could not retire the replaced Account (${retired.code}).`,
-                                );
+                                throw new ProviderResetAccountReplacementRejected(retired);
                             }
                         },
                     });
@@ -578,6 +568,12 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                 // transaction rolled back, so a lifted suspension can retry.
                 if (replacementOutcome.code === "home_account_inactive") {
                     return reply.code(403).send({ error: "account-disabled" });
+                }
+                if (replacementOutcome.code === "home_owner_transfer_required") {
+                    return reply.code(409).send({ error: replacementOutcome.code });
+                }
+                if (replacementOutcome.code === "home_governance_forbidden") {
+                    return reply.code(403).send({ error: replacementOutcome.code });
                 }
                 if (replacementOutcome.code === "team_membership_transfer_conflict") {
                     return reply.code(409).send({
