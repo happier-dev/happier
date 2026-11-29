@@ -5,7 +5,6 @@ import {
     type HappierSelectionActionBarHost,
     type HappierSelectionActionBarOverflowItem,
     type HappierSelectionActionBarProps,
-    type HappierMaterialSurfaceRender,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
@@ -21,17 +20,12 @@ import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCock
 import { t } from '@/text';
 import { useSelectionBarPlacement } from './useSelectionBarPlacement';
 import type { SelectionBarListType } from './selectionBarListTypes';
-import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/floatingTabBarBottomInset';
 import type { KeyboardCommandId } from '@/keyboard/types';
-import { resolveThemeRaisedEdge, resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
-import { resolveThemeSurfaceBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
-import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
-import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
-import { readSurfaceStyleProperty } from '@/components/ui/surfaces/surfaceStyle';
-import { shadowLevelStyle } from '@/shadowElevation';
+import { resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
+import { renderSelectionBarMaterialSurface } from './selectionBarMaterialSurface';
 import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
 import { HelpTextSideContext } from '@/components/ui/overlays/helpTextSide';
 
@@ -97,35 +91,6 @@ function CoreSelectionBarActionHint(props: React.ComponentProps<NonNullable<Happ
     const commandId = props.shortcutCommandId as KeyboardCommandId | undefined;
     return <Tooltip label={props.label} shortcutCommandId={commandId} focusable={false}>{props.children}</Tooltip>;
 }
-
-/**
- * The bar floats over its page's content, so it stands on the floating edge menus wear: the floating hairline drawn
- * by the rim, and the menu step of elevation on a frame around the glass (DESIGN.md → Materials).
- */
-const renderSelectionBarMaterialSurface: HappierMaterialSurfaceRender = (input) => <SelectionBarMaterialSurface {...input} />;
-
-function SelectionBarMaterialSurface(input: Parameters<HappierMaterialSurfaceRender>[0]): React.ReactElement {
-    const radius = readSurfaceStyleProperty(input.style, 'borderRadius');
-    const corner = typeof radius === 'number' ? radius : 0;
-    return (
-        <View style={[materialStyles.lift, { borderRadius: corner }]}>
-            {renderThemeMaterialSurface({
-                ...input,
-                style: [input.style, materialStyles.edge],
-                children: <>{input.children}<SurfaceRim role="floating" radius={corner} border="modal" /></>,
-            })}
-        </View>
-    );
-}
-
-const materialStyles = StyleSheet.create((theme) => ({
-    lift: { maxWidth: '100%', ...shadowLevelStyle(theme.colors.shadowLevels[2]) },
-    edge: resolveThemeSurfaceBorderStyle({
-        borderColor: theme.colors.border.modal,
-        edge: resolveThemeRaisedEdge(theme, 'modal'),
-        rim: surfaceUsesRim('floating', theme.dark),
-    }),
-}));
 
 const CORE_SELECTION_BAR_HOST: HappierSelectionActionBarHost = {
     Text: CoreSelectionBarText,

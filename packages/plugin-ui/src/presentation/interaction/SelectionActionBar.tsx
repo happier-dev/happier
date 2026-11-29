@@ -7,6 +7,7 @@ import { HAPPIER_MOTION_V1 } from './motion.js';
 import { HappierPressable } from './Pressable.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from './pressFeedback.js';
 import { HappierMaterialSurface, type HappierSurfaceProps } from '../layout/Surface.js';
+import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
 
 /**
  * The ONE selection action bar (ui-primitives-audit §4): what every "N selected · actions · ✕" surface
@@ -254,6 +255,10 @@ function formatCount(count: number): string {
 export function HappierSelectionActionBar(props: HappierSelectionActionBarProps) {
   const accessibility = useOptionalHappierUiAccessibility();
   const reducedMotion = props.reducedMotion ?? accessibility?.reducedMotion ?? false;
+  // One material for every bar: the host's selection-bar material (its floating edge and lift), the same one core's own
+  // bars are handed; a host with only its general material paints that. Only a runtime with none fills the bar itself.
+  const presentationHost = useOptionalPluginUiPresentationHost();
+  const renderMaterialSurface = props.renderMaterialSurface ?? presentationHost?.renderSelectionBarMaterialSurface ?? presentationHost?.renderMaterialSurface;
   const [present, setPresent] = useState(props.visible);
   const presentedRef = useRef<Presented | null>(null);
   if (props.visible) {
@@ -439,10 +444,10 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
           transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [ENTER_OFFSET_Y, 0] }) }],
         }}
       >
-        <HappierMaterialSurface materialRole="floating" finishRole="floating" nested={false} gradient={props.gradient} renderMaterialSurface={props.renderMaterialSurface} style={{
+        <HappierMaterialSurface materialRole="floating" finishRole="floating" nested={false} gradient={props.gradient} renderMaterialSurface={renderMaterialSurface} style={{
           flexDirection: 'row', alignItems: 'center', justifyContent: fill ? 'space-between' : 'flex-start', gap: ACTION_GAP,
           maxWidth: '100%', padding: geometry.inset, borderRadius: geometry.radius,
-          ...(props.colors.background === undefined ? {} : { backgroundColor: props.colors.background }),
+          ...(props.colors.background === undefined || renderMaterialSurface ? {} : { backgroundColor: props.colors.background }),
         }}>
         {countNode}
         {presented.label !== undefined && chip && presented.status ? (

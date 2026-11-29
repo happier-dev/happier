@@ -78,12 +78,12 @@ type Mounted = Readonly<{
   unmount: () => void;
 }>;
 
-function mount(node: React.ReactNode): Mounted {
+function mount(node: React.ReactNode, host: PluginUiPresentationHost = presentationHost): Mounted {
   const context = createSurfaceContext();
   const hostApi = createHostApiStub(context);
   const wrap = (child: React.ReactNode) => (
     <PluginUiProvider hostApi={hostApi} context={context}>
-      <PluginUiPresentationHostProviderInternal host={presentationHost}>{child}</PluginUiPresentationHostProviderInternal>
+      <PluginUiPresentationHostProviderInternal host={host}>{child}</PluginUiPresentationHostProviderInternal>
     </PluginUiProvider>
   );
   const mounted = mountThroughReactNativeWeb(wrap(node));
@@ -517,6 +517,26 @@ describe('List multi-selection capability', () => {
     // The bar leaves on the shared motion clock, keeping its content until it is gone.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
     expect(mounted.container.textContent).not.toContain('Attach all');
+    mounted.unmount();
+  });
+
+  // One bar, one material: a plugin's bar floats on the host's selection-bar material (the edge and lift the core
+  // bar wears), not on a fill of its own that vanishes on a light page.
+  it('draws the bulk action bar on the host selection-bar material, with no fill of its own', async () => {
+    const materialStyles: unknown[] = [];
+    const mounted = mount(<Harness withActionBar />, {
+      ...presentationHost,
+      renderSelectionBarMaterialSurface: (input) => {
+        materialStyles.push(input.style);
+        return <div data-testid="host-selection-bar-material">{input.children}</div>;
+      },
+    });
+    await chooseRow(mounted.container, 'Bravo');
+    const material = mounted.container.querySelector('[data-testid="host-selection-bar-material"]');
+    expect(material?.textContent).toContain('1 selected');
+    expect(material?.textContent).toContain('Attach all');
+    const flattened = Object.assign({}, ...[materialStyles.at(-1)].flat(Infinity).filter(Boolean)) as Record<string, unknown>;
+    expect(flattened.backgroundColor).toBeUndefined();
     mounted.unmount();
   });
 

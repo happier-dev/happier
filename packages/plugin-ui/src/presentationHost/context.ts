@@ -355,6 +355,11 @@ export type PluginUiPresentationHost = Readonly<{
   renderEntityFlatReorderList?(input: EntityFlatReorderListProps): ReactNode;
   /** The incumbent host material owner; no settings or platform policy enters the author API. */
   renderMaterialSurface?: import('../presentation/layout/Surface.js').HappierMaterialSurfaceRender;
+  /**
+   * The material the one selection bar floats on over its page (the floating edge and lift), the same the host hands
+   * its own bars, so a plugin's bar and core's are one surface. Absent, the bar paints `renderMaterialSurface`.
+   */
+  renderSelectionBarMaterialSurface?: import('../presentation/layout/Surface.js').HappierMaterialSurfaceRender;
   /** Concrete paint from the same host material owner, for native secondary controls. */
   resolveMaterialColor?(input: Readonly<{ color: string; role?: HappierMaterialRole; nested: boolean; translucentColor?: string }>): string;
   /** Incumbent platform image decoder; Session-media acquisition remains in the mounted host API. */
