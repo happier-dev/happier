@@ -36,9 +36,10 @@ export function useConnectServicesSetupItem(input: Readonly<{ layout: 'card' | '
     const { indexModel } = useConnectedServicesIndex({ agents: 'cached' });
     const { hidden, dismiss } = useHomeSetupDismissals();
     const [target, setTarget] = React.useState<ConnectedServiceSetupTarget | null>(null);
-    const catalog = React.useMemo(() => buildConnectedServiceSetupCatalog(indexModel), [indexModel]);
     const hasAccounts = indexModel.sheets.some((sheet) => sheet.accounts.length > 0);
     const offer = selectHomeConnectInvitations({ connectable: indexModel.connectable, hidden, hasAccounts });
+    const offered = offer.kind !== 'none';
+    const catalog = React.useMemo(() => offered ? buildConnectedServiceSetupCatalog(indexModel) : [], [indexModel, offered]);
     return buildConnectServicesSetupItem({ offer, catalog, layout: input.layout, target, setTarget, dismiss });
 }
 

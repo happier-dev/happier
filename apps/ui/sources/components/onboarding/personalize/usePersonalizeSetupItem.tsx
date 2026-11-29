@@ -35,13 +35,11 @@ const SIDE_BY_SIDE_MIN_WIDTH_PX = 720;
  * or dismissed hides `setup:personalize` through the Home setup owner (Customize brings it back).
  */
 export function usePersonalizeSetupItem(input: Readonly<{
-    hidden: ReadonlySet<string>;
     onDismiss: (stepId: string) => void;
-}>): SetupBlockItem | null {
+}>): SetupBlockItem {
     const progress = usePersonalizeProgress();
     const openFlow = useOpenPersonalize();
     const phone = useDeviceType() === 'phone';
-    if (input.hidden.has(PERSONALIZE_SETUP_ENTRY_ID)) return null;
     const card = resolvePersonalizeCardProgress(progress);
     const total = PERSONALIZE_STEPS.length;
     const title = t(HOME_SETUP_STEP_TITLES[PERSONALIZE_SETUP_ENTRY_ID]);

@@ -44,9 +44,11 @@ const noopSubscribe = () => () => {};
  * asking the machine: whatever freshness generation the page last asked under (it bumps one on a
  * transport reconnect). Nothing is known until the page has asked in this launch.
  */
-export function usePluginAdministrationSummary(): PluginAdministrationSummary {
+export function usePluginAdministrationSummary(options?: Readonly<{ enabled?: boolean }>): PluginAdministrationSummary {
     // Reads only the stored target; the Plugins page's chooser owns the choices.
-    const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins, { rows: 'selected' });
+    const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins, {
+        rows: 'selected', enabled: options?.enabled,
+    });
     const target = selection.resolveExecutionTarget();
     const machineId = target?.machine.id ?? null;
     const serverId = target?.serverId ?? null;

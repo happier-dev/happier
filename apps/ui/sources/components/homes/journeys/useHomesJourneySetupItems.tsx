@@ -40,12 +40,16 @@ export function useHomesJourneySetupItems(input: Readonly<{
     onDismiss?: (itemId: string) => void;
     /** Get set up's tiles on a computer, rows on a phone (default `card`). */
     layout?: 'card' | 'row';
+    canShow?: (itemId: string) => boolean;
 }> = {}): readonly SetupBlockItem[] {
     const router = useRouter();
     const journeyHomes = useJourneyHomes();
-    const alreadyUse = readAlreadyUseHappierOffer(journeyHomes);
+    const { canShow } = input;
+    const alreadyUse = canShow?.(HOMES_JOURNEY_SETUP_ITEM_IDS.alreadyUse) !== false
+        && readAlreadyUseHappierOffer(journeyHomes);
     const reconcile = useHomesReconcileStateFromHomes(journeyHomes);
-    const nudge = useLaptopHomeNudgeFacts();
+    const nudgeFacts = useLaptopHomeNudgeFacts();
+    const nudge = canShow?.(HOMES_JOURNEY_SETUP_ITEM_IDS.laptopNudge) !== false ? nudgeFacts : null;
     const service = useJourneyAccountService(alreadyUse || nudge !== null);
     const pathRef = React.useRef<AlreadyUsePath>('service');
     useAutoPresentReconcile(reconcile);
@@ -57,7 +61,7 @@ export function useHomesJourneySetupItems(input: Readonly<{
         presentUseServiceAsHomeSheet({ serviceName: service.name, serviceUrl });
     }, [service.name, serviceUrl]);
 
-    const firstFound = reconcile.offer
+    const firstFound = canShow?.(HOMES_JOURNEY_SETUP_ITEM_IDS.reconcile) !== false && reconcile.offer
         ? reconcile.profiles.find((profile) => resolveServerProfileScopeId(profile) === reconcile.offer?.foundHomeIds[0]) ?? null
         : null;
     const foundCount = reconcile.offer?.foundHomeIds.length ?? 0;

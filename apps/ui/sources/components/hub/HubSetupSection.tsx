@@ -9,7 +9,8 @@ import { useRecoveryKeyReminder } from '@/components/account/useRecoveryKeyRemin
 import { HomePairingPanel } from '@/components/auth/pairing/HomePairingPanel';
 import { useHomesJourneySetupItems } from '@/components/homes/journeys/useHomesJourneySetupItems';
 import { useConnectServicesSetupItem } from '@/components/settings/connectedServices/home/useConnectServicesSetupItem';
-import { useFirstAgentSetupItem } from '@/components/machines/agents/useFirstAgentSetupItem';
+import { HOME_CONNECT_INVITATION_STEP_ID } from '@/components/settings/connectedServices/home/selectHomeConnectInvitations';
+import { FIRST_AGENT_SETUP_STEP_ID, useFirstAgentSetupItem } from '@/components/machines/agents/useFirstAgentSetupItem';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { usePluginAdministrationSummary } from '@/components/settings/plugins/model/pluginAdministrationSummary';
@@ -33,8 +34,10 @@ import { useHomeHubBuiltinWidgetShown } from './layout/useHomeHubArtifactLayout'
 import { homeHasMachine } from '@/components/machines/add/machineAddPaths';
 import { AddMachinePanel } from './setup/AddMachinePanel';
 import { useSetupDevice } from './setup/useSetupDevice';
+import { PERSONALIZE_SETUP_ENTRY_ID } from '@/components/onboarding/personalize/personalizeFlowModel';
 import { usePersonalizeSetupItem } from '@/components/onboarding/personalize/usePersonalizeSetupItem';
-import { useAddNameSetupItem } from '@/components/account/useAddNameSetupItem';
+import { ADD_NAME_SETUP_STEP_ID, useAddNameSetupItem } from '@/components/account/useAddNameSetupItem';
+import { useAskHappierOfferVisible } from '@/components/sessions/bots/useAskHappierOffer';
 import { useAskHappierSetupItem } from '@/components/sessions/bots/useAskHappierSetupItem';
 import { ConnectComputerPanel } from './setup/ConnectComputerPanel';
 import { useTeamSetupItems } from './setup/useTeamSetupItems';
@@ -103,15 +106,13 @@ export const HubSetupSection = React.memo(function HubSetupSection(props: HubSec
 });
 
 /** The entries this device shows, from the canonical owners of each step's truth. */
-function useSetupEntries(presentation: SetupPresentation, openPanelId: string | null = null) {
+function useSetupEntries(presentation: SetupPresentation, openPanelId: string | null = null, isConnectingTerminal = false) {
     const router = useRouter();
     const auth = useAuth();
-    const { hidden, dismiss } = useHomeSetupDismissals();
+    const { settled, hidden, dismiss } = useHomeSetupDismissals();
     const { isComputer, isPhone, tileLayout } = useSetupDevice();
-    const { connectTerminal, isLoading: isConnectingTerminal } = useConnectTerminal();
-    const { processAuthUrl } = useScannedAuthUrlProcessor(TERMINAL_AUTH_URL_PROCESSOR_OPTIONS);
     // Only a machine known to have no installed plugins is an invitation; unknown shows nothing.
-    const plugins = usePluginAdministrationSummary();
+    const plugins = usePluginAdministrationSummary({ enabled: presentation === 'checklist' || (settled && !hidden.has('browsePlugins')) });
     const suggestPlugins = plugins.known && plugins.userInstalled === 0;
     const recoveryKey = useRecoveryKeyReminder({ surface: 'hubTile' });
     // "The Home has a machine" is the add-machine owner's one rule (revoked machines don't count).
@@ -223,24 +224,9 @@ function useSetupEntries(presentation: SetupPresentation, openPanelId: string | 
             router.push('/settings/plugins');
             return;
         }
-        if (id === 'scanTerminal') {
-            await connectTerminal();
-            return;
-        }
-        const url = await Modal.prompt(
-            t('modals.authenticateTerminal'),
-            t('modals.pasteUrlFromTerminal'),
-            {
-                placeholder: t('connect.terminalUrlPlaceholder'),
-                confirmText: t('common.authenticate'),
-            },
-        );
-        if (url?.trim()) {
-            await processAuthUrl(url.trim());
-        }
-    }, [connectTerminal, processAuthUrl, router]);
+    }, [router]);
 
-    return { entries, steps, open, runAction, tileLayout, hidden, dismiss };
+    return { entries, steps, open, runAction, tileLayout, settled, hidden, dismiss };
 }
 
 /**
@@ -270,32 +256,22 @@ function HubSetupTiles(props: HubSectionProps & Readonly<{ onMachineSetupOpenCha
         onMachineSetupOpenChange?.(id === 'addMachine');
     }, [onMachineSetupOpenChange]);
     React.useEffect(() => () => onMachineSetupOpenChange?.(false), [onMachineSetupOpenChange]);
-    const { entries, runAction, tileLayout, hidden, dismiss } = useSetupEntries('tiles', openPanelId);
+    const { entries, runAction, tileLayout, settled, hidden, dismiss } = useSetupEntries('tiles', openPanelId);
     const stable = useKeyedLatestCallbacks();
     const phone = tileLayout === 'row';
+    // A retained pairing or setup form still belongs to the Home that opened it.
+    // Its panel survives a focus change while the next Home's layout settles.
+    const canShow = (id: string) => (settled || openPanelId === id) && !hidden.has(id);
     // The Homes journeys' steps lead the row (lab order: J6 laptop nudge, J2 reconcile, K1 "Already
     // use Happier?"); they share this row's morph and its dismissed-steps store.
-    const journeyItems = useHomesJourneySetupItems({ onDismiss: dismiss, layout: tileLayout });
-    // Connecting Claude or ChatGPT (lab csvc H2): the connected-services owner decides what is offered
-    // and grows its setup panel through this row; it is null when nothing is left to offer.
-    const servicesItem = useConnectServicesSetupItem({ layout: tileLayout });
-    // Capacity's empty state carries the sign-in while Home shows it (58d AF1), so the block steps aside.
+    const journeyItems = useHomesJourneySetupItems({ onDismiss: dismiss, layout: tileLayout, canShow });
     const capacityWidgetShown = useHomeHubBuiltinWidgetShown('usage_capacity');
-    // A composer machine with no agent yet (lab agent-setup H1): the agents owner decides; it leads the row.
-    const firstAgentItem = useFirstAgentSetupItem({ phone });
-    // "Set up voice" (lab voice-moments SA): the Voice setup owner decides; null once Voice is set up.
-    // Its hooks run in their own host, so this row's other inputs never re-run Voice readiness and a
-    // Voice change redraws only its tile.
     const voice = useHostedSetupBlock();
-    const voiceItem = voice.item;
-    // "Personalize Happier" (lab personalize H1): after the steps that connect real work on a
-    // computer, first on a phone where there are fewer of them. Its owner decides; null once done.
-    const personalizeItem = usePersonalizeSetupItem({ hidden, onDismiss: dismiss });
-    // "Ask Happier" (lab b-rail G, D33): an opt-in guide that sets the rest up with the person.
-    const askHappierItem = useAskHappierSetupItem({ layout: tileLayout });
-    // "Add your name" (no lab scene; a direct sign-up is never asked otherwise): the Account name
-    // owner decides; null once the Account has a name or the step is hidden.
-    const addNameItem = useAddNameSetupItem({ layout: tileLayout, hidden, onDismiss: dismiss });
+    const personalize = useHostedSetupBlock();
+    const firstAgent = useHostedSetupBlock();
+    const services = useHostedSetupBlock();
+    const askHappier = useHostedSetupBlock();
+    const addName = useHostedSetupBlock();
     // "Set up for {team}" (lab team-setup L4): one block per Team with a setup this person has not hidden; it leads the row.
     const teamSetupItems = useTeamSetupItems({ layout: tileLayout });
     const visible = entries.filter((entry) => !hidden.has(entry.id));
@@ -327,19 +303,37 @@ function HubSetupTiles(props: HubSectionProps & Readonly<{ onMachineSetupOpenCha
 
     const allItems = [
         ...teamSetupItems,
-        ...(personalizeItem && phone ? [personalizeItem] : []),
-        ...(firstAgentItem ? [firstAgentItem] : []),
-        ...journeyItems.filter((item) => !hidden.has(item.id)),
-        ...(addNameItem ? [addNameItem] : []),
-        ...(voiceItem ? [voiceItem] : []),
+        ...(personalize.item && phone ? [personalize.item] : []),
+        ...(firstAgent.item ? [firstAgent.item] : []),
+        ...journeyItems,
+        ...(addName.item ? [addName.item] : []),
+        ...(voice.item ? [voice.item] : []),
         ...items,
-        ...(personalizeItem && !phone ? [personalizeItem] : []),
-        ...(servicesItem && !capacityWidgetShown ? [servicesItem] : []),
-        ...(askHappierItem ? [askHappierItem] : []),
+        ...(personalize.item && !phone ? [personalize.item] : []),
+        ...(services.item ? [services.item] : []),
+        ...(askHappier.item ? [askHappier.item] : []),
     ];
-    const voiceHost = <VoiceSetupBlockHost layout={tileLayout} store={voice.store} />;
-    if (allItems.length === 0) return voiceHost;
-    return <>{voiceHost}<HubSetupGridView items={allItems} phone={phone} menu={props.menu} onOpenChange={handleOpenChange} /></>;
+    return (
+        <>
+            <VoiceSetupBlockHost layout={tileLayout} store={voice.store} />
+            {canShow(PERSONALIZE_SETUP_ENTRY_ID) ? (
+                <PersonalizeSetupBlockHost store={personalize.store} onDismiss={dismiss} />
+            ) : null}
+            {canShow(FIRST_AGENT_SETUP_STEP_ID) ? (
+                <FirstAgentSetupBlockHost store={firstAgent.store} phone={phone} />
+            ) : null}
+            {!capacityWidgetShown && canShow(HOME_CONNECT_INVITATION_STEP_ID) ? (
+                <ConnectServicesSetupBlockHost store={services.store} layout={tileLayout} />
+            ) : null}
+            <AskHappierSetupBlockHost store={askHappier.store} layout={tileLayout} />
+            {canShow(ADD_NAME_SETUP_STEP_ID) ? (
+                <AddNameSetupBlockHost store={addName.store} layout={tileLayout} hidden={hidden} onDismiss={dismiss} />
+            ) : null}
+            {allItems.length > 0 ? (
+                <HubSetupGridView items={allItems} phone={phone} menu={props.menu} onOpenChange={handleOpenChange} />
+            ) : null}
+        </>
+    );
 }
 
 type HostedSetupBlockStore = Readonly<{
@@ -407,6 +401,54 @@ function VoiceSetupBlockHost(props: Readonly<{
     </React.Suspense> : null;
 }
 
+type SetupBlockHost = Readonly<{ store: HostedSetupBlockStore }>;
+type SetupBlockLayout = 'card' | 'row';
+
+function HostedSetupBlockPublication({ store, item }: SetupBlockHost & Readonly<{ item: SetupBlockItem | null }>) {
+    React.useLayoutEffect(() => { store.set(item); }, [item, store]);
+    React.useLayoutEffect(() => () => store.set(null), [store]);
+    return null;
+}
+
+const PersonalizeSetupBlockHost = React.memo(function PersonalizeSetupBlockHost(
+    props: SetupBlockHost & Readonly<{ onDismiss: (id: string) => void }>,
+) {
+    const item = usePersonalizeSetupItem({ onDismiss: props.onDismiss });
+    return <HostedSetupBlockPublication store={props.store} item={item} />;
+});
+
+const FirstAgentSetupBlockHost = React.memo(function FirstAgentSetupBlockHost(
+    props: SetupBlockHost & Readonly<{ phone: boolean }>,
+) {
+    const item = useFirstAgentSetupItem({ phone: props.phone });
+    return <HostedSetupBlockPublication store={props.store} item={item} />;
+});
+
+const ConnectServicesSetupBlockHost = React.memo(function ConnectServicesSetupBlockHost(
+    props: SetupBlockHost & Readonly<{ layout: SetupBlockLayout }>,
+) {
+    const item = useConnectServicesSetupItem({ layout: props.layout });
+    return <HostedSetupBlockPublication store={props.store} item={item} />;
+});
+
+const AskHappierSetupBlockHost = React.memo(function AskHappierSetupBlockHost(
+    props: SetupBlockHost & Readonly<{ layout: SetupBlockLayout }>,
+) {
+    return useAskHappierOfferVisible() ? <AskHappierSetupBlockContent {...props} /> : null;
+});
+
+function AskHappierSetupBlockContent(props: SetupBlockHost & Readonly<{ layout: SetupBlockLayout }>) {
+    const item = useAskHappierSetupItem({ layout: props.layout });
+    return <HostedSetupBlockPublication store={props.store} item={item} />;
+}
+
+const AddNameSetupBlockHost = React.memo(function AddNameSetupBlockHost(
+    props: SetupBlockHost & Parameters<typeof useAddNameSetupItem>[0],
+) {
+    const item = useAddNameSetupItem(props);
+    return <HostedSetupBlockPublication store={props.store} item={item} />;
+});
+
 function useHostedSetupBlockItem(store: HostedSetupBlockStore): SetupBlockItem | null {
     return React.useSyncExternalStore(store.subscribe, store.get, store.get);
 }
@@ -453,7 +495,28 @@ function renderSetupPanel(panel: SetupEntryPanel, close: () => void, onPhoneComp
 
 /** The Settings Overview checklist: rows with their action under the progress meter. */
 function HubSetupChecklist(props: HubSectionProps) {
-    const { entries, steps, open, runAction } = useSetupEntries('checklist');
+    const { connectTerminal, isLoading } = useConnectTerminal();
+    const { processAuthUrl } = useScannedAuthUrlProcessor(TERMINAL_AUTH_URL_PROCESSOR_OPTIONS);
+    const { entries, steps, open, runAction } = useSetupEntries('checklist', null, isLoading);
+    const runChecklistAction = React.useCallback(async (id: SetupActionId) => {
+        if (id === 'scanTerminal') {
+            await connectTerminal();
+            return;
+        }
+        if (id !== 'enterTerminalUrl') {
+            await runAction(id);
+            return;
+        }
+        const url = await Modal.prompt(
+            t('modals.authenticateTerminal'),
+            t('modals.pasteUrlFromTerminal'),
+            {
+                placeholder: t('connect.terminalUrlPlaceholder'),
+                confirmText: t('common.authenticate'),
+            },
+        );
+        if (url?.trim()) await processAuthUrl(url.trim());
+    }, [connectTerminal, processAuthUrl, runAction]);
     if (entries.length === 0) return null;
     // The meter counts what this device's list is made of: the steps already done (their rows
     // have left) plus every row it shows, so "1 of 3" always matches the rows on screen.
@@ -469,7 +532,7 @@ function HubSetupChecklist(props: HubSectionProps) {
             )}
         >
             {entries.map((entry) => (
-                <SetupRow key={entry.id} entry={entry} onAction={runAction} />
+                <SetupRow key={entry.id} entry={entry} onAction={runChecklistAction} />
             ))}
         </ItemGroup>
     );

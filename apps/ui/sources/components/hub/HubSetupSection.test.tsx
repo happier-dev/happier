@@ -167,7 +167,7 @@ afterEach(async () => {
     // one shared state is driven through its storage boundary (`state.dismissed`) in case order.
 });
 
-async function renderSection(presentation?: 'tiles' | 'checklist', children?: React.ReactNode) {
+async function renderSection(presentation?: 'tiles' | 'checklist', children?: React.ReactNode, onCommit?: () => void) {
     if (!connection) {
         artifact.seed({ v: 1, items: [], ...state.layout });
         await loadSyncSingletonForTests();
@@ -194,8 +194,12 @@ async function renderSection(presentation?: 'tiles' | 'checklist', children?: Re
     storage.setState({ isDataReady: true, profile, profileScope: scope, settingsScope: scope, machines: Object.fromEntries(state.machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [scope.serverId]: state.machines }, machineListStatusByServerId: { [scope.serverId]: state.machineListSettled ? 'idle' : 'loading' } });
     // Both hubs are pages: the checklist's progress lives in the page section header.
+    const section = <HubSetupSection presentation={presentation} />;
     const screen = await renderScreen(
-        <AccountShell><ListPresentationProvider value="page"><HubSetupSection presentation={presentation} />{children}</ListPresentationProvider></AccountShell>,
+        <AccountShell><ListPresentationProvider value="page">
+            {onCommit ? <React.Profiler id="home-setup" onRender={onCommit}>{section}</React.Profiler> : section}
+            {children}
+        </ListPresentationProvider></AccountShell>,
     );
     await flushHookEffects({ cycles: 3 });
     return screen;
@@ -643,13 +647,22 @@ describe('HubSetupSection on Home (tiles)', () => {
             expect(screen.findByTestId('hub-setup.personalize-panel')).toBeNull();
         });
 
-        it('dismissing hides setup:personalize on the Account layout', async () => {
+        it('releases Personalize progress demand after dismissing the Home tile', async () => {
             state.dismissed = true;
-            const screen = await renderSection();
+            let commits = 0;
+            const screen = await renderSection('tiles', undefined, () => { commits += 1; });
+            expect(screen.findByTestId('hub-setup.personalize')).toBeTruthy();
             await act(async () => { screen.pressByTestId('hub-setup.personalize.dismiss'); });
             await flushHookEffects({ cycles: 2 });
             expect(artifact.layout().hidden).toEqual(['setup:personalize']);
             expect(screen.findByTestId('hub-setup.personalize')).toBeNull();
+
+            const settledCommits = commits;
+            expect(settledCommits).toBeGreaterThan(0);
+            await act(async () => {
+                personalizeProgressState.set('progress', { savedSteps: ['look'], resumeAt: 'conversation' });
+            });
+            expect(commits - settledCommits).toBe(0);
         });
     });
 });

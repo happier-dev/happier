@@ -61,10 +61,10 @@ export function useFirstAgentSetupItem(input: Readonly<{ phone: boolean }>): Set
     // and the machine page own the probes that fill them.
     const inventory = useMachineAgents({ serverId, machineId, load: false });
     const { hidden, dismiss } = useHomeSetupDismissals();
-    const machineName = useServerScopedMachine(serverId, machineId, getMachineSentenceName);
     const needed = machineId !== null
         && shouldOfferFirstAgentSetup(inventory)
         && !hidden.has(FIRST_AGENT_SETUP_STEP_ID);
+    const machineName = useServerScopedMachine(serverId, needed ? machineId : null, getMachineSentenceName);
     const agents = inventory.agents;
     return React.useMemo((): SetupBlockItem | null => {
         if (!needed || !machineId) return null;
