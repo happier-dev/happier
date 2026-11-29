@@ -12,7 +12,7 @@ import { publishRuntimePayloadPermissions } from './runtimePayloadPermissions';
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
     return { ...actual, chmod: vi.fn(actual.chmod), copyFile: vi.fn(actual.copyFile), cp: vi.fn(actual.cp),
-        open: vi.fn(actual.open), rename: vi.fn(actual.rename) };
+        lstat: vi.fn(actual.lstat), open: vi.fn(actual.open), rename: vi.fn(actual.rename) };
 });
 
 describe('replaceRuntimePayloadTree', () => {
@@ -23,10 +23,12 @@ describe('replaceRuntimePayloadTree', () => {
         const workspace = await mkdtemp(join(tmpdir(), 'happier-publish-runtime-tree-'));
         const sourcePath = join(workspace, 'private-extraction');
         const destinationPath = join(workspace, 'versions', 'local-digest');
+        const supportFileCount = 40;
+        const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
         try {
             await mkdir(sourcePath);
             await chmod(sourcePath, 0o755);
-            for (let i = 0; i < 12; i++) {
+            for (let i = 0; i < supportFileCount; i++) {
                 const path = join(sourcePath, `support-${i}`);
                 await writeFile(path, 'support');
                 await chmod(path, 0o644);
@@ -35,6 +37,20 @@ describe('replaceRuntimePayloadTree', () => {
             await writeFile(binary, 'executable');
             await chmod(binary, 0o700);
             vi.clearAllMocks();
+            let pending = 0;
+            let peakPending = 0;
+            vi.mocked(lstat).mockImplementation(async (path, options) => {
+                if (!String(path).startsWith(join(sourcePath, 'support-'))) return await actual.lstat(path, options);
+                pending += 1;
+                peakPending = Math.max(peakPending, pending);
+                // A slow metadata request must not serialize the remaining siblings.
+                try {
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    return await actual.lstat(path, options);
+                } finally {
+                    pending -= 1;
+                }
+            });
             await replaceRuntimePayloadTree({ sourcePath, destinationPath, consumeSourcePath: true,
                 sourcePathAlreadyFiltered: true, existingDestinationPolicy: 'require-identical',
                 onTempReady: publishRuntimePayloadPermissions });
@@ -43,10 +59,13 @@ describe('replaceRuntimePayloadTree', () => {
             expect(cp).not.toHaveBeenCalled();
             expect(copyFile).not.toHaveBeenCalled();
             expect(open).not.toHaveBeenCalled();
+            expect(peakPending).toBeGreaterThan(1);
+            expect(peakPending).toBeLessThan(supportFileCount);
             await expect(lstat(join(destinationPath, 'happier'))).resolves.toMatchObject({ mode: 0o100755 });
             await expect(readFile(join(destinationPath, 'support-11'), 'utf8')).resolves.toBe('support');
             expect(existsSync(sourcePath)).toBe(false);
         } finally {
+            vi.mocked(lstat).mockImplementation(actual.lstat);
             await rm(workspace, { recursive: true, force: true });
         }
     });
