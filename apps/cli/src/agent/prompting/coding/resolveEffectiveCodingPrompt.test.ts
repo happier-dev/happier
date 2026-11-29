@@ -12,7 +12,7 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
-import { HAPPIER_VISUAL_ACTION_GUIDANCE, HAPPIER_VISUAL_AUTHORING_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
+import { HAPPIER_VISUAL_ACTION_GUIDANCE, HAPPIER_VISUAL_AUTHORING_GUIDANCE, HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 
 import {
   resolveAgentCompositionPromptText,
@@ -116,7 +116,54 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(result.text).toContain(HAPPIER_VISUAL_AUTHORING_GUIDANCE);
     expect(result.text.indexOf(HAPPIER_VISUAL_AUTHORING_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_AUTHORING_GUIDANCE));
     expect(result.text.indexOf(HAPPIER_VISUAL_ACTION_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_ACTION_GUIDANCE));
+    expect(result.text).toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
   });
+
+  it.each(['native_mcp', 'shell_bridge'] as const)('keeps visual mechanics but drops the when-to-show triggers when visual suggestions are off through %s', async toolDelivery => {
+    const result = await resolveEffectiveCodingPromptPlan({ toolDelivery, profileId: null,
+      settings: { codingPromptBehaviorV1: { visualSuggestions: false } },
+      memoryRecallGuidanceEnabled: false, toolDeliverySessionId: 'visual-session', toolDeliveryDirectory: '/repo' });
+    expect(result.text).toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
+    expect(result.text).toContain(HAPPIER_VISUAL_AUTHORING_GUIDANCE);
+    expect(result.text).not.toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
+  });
+
+  it('composes Session status and decision request guidance from the Account switches', async () => {
+    const text = async (codingPromptBehaviorV1: Record<string, unknown>) => (await resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', profileId: null, agentId: 'claude', settings: { codingPromptBehaviorV1 },
+      memoryRecallGuidanceEnabled: false })).text;
+    const defaults = await text({});
+    expect(defaults).toContain('## Session status');
+    expect(defaults).toContain('## Ask for a decision');
+    const off = await text({ sessionStatusGuidance: false, decisionRequests: false });
+    expect(off).not.toContain('## Session status');
+    expect(off).not.toContain('## Ask for a decision');
+    expect(off).toContain('## Plan steps');
+  });
+
+  it.each(['claude', 'grok'])('omits plan steps for %s when the Account turned plan guidance off', async agentId => {
+    const result = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', profileId: null, agentId,
+      settings: { codingPromptBehaviorV1: { planStepsGuidance: false } }, memoryRecallGuidanceEnabled: false });
+    expect(result.text).not.toContain('## Plan steps');
+  });
+
+  it('asks each Agent to keep its plan through the source its manifest declares, never two plans', async () => {
+    const plan = (agentId: string, extra: Readonly<{ disableTodos?: boolean }> = {}) => resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', settings: {}, profileId: null, memoryRecallGuidanceEnabled: false, agentId, ...extra,
+    });
+    // Claude declares a native todo source: keep that plan, never a second Happier checklist.
+    const claude = (await plan('claude')).text;
+    expect(claude).toContain('## Plan steps');
+    expect(claude).toContain('keep your own plan or todo list current');
+    expect(claude).not.toContain('session_tasks_set');
+    // Grok declares goals only: the Happier checklist is the plan.
+    const grok = (await plan('grok')).text;
+    expect(grok).toContain('## Plan steps');
+    expect(grok).toContain('session_tasks_set');
+    // Todos disabled for the Session: no plan guidance at all.
+    expect((await plan('claude', { disableTodos: true })).text).not.toContain('## Plan steps');
+  });
+
   it('keeps unreproducible prepared plugin plans inspectable in a native user echo', async () => {
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', settings: {}, profileId: null,
       memoryRecallGuidanceEnabled: false,
@@ -216,7 +263,8 @@ describe('resolveEffectiveCodingPromptText', () => {
       profileId: profile.id, profileCatalog, baseOverride: null, memoryRecallGuidanceEnabled: false,
       toolDelivery: 'native_mcp' } satisfies ResolveEffectiveCodingPromptArgs;
     const plan = await resolveEffectiveCodingPromptPlan(args);
-    expect(plan.codingPromptBehavior).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false });
+    expect(plan.codingPromptBehavior).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false,
+      planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
   });
 
   it('composes the first child prompt from its complete spawn role snapshot rather than changed Account instructions', async () => {

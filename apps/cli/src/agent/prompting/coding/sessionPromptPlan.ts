@@ -48,6 +48,10 @@ function readPromptPreparationSettingsBasis(settings: Record<string, unknown> | 
     sessionCompactionToolAvailable: behavior.sessionCompactionNudge && isSessionAgentToolAvailable({
       accountSettings: settings ?? {}, codingPromptBehavior: behavior, toolName: 'session_compact',
     }),
+    // Plan-step guidance names the Happier checklist only while its tool is available.
+    sessionTasksToolAvailable: isSessionAgentToolAvailable({
+      accountSettings: settings ?? {}, codingPromptBehavior: behavior, toolName: 'session_tasks_set',
+    }),
     profiles: profileId ? settings?.profiles : undefined,
     profileEnabled: profileId && enabledById && typeof enabledById === 'object'
       ? Reflect.get(enabledById, profileId) : undefined,

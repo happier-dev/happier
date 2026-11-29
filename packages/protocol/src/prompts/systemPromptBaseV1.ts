@@ -59,9 +59,17 @@ export interface HappierSessionTitleGuidanceV1Options {
   preferredToolName?: string;
 }
 
+/**
+ * Where this Session's plan steps come from. The caller resolves it from the Agent's declared work-state sources:
+ * `native_plan` when the Agent publishes its own todo/task list (Happier already reads it), `happier_tasks` when it
+ * does not and the Happier checklist tool is available. Absent means no plan guidance (e.g. todos disabled); the Account `planStepsGuidance` switch can also turn it off.
+ */
+export type HappierSessionTaskGuidanceV1 = 'native_plan' | 'happier_tasks';
+
 export interface HappierBaseSystemPromptV1Options extends HappierSessionTitleGuidanceV1Options {
   sessionCompactionToolAvailable?: boolean;
   sessionCompactionToolName?: string;
+  sessionTaskGuidance?: HappierSessionTaskGuidanceV1;
 }
 
 const HAPPIER_SESSION_COMPACTION_NUDGE_V1 = 'In long sessions, when you finish a large piece of work and are about to move to a different one, call `session_compact`.';
@@ -152,6 +160,19 @@ const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1 = trimIdent(`
   Use session_status_set_reason for a short note when it helps the user see what is happening now or what is blocking you. Use session_status_set_progress when you know how many units are done and the total. Update the note and count when the facts change. Use session_status_clear when the note and count no longer describe the session.
 `);
 
+// One plan per Session: an Agent with its own plan tool keeps that one (never a second Happier checklist beside it).
+const HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1 = trimIdent(`
+  ## Plan steps
+
+  For work with several distinct steps, keep your own plan or todo list current. Happier shows it to the user and groups the transcript by step. Write the steps before you start, keep exactly one step in progress, mark each step complete as soon as it is done, and keep step titles stable when you update the list.
+`);
+
+const HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1 = trimIdent(`
+  ## Plan steps
+
+  For work with several distinct steps, keep a checklist with session_tasks_set. Happier shows it to the user and groups the transcript by step. Set the steps before you start, keep exactly one step in progress (status \`active\`), mark each step \`complete\` as soon as it is done, and keep step titles stable. Pass the complete ordered list on every update, and an empty list when the checklist no longer applies.
+`);
+
 const HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1 = trimIdent(`
   ## Ask for a decision
 
@@ -164,7 +185,12 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<HappierBaseSystem
   const titleGuidance = buildHappierSessionTitleGuidanceV1(args);
   if (titleGuidance) blocks.push(titleGuidance);
   if (isSessionHappierToolsEnabled(args?.sessionMetadata)) {
-    blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1, HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1);
+    const behavior = resolveCodingPromptBehaviorV1(args?.settings);
+    if (behavior.sessionStatusGuidance) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1);
+    const taskGuidance = behavior.planStepsGuidance ? args?.sessionTaskGuidance : undefined;
+    if (taskGuidance === 'native_plan') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1);
+    if (taskGuidance === 'happier_tasks') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1);
+    if (behavior.decisionRequests) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1);
   }
   if (resolveCodingPromptBehaviorV1(args?.settings).sessionCompactionNudge
     && args?.sessionCompactionToolAvailable === true && isSessionHappierToolsEnabled(args.sessionMetadata)) {
@@ -206,6 +232,8 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     `${predecessorInitial}\n\nCall the title tool again if the task changes significantly.`,
     predecessorInitial,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_PREDECESSOR_V1,

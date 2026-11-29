@@ -1380,8 +1380,21 @@ describe('accountSettings', () => {
       v: 1,
       sessionTitleUpdates: 'initial',
       sessionCompactionNudge: false,
+      planStepsGuidance: true,
+      visualSuggestions: true,
+      sessionStatusGuidance: true,
+      decisionRequests: true,
       responseOptions: 'agent',
     });
+  });
+
+  it('keeps the plan, visual, status and decision switches on unless explicitly turned off', () => {
+    const off = { planStepsGuidance: false, visualSuggestions: false, sessionStatusGuidance: false, decisionRequests: false };
+    expect(accountSettingsParse({ codingPromptBehaviorV1: off }).codingPromptBehaviorV1).toMatchObject(off);
+    for (const malformed of [{ planStepsGuidance: 'no' }, { visualSuggestions: 0 }, { sessionStatusGuidance: 'no' }, { decisionRequests: 1 }]) {
+      expect(accountSettingsParse({ codingPromptBehaviorV1: malformed }).codingPromptBehaviorV1)
+        .toMatchObject({ planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
+    }
   });
 
   it('normalizes legacy agent-managed title updates to ongoing title updates', () => {
@@ -1397,6 +1410,10 @@ describe('accountSettings', () => {
       v: 1,
       sessionTitleUpdates: 'ongoing',
       sessionCompactionNudge: false,
+      planStepsGuidance: true,
+      visualSuggestions: true,
+      sessionStatusGuidance: true,
+      decisionRequests: true,
       responseOptions: 'agent',
     });
   });
@@ -1414,6 +1431,10 @@ describe('accountSettings', () => {
       v: 1,
       sessionTitleUpdates: 'initial',
       sessionCompactionNudge: false,
+      planStepsGuidance: true,
+      visualSuggestions: true,
+      sessionStatusGuidance: true,
+      decisionRequests: true,
       responseOptions: 'agent',
     });
   });
@@ -1431,6 +1452,10 @@ describe('accountSettings', () => {
       v: 1,
       sessionTitleUpdates: 'disabled',
       sessionCompactionNudge: false,
+      planStepsGuidance: true,
+      visualSuggestions: true,
+      sessionStatusGuidance: true,
+      decisionRequests: true,
       responseOptions: 'disabled',
     });
   });

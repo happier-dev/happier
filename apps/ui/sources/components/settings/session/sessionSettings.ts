@@ -84,6 +84,10 @@ const SESSION_PAGE = defineSettingsPage({
             settings: {
                 renameSessions: {},
                 suggestCompaction: {},
+                planStepsGuidance: {},
+                visualSuggestions: {},
+                sessionStatusGuidance: {},
+                decisionRequests: {},
                 suggestReplyOptions: { storage: responseOptionsStorage },
             },
         },

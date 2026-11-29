@@ -17,7 +17,7 @@ import {
   resolveCliPromptStackSystemAppendBlocks,
   type CliPromptStackSystemAppendInput,
 } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
-import { resolveCodingProviderBehaviorBlocks } from './providerPromptBehaviorRegistry';
+import { resolveCodingProviderBehaviorBlocks, resolveCodingSessionTaskGuidance } from './providerPromptBehaviorRegistry';
 import { resolveCodingToolDeliveryBlocks } from './toolDeliveryPromptRegistry';
 import { loadAccountLaunchProfileArtifacts, readProfileCollectionFromAccountSnapshot, readProfileSettingsForAccount } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { isSessionAgentChangeTitleToolAvailable, isSessionAgentToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
@@ -326,6 +326,11 @@ export async function resolveEffectiveCodingPromptPlan(
     sessionCompactionToolAvailable: codingPromptBehavior.sessionCompactionNudge && (toolDelivery === 'native_mcp' || toolDelivery === 'native_extension')
       && isSessionAgentToolAvailable({ accountSettings: settings, codingPromptBehavior, toolName: 'session_compact' }),
     sessionCompactionToolName: toolDelivery === 'native_extension' ? 'session_compact' : 'mcp__happier__session_compact',
+    sessionTaskGuidance: resolveCodingSessionTaskGuidance({
+      agentId: args.agentId,
+      disableTodos: args.disableTodos,
+      happierTasksToolAvailable: isSessionAgentToolAvailable({ accountSettings: settings, codingPromptBehavior, toolName: 'session_tasks_set' }),
+    }),
     createdAsBot: args.createdAsBot,
     sessionMetadata: args.sessionMetadata,
     ...(args.sessionTitled === undefined ? {} : { sessionTitled: args.sessionTitled }),

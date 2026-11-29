@@ -1,5 +1,5 @@
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
-import { resolveCodingPromptSessionTitleUpdatesModeV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import {
   formatProjectComputeAgentGuidanceV1,
   type ProjectComputeAgentGuidanceInputV1,
@@ -7,7 +7,7 @@ import {
 import type { AgentToolsDelivery, PromptBlockV1 } from '@happier-dev/protocol';
 
 import { buildHappierToolsPromptAppendix } from '@/agent/tools/happierTools/runtime/buildHappierToolsPromptAppendix';
-import { HAPPIER_VISUAL_ACTION_GUIDANCE, HAPPIER_VISUAL_AUTHORING_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
+import { HAPPIER_VISUAL_ACTION_GUIDANCE, buildHappierVisualAuthoringGuidance } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 
 export function resolveCodingToolDeliveryBlocks(args: Readonly<{
   delivery: AgentToolsDelivery;
@@ -26,6 +26,7 @@ export function resolveCodingToolDeliveryBlocks(args: Readonly<{
   projectComputeGuidance?: ProjectComputeAgentGuidanceInputV1 | null;
 }>): PromptBlockV1[] {
   if (args.delivery === 'unsupported' || !isSessionHappierToolsEnabled(args.sessionMetadata)) return [];
+  const behavior = resolveCodingPromptBehaviorV1(args.settings);
 
   const formattedComputeGuidance = args.projectComputeGuidance
     ? formatProjectComputeAgentGuidanceV1(args.projectComputeGuidance)
@@ -48,7 +49,7 @@ export function resolveCodingToolDeliveryBlocks(args: Readonly<{
   if (args.delivery !== 'shell_bridge') return [scmGuidance, ...projectComputeGuidanceBlocks, {
     id: 'tool_delivery.visual_actions',
     scope: 'tool_delivery',
-    text: `${HAPPIER_VISUAL_AUTHORING_GUIDANCE}\n\n${HAPPIER_VISUAL_ACTION_GUIDANCE}`,
+    text: `${buildHappierVisualAuthoringGuidance({ visualSuggestions: behavior.visualSuggestions })}\n\n${HAPPIER_VISUAL_ACTION_GUIDANCE}`,
   }, ...(args.codeMode?.bootstrap ? [{
     id: 'tool_delivery.session_tool_discovery', scope: 'tool_delivery' as const,
     text: `Use \`tools_search\` to find Actions and configured tools, \`tools_describe\` to read their inputs, and \`tools_call\` to invoke them. Each tool retains its own approval policy.${deferredSuffix}`,
@@ -64,7 +65,8 @@ export function resolveCodingToolDeliveryBlocks(args: Readonly<{
       text: buildHappierToolsPromptAppendix({
         sessionId: args.sessionId,
         directory: args.directory,
-        sessionTitleUpdatesMode: resolveCodingPromptSessionTitleUpdatesModeV1(args.settings),
+        sessionTitleUpdatesMode: behavior.sessionTitleUpdates,
+        visualSuggestions: behavior.visualSuggestions,
         sessionTitleToolAvailable: args.sessionTitleToolAvailable,
         createdAsBot: args.createdAsBot,
         sessionMetadata: args.sessionMetadata,

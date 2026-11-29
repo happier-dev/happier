@@ -35,15 +35,18 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
     const settings = { codingPromptBehaviorV1: { v: 1, sessionTitleUpdates: 'initial', responseOptions: 'agent' },
       profiles: [launchProfile({ sessionTitleUpdates: 'disabled' })] };
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: profile.id, selectedProfile: profile }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false });
+      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: profile.id, selectedProfile: null }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'agent', sessionCompactionNudge: false });
+      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
   });
   it('returns the Account default when no profile is selected', () => {
     expect(resolveEffectiveCodingPromptBehaviorV1({
       settings: { codingPromptBehaviorV1: { v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled' } },
       profileId: null,
-    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false });
+    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
   });
 
   it.each([
@@ -52,7 +55,8 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
     { codingPromptBehaviorV1: { sessionTitleUpdates: 'invalid' } },
   ])('defaults absent or invalid Account title preferences to session start for %j', (settings) => {
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: null }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'agent', sessionCompactionNudge: false });
+      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
     expect(DEFAULT_CODING_PROMPT_BEHAVIOR_V1.sessionTitleUpdates).toBe('initial');
   });
 
@@ -63,7 +67,8 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
         profiles: [launchProfile({ sessionTitleUpdates: 'disabled' })],
       },
       profileId: 'focused',
-    })).toEqual({ v: 1, sessionTitleUpdates: 'disabled', responseOptions: 'agent', sessionCompactionNudge: false });
+    })).toEqual({ v: 1, sessionTitleUpdates: 'disabled', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
   });
 
   it.each(['owner', 'view'] as const)('resolves the selected %s published profile through the authorized Artifact collection', (access) => {
@@ -75,9 +80,11 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
       profiles: access === 'owner' ? [{ artifactId: artifact.artifactId }] : [] };
     const input = { settings, profileId: 'focused', artifactsById: new Map([[artifact.artifactId, artifact]]) };
     expect(resolveEffectiveCodingPromptBehaviorV1(input))
-      .toEqual({ v: 1, sessionTitleUpdates: 'disabled', responseOptions: 'disabled', sessionCompactionNudge: false });
+      .toEqual({ v: 1, sessionTitleUpdates: 'disabled', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
     expect(resolveEffectiveCodingPromptBehaviorV1({ ...input, artifactsById: new Map() }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false });
+      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
   });
 
   it('inherits every key the profile does not override', () => {
@@ -87,7 +94,8 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
         profiles: [launchProfile({})],
       },
       profileId: 'focused',
-    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false });
+    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
   });
 
   it('applies the moving predecessor legacy profile override through the canonical collection reader', () => {
@@ -114,7 +122,8 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
         }],
       },
       profileId: 'remote-dev-profile',
-    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false });
+    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
   });
 
   it('ignores an unknown profile id and a profile that expresses no override', () => {
@@ -123,8 +132,10 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
       profiles: [launchProfile(undefined)],
     };
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: 'missing' }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'agent', sessionCompactionNudge: false });
+      .toEqual({ v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: 'focused' }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'agent', sessionCompactionNudge: false });
+      .toEqual({ v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      sessionStatusGuidance: true, decisionRequests: true });
   });
 });

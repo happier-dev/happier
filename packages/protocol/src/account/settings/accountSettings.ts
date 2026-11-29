@@ -2298,6 +2298,10 @@ const ACCOUNT_SETTING_CANDIDATES = {
             return {
                 sessionTitleUpdates: parsed.sessionTitleUpdates,
                 sessionCompactionNudge: parsed.sessionCompactionNudge,
+                planStepsGuidance: parsed.planStepsGuidance,
+                visualSuggestions: parsed.visualSuggestions,
+                sessionStatusGuidance: parsed.sessionStatusGuidance,
+                decisionRequests: parsed.decisionRequests,
                 responseOptions: parsed.responseOptions,
             };
         },

@@ -126,6 +126,10 @@ describe('settings', () => {
                 v: 1,
                 sessionTitleUpdates: 'initial',
                 sessionCompactionNudge: false,
+                planStepsGuidance: true,
+                visualSuggestions: true,
+                sessionStatusGuidance: true,
+                decisionRequests: true,
                 responseOptions: 'agent',
             });
         });

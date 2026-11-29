@@ -15,11 +15,19 @@ export const CodingPromptBehaviorV1Schema = lazyZodSchema(() => z.catch(z
     v: z._default(z.literal(1), 1),
     sessionTitleUpdates: z._default(CodingPromptSessionTitleUpdatesInputV1Schema, 'initial'),
     sessionCompactionNudge: z._default(z.boolean(), false),
+    planStepsGuidance: z._default(z.boolean(), true),
+    visualSuggestions: z._default(z.boolean(), true),
+    sessionStatusGuidance: z._default(z.boolean(), true),
+    decisionRequests: z._default(z.boolean(), true),
     responseOptions: z._default(CodingPromptBehaviorModeV1Schema, 'agent'),
   }), {
     v: 1,
     sessionTitleUpdates: 'initial',
     sessionCompactionNudge: false,
+    planStepsGuidance: true,
+    visualSuggestions: true,
+    sessionStatusGuidance: true,
+    decisionRequests: true,
     responseOptions: 'agent',
   }));
 

@@ -1,6 +1,10 @@
-export const HAPPIER_VISUAL_AUTHORING_GUIDANCE = `## Showing visuals
+/** When to offer a visual unprompted; the Account `visualSuggestions` switch removes only this paragraph. */
+export const HAPPIER_VISUAL_SUGGESTION_GUIDANCE = 'Show a visual when it says more than prose would: a trend or comparison as a chart, a set of comparable records as a table, a structure you changed or explained (architecture, data flow, before and after) as a Mermaid diagram, and anything to explore or interact with as HTML. Otherwise answer in plain prose.';
 
-When a visual communicates the result better, prefer typed declarative charts and tables. Charts map neutral rows through typed x/series/value fields: bar stacks values, area stacks ribbons, and line draws independent series. Each x/series pair names one observation; omit missing observations rather than inventing zero. Existing x/y charts remain the single-series form. Use an HTML bundle otherwise: a self-contained entrypoint plus relative assets, not an HTML-string item. A workspace file or folder can be acquired through the Action's workspace source. Do not start a browser, preview server or screenshot loop to validate declarative content; use the tool's validation result.
+/** How to show a visual; always delivered so an explicit request still works. */
+export const HAPPIER_VISUAL_AUTHORING_GUIDANCE = `A \`mermaid\` code block in your Markdown reply renders as a diagram in the transcript; it needs no visual item.
+
+For charts and tables, prefer typed declarative visuals. Charts map neutral rows through typed x/series/value fields: bar stacks values, area stacks ribbons, and line draws independent series. Each x/series pair names one observation; omit missing observations rather than inventing zero. Existing x/y charts remain the single-series form. Use an HTML bundle otherwise: a self-contained entrypoint plus relative assets, not an HTML-string item. A workspace file or folder can be acquired through the Action's workspace source. Do not start a browser, preview server or screenshot loop to validate declarative content; use the tool's validation result.
 
 Show a visual by calling \`action_execute\` with \`actionId: "session.board.item.upsert"\` and its structured \`input\`. The normal destination is the transcript; \`board\` or \`both\` needs an explicit first placement. Pin/Unpin changes the same item's layout, not a second copy. Keep its stable item id and use the returned exact revision when updating.
 
@@ -9,6 +13,11 @@ In HTML, Happier's own controls need no import: wrap native elements in \`happie
 After a successful visual, do not restate its contents in prose. A short conclusion or necessary caveat is enough. If admission fails or needs approval, report that outcome; do not claim the visual was shown.
 
 HTML declares no network by default, exact \`networkOrigins\` for bounded access, or \`network: 'open'\` for open access. The user's agent HTML network setting controls new creation: \`allowed\` honors the declaration (the default), \`ask\` requires approval for network, and \`off\` creates a no-network copy with an \`agent_html_network_off\` notice. Missing or malformed settings fail closed to \`ask\`. This setting does not silently rewrite existing visuals. Changing existing HTML's network consequence defaults to approval under the user's explicit Actions policy. Network access never authorizes Actions or Resources: every bridge request still runs with the current viewer's ordinary authority.`;
+
+export function buildHappierVisualAuthoringGuidance(args: Readonly<{ visualSuggestions?: boolean }> = {}): string {
+  return ['## Showing visuals', ...(args.visualSuggestions === false ? [] : [HAPPIER_VISUAL_SUGGESTION_GUIDANCE]),
+    HAPPIER_VISUAL_AUTHORING_GUIDANCE].join('\n\n');
+}
 
 export const HAPPIER_VISUAL_ACTION_GUIDANCE = `Show visuals with a direct structured \`action_execute\` call. For example: \`{"actionId":"session.board.item.upsert","input":{"itemId":"release-checklist","expectedItemRevision":null,"destination":"transcript","item":{"v":1,"title":"Release checklist","frame":"card","height":{"mode":"auto","fallback":"regular"},"source":{"kind":"declarative","document":{"version":1,"root":{"kind":"markdown","text":"- Review changes\\n- Run checks"}}}}}}\`. Keep the item id and returned exact revision for updates.
 

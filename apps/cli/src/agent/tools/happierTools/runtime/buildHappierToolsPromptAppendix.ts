@@ -1,5 +1,5 @@
 import { buildHappierToolsShellBridgeCommand } from '@/agent/tools/happierTools/runtime/buildHappierToolsShellBridgeCommand';
-import { HAPPIER_VISUAL_ACTION_GUIDANCE, HAPPIER_VISUAL_AUTHORING_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
+import { HAPPIER_VISUAL_ACTION_GUIDANCE, buildHappierVisualAuthoringGuidance } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 import { DEFAULT_CODING_PROMPT_BEHAVIOR_V1, type CodingPromptSessionTitleUpdatesModeV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { buildHappierSessionTitleGuidanceV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -8,6 +8,8 @@ export function buildHappierToolsPromptAppendix(params: Readonly<{
   sessionId: string;
   directory: string;
   sessionTitleUpdatesMode?: CodingPromptSessionTitleUpdatesModeV1;
+  /** Account `visualSuggestions`; absent keeps the default when-to-show triggers. */
+  visualSuggestions?: boolean;
   sessionTitleToolAvailable?: boolean;
   sessionMetadata?: unknown;
   sessionTitled?: boolean;
@@ -174,7 +176,7 @@ Do not claim these Happier tools are unavailable without first using the CLI bri
 
 Prefer this exact CLI bridge command form over ad-hoc shell equivalents when the capability exists there.
 
-${HAPPIER_VISUAL_AUTHORING_GUIDANCE}
+${buildHappierVisualAuthoringGuidance({ visualSuggestions: params.visualSuggestions })}
 
 For a CLI bridge visual, use:
 

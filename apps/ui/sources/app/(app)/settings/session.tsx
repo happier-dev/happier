@@ -693,6 +693,62 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                         onPress={() => { void setSetting(SESSION_SETTINGS.settings.suggestCompaction, !normalizedCodingPromptBehavior.sessionCompactionNudge); }}
                     />
                 </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.planStepsGuidance}>
+                    <Item
+                        testID="settings-session-plan-steps-guidance"
+                        title={t(SESSION_SETTINGS.settings.planStepsGuidance.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.planStepsGuidanceDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-plan-steps-guidance-switch"
+                            value={normalizedCodingPromptBehavior.planStepsGuidance}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.planStepsGuidance, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.planStepsGuidance, !normalizedCodingPromptBehavior.planStepsGuidance); }}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.visualSuggestions}>
+                    <Item
+                        testID="settings-session-visual-suggestions"
+                        title={t(SESSION_SETTINGS.settings.visualSuggestions.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.visualSuggestionsDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-visual-suggestions-switch"
+                            value={normalizedCodingPromptBehavior.visualSuggestions}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.visualSuggestions, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.visualSuggestions, !normalizedCodingPromptBehavior.visualSuggestions); }}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.sessionStatusGuidance}>
+                    <Item
+                        testID="settings-session-status-guidance"
+                        title={t(SESSION_SETTINGS.settings.sessionStatusGuidance.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.sessionStatusGuidanceDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-status-guidance-switch"
+                            value={normalizedCodingPromptBehavior.sessionStatusGuidance}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.sessionStatusGuidance, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.sessionStatusGuidance, !normalizedCodingPromptBehavior.sessionStatusGuidance); }}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.decisionRequests}>
+                    <Item
+                        testID="settings-session-decision-requests"
+                        title={t(SESSION_SETTINGS.settings.decisionRequests.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.decisionRequestsDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-decision-requests-switch"
+                            value={normalizedCodingPromptBehavior.decisionRequests}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.decisionRequests, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.decisionRequests, !normalizedCodingPromptBehavior.decisionRequests); }}
+                    />
+                </SettingAnchor>
                 <SettingAnchor setting={SESSION_SETTINGS.settings.suggestReplyOptions}>
                     <Item
                         title={t(SESSION_SETTINGS.settings.suggestReplyOptions.titleKey)}

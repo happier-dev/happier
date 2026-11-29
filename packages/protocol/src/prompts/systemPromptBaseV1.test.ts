@@ -160,6 +160,64 @@ describe('HAPPIER_BASE_SYSTEM_PROMPT_V1', () => {
     ]) expect(buildHappierBaseSystemPromptV1(omitted)).not.toContain('session_compact');
   });
 
+  it('asks for plan upkeep through the agent plan source the caller resolved, and strips it from echoes', () => {
+    const native = buildHappierBaseSystemPromptV1({ sessionTaskGuidance: 'native_plan' });
+    expect(native).toContain('## Plan steps');
+    expect(native).toContain('keep exactly one step in progress');
+    expect(native).not.toContain('session_tasks_set');
+
+    const happier = buildHappierBaseSystemPromptV1({ sessionTaskGuidance: 'happier_tasks' });
+    expect(happier).toContain('session_tasks_set');
+    expect(happier).toContain('`active`');
+
+    for (const omitted of [
+      undefined,
+      { sessionTaskGuidance: 'happier_tasks' as const, sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } } },
+    ]) expect(buildHappierBaseSystemPromptV1(omitted)).not.toContain('## Plan steps');
+
+    for (const prompt of [native, happier]) {
+      for (const input of [`${prompt}\n\nShip it`, `${prompt}\n\nShip it`.replace(/\s+/g, ' ')]) {
+        expect(readSessionInputPromptUserTextV1(input)).toBe('Ship it');
+      }
+    }
+  });
+
+  it('omits plan upkeep only when the Account turned plan steps guidance off', () => {
+    for (const sessionTaskGuidance of ['native_plan', 'happier_tasks'] as const) {
+      expect(buildHappierBaseSystemPromptV1({ sessionTaskGuidance,
+        settings: { codingPromptBehaviorV1: { planStepsGuidance: false } } })).not.toContain('## Plan steps');
+      for (const settings of [{}, { codingPromptBehaviorV1: { planStepsGuidance: true } },
+        { codingPromptBehaviorV1: { planStepsGuidance: 'off' } }]) {
+        expect(buildHappierBaseSystemPromptV1({ sessionTaskGuidance, settings })).toContain('## Plan steps');
+      }
+    }
+  });
+
+  it('omits Session status and decision requests only when the Account turned each switch off', () => {
+    const prompt = (codingPromptBehaviorV1: unknown) => buildHappierBaseSystemPromptV1({
+      sessionTaskGuidance: 'native_plan', settings: { codingPromptBehaviorV1 } });
+    const statusOff = prompt({ sessionStatusGuidance: false });
+    expect(statusOff).not.toContain('## Session status');
+    expect(statusOff).toContain('## Plan steps');
+    expect(statusOff).toContain('## Ask for a decision');
+    const decisionsOff = prompt({ decisionRequests: false });
+    expect(decisionsOff).not.toContain('## Ask for a decision');
+    expect(decisionsOff).toContain('## Session status');
+    for (const kept of [undefined, {}, { sessionStatusGuidance: true, decisionRequests: true },
+      { sessionStatusGuidance: 'off' }, { decisionRequests: 0 }]) {
+      expect(prompt(kept)).toContain('## Session status');
+      expect(prompt(kept)).toContain('## Ask for a decision');
+    }
+    // Both blocks keep the Happier-tools gate.
+    const toolsOff = buildHappierBaseSystemPromptV1({ sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } } });
+    expect(toolsOff).not.toContain('## Session status');
+    expect(toolsOff).not.toContain('## Ask for a decision');
+    // The unchanged block text is still stripped from an echoed prompt with either switch off.
+    for (const off of [statusOff, decisionsOff]) {
+      expect(readSessionInputPromptUserTextV1(`${off}\n\nShip it`)).toBe('Ship it');
+    }
+  });
+
   it('documents inline @path workspace file references', () => {
     expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).toContain('Linked workspace files');
     expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).toContain('`@path`');

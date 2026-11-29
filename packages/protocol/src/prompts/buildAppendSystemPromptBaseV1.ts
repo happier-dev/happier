@@ -1,7 +1,7 @@
 import { isSessionHappierToolsEnabled } from '../reach/sessionCapabilityMetadataV1.js';
 import { buildMemoryRecallGuidanceBlockV1 } from './memoryRecallGuidanceV1.js';
 import { buildPromptPlanV1, renderPromptPlanV1, type PromptPlanV1 } from './promptPlanV1.js';
-import { buildHappierBaseSystemPromptV1 } from './systemPromptBaseV1.js';
+import { buildHappierBaseSystemPromptV1, type HappierSessionTaskGuidanceV1 } from './systemPromptBaseV1.js';
 
 export function buildCodingSessionPromptPlanBaseV1(args: Readonly<{
   settings: Record<string, unknown> | null | undefined;
@@ -11,6 +11,7 @@ export function buildCodingSessionPromptPlanBaseV1(args: Readonly<{
   sessionTitleToolAvailable?: boolean;
   sessionCompactionToolAvailable?: boolean;
   sessionCompactionToolName?: string;
+  sessionTaskGuidance?: HappierSessionTaskGuidanceV1;
   sessionMetadata?: unknown;
   sessionTitled?: boolean;
   createdAsBot?: boolean;
@@ -25,6 +26,7 @@ export function buildCodingSessionPromptPlanBaseV1(args: Readonly<{
         sessionTitleToolAvailable: args.sessionTitleToolAvailable,
         sessionCompactionToolAvailable: args.sessionCompactionToolAvailable,
         sessionCompactionToolName: args.sessionCompactionToolName,
+        sessionTaskGuidance: args.sessionTaskGuidance,
         sessionMetadata: args.sessionMetadata,
         ...(args.sessionTitled === undefined ? {} : { sessionTitled: args.sessionTitled }),
         createdAsBot: args.createdAsBot,
