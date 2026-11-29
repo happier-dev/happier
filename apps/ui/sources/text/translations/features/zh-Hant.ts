@@ -16212,7 +16212,7 @@ const settingsProfilesRemoteHostsPageTranslations = { 'zh-Hant': translated({
             builtInDescription: '為每個代理準備的現成設定檔。',
         },
         settingsRemoteHostsPage: {
-            pageDescription: '這台機器可以設定為機器、連線或在其上執行中繼的 SSH 主機。',
+            pageDescription: '這台機器可以設定為機器、使用其資料夾、連線或在其上執行中繼的 SSH 主機。',
             savedHostsSection: '已儲存的主機',
             savedHostsDescription: "最近使用的排在前面。開啟主機即可使用或修改。",
             hostPageDescription: "這台機器可以設定為機器、使用其資料夾、連線或在其上執行中繼的 SSH 主機。",

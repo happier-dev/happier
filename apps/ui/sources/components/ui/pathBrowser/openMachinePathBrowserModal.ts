@@ -1,10 +1,12 @@
 import { Modal } from '@/modal';
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import type { ModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { ManagedWorkspaceLocatorV2Schema, type ManagedWorkspaceLocatorV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { MachinePathBrowserModalEntry } from './MachinePathBrowserModalEntry';
 import type { ManagedWorkspacePreparationRequest } from './ManagedWorkspacePreparation';
+import { PATH_BROWSER_MODAL_WIDTH_PX } from './PathBrowserModalFooter';
 
 type OpenPathBrowserOptions = Readonly<{
     title?: string;
@@ -15,6 +17,8 @@ type OpenPathBrowserOptions = Readonly<{
     callerContext?: import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext;
     commandBridge?: import('@/modal/types').BaseModalConfig['commandBridge'];
     webPortalTarget?: ModalPortalTarget;
+    /** When provided, folders that already match a Project on the browsed machine/workspace show "Already a project · Open". */
+    onOpenExistingProject?: (workspaceRef: WorkspaceRefV1) => void;
 }>;
 
 type OpenMachinePathBrowserParams = OpenPathBrowserOptions & Readonly<{
@@ -66,11 +70,12 @@ export async function openMachinePathBrowserModal(
                 currentUiContextCommandScope: params.currentUiContextCommandScope,
                 callerContext: params.callerContext,
                 allowMachineChange: false,
+                ...(params.onOpenExistingProject ? { onOpenExistingProject: params.onOpenExistingProject } : {}),
                 onResolve: (path: string | null) => deferred.resolve(path),
             },
             onRequestClose: () => deferred.resolve(null),
             closeOnBackdrop: true,
-            chrome: { kind: 'card', dimensions: { maxHeightRatio: 0.92 } },
+            chrome: { kind: 'card', dimensions: { width: PATH_BROWSER_MODAL_WIDTH_PX, maxHeightRatio: 0.92 } },
         });
         const path = await deferred.promise;
         const workspace = prepared.workspace;
@@ -105,6 +110,7 @@ export async function openMachinePathBrowserModal(
             currentUiContextCommandScope: params.currentUiContextCommandScope,
             callerContext: params.callerContext,
             allowMachineChange,
+            ...(params.onOpenExistingProject ? { onOpenExistingProject: params.onOpenExistingProject } : {}),
             onResolve: (path: string | null, pickedMachineId?: string) => deferred.resolve(
                 path === null ? null : { machineId: pickedMachineId ?? machineId, path }),
         },
@@ -112,7 +118,7 @@ export async function openMachinePathBrowserModal(
         closeOnBackdrop: true,
         chrome: {
             kind: 'card',
-            dimensions: { maxHeightRatio: 0.92 },
+            dimensions: { width: PATH_BROWSER_MODAL_WIDTH_PX, maxHeightRatio: 0.92 },
         },
     });
     const abort = (): void => {

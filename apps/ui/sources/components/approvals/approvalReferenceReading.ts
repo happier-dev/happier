@@ -610,14 +610,33 @@ export function readManagedLaunchName(machine: ManagedMachineV1 | undefined): st
     return fullMachine?.launch.name.trim() || undefined;
 }
 
+/** The provisioner plugin id that owns this managed resource (e.g. Coder vs SSH Remote Host). */
+export function readManagedProviderPluginId(machine: ManagedMachineV1 | undefined): string | null {
+    if (!machine || isManagedOpaquePresetMachineV1(machine)) return null;
+    return machine.launch.provider.pluginId;
+}
+
+/**
+ * The name and provider plugin id of a managed guest by its managed id, from the one shared
+ * managed-reference source so surfaces never open a second subscription for the provider mark.
+ */
+export function useManagedMachineIdentity(
+    serverId: string | null,
+    managedId: string | null,
+): Readonly<{ name: string | null; providerPluginId: string | null }> {
+    const homeId = serverId ? getServerProfileById(serverId)?.serverIdentityId : undefined;
+    const sources = useManagedReferenceSources(homeId && managedId ? { kind: 'managedMachine', id: managedId, homeId } : undefined, serverId);
+    const name = readManagedMachineName(sources) || null;
+    const providerPluginId = readManagedProviderPluginId(sources.managedMachine);
+    return React.useMemo(() => ({ name, providerPluginId }), [name, providerPluginId]);
+}
+
 /**
  * The name of a managed guest by its managed id, for a surface about it that is not an approval (an Action
  * operation runs on the controller but concerns the guest). Null until the guest is read.
  */
 export function useManagedMachineName(serverId: string | null, managedId: string | null): string | null {
-    const homeId = serverId ? getServerProfileById(serverId)?.serverIdentityId : undefined;
-    const sources = useManagedReferenceSources(homeId && managedId ? { kind: 'managedMachine', id: managedId, homeId } : undefined, serverId);
-    return readManagedMachineName(sources) || null;
+    return useManagedMachineIdentity(serverId, managedId).name;
 }
 
 const CONNECTED_ACCOUNT_KEY = 'connectedAccount';

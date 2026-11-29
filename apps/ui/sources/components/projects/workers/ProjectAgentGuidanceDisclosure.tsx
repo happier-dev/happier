@@ -153,8 +153,8 @@ export function describeProjectAgentGuidance(
 
   const adHoc = guidance.adHoc.resolution;
   const adHocAdvisoryLines = adHoc.status === 'resolved'
-    ? (canonicalGuidance ? [] : [t('projectWorkers.guideAdHocOn')])
-    : [resolutionLabel(adHoc)];
+    ? (canonicalGuidance ? [] : [`${t('projectWorkers.guideAdHocLabel')}: ${t('projectWorkers.guideAdHocOn')}`])
+    : [`${t('projectWorkers.guideAdHocLabel')}: ${resolutionLabel(adHoc)}`];
 
   return [
     `# ${t('projectWorkers.guideHeader', { project })}`,

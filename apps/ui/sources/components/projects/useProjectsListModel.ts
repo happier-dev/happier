@@ -281,6 +281,9 @@ export function useProjectsListModel() {
             selectionMode: 'directory',
             // The picker names the Machine and lets the person browse another; the folder comes back with it.
             allowMachineChange: true,
+            onOpenExistingProject: (existingRef) => {
+                void openProject(existingRef.id, { workspaceAddress: workspaceAddressFromRefV2(existingRef) });
+            },
         });
         if (!selected || !lifetime.isCurrent()) return;
         const selectedRootPath = selected.path.trim();
@@ -288,7 +291,7 @@ export function useProjectsListModel() {
 
         await seedAndOpenProjectDraft({ lifetime, selection: { serverId, machineId: selected.machineId, source: { kind: 'folder', path: selectedRootPath },
             materialization: { kind: 'attach' } }, navigate: navigateToOpen });
-    }, [activeServer.serverId, machinesById, navigateToOpen]);
+    }, [activeServer.serverId, machinesById, navigateToOpen, openProject]);
 
     const addProjectFromRemoteWorkspace = useAddProjectFromRemoteWorkspace();
     const addRemote = React.useMemo(() => {

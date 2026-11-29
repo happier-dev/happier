@@ -16272,7 +16272,7 @@ const settingsProfilesRemoteHostsPageTranslations = { ja: translated({
             builtInDescription: '各エージェント用の既製プロファイルです。',
         },
         settingsRemoteHostsPage: {
-            pageDescription: 'このマシンがマシンとして設定したり、接続したり、リレーを実行したりできる SSH ホストです。',
+            pageDescription: 'このマシンがマシンとして設定したり、フォルダーを使ったり、接続したり、リレーを実行したりできる SSH ホストです。',
             savedHostsSection: '保存済みホスト',
             savedHostsDescription: "最近使ったものから順に表示します。ホストを開いて使ったり変更したりできます。",
             hostPageDescription: "このマシンがマシンとしてセットアップしたり、フォルダーを使ったり、接続したり、リレーを実行したりできる SSH ホストです。",

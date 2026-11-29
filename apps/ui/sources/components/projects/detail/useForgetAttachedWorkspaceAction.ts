@@ -83,6 +83,7 @@ export function useForgetAttachedWorkspaceAction(
               workspace: workspaceName,
             }),
             testID: 'project-shell-header.forgetWorkspace',
+            category: 'retire',
             loading: pending,
             onSelect,
           }

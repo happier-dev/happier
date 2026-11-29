@@ -16227,7 +16227,7 @@ const settingsProfilesRemoteHostsPageTranslations = { es: translated({
             builtInDescription: 'Perfiles listos para cada agente.',
         },
         settingsRemoteHostsPage: {
-            pageDescription: 'Hosts SSH que esta máquina puede configurar como máquinas, a los que puede conectarse o donde puede ejecutar un relay.',
+            pageDescription: 'Hosts SSH que esta máquina puede configurar como máquinas, en los que puede usar carpetas, a los que puede conectarse o donde puede ejecutar un relay.',
             savedHostsSection: 'Hosts guardados',
             savedHostsDescription: "Primero los usados más recientemente. Abre un host para usarlo o cambiarlo.",
             hostPageDescription: "Un host SSH que esta máquina puede configurar como máquina, en el que puede usar carpetas, al que puede conectarse o donde puede ejecutar un relay.",

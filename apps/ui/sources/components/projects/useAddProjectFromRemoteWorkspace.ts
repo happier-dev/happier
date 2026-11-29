@@ -8,8 +8,10 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
 
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import { seedAndOpenProjectDraft } from './activation/projectOpenDraftSeed';
 import { useNavigateToProjectOpen } from './activation/projectOpenPresentation';
+import { useOpenProject } from './useOpenProject';
 
 /** Where the chooser starts when the attached record names no guest home. */
 const GUEST_ROOT = '/';
@@ -36,6 +38,7 @@ export type AddProjectFromRemoteWorkspaceInput = Readonly<{
 export function useAddProjectFromRemoteWorkspace() {
   const activeServer = useActiveServerSnapshot();
   const navigateToOpen = useNavigateToProjectOpen();
+  const openProject = useOpenProject();
   return React.useCallback(
     async (input: AddProjectFromRemoteWorkspaceInput) => {
       const serverId = String(activeServer.serverId ?? '').trim();
@@ -49,6 +52,11 @@ export function useAddProjectFromRemoteWorkspace() {
       const picked = await openMachinePathBrowserModal({
         title: t('files.pane.serverFolderTitle'),
         controllerMachineId: input.controllerMachineId,
+        onOpenExistingProject: (existingRef) => {
+          void openProject(existingRef.id, {
+            workspaceAddress: workspaceAddressFromRefV2(existingRef),
+          });
+        },
         prepare: {
           name: input.name,
           serverId,
@@ -85,6 +93,6 @@ export function useAddProjectFromRemoteWorkspace() {
         navigate: navigateToOpen,
       });
     },
-    [activeServer.serverId, navigateToOpen],
+    [activeServer.serverId, navigateToOpen, openProject],
   );
 }

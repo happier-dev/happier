@@ -39,7 +39,7 @@ import { useWorkspaceRefById } from './detail/useWorkspaceRefById';
 import { ProjectRightPanel, ProjectRightSidebarProvider, ProjectRightSidebarRail } from './detail/ProjectRightPanel';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { ProjectOpenResolutionPage } from './ProjectOpenResolution';
-import { ProjectShellHeaderHost } from './shell/ProjectShellHeaderHost';
+import { ProjectPhoneCheckoutRow, ProjectShellHeaderHost } from './shell/ProjectShellHeaderHost';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { NavigationLargeTitleProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { createProjectInfoDetailsTab } from './detail/projectDetailsTabBuilders';
@@ -109,8 +109,8 @@ export const ProjectDetailScreen = React.memo((props: Readonly<{
     // An attached workspace adds Forget after the shipped rows (lab project-more): the retire Action, never Delete.
     const forgetWorkspaceAction = useForgetAttachedWorkspaceAction(workspaceRef);
     const projectMenuActions = React.useMemo(() => [
-        { id: 'availableOn', title: t('workspaceSync.availableOn'), testID: 'project-shell-header.availableOn', onSelect: openProjectInfo },
-        { id: 'terminal', title: t('settings.terminal'), onSelect: openProjectTerminal },
+        { id: 'availableOn', title: t('workspaceSync.availableOn'), testID: 'project-shell-header.availableOn', category: 'project', onSelect: openProjectInfo },
+        { id: 'terminal', title: t('settings.terminal'), category: 'project', onSelect: openProjectTerminal },
         ...(forgetWorkspaceAction ? [forgetWorkspaceAction] : []),
     ], [forgetWorkspaceAction, openProjectInfo, openProjectTerminal]);
     // A phone draws no Project header: the same list goes to the phone bar's More while this page is the one shown.
@@ -408,8 +408,18 @@ export const ProjectDetailScreen = React.memo((props: Readonly<{
                                     />
                                     </PageColumnProvider>
                                 ) : props.surface === undefined || props.surface === props.page ? (
-                                    <ProjectPhoneTitle name={resolveWorkspaceRefDisplayName(workspaceRef)}
-                                        repository={workspaceRef.repositoryIdentity?.repository ?? null} />
+                                    <>
+                                        <ProjectPhoneTitle name={resolveWorkspaceRefDisplayName(workspaceRef)}
+                                            repository={workspaceRef.repositoryIdentity?.repository ?? null} />
+                                        <ProjectPhoneCheckoutRow
+                                            workspaceRef={workspaceRef}
+                                            selection={selectedPage}
+                                            activeRootPath={resolvedActiveRootPath}
+                                            activeWorktreeId={resolvedActiveWorktreeId}
+                                            onSelectRootPath={handleSelectRootPath}
+                                            onSelectWorkspace={handleSelectWorkspace}
+                                        />
+                                    </>
                                 ) : null}
                                 {/* Cockpit phones with page tabs at the top: the pinned pages, on every surface. */}
                                 {deviceType === 'phone' ? <ProjectPhonePageStrip workspaceRefId={workspaceRef.id} /> : null}

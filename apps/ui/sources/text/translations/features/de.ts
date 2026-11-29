@@ -16334,7 +16334,7 @@ const settingsProfilesRemoteHostsPageTranslations = { de: translated({
             builtInDescription: 'Fertige Profile für jeden Agent.',
         },
         settingsRemoteHostsPage: {
-            pageDescription: 'SSH-Hosts, die dieser Rechner als Rechner einrichten kann, mit denen er sich verbinden oder auf denen er ein Relay betreiben kann.',
+            pageDescription: 'SSH-Hosts, die dieser Rechner als Rechner einrichten kann, deren Ordner er nutzen kann, mit denen er sich verbinden oder auf denen er ein Relay betreiben kann.',
             savedHostsSection: 'Gespeicherte Hosts',
             savedHostsDescription: "Zuletzt verwendete zuerst. Öffne einen Host, um ihn zu nutzen oder zu ändern.",
             hostPageDescription: "Ein SSH-Host, den dieser Rechner als Rechner einrichten kann, dessen Ordner er nutzen kann, mit dem er sich verbinden oder auf dem er ein Relay betreiben kann.",

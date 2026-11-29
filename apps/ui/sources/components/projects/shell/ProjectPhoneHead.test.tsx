@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +12,9 @@ vi.mock('@/utils/web/reactDomCjs', () => ({
   }),
 }));
 
-const { ProjectPhoneHeadView } = await import('./ProjectShellHeaderHost');
+const { ProjectPhoneCheckoutRowView, ProjectPhoneHeadView, orderProjectHeaderMenuActions } = await import('./ProjectShellHeaderHost');
+const { ProjectCheckoutChip } = await import('./ProjectShellHeader');
+const { Icon } = await import('@/components/ui/icons/Icon');
 const { LookPopover } = await import('@/components/atmosphere/look/LookChip');
 const { DropdownMenu } =
   await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -36,7 +37,7 @@ describe('Project phone head (owner P1 11-15)', () => {
     actionOperationStore.reset();
   });
 
-  it("carries the Machine chip, the launchers and ⋯ on the bar, and the ⋯ opens the Project's Look", async () => {
+  it("carries the launchers and ⋯ on the bar without cramping the checkout chip, and the ⋯ opens the Project's Look", async () => {
     const screen = await renderScreen(
       <ProjectPhoneHeadView
         checkout={checkout}
@@ -49,10 +50,7 @@ describe('Project phone head (owner P1 11-15)', () => {
       />,
     );
     try {
-      expect(
-        screen.findHostByTestId('project-phone-checkout')?.props
-          .accessibilityLabel,
-      ).toBe('NLDW3-5-36-33 · 58f6');
+      expect(screen.findHostByTestId('project-phone-checkout')).toBeNull();
       expect(
         screen.findAllHostsByTestId('project-header-open-worktrees'),
       ).toHaveLength(1);
@@ -77,6 +75,75 @@ describe('Project phone head (owner P1 11-15)', () => {
     } finally {
       await screen.unmount();
     }
+  });
+
+  it('renders the phone checkout chip on its own dedicated row with full remote workspace identity', async () => {
+    const remoteCheckout = {
+      machineName: 'qa-rws-workspace',
+      machineNameParts: { name: 'qa-rws-workspace', hint: 'via NLDW3-5-36-33' },
+      machineIcon: 'terminal' as const,
+      isRemoteWorkspace: true,
+      branch: 'master',
+      choices: [],
+      onSelect: () => {},
+    };
+    const screen = await renderScreen(
+      <ProjectPhoneCheckoutRowView checkout={remoteCheckout} />,
+    );
+    try {
+      expect(screen.findHostByTestId('project-phone-checkout-row')).not.toBeNull();
+      expect(screen.findHostByTestId('project-phone-checkout')).not.toBeNull();
+      const text = screen.getTextContent();
+      expect(text).toContain('qa-rws-workspace');
+      expect(text).toContain('via NLDW3-5-36-33');
+      expect(text).toContain('master');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('keeps provider mark, workspace name, via controller, and branch visible on compact desktop headers for remote workspaces', async () => {
+    const remoteCheckout = {
+      machineName: 'qa-rws-workspace',
+      machineNameParts: { name: 'qa-rws-workspace', hint: 'via NLDW3-5-36-33' },
+      machineIcon: 'hard-drives' as const,
+      isRemoteWorkspace: true,
+      branch: 'master',
+      choices: [],
+      onSelect: () => {},
+    };
+    const screen = await renderScreen(
+      <ProjectCheckoutChip checkout={remoteCheckout} compact testID="desktop-checkout" />,
+    );
+    try {
+      const text = screen.getTextContent();
+      expect(text).toContain('qa-rws-workspace');
+      expect(text).toContain('via NLDW3-5-36-33');
+      expect(text).toContain('master');
+      const iconNames = screen.root.findAllByType(Icon).map((node) => node.props.name);
+      expect(iconNames).toContain('hard-drives');
+      expect(iconNames).toContain('git-branch');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('orders Forget last below Customize with a visual category boundary in the header overflow menu', () => {
+    const ordered = orderProjectHeaderMenuActions(
+      [
+        { id: 'availableOn', title: 'Available on', category: 'project', onSelect: () => {} },
+        { id: 'terminal', title: 'Terminal', category: 'project', onSelect: () => {} },
+        { id: 'forgetWorkspace', title: 'Forget api-dev…', category: 'retire', onSelect: () => {} },
+      ],
+      { id: 'customize-project-tabs', title: 'Customize…', category: 'customize', onSelect: () => {} },
+    );
+    expect(ordered.map((action) => action.id)).toEqual([
+      'availableOn',
+      'terminal',
+      'customize-project-tabs',
+      'forgetWorkspace',
+    ]);
+    expect(new Set(ordered.map((action) => action.category)).size).toBe(3);
   });
 
   it('carries New session on the bar, so a phone can open the Project-launched composer', async () => {
@@ -128,7 +195,6 @@ describe('Project phone head (owner P1 11-15)', () => {
     );
     try {
       expect(screen.findHostByTestId('project-phone-head.activity')).toBeNull();
-      expect(screen.findHostByTestId('project-phone-checkout')?.props.accessibilityLabel).toBe('NLDW3-5-36-33 · 58f6');
     } finally {
       await screen.unmount();
     }

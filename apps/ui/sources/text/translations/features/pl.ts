@@ -16364,7 +16364,7 @@ const settingsProfilesRemoteHostsPageTranslations = { pl: translated({
             builtInDescription: 'Gotowe profile dla każdego agenta.',
         },
         settingsRemoteHostsPage: {
-            pageDescription: 'Hosty SSH, które ta maszyna może skonfigurować jako maszyny, z którymi może się połączyć lub na których może uruchomić przekaźnik.',
+            pageDescription: 'Hosty SSH, które ta maszyna może skonfigurować jako maszyny, na których może używać folderów, z którymi może się połączyć lub na których może uruchomić przekaźnik.',
             savedHostsSection: 'Zapisane hosty',
             savedHostsDescription: "Najpierw ostatnio używane. Otwórz host, aby go użyć lub zmienić.",
             hostPageDescription: "Host SSH, który ta maszyna może skonfigurować jako maszynę, na którym może używać folderów, z którym może się łączyć lub na którym może uruchomić relay.",

@@ -71,4 +71,19 @@ describe('Code breadcrumb (plan 13 §2: Back/up updates the route)', () => {
         await screen.update(<CodeBrowserBar testID="bar" rootLabel="happier" path="apps" onNavigateFolder={() => {}} />);
         expect(screen.findByTestId('bar-goto')).toBeNull();
     });
+
+    it('hides the desktop keyboard-shortcut badge inside Go to file on compact/phone viewports', async () => {
+        const { KeyboardCommandHint } = await import('@/components/ui/keyboard/KeyHint');
+        const desktop = await renderScreen(
+            <CodeBrowserBar testID="desktop-bar" rootLabel="happier" path="" onNavigateFolder={() => {}} onQuickOpen={() => {}} compact={false} />,
+        );
+        expect(desktop.root.findAllByType(KeyboardCommandHint)).toHaveLength(1);
+        await desktop.unmount();
+
+        const phone = await renderScreen(
+            <CodeBrowserBar testID="phone-bar" rootLabel="happier" path="" onNavigateFolder={() => {}} onQuickOpen={() => {}} compact />,
+        );
+        expect(phone.root.findAllByType(KeyboardCommandHint)).toHaveLength(0);
+        await phone.unmount();
+    });
 });

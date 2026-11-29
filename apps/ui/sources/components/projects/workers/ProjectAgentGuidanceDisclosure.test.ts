@@ -60,7 +60,7 @@ describe('describeProjectAgentGuidance', () => {
   it('says whether explicit ad-hoc commands are allowed from the resolved checkout preference', () => {
     expect(
       describeProjectAgentGuidance(guidance('refused'), 'happier'),
-    ).toContain('projectWorkers.guideAdHocOff');
+    ).toContain('projectWorkers.guideAdHocLabel: projectWorkers.guideAdHocOff');
     const allowedText = describeProjectAgentGuidance(guidance('resolved'), 'happier');
     expect(allowedText).toContain(PROJECT_COMPUTE_EXEC_CLI_USAGE);
     expect(allowedText.split(PROJECT_COMPUTE_EXEC_CLI_USAGE).length - 1).toBe(1);

@@ -27,6 +27,7 @@ type Account = Readonly<{
     bindingId: string;
     title: string;
     workspaceId?: string;
+    target?: string | null;
     controller: ManagedControllerV1 & Readonly<{ name: string }>;
     workspaces: AttachableRemoteWorkspaceAccount['workspaces'];
 }>;
@@ -37,9 +38,70 @@ type Settlement = Readonly<{
     retryRevision: number;
     result: Awaited<ReturnType<typeof readAttachableRemoteWorkspaces>>;
 }>;
+type GroupBinding = NonNullable<ReturnType<typeof useManagedProvisioners>['binding']>;
+type GroupSettlement = Readonly<{
+    binding: GroupBinding;
+    requestKey: string;
+    retryRevision: number;
+    result: Settlement['result'];
+}>;
+type InFlightGroupRequest = Readonly<{
+    abort: AbortController;
+    binding: GroupBinding;
+    requestKey: string;
+    retryRevision: number;
+}>;
+
+function attachableRequestFingerprint(request: AttachableRemoteWorkspaceRequest): string {
+    return JSON.stringify([
+        request.scope.serverId,
+        request.scope.accountId,
+        request.homeId,
+        request.controller.machineId,
+        request.controller.installationId,
+        request.contribution.pluginId,
+        request.contribution.localId,
+        request.selectors,
+        request.credentials ?? null,
+        request.descriptor.schemaVersion ?? null,
+    ]);
+}
+export type AttachableRemoteWorkspaceAccountGroup =
+    | Readonly<{
+        kind: 'loading';
+        bindingId: string;
+        title: string;
+        controller: ManagedControllerV1 & Readonly<{ name: string }>;
+    }>
+    | Readonly<{
+        kind: 'ready';
+        bindingId: string;
+        title: string;
+        controller: ManagedControllerV1 & Readonly<{ name: string }>;
+        workspaces: AttachableRemoteWorkspaceAccount['workspaces'];
+    }>
+    | Readonly<{
+        kind: 'failed';
+        bindingId: string;
+        title: string;
+        controller: ManagedControllerV1 & Readonly<{ name: string }>;
+        code: string;
+        message: string | null;
+        retry(): void;
+    }>;
+export type AttachableRemoteHostEntry = Readonly<{
+    bindingId: string;
+    workspaceId: string;
+    title: string;
+    target: string | null;
+    controller: ManagedControllerV1 & Readonly<{ name: string }>;
+}>;
 export type AttachableRemoteWorkspaces = Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'choose_account'; accounts: readonly AccountChoice[] }>
     | Readonly<{ kind: 'ready'; accounts: readonly Account[];
+        attach(input: AttachRemoteWorkspaceChoice & Readonly<{ bindingId: string }>): Promise<AttachRemoteWorkspaceOutcome> }>
+    | Readonly<{ kind: 'groups'; controllerName: string; accounts: readonly AttachableRemoteWorkspaceAccountGroup[];
+        remoteHosts: readonly AttachableRemoteHostEntry[];
         attach(input: AttachRemoteWorkspaceChoice & Readonly<{ bindingId: string }>): Promise<AttachRemoteWorkspaceOutcome> }>
     | Readonly<{ kind: 'failed'; code: string; message: string | null; retry(): void }>;
 
@@ -47,6 +109,8 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
     serverId: string;
     open: boolean;
     bindingId?: string;
+    /** List all connected accounts and saved Remote Hosts in parallel with per-provider failure isolation (Add menu). */
+    listAll?: boolean;
     /**
      * A saved Remote Host (Remote Hosts "Use folders here"): the provisioners that attach it by id are the choices,
      * with no connected-account step; the controller binds the host's own saved credential.
@@ -83,15 +147,16 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
             const request = { scope: binding.scope, homeId, controller: selectedController, contribution, descriptor };
             const controller = { ...selectedController, name: controllerName };
             if (bindsSavedRemoteHost(descriptor)) {
-                const hosts = remoteHostId ? [{ id: remoteHostId, name: resolvePluginLocalizedStringV2Text(descriptor.title) }]
-                    : savedHosts ?? [];
-                return hosts.flatMap(({ id, name }) => {
+                const hosts = remoteHostId
+                    ? [{ id: remoteHostId, name: resolvePluginLocalizedStringV2Text(descriptor.title), target: null }]
+                    : (savedHosts ?? []).map((host) => ({ id: host.id, name: host.name, target: host.ssh?.target ?? null }));
+                return hosts.flatMap(({ id, name, target }) => {
                     const selectors = { remoteHostId: id };
                     if (!isMachineProvisionerWorkspaceAttachmentV1(descriptor, selectors, 'options')
                         || credentialPurposes?.some(({ purpose }) =>
                             isMachineProvisionerCredentialPurposeRequiredV1(descriptor, purpose.purpose, selectors))) return [];
                     return [{
-                        account: { bindingId: JSON.stringify([selectedController, occurrenceId, id]), title: name, controller, workspaceId: id },
+                        account: { bindingId: JSON.stringify([selectedController, occurrenceId, id]), title: name, target, controller, workspaceId: id },
                         request: { ...request, selectors },
                     }];
                 });
@@ -117,12 +182,13 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
         });
     }, [binding, current, homeId, input.open, installationId, machineId, controllerName, available, remoteHostId, savedHosts]);
 
-    const candidate = input.bindingId ? candidates.find(({ account }) => account.bindingId === input.bindingId) : undefined;
+    const listAll = input.listAll === true;
+    const candidate = !listAll && input.bindingId ? candidates.find(({ account }) => account.bindingId === input.bindingId) : undefined;
     const request = candidate?.request;
     const [settlement, setSettlement] = React.useState<Settlement>();
     const [retryRevision, retry] = React.useReducer(value => value + 1, 0);
     React.useEffect(() => {
-        if (!binding || !request) return;
+        if (listAll || !binding || !request) return;
         const abort = new AbortController();
         const retirement = binding.onRetire(() => abort.abort());
         const publish = (result: Settlement['result']) => {
@@ -132,7 +198,129 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
             onApprovalPending: approval.current ? onApprovalPending : undefined })
             .then(publish, () => publish({ kind: 'failed', code: 'provider_unavailable', message: null }));
         return () => { abort.abort(); retirement.dispose(); };
-    }, [binding, request, onApprovalPending, retryRevision]);
+    }, [binding, listAll, request, onApprovalPending, retryRevision]);
+
+    // Multi-provider flat listing (`listAll`): each connected account lists in parallel with its own
+    // AbortController so retrying one failed provider never aborts sibling in-flight accounts, and
+    // settlements are keyed by active binding + stable request fingerprint rather than ephemeral object identity.
+    const accountCandidates = React.useMemo(
+        () => (listAll ? candidates.filter(({ account }) => !account.workspaceId) : []),
+        [candidates, listAll],
+    );
+    const remoteHostCandidates = React.useMemo(
+        () => (listAll ? candidates.filter(({ account }) => Boolean(account.workspaceId)) : []),
+        [candidates, listAll],
+    );
+    const accountEntries = React.useMemo(
+        () => accountCandidates.map((item) => ({
+            candidate: item,
+            requestKey: attachableRequestFingerprint(item.request),
+        })),
+        [accountCandidates],
+    );
+    const [groupSettlements, setGroupSettlements] = React.useState<Readonly<Record<string, GroupSettlement>>>({});
+    const [groupRetryRevisions, setGroupRetryRevisions] = React.useState<Readonly<Record<string, number>>>({});
+    const retryGroup = React.useCallback((bindingId: string) => {
+        setGroupRetryRevisions((current) => ({ ...current, [bindingId]: (current[bindingId] ?? 0) + 1 }));
+    }, []);
+    const groupDemandKey = React.useMemo(
+        () => accountEntries
+            .map(({ candidate: item, requestKey }) => `${item.account.bindingId}:${requestKey}:${groupRetryRevisions[item.account.bindingId] ?? 0}`)
+            .join('|'),
+        [accountEntries, groupRetryRevisions],
+    );
+    const currentGroupSettlements = React.useRef(groupSettlements);
+    currentGroupSettlements.current = groupSettlements;
+    const currentBindingRef = React.useRef(binding);
+    currentBindingRef.current = binding;
+    const currentCandidatesRef = React.useRef(candidates);
+    currentCandidatesRef.current = candidates;
+    const accountEntriesRef = React.useRef(accountEntries);
+    accountEntriesRef.current = accountEntries;
+    const groupRetryRevisionsRef = React.useRef(groupRetryRevisions);
+    groupRetryRevisionsRef.current = groupRetryRevisions;
+    const inFlightGroupsRef = React.useRef<Map<string, InFlightGroupRequest>>(new Map());
+    const abortAllInFlightGroups = React.useCallback(() => {
+        for (const entry of inFlightGroupsRef.current.values()) {
+            entry.abort.abort();
+        }
+        inFlightGroupsRef.current.clear();
+    }, []);
+
+    React.useEffect(() => {
+        if (!listAll || !input.open || !binding) {
+            abortAllInFlightGroups();
+            currentGroupSettlements.current = {};
+            setGroupSettlements((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+            return;
+        }
+        const retirement = binding.onRetire(() => {
+            abortAllInFlightGroups();
+        });
+        return () => {
+            retirement.dispose();
+            abortAllInFlightGroups();
+            currentGroupSettlements.current = {};
+            setGroupSettlements((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+        };
+    }, [abortAllInFlightGroups, binding, input.open, listAll]);
+
+    React.useEffect(() => {
+        if (!listAll || !input.open || !binding) return;
+        const currentEntries = accountEntriesRef.current;
+        const revisions = groupRetryRevisionsRef.current;
+        const activeIds = new Set(currentEntries.map(({ candidate: item }) => item.account.bindingId));
+        for (const [id, entry] of inFlightGroupsRef.current.entries()) {
+            if (!activeIds.has(id) || entry.binding !== binding) {
+                entry.abort.abort();
+                inFlightGroupsRef.current.delete(id);
+            }
+        }
+        for (const { candidate: item, requestKey } of currentEntries) {
+            const id = item.account.bindingId;
+            const rev = revisions[id] ?? 0;
+            const existing = currentGroupSettlements.current[id];
+            if (
+                existing
+                && existing.binding === binding
+                && existing.requestKey === requestKey
+                && existing.retryRevision === rev
+            ) {
+                continue;
+            }
+            const inFlight = inFlightGroupsRef.current.get(id);
+            if (
+                inFlight
+                && inFlight.binding === binding
+                && inFlight.requestKey === requestKey
+                && inFlight.retryRevision === rev
+            ) {
+                continue;
+            }
+            if (inFlight) {
+                inFlight.abort.abort();
+                inFlightGroupsRef.current.delete(id);
+            }
+            const abort = new AbortController();
+            const entry: InFlightGroupRequest = { abort, binding, requestKey, retryRevision: rev };
+            inFlightGroupsRef.current.set(id, entry);
+            const publish = (result: Settlement['result']) => {
+                if (inFlightGroupsRef.current.get(id) === entry) {
+                    inFlightGroupsRef.current.delete(id);
+                }
+                if (abort.signal.aborted || !binding.isCurrent() || currentBindingRef.current !== binding) return;
+                setGroupSettlements((prev) => ({
+                    ...prev,
+                    [id]: { binding, requestKey, retryRevision: rev, result },
+                }));
+            };
+            void readAttachableRemoteWorkspaces({
+                ...item.request,
+                signal: abort.signal,
+                onApprovalPending: approval.current ? onApprovalPending : undefined,
+            }).then(publish, () => publish({ kind: 'failed', code: 'provider_unavailable', message: null }));
+        }
+    }, [binding, groupDemandKey, input.open, listAll, onApprovalPending]);
 
     const selection = settlement?.request === request && settlement?.retryRevision === retryRevision ? settlement : undefined;
     const currentSelection = React.useRef<Settlement | undefined>(undefined);
@@ -151,6 +339,93 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
     if (!binding || !current) return { kind: 'loading' };
     // Wait to choose a source until the host catalog answers, so an Account cannot auto-open ahead of its hosts.
     const loadingHosts = readSavedHosts && !savedHosts && (!hostCatalog || hostCatalog.catalog.status === 'loading');
+    if (listAll) {
+        if (catalog.loading || loadingHosts) return { kind: 'loading' };
+        if (accountCandidates.length === 0 && remoteHostCandidates.length === 0) {
+            return { kind: 'choose_account', accounts: [] };
+        }
+        const accounts: AttachableRemoteWorkspaceAccountGroup[] = accountEntries.map(({ candidate: { account }, requestKey }) => {
+            const rev = groupRetryRevisions[account.bindingId] ?? 0;
+            const settled = groupSettlements[account.bindingId];
+            if (
+                !settled
+                || settled.binding !== binding
+                || settled.requestKey !== requestKey
+                || settled.retryRevision !== rev
+            ) {
+                return { kind: 'loading', bindingId: account.bindingId, title: account.title, controller: account.controller };
+            }
+            if (settled.result.kind === 'failed') {
+                return {
+                    kind: 'failed',
+                    bindingId: account.bindingId,
+                    title: account.title,
+                    controller: account.controller,
+                    code: settled.result.code,
+                    message: settled.result.message,
+                    retry: () => retryGroup(account.bindingId),
+                };
+            }
+            return {
+                kind: 'ready',
+                bindingId: account.bindingId,
+                title: account.title,
+                controller: account.controller,
+                workspaces: settled.result.workspaces,
+            };
+        });
+        const remoteHosts: AttachableRemoteHostEntry[] = remoteHostCandidates.map(({ account }) => ({
+            bindingId: account.bindingId,
+            workspaceId: account.workspaceId!,
+            title: account.title,
+            target: account.target ?? null,
+            controller: account.controller,
+        }));
+        return {
+            kind: 'groups',
+            controllerName: controllerName ?? '',
+            accounts,
+            remoteHosts,
+            attach: async (choice) => {
+                if (!binding.isCurrent() || currentBindingRef.current !== binding) {
+                    return { kind: 'failed', code: 'target_unavailable', message: null };
+                }
+                const retired = new AbortController();
+                const retirement = binding.onRetire(() => retired.abort());
+                const cancellation = mergeAbortSignals([choice.signal, retired.signal]);
+                const signal = cancellation.signal ?? choice.signal;
+                try {
+                    const activeCandidate = currentCandidatesRef.current.find(({ account }) => account.bindingId === choice.bindingId);
+                    if (!activeCandidate) return { kind: 'failed', code: 'target_unavailable', message: null };
+                    if (!activeCandidate.account.workspaceId) {
+                        const activeRequestKey = attachableRequestFingerprint(activeCandidate.request);
+                        const activeRev = groupRetryRevisionsRef.current[choice.bindingId] ?? 0;
+                        const settled = currentGroupSettlements.current[choice.bindingId];
+                        if (
+                            !settled
+                            || settled.binding !== binding
+                            || settled.requestKey !== activeRequestKey
+                            || settled.retryRevision !== activeRev
+                            || settled.result.kind !== 'ready'
+                        ) {
+                            return { kind: 'failed', code: 'target_unavailable', message: null };
+                        }
+                        return await attachRemoteWorkspace({ ...choice, account: settled.result, signal });
+                    }
+                    const listed = await readAttachableRemoteWorkspaces({
+                        ...activeCandidate.request,
+                        signal,
+                        onApprovalPending: choice.onApprovalPending,
+                    });
+                    if (listed.kind === 'failed') return listed;
+                    return await attachRemoteWorkspace({ ...choice, account: listed, signal });
+                } finally {
+                    cancellation.dispose();
+                    retirement.dispose();
+                }
+            },
+        };
+    }
     if (!candidate && (catalog.loading || loadingHosts)) return { kind: 'loading' };
     if (!candidate) return { kind: 'choose_account', accounts: candidates.map(({ account }) => account) };
     if (!selection) return { kind: 'loading' };

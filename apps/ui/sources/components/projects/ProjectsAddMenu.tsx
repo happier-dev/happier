@@ -115,8 +115,14 @@ export const ProjectsAddMenu = React.memo(function ProjectsAddMenu(props: Readon
     const router = useRouter();
     const selectRemote = remote.select;
     const select = React.useCallback((itemId: string) => {
-        // A remote row that loads or chooses an account keeps the menu open (its `keepMenuOpen`).
-        if (itemId.startsWith('remote:') && !itemId.startsWith('remote:workspace:') && itemId !== 'remote:connect') {
+        // A remote row that retries, loads, or chooses an account keeps the menu open (its `keepMenuOpen`).
+        if (
+            itemId.startsWith('remote:')
+            && !itemId.startsWith('remote:workspace:')
+            && !itemId.startsWith('remote:host:')
+            && itemId !== 'remote:connect'
+            && itemId !== 'remote:addHost'
+        ) {
             selectRemote(itemId);
             return;
         }
@@ -163,7 +169,7 @@ export const ProjectsAddMenu = React.memo(function ProjectsAddMenu(props: Readon
             placement="bottom"
             popoverAnchorAlign="end"
             matchTriggerWidth={false}
-            maxWidthCap={320}
+            maxWidthCap={360}
             showCategoryTitles={full}
             popoverPortalWebTarget="body"
             trigger={({ toggle }) => renderTrigger(toggle)}

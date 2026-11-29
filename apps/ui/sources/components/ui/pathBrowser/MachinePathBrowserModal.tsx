@@ -1,4 +1,3 @@
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -36,15 +35,22 @@ import { FilesystemBrowserToolbarChrome, type FilesystemBrowserToolbarAction } f
 
 import { PATH_BROWSER_CONFIRM_TEST_ID, PATH_BROWSER_CREATE_FOLDER_TEST_ID, PATH_BROWSER_MODAL_TEST_ID, PATH_BROWSER_ROOT_ERROR_TEST_ID } from './pathBrowserTestIds';
 import { MachinePathBrowserListRow } from './MachinePathBrowserListRow';
-import { PathBrowserModalFooter } from './PathBrowserModalFooter';
+import {
+    PATH_BROWSER_MODAL_MIN_BODY_HEIGHT_PX,
+    PATH_BROWSER_MODAL_WIDTH_PX,
+    PathBrowserModalFooter,
+} from './PathBrowserModalFooter';
 import { ManagedWorkspacePreparation, type ManagedWorkspacePreparationRequest, type PreparedManagedWorkspace } from './ManagedWorkspacePreparation';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useServerScopedMachine, useWorkspaceRefs } from '@/sync/store/hooks';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { ManagedWorkspaceLocatorV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type ManagedWorkspaceLocatorV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useMachinePathBrowserCommands } from './useMachinePathBrowserCommands';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
@@ -68,6 +74,8 @@ export type MachinePathBrowserModalProps = CustomModalInjectedProps & Readonly<{
     selectionMode?: 'directory' | 'file';
     /** The caller takes the Machine back with the path, so the header offers the Home's other Machines. */
     allowMachineChange?: boolean;
+    /** When provided, folders that already match a Project on the browsed machine/workspace show "Already a project · Open". */
+    onOpenExistingProject?: (workspaceRef: WorkspaceRefV1) => void;
     /** The picked path and the Machine it lives on (the one browsed when it was picked). */
     onResolve: (path: string | null, machineId?: string) => void;
 }>;
@@ -104,9 +112,41 @@ export type MachinePathBrowserViewProps = Readonly<{
     setChrome?: CustomModalInjectedProps['setChrome'];
     /** Set when the caller takes another Machine: the header's Machine becomes a chooser. */
     onMachineChange?: (machineId: string) => void;
+    /** When provided, folders that already match a Project on the browsed machine/workspace show "Already a project · Open". */
+    onOpenExistingProject?: (workspaceRef: WorkspaceRefV1) => void;
     onPickPath: (path: string) => void;
     onRequestClose?: () => void;
 }>;
+
+/**
+ * Matches saved Project checkouts from the Projects list owner (`useWorkspaceRefs`) to browsed paths on the
+ * current machine or managed workspace (Owner Decision 5a: "Already a project · Open").
+ */
+export function findExistingProjectsByNormalizedPath(params: Readonly<{
+    workspaceRefs: readonly WorkspaceRefV1[];
+    serverId?: string | null;
+    machineId: string;
+    workspace?: ManagedWorkspaceLocatorV2;
+}>): ReadonlyMap<string, WorkspaceRefV1> {
+    const matches = new Map<string, WorkspaceRefV1>();
+    const targetServerId = params.workspace?.serverId ?? params.serverId ?? null;
+    for (const ref of params.workspaceRefs) {
+        if (params.workspace) {
+            if (!isManagedWorkspaceRefV2(ref)) continue;
+            if (!areServerProfileIdentifiersEquivalent(ref.serverId, params.workspace.serverId)) continue;
+            if (ref.managedId !== params.workspace.managedId) continue;
+        } else {
+            if (isManagedWorkspaceRefV2(ref)) continue;
+            if (ref.machineId !== params.machineId) continue;
+            if (!targetServerId || !areServerProfileIdentifiersEquivalent(ref.serverId, targetServerId)) continue;
+        }
+        const key = normalizeWorkspaceRootPathV1(ref.rootPath);
+        if (key && !matches.has(key)) {
+            matches.set(key, ref);
+        }
+    }
+    return matches;
+}
 
 const styles = StyleSheet.create((theme) => ({
     body: {
@@ -783,6 +823,23 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         shouldAutoScrollInitialSelectionRef.current = false;
     }, [scrollSelectedPathIntoView, selectedNodeIndex, selectedPath]);
 
+    const workspaceRefs = useWorkspaceRefs();
+    const existingProjectsByPath = React.useMemo(() => {
+        if (!props.onOpenExistingProject) return null;
+        return findExistingProjectsByNormalizedPath({
+            workspaceRefs,
+            serverId: deepSearchServerId ?? props.serverId,
+            machineId: props.machineId,
+            workspace,
+        });
+    }, [deepSearchServerId, props.machineId, props.onOpenExistingProject, props.serverId, workspace, workspaceRefs]);
+
+    const selectedExistingProject = React.useMemo(() => {
+        if (!selectedPath || !existingProjectsByPath) return null;
+        const key = normalizeWorkspaceRootPathV1(selectedPath);
+        return key ? existingProjectsByPath.get(key) ?? null : null;
+    }, [existingProjectsByPath, selectedPath]);
+
     const handleClose = React.useCallback(() => {
         props.onRequestClose?.();
     }, [props.onRequestClose]);
@@ -790,8 +847,12 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     const handleConfirm = React.useCallback(() => {
         if (interaction !== 'confirm') return;
         if (!selectedPath) return;
+        if (selectedExistingProject && props.onOpenExistingProject) {
+            props.onOpenExistingProject(selectedExistingProject);
+            return;
+        }
         props.onPickPath(selectedPath);
-    }, [interaction, props.onPickPath, selectedPath]);
+    }, [interaction, props.onOpenExistingProject, props.onPickPath, selectedExistingProject, selectedPath]);
 
     const selectedDirectoryPath = React.useMemo(() => {
         if (!selectedPath) return null;
@@ -948,14 +1009,24 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         contextMenuAnchorRef.current = anchor;
         invokeBrowserCommand('contextMenu', { path });
     }, [invokeBrowserCommand]);
-    const renderBrowserRow = React.useCallback(({ node, showDivider }: { node: FilesystemBrowserNode; showDivider: boolean }) => (
-        <MachinePathBrowserListRow node={node} showDivider={showDivider}
-            selected={selectedPath === node.path && node.type === selectionMode}
-            enableContextMenu={enableContextMenu} enableRowLongPressContextMenu={enableRowLongPressContextMenu}
-            onToggleDirectory={disclosePath} onOpenContextMenu={requestContextMenu} onRetryDirectory={retryPath}
-            onContextMenuAnchorChange={props.currentUiContextCommandScope === undefined ? undefined : trackContextMenuAnchor}
-            onActivatePath={activatePath} getTreeRowProps={treeKeyboard.getRowProps} treeActivePath={treeKeyboard.activePath} />
-    ), [selectedPath, selectionMode, enableContextMenu, enableRowLongPressContextMenu, disclosePath, requestContextMenu,
+    const renderBrowserRow = React.useCallback(({ node, showDivider }: { node: FilesystemBrowserNode; showDivider: boolean }) => {
+        const normalizedPath = existingProjectsByPath && node.type === 'directory'
+            ? normalizeWorkspaceRootPathV1(node.path)
+            : null;
+        const existingProject = normalizedPath && existingProjectsByPath
+            ? existingProjectsByPath.get(normalizedPath) ?? null
+            : null;
+        return (
+            <MachinePathBrowserListRow node={node} showDivider={showDivider}
+                selected={selectedPath === node.path && node.type === selectionMode}
+                existingProject={existingProject}
+                onOpenExistingProject={props.onOpenExistingProject}
+                enableContextMenu={enableContextMenu} enableRowLongPressContextMenu={enableRowLongPressContextMenu}
+                onToggleDirectory={disclosePath} onOpenContextMenu={requestContextMenu} onRetryDirectory={retryPath}
+                onContextMenuAnchorChange={props.currentUiContextCommandScope === undefined ? undefined : trackContextMenuAnchor}
+                onActivatePath={activatePath} getTreeRowProps={treeKeyboard.getRowProps} treeActivePath={treeKeyboard.activePath} />
+        );
+    }, [existingProjectsByPath, props.onOpenExistingProject, selectedPath, selectionMode, enableContextMenu, enableRowLongPressContextMenu, disclosePath, requestContextMenu,
         retryPath, activatePath, treeKeyboard.getRowProps, treeKeyboard.activePath, props.currentUiContextCommandScope, trackContextMenuAnchor]);
 
     const chromeActions = React.useMemo(() => {
@@ -995,7 +1066,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                 <RoundButton title={t('common.cancel')} size="normal" display="inverted" onPress={() => invokeBrowserCommand('close')} />
                 <RoundButton
                     testID={PATH_BROWSER_CONFIRM_TEST_ID}
-                    title={t('common.use')}
+                    title={selectedExistingProject ? t('common.open') : t('common.use')}
                     size="normal"
                     onPress={() => invokeBrowserCommand('confirm')}
                     disabled={confirmDisabled}
@@ -1004,6 +1075,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         );
     }, [
         interaction,
+        selectedExistingProject,
         selectedPathLabel,
         useCardChrome,
         invokeBrowserCommand,
@@ -1022,7 +1094,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         footer: chromeFooter,
         scrollHost: 'body' as const,
         dimensions: {
-            width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide,
+            width: PATH_BROWSER_MODAL_WIDTH_PX,
             maxHeightRatio: 0.96,
             size: 'lg' as const,
             viewportMargin: { horizontal: 12, vertical: 12 } as const,
@@ -1124,7 +1196,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             <View
                 style={[
                     variant !== 'modal' ? inlineLayoutStyle : null,
-                    { flex: 1, minHeight: 0 },
+                    { flex: 1, minHeight: variant === 'modal' ? PATH_BROWSER_MODAL_MIN_BODY_HEIGHT_PX : 0 },
                 ]}
             >
             <View style={styles.body}>
@@ -1226,6 +1298,19 @@ export function MachinePathBrowserModal(props: MachinePathBrowserModalProps): Re
         props.onClose();
     }, [props.onClose, props.onResolve]);
 
+    const onOpenExistingProjectProp = props.onOpenExistingProject;
+    const handleOpenExistingProject = React.useMemo(
+        () =>
+            onOpenExistingProjectProp
+                ? (workspaceRef: WorkspaceRefV1) => {
+                      props.onResolve(null);
+                      props.onClose();
+                      onOpenExistingProjectProp(workspaceRef);
+                  }
+                : undefined,
+        [onOpenExistingProjectProp, props.onClose, props.onResolve],
+    );
+
     if (props.prepare && !workspace) {
         return <ManagedWorkspacePreparation request={props.prepare} title={props.title ?? t('files.pane.serverFolderTitle')}
             setChrome={props.setChrome} onPrepared={handlePrepared} onCancel={handleRequestClose} />;
@@ -1239,6 +1324,7 @@ export function MachinePathBrowserModal(props: MachinePathBrowserModalProps): Re
             machineId={machineId}
             workspace={workspace}
             onMachineChange={!workspace && props.allowMachineChange ? setMachineId : undefined}
+            onOpenExistingProject={handleOpenExistingProject}
             serverId={workspace?.serverId ?? props.serverId}
             rootDirectoryPath={props.rootDirectoryPath}
             title={props.title}

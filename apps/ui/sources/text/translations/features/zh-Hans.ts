@@ -16212,7 +16212,7 @@ const settingsProfilesRemoteHostsPageTranslations = { 'zh-Hans': translated({
             builtInDescription: '为每个智能体准备的现成配置文件。',
         },
         settingsRemoteHostsPage: {
-            pageDescription: '这台机器可以设置为机器、连接或在其上运行中继的 SSH 主机。',
+            pageDescription: '这台机器可以设置为机器、使用其文件夹、连接或在其上运行中继的 SSH 主机。',
             savedHostsSection: '已保存的主机',
             savedHostsDescription: "最近使用的排在前面。打开主机即可使用或修改。",
             hostPageDescription: "这台机器可以设置为机器、使用其文件夹、连接或在其上运行中继的 SSH 主机。",

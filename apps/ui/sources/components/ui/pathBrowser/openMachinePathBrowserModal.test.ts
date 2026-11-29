@@ -70,7 +70,7 @@ describe('openMachinePathBrowserModal', () => {
 
         expect(config.chrome).toEqual(expect.objectContaining({
             kind: 'card',
-            dimensions: expect.objectContaining({ maxHeightRatio: 0.92 }),
+            dimensions: expect.objectContaining({ width: 640, maxHeightRatio: 0.92 }),
         }));
         expect(config.component).toBeTypeOf('function');
         expect(config.props).toEqual(expect.objectContaining({
@@ -82,5 +82,48 @@ describe('openMachinePathBrowserModal', () => {
 
         config.onRequestClose?.();
         await expect(promise).resolves.toBeNull();
+    });
+
+    it('forwards onOpenExistingProject to the modal entry for both machine and prepared remote browsers', async () => {
+        showModalMock.mockClear();
+        const { openMachinePathBrowserModal } = openerLoad.module;
+        const onOpenExistingProject = vi.fn();
+
+        const machinePromise = openMachinePathBrowserModal({
+            machineId: 'machine-1',
+            serverId: 'server-1',
+            title: 'A folder on a machine',
+            onOpenExistingProject,
+        });
+        const machineConfig = showModalMock.mock.calls[0]?.[0] as {
+            props?: Record<string, unknown>;
+            onRequestClose?: () => void;
+        };
+        expect(machineConfig.props?.onOpenExistingProject).toBe(onOpenExistingProject);
+        machineConfig.onRequestClose?.();
+        await expect(machinePromise).resolves.toBeNull();
+
+        const preparedPromise = openMachinePathBrowserModal({
+            controllerMachineId: 'controller-1',
+            title: 'A folder on a server',
+            onOpenExistingProject,
+            prepare: {
+                name: 'api-dev',
+                serverId: 'server-1',
+                run: async () => ({ kind: 'failed', code: 'provider_unavailable', message: null }),
+            },
+        });
+        const preparedConfig = showModalMock.mock.calls[1]?.[0] as {
+            chrome?: unknown;
+            props?: Record<string, unknown>;
+            onRequestClose?: () => void;
+        };
+        expect(preparedConfig.chrome).toEqual(expect.objectContaining({
+            kind: 'card',
+            dimensions: expect.objectContaining({ width: 640, maxHeightRatio: 0.92 }),
+        }));
+        expect(preparedConfig.props?.onOpenExistingProject).toBe(onOpenExistingProject);
+        preparedConfig.onRequestClose?.();
+        await expect(preparedPromise).resolves.toBeNull();
     });
 });

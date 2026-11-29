@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { resolveHappierTreeRowIndentPx } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, happierPageTextMetrics, resolveHappierTreeRowIndentPx } from '@happier-dev/plugin-ui/presentation';
 
 import { FilesystemBrowserRow } from '@/components/ui/filesystemBrowser/FilesystemBrowserRow';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import type { FilesystemBrowserNode } from '@/components/ui/filesystemBrowser/filesystemBrowserTypes';
 import { useFilesystemTreeRowActive, type FilesystemTreeActivePath, type FilesystemTreeKeyboardNode, type FilesystemTreeRowProps } from '@/components/ui/filesystemBrowser/useFilesystemTreeKeyboard';
+import { Text } from '@/components/ui/text/Text';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
 
 import { getPathBrowserRowTestId, getPathBrowserToggleTestId } from './pathBrowserTestIds';
@@ -16,6 +18,8 @@ type MachinePathBrowserListRowProps = Readonly<{
     node: FilesystemBrowserNode;
     showDivider: boolean;
     selected: boolean;
+    existingProject?: WorkspaceRefV1 | null;
+    onOpenExistingProject?: (workspaceRef: WorkspaceRefV1) => void;
     enableContextMenu: boolean;
     enableRowLongPressContextMenu: boolean;
     onToggleDirectory: (path: string) => void;
@@ -76,11 +80,47 @@ export const MachinePathBrowserListRow = React.memo(function MachinePathBrowserL
         props.onOpenContextMenu(props.node.path, contextMenuRowAnchorRef.current);
     }, [props, props.node.path]);
 
+    const handleOpenExistingPress = React.useCallback((event?: unknown) => {
+        stopToggleEventPropagation(event);
+        if (props.existingProject) {
+            props.onOpenExistingProject?.(props.existingProject);
+        }
+    }, [props.existingProject, props.onOpenExistingProject]);
+
     const loadingChildren = props.node.type === 'directory' && props.node.isExpanded && props.node.isLoadingChildren;
-    const rightElement = loadingChildren || props.selected ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 }}>
-            {loadingChildren ? <ActivitySpinner testID={`${getPathBrowserRowTestId(props.node.path)}-loading`}
+    const hasExistingProject = Boolean(props.existingProject && props.onOpenExistingProject);
+    const rowTestId = getPathBrowserRowTestId(props.node.path);
+    const rightElement = loadingChildren || props.selected || hasExistingProject ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 }}>
+            {loadingChildren ? <ActivitySpinner testID={`${rowTestId}-loading`}
                 size={16} color={theme.colors.text.secondary} /> : null}
+            {hasExistingProject ? (
+                <View
+                    testID={`${rowTestId}-existing`}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 }}
+                >
+                    <Text
+                        numberOfLines={1}
+                        style={{ ...happierPageTextMetrics('meta'), color: theme.colors.text.secondary }}
+                    >
+                        {t('projects.open.alreadyAProject')}
+                    </Text>
+                    <Text style={{ ...happierPageTextMetrics('meta'), color: theme.colors.text.secondary }}>·</Text>
+                    <HappierPressable
+                        testID={`${rowTestId}-open-existing`}
+                        accessibilityRole="link"
+                        accessibilityLabel={t('common.open')}
+                        onPress={handleOpenExistingPress}
+                    >
+                        <Text
+                            numberOfLines={1}
+                            style={{ ...happierPageTextMetrics('meta'), color: theme.colors.text.link }}
+                        >
+                            {t('common.open')}
+                        </Text>
+                    </HappierPressable>
+                </View>
+            ) : null}
             {props.selected ? <Icon name="check-circle" size={16} color={theme.colors.button.primary.background} /> : null}
         </View>
     ) : undefined;

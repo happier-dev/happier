@@ -292,7 +292,9 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     if (!lifetime?.isCurrent() || lifetime.scope.serverId !== props.scope.serverId) return;
     const targetManaged = capturedDraft?.materialization?.kind === 'attach'
       ? capturedDraft.materialization.targetManaged : undefined;
-    const title = t('projects.open.aFolder');
+    const title = targetManaged
+      ? t('files.pane.serverFolderTitle')
+      : t('projects.open.aFolder');
     let path: string | null;
     if (targetManaged) {
       const initialPath = capturedDraft?.source?.kind === 'folder' ? capturedDraft.source.path : null;

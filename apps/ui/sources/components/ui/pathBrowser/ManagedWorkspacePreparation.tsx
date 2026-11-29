@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import type { ManagedWorkspaceLocatorV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -19,7 +18,11 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
-import { PathBrowserModalFooter } from './PathBrowserModalFooter';
+import {
+  PATH_BROWSER_MODAL_MIN_BODY_HEIGHT_PX,
+  PATH_BROWSER_MODAL_WIDTH_PX,
+  PathBrowserModalFooter,
+} from './PathBrowserModalFooter';
 import { PATH_BROWSER_MODAL_TEST_ID } from './pathBrowserTestIds';
 
 export type PreparedManagedWorkspace = Pick<
@@ -55,7 +58,7 @@ const styles = StyleSheet.create((theme) => ({
   // Fills the card as the tree will, so Preparing → tree never resizes it (lab NOTES scene specs).
   body: {
     flex: 1,
-    minHeight: 420,
+    minHeight: PATH_BROWSER_MODAL_MIN_BODY_HEIGHT_PX,
     paddingTop: theme.space.s8,
     paddingHorizontal: theme.space.s16,
   },
@@ -168,7 +171,7 @@ export function ManagedWorkspacePreparation(
       footer,
       scrollHost: 'body' as const,
       dimensions: {
-        width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide,
+        width: PATH_BROWSER_MODAL_WIDTH_PX,
         maxHeightRatio: 0.96,
         size: 'lg' as const,
         viewportMargin: { horizontal: 12, vertical: 12 } as const,

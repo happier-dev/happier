@@ -22,7 +22,18 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
   ),
 );
 
-afterEach(() => standardCleanup());
+const attachableStateMock = vi.hoisted(() => ({
+  current: { kind: 'loading' } as any,
+}));
+
+vi.mock('@/components/settings/machines/managed/useAttachableRemoteWorkspaces', () => ({
+  useAttachableRemoteWorkspaces: () => attachableStateMock.current,
+}));
+
+afterEach(() => {
+  attachableStateMock.current = { kind: 'loading' };
+  standardCleanup();
+});
 
 // Source graph loading belongs to suite setup, outside the interaction deadline.
 const { ProjectsAddMenu } = await import('./ProjectsAddMenu');
@@ -120,6 +131,7 @@ describe('ProjectsAddMenu "New app…" (plan 60 §5.1)', () => {
       />,
     );
     await screen.pressByTestIdAsync('add');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     const menu = () => screen.findAllByType(DropdownMenu)[0]!;
     const ids = menu().props.items.map((item: { id: string }) => item.id);
     expect(ids[0]).toBe('newApp');
@@ -153,5 +165,112 @@ describe('ProjectsAddMenu "New app…" (plan 60 §5.1)', () => {
     );
     // A phone-only newcomer starts here; the flow itself offers a computer.
     expect(screen.findAllByType(DropdownMenu).length).toBe(1);
+  });
+});
+
+describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
+  it('shows the approved subtitle, 360px submenu cap, wrapped error subtitle, and both footer actions when listing fails', async () => {
+    const retry = vi.fn();
+    attachableStateMock.current = {
+      kind: 'failed',
+      code: 'outcome_uncertain',
+      message: null,
+      retry,
+    };
+    const screen = await renderScreen(
+      <ProjectsAddMenu
+        testID="add"
+        machines={[{ id: 'm1', metadata: null } as never]}
+        onAdd={async () => {}}
+        remote={{ serverId: 'srv-1', onAdd: async () => {} }}
+      />,
+    );
+    await screen.pressByTestIdAsync('add');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const menu = () => screen.findAllByType(DropdownMenu)[0]!;
+    expect(menu().props.maxWidthCap).toBe(360);
+    const remoteEntry = menu().props.items.find((item: { id: string }) => item.id === 'remoteFolder');
+    expect(remoteEntry?.subtitle).toBe('Coder workspaces and SSH hosts, without installing Happier');
+    expect(remoteEntry?.submenu?.maxWidthCap).toBe(360);
+
+    await act(async () => {
+      remoteEntry.submenu.onOpen();
+    });
+    const openedRemote = menu().props.items.find((item: { id: string }) => item.id === 'remoteFolder');
+    const ids = openedRemote.submenu.items.map((item: { id: string }) => item.id);
+    expect(ids).toEqual(['remote:retry', 'remote:connect', 'remote:addHost']);
+    const retryRow = openedRemote.submenu.items[0];
+    expect(retryRow.title).toBe('Couldn’t list workspaces');
+    expect(retryRow.subtitle).toBeTruthy();
+
+    await act(async () => {
+      menu().props.onSelect('remote:retry');
+    });
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      menu().props.onSelect('remote:addHost');
+    });
+    const { router } = await import('expo-router');
+    expect(vi.mocked(router.push).mock.calls.at(-1)?.[0]).toBe('/settings/remote-hosts');
+  });
+
+  it('keeps healthy Remote hosts visible when one connected provider account fails to list', async () => {
+    const retryAccount = vi.fn();
+    attachableStateMock.current = {
+      kind: 'groups',
+      controllerName: 'nl3',
+      accounts: [
+        {
+          kind: 'failed',
+          bindingId: 'coder-1',
+          title: 'Coder · coder.acme.dev',
+          controller: { machineId: 'm1', installationId: 'i1', name: 'nl3' },
+          code: 'outcome_uncertain',
+          message: null,
+          retry: retryAccount,
+        },
+      ],
+      remoteHosts: [
+        {
+          bindingId: 'ssh-1',
+          workspaceId: 'host-gpu',
+          title: 'gpu-box',
+          target: 'leeroy@gpu-box.lan',
+          controller: { machineId: 'm1', installationId: 'i1', name: 'nl3' },
+        },
+      ],
+      attach: vi.fn(),
+    };
+    const screen = await renderScreen(
+      <ProjectsAddMenu
+        testID="add"
+        machines={[{ id: 'm1', metadata: null } as never]}
+        onAdd={async () => {}}
+        remote={{ serverId: 'srv-1', onAdd: async () => {} }}
+      />,
+    );
+    await screen.pressByTestIdAsync('add');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const menu = () => screen.findAllByType(DropdownMenu)[0]!;
+    const remoteEntry = menu().props.items.find((item: { id: string }) => item.id === 'remoteFolder');
+    await act(async () => {
+      remoteEntry.submenu.onOpen();
+    });
+    const openedRemote = menu().props.items.find((item: { id: string }) => item.id === 'remoteFolder');
+    const items = openedRemote.submenu.items;
+    expect(items.map((item: { id: string }) => item.id)).toEqual([
+      'remote:retry:coder-1',
+      'remote:host:ssh-1',
+      'remote:connect',
+      'remote:addHost',
+    ]);
+    expect(items[1].title).toBe('gpu-box');
+    expect(items[1].subtitle).toBe('leeroy@gpu-box.lan');
+    expect(items[1].icon.props.name).toBe('hard-drives');
+    await act(async () => {
+      menu().props.onSelect('remote:retry:coder-1');
+    });
+    expect(retryAccount).toHaveBeenCalledTimes(1);
   });
 });

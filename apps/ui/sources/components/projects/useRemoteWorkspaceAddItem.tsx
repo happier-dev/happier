@@ -20,6 +20,8 @@ export type ProjectsAddMenuRemote = Readonly<{
 }>;
 
 const ITEM_PREFIX = 'remote:';
+const WORKSPACE_ITEM_SEPARATOR = '\u0000';
+const REMOTE_SUBMENU_MAX_WIDTH_PX = 360;
 
 const STATUS_KEY = {
   running: 'projects.identity.serverFolderStatusRunning',
@@ -57,6 +59,7 @@ export function useRemoteWorkspaceAddItem(
     serverId: remote?.serverId ?? '',
     open: reading,
     bindingId: chosenAccount,
+    listAll: true,
   });
   if (
     state.kind === 'choose_account' &&
@@ -80,10 +83,79 @@ export function useRemoteWorkspaceAddItem(
     });
     const connect = row('connect', {
       title: t('projects.identity.serverFolderConnect'),
+      icon: <Icon name="terminal" size={16} />,
+      category: '',
+    });
+    const addRemoteHost = row('addHost', {
+      title: t('projects.identity.serverFolderAddRemoteHost'),
       icon: <Icon name="plus" size={16} />,
       category: '',
     });
+    const footerRows = [connect, addRemoteHost];
+    const failureRow = (id: string, code: string, message: string | null, category?: string) => {
+      const reason =
+        message ||
+        resolveActionExecutionErrorMessage(
+          { code },
+          t('errors.tryAgain'),
+        );
+      return row(id, {
+        // Short single-line title + wrapping subtitle avoids mid-word clamping on 390px phone & 360px desktop.
+        title: t('projects.identity.serverFolderListFailedTitle'),
+        subtitle: reason,
+        rightElement: (
+          <Text
+            variant="body"
+            numberOfLines={1}
+            style={{ color: theme.colors.text.link }}
+          >
+            {t('common.retry')}
+          </Text>
+        ),
+        icon: (
+          <Icon
+            name="warning-circle"
+            size={16}
+            color={theme.colors.state.danger.foreground}
+          />
+        ),
+        ...(category ? { category } : {}),
+        keepMenuOpen: true,
+      });
+    };
+    const renderWorkspaceRow = (
+      id: string,
+      workspace: Readonly<{
+        id: string;
+        name: string;
+        template: string | null;
+        status: 'running' | 'stopped' | 'starting' | 'unknown';
+      }>,
+      category: string,
+    ) =>
+      row(id, {
+        title: workspace.name,
+        // Start preparation before the parent closes, preserving the listing's demand.
+        keepMenuOpen: true,
+        ...(workspace.template ? { subtitle: workspace.template } : {}),
+        icon: <Icon name="terminal" size={16} />,
+        category,
+        ...(workspace.status !== 'unknown'
+          ? {
+              rightElement: (
+                <Text
+                  variant="body"
+                  numberOfLines={1}
+                  style={{ color: theme.colors.text.secondary }}
+                >
+                  {t(STATUS_KEY[workspace.status])}
+                </Text>
+              ),
+            }
+          : {}),
+      });
     let items: DropdownMenuItem[];
+    let searchable = false;
     if (!reading || state.kind === 'loading') {
       items = [
         row('loading', {
@@ -93,26 +165,63 @@ export function useRemoteWorkspaceAddItem(
         }),
       ];
     } else if (state.kind === 'failed') {
-      const reason =
-        state.message ||
-        resolveActionExecutionErrorMessage(
-          { code: state.code },
-          t('errors.tryAgain'),
-        );
-      items = [
-        row('retry', {
-          title: t('projects.identity.serverFolderListFailed', { reason }),
-          subtitle: t('common.retry'),
-          icon: (
-            <Icon
-              name="warning-circle"
-              size={16}
-              color={theme.colors.state.danger.foreground}
-            />
-          ),
-          keepMenuOpen: true,
-        }),
-      ];
+      items = [failureRow('retry', state.code, state.message), ...footerRows];
+    } else if (state.kind === 'groups') {
+      const grouped: DropdownMenuItem[] = [];
+      let totalChoices = 0;
+      for (const account of state.accounts) {
+        const category = `${account.title} · ${t('projects.checkouts.via', { machine: account.controller.name })}`;
+        if (account.kind === 'loading') {
+          grouped.push(
+            row(`loading:${account.bindingId}`, {
+              title: t('projects.identity.serverFolderLoading'),
+              disabled: true,
+              loading: true,
+              category,
+            }),
+          );
+        } else if (account.kind === 'failed') {
+          grouped.push(failureRow(`retry:${account.bindingId}`, account.code, account.message, category));
+        } else if (account.workspaces.length === 0) {
+          grouped.push(
+            row(`empty:${account.bindingId}`, {
+              title: t('projects.identity.serverFolderNoWorkspaces', {
+                account: account.title,
+              }),
+              disabled: true,
+              category,
+            }),
+          );
+        } else {
+          totalChoices += account.workspaces.length;
+          for (const workspace of account.workspaces) {
+            grouped.push(
+              renderWorkspaceRow(
+                `workspace:${account.bindingId}${WORKSPACE_ITEM_SEPARATOR}${workspace.id}`,
+                workspace,
+                category,
+              ),
+            );
+          }
+        }
+      }
+      if (state.remoteHosts.length > 0) {
+        totalChoices += state.remoteHosts.length;
+        const hostsCategory = `${t('projects.identity.serverFolderRemoteHostsCategory')} · ${t('projects.checkouts.via', { machine: state.remoteHosts[0]!.controller.name })}`;
+        for (const host of state.remoteHosts) {
+          grouped.push(
+            row(`host:${host.bindingId}`, {
+              title: host.title,
+              ...(host.target ? { subtitle: host.target } : {}),
+              icon: <Icon name="hard-drives" size={16} />,
+              category: hostsCategory,
+              keepMenuOpen: true,
+            }),
+          );
+        }
+      }
+      searchable = totalChoices > 0;
+      items = [...grouped, ...footerRows];
     } else if (state.kind === 'choose_account') {
       items =
         state.accounts.length === 0
@@ -122,7 +231,7 @@ export function useRemoteWorkspaceAddItem(
                 subtitle: t('projects.identity.serverFolderNoAccountBody'),
                 disabled: true,
               }),
-              connect,
+              ...footerRows,
             ]
           : [
               ...state.accounts.map((account) =>
@@ -132,14 +241,15 @@ export function useRemoteWorkspaceAddItem(
                     machine: account.controller.name,
                   }),
                   keepMenuOpen: true,
-                  icon: <Icon name={account.workspaceId ? 'terminal' : 'user-circle'} size={16} />,
+                  icon: <Icon name={account.workspaceId ? 'hard-drives' : 'user-circle'} size={16} />,
                 }),
               ),
-              connect,
+              ...footerRows,
             ];
     } else {
       const account = state.accounts[0]!;
       const category = `${account.title} · ${t('projects.checkouts.via', { machine: account.controller.name })}`;
+      searchable = account.workspaces.length > 0;
       items =
         account.workspaces.length === 0
           ? [
@@ -152,41 +262,22 @@ export function useRemoteWorkspaceAddItem(
               }),
             ]
           : account.workspaces.map((workspace) =>
-              row(`workspace:${workspace.id}`, {
-                title: workspace.name,
-                // Start preparation before the parent closes, preserving the listing's demand.
-                keepMenuOpen: true,
-                ...(workspace.template ? { subtitle: workspace.template } : {}),
-                icon: <Icon name="terminal" size={16} />,
-                category,
-                ...(workspace.status !== 'unknown'
-                  ? {
-                      rightElement: (
-                        <Text
-                          variant="body"
-                          numberOfLines={1}
-                          style={{ color: theme.colors.text.secondary }}
-                        >
-                          {t(STATUS_KEY[workspace.status])}
-                        </Text>
-                      ),
-                    }
-                  : {}),
-              }),
+              renderWorkspaceRow(`workspace:${workspace.id}`, workspace, category),
             );
-      // Another account is one press away, under the list (lab add-menu foot).
-      items = [...items, connect];
+      // Connect / Add remote host stay one press away under the list (lab add-menu foot).
+      items = [...items, ...footerRows];
     }
     return {
       id: 'remoteFolder',
       testID: `${testID}:remote`,
       title: t('projects.identity.addServerFolder'),
+      subtitle: t('projects.identity.addServerFolderSubtitle'),
       icon: <Icon name="hard-drives" size={16} />,
       submenu: {
         items,
-        search:
-          state.kind === 'ready' && state.accounts[0]!.workspaces.length > 0,
+        search: searchable,
         searchPlaceholder: t('projects.identity.serverFolderSearch'),
+        maxWidthCap: REMOTE_SUBMENU_MAX_WIDTH_PX,
         showCategoryTitles: true,
         separateCategories: true,
         onOpen: () => setSubmenuOpened(true),
@@ -198,6 +289,7 @@ export function useRemoteWorkspaceAddItem(
     state,
     testID,
     theme.colors.state.danger.foreground,
+    theme.colors.text.link,
     theme.colors.text.secondary,
   ]);
 
@@ -205,18 +297,18 @@ export function useRemoteWorkspaceAddItem(
   latest.current = state;
   const readyWaiters = React.useRef(new Set<() => void>());
   React.useEffect(() => {
-    if (state.kind !== 'ready' && state.kind !== 'failed') return;
+    if (state.kind !== 'ready' && state.kind !== 'groups' && state.kind !== 'failed') return;
     for (const wake of [...readyWaiters.current]) wake();
   }, [state]);
   const readyListing = React.useCallback(
     (signal: AbortSignal) =>
-      new Promise<Extract<typeof state, { kind: 'ready' }> | null>((resolve) => {
+      new Promise<Extract<typeof state, { kind: 'ready' | 'groups' }> | null>((resolve) => {
         const settle = () => {
           const current = latest.current;
           if (signal.aborted || current.kind === 'failed') return finish(null);
-          if (current.kind === 'ready') finish(current);
+          if (current.kind === 'ready' || current.kind === 'groups') finish(current);
         };
-        const finish = (value: Extract<typeof state, { kind: 'ready' }> | null) => {
+        const finish = (value: Extract<typeof state, { kind: 'ready' | 'groups' }> | null) => {
           readyWaiters.current.delete(settle);
           signal.removeEventListener('abort', settle);
           resolve(value);
@@ -236,16 +328,82 @@ export function useRemoteWorkspaceAddItem(
         router.push(SETTINGS_ROUTES.connectedServices as never);
         return true;
       }
+      if (id === 'addHost') {
+        router.push(SETTINGS_ROUTES.remoteHosts as never);
+        return true;
+      }
       if (id === 'retry' && state.kind === 'failed') {
         state.retry();
+        return true;
+      }
+      if (id.startsWith('retry:') && state.kind === 'groups') {
+        const targetBindingId = id.slice('retry:'.length);
+        const failedGroup = state.accounts.find(
+          (account) => account.kind === 'failed' && account.bindingId === targetBindingId,
+        );
+        if (failedGroup?.kind === 'failed') failedGroup.retry();
         return true;
       }
       if (id.startsWith('account:')) {
         setChosenAccount(id.slice('account:'.length));
         return true;
       }
+      if (id.startsWith('host:') && state.kind === 'groups') {
+        const hostBindingId = id.slice('host:'.length);
+        const host = state.remoteHosts.find((entry) => entry.bindingId === hostBindingId);
+        if (!host) return true;
+        setPreparing(true);
+        void remote
+          .onAdd({
+            name: host.title,
+            controllerMachineId: host.controller.machineId,
+            onSetUpAsMachine: () => router.push(buildMachineAddHref({})),
+            attach: async ({ signal, onApprovalPending }) => {
+              const ready = await readyListing(signal);
+              if (!ready) return { kind: 'failed', code: signal.aborted ? 'aborted' : 'target_unavailable', message: null };
+              return ready.attach({
+                bindingId: host.bindingId,
+                workspaceId: host.workspaceId,
+                signal,
+                onApprovalPending,
+              });
+            },
+          })
+          .finally(() => setPreparing(false));
+        return true;
+      }
       if (!id.startsWith('workspace:')) return true;
       const selected = id.slice('workspace:'.length);
+      if (state.kind === 'groups') {
+        const sep = selected.indexOf(WORKSPACE_ITEM_SEPARATOR);
+        if (sep === -1) return true;
+        const bindingId = selected.slice(0, sep);
+        const workspaceId = selected.slice(sep + 1);
+        const account = state.accounts.find((entry) => entry.kind === 'ready' && entry.bindingId === bindingId);
+        const workspace = account?.kind === 'ready'
+          ? account.workspaces.find((row) => row.id === workspaceId)
+          : undefined;
+        if (!account || !workspace) return true;
+        setPreparing(true);
+        void remote
+          .onAdd({
+            name: workspace.name,
+            controllerMachineId: account.controller.machineId,
+            onSetUpAsMachine: () => router.push(buildMachineAddHref({})),
+            attach: async ({ signal, onApprovalPending }) => {
+              const ready = await readyListing(signal);
+              if (!ready) return { kind: 'failed', code: signal.aborted ? 'aborted' : 'target_unavailable', message: null };
+              return ready.attach({
+                bindingId: account.bindingId,
+                workspaceId: workspace.id,
+                signal,
+                onApprovalPending,
+              });
+            },
+          })
+          .finally(() => setPreparing(false));
+        return true;
+      }
       const account = state.kind === 'ready' ? state.accounts[0]
         : state.kind === 'choose_account' ? state.accounts.find(choice => choice.bindingId === selected) : undefined;
       if (!account) return true;

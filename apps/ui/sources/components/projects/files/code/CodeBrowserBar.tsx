@@ -86,7 +86,7 @@ function CodeQuickOpenField(props: Readonly<{ testID: string; onPress: () => voi
                     onChangeText={ignoreFieldText}
                     placeholder={t('projects.code.goToFile')}
                     editable={false}
-                    trailing={<KeyboardCommandHint commandId="search.files" />}
+                    trailing={props.compact ? undefined : <KeyboardCommandHint commandId="search.files" />}
                 />
             </View>
         </HappierPressable>

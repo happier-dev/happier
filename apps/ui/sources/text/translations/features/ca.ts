@@ -16328,7 +16328,7 @@ const settingsProfilesRemoteHostsPageTranslations = { ca: translated({
             builtInDescription: 'Perfils preparats per a cada agent.',
         },
         settingsRemoteHostsPage: {
-            pageDescription: 'Amfitrions SSH que aquesta màquina pot configurar com a màquines, als quals es pot connectar o on pot executar un relay.',
+            pageDescription: 'Amfitrions SSH que aquesta màquina pot configurar com a màquines, on pot fer servir carpetes, als quals es pot connectar o on pot executar un relay.',
             savedHostsSection: 'Amfitrions desats',
             savedHostsDescription: "Primer els utilitzats més recentment. Obre un amfitrió per fer-lo servir o canviar-lo.",
             hostPageDescription: "Un amfitrió SSH que aquesta màquina pot configurar com a màquina, on pot fer servir carpetes, al qual es pot connectar o on pot executar un relay.",

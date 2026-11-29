@@ -33,8 +33,14 @@ import { useProjectMachineDisplays } from '../useProjectMachineDisplays';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { readManagedLaunchName, useManagedMachineName } from '@/components/approvals/approvalReferenceReading';
-import { checkoutPlaceKey, describeManagedCheckoutPlace, describeSiblingCheckoutPlace } from './projectCheckoutPlace';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { readManagedLaunchName, readManagedProviderPluginId, useManagedMachineIdentity } from '@/components/approvals/approvalReferenceReading';
+import {
+  checkoutPlaceKey,
+  describeLocalManagedCheckoutItem,
+  describeManagedCheckoutPlace,
+  describeSiblingCheckoutPlace,
+} from './projectCheckoutPlace';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 
 import { resolveWorkspaceRefDisplayName } from '../resolveWorkspaceRefDisplayName';
@@ -104,7 +110,9 @@ export function useProjectShellCheckout(
     [props.activeRootPath, props.workspaceRef],
   );
   const managedRef = isManagedWorkspaceRefV2(props.workspaceRef) ? props.workspaceRef : null;
-  const managedName = useManagedMachineName(managedRef ? props.workspaceRef.serverId : null, managedRef?.managedId ?? null);
+  const managedIdentity = useManagedMachineIdentity(managedRef ? props.workspaceRef.serverId : null, managedRef?.managedId ?? null);
+  const managedName = managedIdentity.name;
+  const managedProviderPluginId = managedIdentity.providerPluginId;
   // Changes owns its measured read. Its header observes the same branch, worktrees and full counts.
   const changesPresented = props.selection?.kind === 'builtin' && props.selection.page === 'changes';
   const { snapshot } = useWorkspaceScmSnapshotController(scope, { refreshOnMount: props.selection?.kind !== 'plugin' && !changesPresented, detail: 'summary' });
@@ -130,10 +138,22 @@ export function useProjectShellCheckout(
     sameWorkspaceProject(ref, props.workspaceRef)), [placeKey, props.workspaceRef, refs]);
   // An attached sibling is named by its managed resource; read only while one exists.
   const siblingInventory = useManagedMachineInventory(siblings.some(isManagedWorkspaceRefV2) ? [props.workspaceRef.serverId] : []);
-  const siblingManagedName = React.useCallback((managedId: string) => {
-    const row = Object.values(siblingInventory.machinesByServerId).flat().find(machine => machine?.id === managedId);
-    return readManagedLaunchName(row) ?? null;
-  }, [siblingInventory.machinesByServerId]);
+  const siblingManagedRow = React.useCallback((managedId: string) => (
+    Object.values(siblingInventory.machinesByServerId).flat().find(machine => machine?.id === managedId)
+  ), [siblingInventory.machinesByServerId]);
+  const siblingManagedName = React.useCallback((managedId: string) => readManagedLaunchName(siblingManagedRow(managedId)) ?? null, [siblingManagedRow]);
+  const siblingManagedProviderPluginId = React.useCallback((managedId: string) => readManagedProviderPluginId(siblingManagedRow(managedId)), [siblingManagedRow]);
+
+  const place = React.useMemo(() => (
+    managedRef
+      ? describeManagedCheckoutPlace({
+          controllerMachineId: managedRef.controller.machineId,
+          machineNameParts: (id) => (names.settled.has(id) ? names.parts.get(id) ?? null : null),
+          managedName,
+          providerPluginId: managedProviderPluginId,
+        })
+      : { machineName: machineName(props.workspaceRef.machineId), machineNameParts, machineIcon: 'desktop' as const }
+  ), [machineName, machineNameParts, managedName, managedProviderPluginId, managedRef, names, props.workspaceRef.machineId]);
 
   const choices = React.useMemo((): DropdownMenuItem[] => {
     const glyph = (name: IconName) => (
@@ -143,35 +163,50 @@ export function useProjectShellCheckout(
         color={theme.colors.text.secondary}
       />
     );
+    const localItem = (itemPath: string, itemBranch: string | null, checked: boolean): DropdownMenuItem => {
+      const fallbackTitle = lastPathSegment(itemPath);
+      if (managedRef) {
+        const managedItem = describeLocalManagedCheckoutItem({
+          place,
+          branch: itemBranch,
+          path: itemPath,
+          fallbackTitle,
+        });
+        return {
+          id: `path:${itemPath}`,
+          title: managedItem.title,
+          subtitle: managedItem.subtitle,
+          category: t('projects.checkouts.thisMachine'),
+          icon: glyph(managedItem.icon),
+          checked,
+        };
+      }
+      return {
+        id: `path:${itemPath}`,
+        title: itemBranch ?? fallbackTitle,
+        subtitle: itemPath,
+        category: t('projects.checkouts.thisMachine'),
+        icon: glyph('git-branch'),
+        checked,
+      };
+    };
     const local: DropdownMenuItem[] =
       worktrees && worktrees.length > 0
-        ? worktrees.map((worktree) => ({
-            id: `path:${worktree.path}`,
-            title: worktree.branch ?? lastPathSegment(worktree.path),
-            subtitle: worktree.path,
-            category: t('projects.checkouts.thisMachine'),
-            icon: glyph('git-branch'),
-            checked: worktree.path === props.activeRootPath,
-          }))
-        : [
-            {
-              id: `path:${props.activeRootPath}`,
-              title: branch ?? lastPathSegment(props.activeRootPath),
-              subtitle: props.activeRootPath,
-              category: t('projects.checkouts.thisMachine'),
-              icon: glyph('git-branch'),
-              checked: true,
-            },
-          ];
+        ? worktrees.map((worktree) => localItem(worktree.path, worktree.branch ?? null, worktree.path === props.activeRootPath))
+        : [localItem(props.activeRootPath, branch, true)];
     const elsewhere: DropdownMenuItem[] = siblings
       .map((ref) => {
-        const place = describeSiblingCheckoutPlace(ref, { machineName, managedName: siblingManagedName });
+        const siblingPlace = describeSiblingCheckoutPlace(ref, {
+          machineName,
+          managedName: siblingManagedName,
+          managedProviderPluginId: siblingManagedProviderPluginId,
+        });
         return {
           id: `ref:${ref.id}`,
           title: ref.label ?? lastPathSegment(ref.rootPath),
-          subtitle: place.subtitle,
-          category: place.category,
-          icon: glyph(place.icon),
+          subtitle: siblingPlace.subtitle,
+          category: siblingPlace.category,
+          icon: glyph(siblingPlace.icon),
         };
       });
     return [
@@ -187,8 +222,11 @@ export function useProjectShellCheckout(
   }, [
     branch,
     machineName,
+    managedRef,
+    place,
     props.activeRootPath,
     siblingManagedName,
+    siblingManagedProviderPluginId,
     siblings,
     theme.colors.text.secondary,
     worktrees,
@@ -231,13 +269,10 @@ export function useProjectShellCheckout(
     ],
   );
 
-  const place = managedRef
-    ? describeManagedCheckoutPlace({ controllerMachineId: managedRef.controller.machineId,
-        machineNameParts: (id) => (names.settled.has(id) ? names.parts.get(id) ?? null : null), managedName })
-    : { machineName: machineName(props.workspaceRef.machineId), machineNameParts, machineIcon: 'desktop' as const };
   return {
     checkout: {
       ...place,
+      ...(managedRef ? { isRemoteWorkspace: true } : {}),
       branch,
       choices,
       onSelect,
@@ -245,6 +280,20 @@ export function useProjectShellCheckout(
     changeCount: snapshot ? selectScmChangedFileCount(snapshot) : 0,
     branch,
   };
+}
+
+/**
+ * Orders Project overflow actions so Customize sits below ordinary Project actions and destructive/retire
+ * operations (Forget <workspace>…) always land last behind a visual divider (lab `project-more`).
+ */
+export function orderProjectHeaderMenuActions(
+  actions: readonly PageHeaderMenuAction[],
+  customizeAction: PageHeaderMenuAction,
+): readonly PageHeaderMenuAction[] {
+  const isTrailing = (action: PageHeaderMenuAction) => action.category === 'retire' || action.destructive === true;
+  const leading = actions.filter((action) => !isTrailing(action));
+  const trailing = actions.filter(isTrailing);
+  return [...leading, customizeAction, ...trailing];
 }
 
 /**
@@ -303,10 +352,13 @@ function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
           props: resolveProjectNavigationCustomizer({ items: catalog.items, device: 'desktop' }) });
       }), { tag: 'ProjectShellHeader.customize' });
     }, [catalog.items]);
-    const menuActions = React.useMemo(() => [...(props.menuActions ?? []), {
-      id: 'customize-project-tabs', title: t('navigationPlacement.customize'),
-      testID: 'project-shell-header.customize', onSelect: customize,
-    }], [props.menuActions, customize]);
+    const menuActions = React.useMemo(() => orderProjectHeaderMenuActions(props.menuActions ?? [], {
+      id: 'customize-project-tabs',
+      title: t('navigationPlacement.customize'),
+      testID: 'project-shell-header.customize',
+      category: 'customize',
+      onSelect: customize,
+    }), [props.menuActions, customize]);
     const orderedPageIds = React.useMemo(() => placements.ordered.map(page => page.id), [placements.ordered]);
 
     return (
@@ -336,26 +388,32 @@ function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
 }
 
 /**
- * A phone Project page's head line (owner P1 11-15; the head PRs & Issues ships): Back stays the bar's own, the
- * Machine chip and the route's launchers sit on its right, then ⋯ with the Project's Look. The name is the page's
- * large title under it, so the bar carries no title.
+ * A phone Project page's head line (owner P1 11-15; lab `project-okp`): Back stays the bar's own, the
+ * route's launchers and `+` sit on its right, then `⋯` with the Project's Look. The checkout chip moves
+ * onto its own dedicated row directly under the title (`ProjectPhoneCheckoutRow`) so workspace name,
+ * `via <controller>`, and branch never crush against the nav icons.
  */
 export const ProjectPhoneHead = React.memo(function ProjectPhoneHead(
   props: ProjectShellScope & Readonly<{ launchers: ProjectHeaderActionsProps }>,
 ) {
-  const { checkout } = useProjectShellCheckout(props);
   const { serverId, projectKey, id } = props.workspaceRef;
   const project = React.useMemo(() => ({ serverId, projectKey: projectKey ?? id }), [id, projectKey, serverId]);
   // The same Project-launched composer the wide header's New session opens (one launcher, one draft owner).
   const newSession = useProjectNewSessionAction({ workspaceRef: props.workspaceRef, activeRootPath: props.activeRootPath });
-  return <ProjectPhoneHeadView checkout={checkout} project={project} launchers={props.launchers} onNewSession={newSession.open} />;
+  return <ProjectPhoneHeadView project={project} launchers={props.launchers} onNewSession={newSession.open} />;
 });
 
-const PHONE_HEAD_CHIP_SLOT = { flexShrink: 1, minWidth: 0 } as const;
+const PHONE_CHECKOUT_ROW_STYLE = {
+  flexDirection: 'row',
+  alignItems: 'center',
+  paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx,
+  paddingBottom: 8,
+  minWidth: 0,
+} as const;
 const RESOLVING_MACHINE_NAME = Object.freeze({ name: '', hint: null });
 
 export function ProjectPhoneHeadView(props: Readonly<{
-  checkout: ProjectShellCheckout;
+  checkout?: ProjectShellCheckout;
   project: Readonly<{ serverId: string; projectKey: string }>;
   launchers: ProjectHeaderActionsProps;
   onNewSession?: () => void;
@@ -371,16 +429,24 @@ export function ProjectPhoneHeadView(props: Readonly<{
     <ProjectHeaderActions
       {...props.launchers}
       {...(props.onNewSession ? { onNewSession: props.onNewSession } : {})}
-      // The bar's right side is capped; the chip gives up its width there (its name ellipsizes) and Back stays.
-      // A pushed head carries no Activity: that stands on the destination heads' tab line (`PhoneMainTabLine`), so
-      // the chip keeps the Machine's name (UI refinements decision 1, LABPARITY-ACCEPT-G4-1118).
-      leading={<View style={PHONE_HEAD_CHIP_SLOT}>
-        <ProjectCheckoutChip checkout={props.checkout} compact={false} testID="project-phone-checkout" />
-      </View>}
       trailing={<View ref={lookAnchorRef} collapsable={false}>
         <PageHeaderMenu actions={menuActions} testID="project-phone-head.menu" />
         {lookOpen ? <ProjectLookPopover project={props.project} anchorRef={lookAnchorRef} onRequestClose={closeLook} /> : null}
       </View>}
     />
+  );
+}
+
+/** Dedicated phone row under the Project title holding the full-width checkout chip (lab `project-okp`). */
+export const ProjectPhoneCheckoutRow = React.memo(function ProjectPhoneCheckoutRow(props: ProjectShellScope) {
+  const { checkout } = useProjectShellCheckout(props);
+  return <ProjectPhoneCheckoutRowView checkout={checkout} />;
+});
+
+export function ProjectPhoneCheckoutRowView(props: Readonly<{ checkout: ProjectShellCheckout }>) {
+  return (
+    <View testID="project-phone-checkout-row" style={PHONE_CHECKOUT_ROW_STYLE}>
+      <ProjectCheckoutChip checkout={props.checkout} compact={false} fullWidth testID="project-phone-checkout" />
+    </View>
   );
 }

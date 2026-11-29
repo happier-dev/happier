@@ -74,6 +74,8 @@ export type ProjectShellCheckout = Readonly<{
   /** The name and the suffix telling same-named machines apart: short of room, the chip drops the suffix first. */
   machineNameParts: Readonly<{ name: string; hint: string | null }>;
   machineIcon: IconName;
+  /** Attached remote workspaces (Coder/SSH) keep their provider mark, workspace name and controller hint visible in compact bands. */
+  isRemoteWorkspace?: boolean;
   /** The branch the checkout reported; null while it is unread (its machine stands in). */
   branch: string | null;
   /** Every exact checkout of this Project the viewer can open, the current one checked. */
@@ -390,6 +392,8 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
   props: Readonly<{
     checkout: ProjectShellCheckout;
     compact: boolean;
+    /** On a dedicated phone row, let the chip use the row width instead of the desktop 320px cap. */
+    fullWidth?: boolean;
     testID: string;
   }>,
 ) {
@@ -402,6 +406,7 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
   // Stable for the menu's grouping memo.
   const categoryTitles = React.useMemo(checkoutPlaceCategoryTitles, []);
   const branch = props.checkout.branch;
+  const keepRemoteIdentity = props.checkout.isRemoteWorkspace === true;
   const label = branch
     ? t('projects.checkouts.chipLabel', {
         machine: props.checkout.machineName,
@@ -411,6 +416,7 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
   // The same-name suffix: it goes before the name is shortened (the chip must name its Machine).
   const machineHint = props.checkout.machineNameParts.hint;
   const machineTail = machineHint ? ` · ${machineHint}` : '';
+  const hideMachine = props.compact && Boolean(branch) && !keepRemoteIdentity;
   return (
     <DropdownMenu
       testID={`${props.testID}.menu`}
@@ -446,7 +452,8 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
             hovered?: boolean;
           }) => [
             styles.chip,
-            props.compact ? styles.chipCompact : null,
+            props.compact && !keepRemoteIdentity ? styles.chipCompact : null,
+            props.fullWidth ? styles.chipFullWidth : null,
             HAPPIER_FOCUS_RING_DELEGATED_STYLE,
             {
               borderColor: theme.colors.border.default,
@@ -461,21 +468,19 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
             }),
           ]}
         >
-          {props.compact && branch ? null : (
+          {hideMachine ? null : (
             <>
               <Icon
                 name={props.checkout.machineIcon}
                 size={ICON_SIZE.xs}
                 color={theme.colors.text.secondary}
               />
-              {/* Name and suffix share one clipped line that wraps: short of room the whole suffix
-                  moves to the hidden second line, and only then does the name itself ellipsize. */}
-              <View style={styles.chipMachine}>
+              {keepRemoteIdentity ? (
                 <Text
                   numberOfLines={1}
                   style={[
                     styles.chipText,
-                    // Without a branch the machine is the chip's whole name.
+                    styles.chipRemoteIdentity,
                     {
                       color: branch
                         ? theme.colors.text.secondary
@@ -483,21 +488,40 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
                     },
                   ]}
                 >
-                  {props.checkout.machineNameParts.name}
+                  {`${props.checkout.machineNameParts.name}${machineTail}`}
                 </Text>
-                {machineTail ? (
+              ) : (
+                /* Name and suffix share one clipped line that wraps: short of room the whole suffix
+                   moves to the hidden second line, and only then does the name itself ellipsize. */
+                <View style={styles.chipMachine}>
                   <Text
                     numberOfLines={1}
                     style={[
                       styles.chipText,
-                      styles.chipHint,
-                      { color: branch ? theme.colors.text.secondary : theme.colors.text.primary },
+                      // Without a branch the machine is the chip's whole name.
+                      {
+                        color: branch
+                          ? theme.colors.text.secondary
+                          : theme.colors.text.primary,
+                      },
                     ]}
                   >
-                    {machineTail}
+                    {props.checkout.machineNameParts.name}
                   </Text>
-                ) : null}
-              </View>
+                  {machineTail ? (
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.chipText,
+                        styles.chipHint,
+                        { color: branch ? theme.colors.text.secondary : theme.colors.text.primary },
+                      ]}
+                    >
+                      {machineTail}
+                    </Text>
+                  ) : null}
+                </View>
+              )}
             </>
           )}
           {!branch ? null : (
@@ -513,6 +537,7 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
               style={[
                 styles.chipText,
                 styles.chipBranch,
+                keepRemoteIdentity ? styles.chipBranchRemote : null,
                 { color: theme.colors.text.primary },
               ]}
             >
@@ -606,12 +631,21 @@ const styles = StyleSheet.create(() => ({
   // A compact band gives its room to the page tabs first: a long branch ellipsizes before a tab moves
   // behind More (lab `p-overview` FIT keeps five labelled tabs beside a branch-only chip).
   chipCompact: { maxWidth: 180 },
+  chipFullWidth: { maxWidth: '100%' },
   chipText: {
     ...Typography.default(),
     fontSize: HAPPIER_SEGMENTED_METRICS.plain.labelFontSizePx,
     flexShrink: 1,
   },
+  chipRemoteIdentity: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
   chipBranch: { ...Typography.default('semiBold') },
+  chipBranchRemote: {
+    flexShrink: 0,
+    maxWidth: 112,
+  },
   chipHint: { flexShrink: 0 },
   chipMachine: {
     flexDirection: 'row',

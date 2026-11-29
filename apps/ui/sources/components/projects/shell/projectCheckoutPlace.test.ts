@@ -4,7 +4,12 @@ import { t } from '@/text';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
-import { checkoutPlaceKey, describeManagedCheckoutPlace, describeSiblingCheckoutPlace } from './projectCheckoutPlace';
+import {
+  checkoutPlaceKey,
+  describeLocalManagedCheckoutItem,
+  describeManagedCheckoutPlace,
+  describeSiblingCheckoutPlace,
+} from './projectCheckoutPlace';
 
 const names = new Map([['m-nl3', { name: 'nl3', hint: null }]]);
 const parts = (id: string) => names.get(id) ?? null;
@@ -20,6 +25,48 @@ describe('the Project checkout chip for an attached workspace (remote workspaces
       .toEqual({ machineName: '', machineNameParts: { name: '', hint: null }, machineIcon: 'terminal' });
     expect(describeManagedCheckoutPlace({ controllerMachineId: 'm-unknown', machineNameParts: parts, managedName: 'api-dev' }))
       .toEqual({ machineName: 'api-dev', machineNameParts: { name: 'api-dev', hint: null }, machineIcon: 'terminal' });
+  });
+
+  it('uses the canonical server glyph for SSH Remote Host checkouts and terminal for Coder workspaces', () => {
+    expect(describeManagedCheckoutPlace({
+      controllerMachineId: 'm-nl3',
+      machineNameParts: parts,
+      managedName: 'gpu-box',
+      providerPluginId: 'happier.machine.ssh',
+    })).toEqual({
+      machineName: 'gpu-box',
+      machineNameParts: { name: 'gpu-box', hint: 'via nl3' },
+      machineIcon: 'hard-drives',
+    });
+    expect(describeManagedCheckoutPlace({
+      controllerMachineId: 'm-nl3',
+      machineNameParts: parts,
+      managedName: 'api-dev',
+      providerPluginId: 'happier.machine.coder',
+    })).toEqual({
+      machineName: 'api-dev',
+      machineNameParts: { name: 'api-dev', hint: 'via nl3' },
+      machineIcon: 'terminal',
+    });
+  });
+
+  it('includes workspace name, controller hint, and provider glyph in the checkout popover for single-checkout remote projects', () => {
+    const sshPlace = describeManagedCheckoutPlace({
+      controllerMachineId: 'm-nl3',
+      machineNameParts: parts,
+      managedName: 'gpu-box',
+      providerPluginId: 'happier.machine.ssh',
+    });
+    expect(describeLocalManagedCheckoutItem({
+      place: sshPlace,
+      branch: 'main',
+      path: '/home/qa/api',
+      fallbackTitle: 'api',
+    })).toEqual({
+      title: 'gpu-box · main',
+      subtitle: 'via nl3 · /home/qa/api',
+      icon: 'hard-drives',
+    });
   });
 });
 
@@ -43,8 +90,14 @@ describe('sibling checkouts in the chip menu, by place (HUNT line 18)', () => {
     expect(describeSiblingCheckoutPlace(managed('a', 'api-dev'), naming)).toEqual({
       subtitle: `api-dev · ${t('projects.checkouts.via', { machine: 'nl3' })} · /home/coder/api`,
       category: t('projects.checkouts.onServers'), icon: 'terminal' });
-    expect(describeSiblingCheckoutPlace(managed('b', 'gpu-box'), naming).subtitle)
-      .toBe(`${t('projects.checkouts.via', { machine: 'nl3' })} · /home/coder/api`);
+    expect(describeSiblingCheckoutPlace(managed('b', 'gpu-box'), {
+      ...naming,
+      managedProviderPluginId: (id) => (id === 'gpu-box' ? 'happier.machine.ssh' : null),
+    })).toEqual({
+      subtitle: `${t('projects.checkouts.via', { machine: 'nl3' })} · /home/coder/api`,
+      category: t('projects.checkouts.onServers'),
+      icon: 'hard-drives',
+    });
     expect(describeSiblingCheckoutPlace(onMachine('c', 'm-mbp'), naming)).toEqual({
       subtitle: 'leeroy-mbp · /repo', category: t('projects.checkouts.otherMachines'), icon: 'desktop' });
   });
