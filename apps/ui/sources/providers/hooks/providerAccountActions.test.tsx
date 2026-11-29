@@ -723,7 +723,7 @@ describe('Account Provider UI actions without a machine', () => {
         ]);
         const selection = await renderHook(() => useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents));
         expect(selection.getCurrent().selectedTarget).toEqual({ serverIdentityId: 'srv_agent_foreign', machineId: peerMachine.id });
-        expect(['offline', 'locked', 'missing', 'replaced', 'revoked']).toContain(selection.getCurrent().state.kind);
+        await waitForHomeGovernance(() => expect(selection.getCurrent().state.kind).toBe(state));
         expect(selection.getCurrent().selectedTargetServerMatchesActiveAccount).toBe(false);
         expect(selection.getCurrent().resolveExecutionTarget()).toBeNull();
         let settingsWrites = 0;
@@ -746,6 +746,9 @@ describe('Account Provider UI actions without a machine', () => {
         expect(screen.findByTestId('agent-models-source-visibility:pc_private_active')).toBeNull();
         expect(screen.getTextContent()).not.toContain('private-active-model');
         expect(screen.getTextContent()).not.toContain(privateAgent.title);
+        const unavailable = screen.findByTestId('agent-models.target-unavailable');
+        expect(unavailable).not.toBeNull();
+        if (state === 'revoked') expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.revoked');
         expect(account.catalogMutations).toEqual([]);
         expect(settingsWrites).toBe(0);
         expect(acpWrites).toBe(0);

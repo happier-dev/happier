@@ -172,6 +172,7 @@ export type AgentAdministrationCatalog = Readonly<{
     targetSelection: MachineAdministrationTargetSelectionV1;
     executionTarget: ReturnType<typeof useAgentsMachineScope>['executionTarget'];
     projectionScope: ReturnType<typeof useAgentsMachineScope>['projectionScope'];
+    unavailableTarget: MachineAdministrationTargetSelectionV1['state'] | null;
     machineOnline: boolean;
     machineLabel: ReturnType<typeof useAgentsMachineScope>['machineLabel'];
     projectionCurrent: boolean;
@@ -197,13 +198,17 @@ export function useAgentAdministrationCatalog(options?: Readonly<{
     const targetSelection = retainCatalogTargetSelection(retainedSelection.current, liveSelection);
     retainedSelection.current = targetSelection;
     const scope = useAgentsMachineScope(targetSelection, options?.targetRows);
-    const { snapshot: acpCatalog } = useAcpCatalogForServer(scope.projectionScope?.serverId
-        ?? (targetSelection.selectedTarget === null || targetSelection.selectedTargetServerMatchesActiveAccount
-            ? undefined : null));
+    const { selectedTarget, selectedTargetServerMatchesActiveAccount, state } = targetSelection;
+    const unavailableTarget = selectedTarget !== null && !selectedTargetServerMatchesActiveAccount
+        && (scope.projectionScope === null || state.kind === 'missing' || state.kind === 'revoked')
+        ? state : null;
+    const projectionScope = unavailableTarget ? null : scope.projectionScope;
+    // The ACP reader takes an explicit null Account scope to decline a read.
+    const { snapshot: acpCatalog } = useAcpCatalogForServer(projectionScope?.serverId, unavailableTarget ? null : undefined);
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
-        machineId: scope.projectionScope?.machineId ?? null,
-        serverId: scope.projectionScope?.serverId ?? null,
-        enabled: scope.projectionScope !== null,
+        machineId: projectionScope?.machineId ?? null,
+        serverId: projectionScope?.serverId ?? null,
+        enabled: projectionScope !== null,
         load: options?.loadProjection !== false && scope.executionTarget !== null,
         // Agent entries plus the provider declaration context its consumers build.
         sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS,
@@ -221,13 +226,14 @@ export function useAgentAdministrationCatalog(options?: Readonly<{
 
     // One object per distinct catalog content, so a re-render that changed none of its parts
     // does not hand its consumers a new catalog.
-    const { executionTarget, projectionScope, machineLabel } = scope;
+    const { executionTarget, machineLabel } = scope;
     const declarationProjection = daemonMergedProjectionInputs?.pluginProjectionV2 ?? null;
     const projectionCurrent = daemonMergedProjection.phase === 'ready';
     return React.useMemo((): AgentAdministrationCatalog => ({
         targetSelection,
         executionTarget,
         projectionScope,
+        unavailableTarget,
         machineOnline: executionTarget !== null,
         machineLabel,
         projectionCurrent,
@@ -235,5 +241,5 @@ export function useAgentAdministrationCatalog(options?: Readonly<{
         // fences Account/target changes and retains same-scope metadata while a refresh settles.
         declarationProjection,
         agentEntries,
-    }), [targetSelection, executionTarget, projectionScope, machineLabel, projectionCurrent, declarationProjection, agentEntries]);
+    }), [targetSelection, executionTarget, projectionScope, machineLabel, projectionCurrent, declarationProjection, agentEntries, unavailableTarget]);
 }

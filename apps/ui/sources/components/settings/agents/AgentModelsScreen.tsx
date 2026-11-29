@@ -39,7 +39,8 @@ import {
 } from '@/providers/connection/recovery';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
-import { useAgentAdministrationCatalog } from './collection/useAgentAdministrationCatalog';
+import { useAgentAdministrationCatalog, type AgentAdministrationCatalog } from './collection/useAgentAdministrationCatalog';
+import { presentMachineAdministrationTargetState } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { View } from 'react-native';
@@ -85,14 +86,35 @@ function AgentSourceVisibility(props: Readonly<{
     );
 }
 
-export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: Readonly<{
+type AgentModelsScreenProps = Readonly<{
     agentTargetKey: string;
     runtimeAgentId: string | null;
+}>;
+
+export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: AgentModelsScreenProps) {
+    const focused = useIsFocused();
+    const administration = useAgentAdministrationCatalog({ loadProjection: focused });
+    if (administration.unavailableTarget) {
+        const { title, detail } = presentMachineAdministrationTargetState(administration.unavailableTarget);
+        return (
+            <ItemList>
+                <SettingsPageHeader testID="settings.agents.models.header" />
+                <ItemGroup>
+                    <Item testID="agent-models.target-unavailable" mode="info" title={title} subtitle={detail} subtitleLines={0} />
+                </ItemGroup>
+            </ItemList>
+        );
+    }
+    return <AgentModelsContent {...props} administration={administration} focused={focused} />;
+});
+
+function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
+    administration: AgentAdministrationCatalog;
+    focused: boolean;
 }>) {
     const router = useRouter();
-    const focused = useIsFocused();
+    const { administration, focused } = props;
     const enabled = useFeatureEnabled('providers');
-    const administration = useAgentAdministrationCatalog({ loadProjection: focused });
     const declarationProjection = administration.declarationProjection ?? null;
     const administrationTargetSelection = administration.targetSelection;
     const executionTarget = administration.executionTarget;
@@ -510,7 +532,7 @@ export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: Re
             }}
         />
     );
-});
+}
 
 const styles = StyleSheet.create((theme) => ({
     headerText: {
