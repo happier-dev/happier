@@ -1258,6 +1258,33 @@ html.light {
     background: linear-gradient(var(--card), var(--card)), var(--bg);
 }
 
+/* /contributors: one row per person inside the sheet, the whole row a link. */
+.contributor-row {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 12px;
+    border-radius: 10px;
+    padding: 8px;
+    transition: background-color 160ms ease;
+}
+
+.contributor-row:hover,
+.contributor-row:focus-visible {
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
+}
+
+.contributor-avatar {
+    flex: 0 0 auto;
+    width: 40px;
+    height: 40px;
+    border-radius: 9999px;
+    background: var(--card-border);
+    /* A hairline so a white or dark avatar keeps its edge on either theme. */
+    outline: 1px solid var(--card-border);
+    outline-offset: -1px;
+}
+
 .money-sheet {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

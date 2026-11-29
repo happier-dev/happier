@@ -205,7 +205,7 @@ export const PAGE_PROSE = {
         p4: "Docs",
         p5: "Install Happier",
         p6: "Philosophy",
-        p7: "Support",
+        p7: "Plans",
     },
     primaryCta: {
         p0: "Already set up? Open the app<1></1>",

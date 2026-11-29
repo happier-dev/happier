@@ -36,7 +36,7 @@ const MIN_TEXT_CHARS = 2000;
 const MIN_HAN_TEXT_CHARS = 500;
 // These pages serve a single short task. Require prerendered body copy in
 // their main content so shared navigation cannot make a blank page pass.
-const SHORT_FLOW_PAGES = new Set(['supporters/index.html', 'thanks/index.html']);
+const SHORT_FLOW_PAGES = new Set(['supporters/index.html', 'contributors/index.html', 'thanks/index.html']);
 
 /** Google truncates a title past ~600px and a description past ~155 chars. */
 const MAX_TITLE = 60;

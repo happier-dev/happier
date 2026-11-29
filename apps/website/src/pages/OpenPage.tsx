@@ -43,6 +43,10 @@ export function OpenPage() {
                         </a>
                     ) : null}
                     <Island name="github-star-pill" component={GitHubStarPill} />
+                    {/* English-only, like /supporters: the link names its language rather than gaining a locale prefix. */}
+                    <a href="/contributors" hrefLang="en" className="plan-pill">
+                        {OPEN_PILLS.contributors}
+                    </a>
                     <a href={SELF_HOST_DOCS_URL} className="plan-pill">
                         {OPEN_PILLS.selfHost}
                     </a>

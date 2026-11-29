@@ -1,5 +1,5 @@
 import { plansRelease } from './plansRelease';
-import { DOCS_URL, WEB_APP_URL } from './downloads';
+import { DOCS_URL, GITHUB_REPO_URL, WEB_APP_URL } from './downloads';
 
 export const PLANS_TITLE = 'Plans & Supporter';
 
@@ -209,6 +209,10 @@ export const SUPPORTERS_PAGE = {
     empty: 'No names yet. You could be number one.',
     /** `{n}`, `{name}` and `{since}` are filled by the wall. */
     entry: 'No. {n} · {name} · since {since}, thank you',
+    entryAnonymous: 'No. {n} · since {since}, thank you',
+    /** The same lines for an entry published without its year. */
+    entryNoYear: 'No. {n} · {name}, thank you',
+    entryAnonymousNoYear: 'No. {n}, thank you',
     unknown: 'Thank you for supporting Happier. New names can take a day to appear.',
     linked: {
         sponsor: 'Your GitHub sponsorship has been verified and your Supporter Pack is ready.',
@@ -227,6 +231,23 @@ export const SUPPORTERS_PAGE = {
     cta: plansRelease.purchasesLive ? 'Become a supporter' : 'See the Supporter Pack',
     countOne: '{count} supporter',
     countMany: '{count} supporters',
+} as const;
+
+export const CONTRIBUTORS_PAGE = {
+    eyebrow: 'Contributors',
+    title: 'Everyone whose code is in Happier',
+    intro: 'Happier grew out of Happy, the open-source project it builds on, so the people who wrote Happy are credited here alongside everyone who has contributed to Happier since. Thank you for every fix, feature and review.',
+    claim: 'Anyone with a merged pull request on happier-dev/happier can claim a permanent Contributor pass in Happier, with the same perks as the Supporter Pack. Link your GitHub account from Plans & Supporter in the app.',
+    repoCta: 'Contribute on GitHub',
+    repoUrl: GITHUB_REPO_URL,
+    /** Shown until contributors.json loads, and kept if it cannot be read. */
+    fallback: 'The full list lives on GitHub while this page catches up.',
+    fallbackLinkText: 'See every contributor on GitHub',
+    fallbackUrl: `${GITHUB_REPO_URL}/graphs/contributors`,
+    countOne: '{count} contributor',
+    countMany: '{count} contributors',
+    contributionsOne: '{count} contribution',
+    contributionsMany: '{count} contributions',
 } as const;
 
 export const THANKS_PAGE = {

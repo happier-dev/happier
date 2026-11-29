@@ -8,12 +8,14 @@ const SUPPORTERS_LINKED = SUPPORTERS_SOURCE.linked;
 
 /**
  * The supporter wall, from plan 05's `supporters.json`
- * (`{ schemaVersion, generatedAt, total, entries: [{ number, name, link?, since }] }`).
+ * (`{ schemaVersion, generatedAt, total, entries: [{ number, name?, since? }] }`; `since` is
+ * absent where the file carries the live API row, `{ number, name }`).
  *
- * `entries` holds opted-in rows only. The file is third-party input to this
+ * A named supporter reads `#0001 · Name`; one who chose no public name (`name`
+ * null or absent) is on the wall by number alone. No entry links anywhere: links
+ * are kept for company sponsorships. The file is third-party input to this
  * bundle like every other public stat, so it is validated rather than trusted:
- * names render through React as text, a link is kept only when it is https and
- * carries `rel="nofollow ugc noopener"`, and any malformed document keeps the
+ * names render through React as text, and any malformed document keeps the
  * compiled empty wall whole.
  *
  * Two uses: `limit={6}` is the strip inside the /open money sheet (latest six
@@ -22,7 +24,8 @@ const SUPPORTERS_LINKED = SUPPORTERS_SOURCE.linked;
  * after mount so the prerendered markup and the first client render match.
  */
 
-export type SupporterEntry = { number: number; name: string; link: string | null; since: number };
+/** `name` is null for a supporter who chose no public name: they are on the wall by number alone. */
+export type SupporterEntry = { number: number; name: string | null; since: number | null };
 export type Supporters = { total: number; entries: SupporterEntry[] };
 
 /** Plan 06's bound for plan 05: three columns of a 1,100 px sheet at 14 px Inter. */
@@ -32,20 +35,13 @@ const EMPTY: Supporters = { total: 0, entries: [] };
 
 function parseEntry(raw: unknown): SupporterEntry | null {
     if (typeof raw !== 'object' || raw === null) return null;
-    const { number, name, link, since } = raw as Record<string, unknown>;
+    const { number, name, since } = raw as Record<string, unknown>;
     if (typeof number !== 'number' || !Number.isInteger(number) || number < 1) return null;
-    if (typeof name !== 'string' || name.trim().length === 0) return null;
-    if (typeof since !== 'number' || !Number.isInteger(since) || since < 2024 || since > 9999) return null;
-    let safeLink: string | null = null;
-    if (typeof link === 'string') {
-        try {
-            const url = new URL(link);
-            if (url.protocol === 'https:') safeLink = url.toString();
-        } catch {
-            safeLink = null;
-        }
-    }
-    return { number, name: name.trim(), link: safeLink, since };
+    if (name !== undefined && name !== null && typeof name !== 'string') return null;
+    if (since !== undefined && (typeof since !== 'number' || !Number.isInteger(since) || since < 2024 || since > 9999)) return null;
+    // Any `link` in the document is ignored: links on the wall are kept for company sponsorships.
+    const trimmed = typeof name === 'string' ? name.trim() : '';
+    return { number, name: trimmed.length > 0 ? trimmed : null, since: since ?? null };
 }
 
 export function parseSupporters(raw: unknown): Supporters | null {
@@ -65,27 +61,33 @@ function fill(template: string, values: Record<string, string | number>): string
     return template.replace(/\{(\w+)\}/g, (_, key: string) => String(values[key] ?? ''));
 }
 
-function Name({ entry, wrap = false }: { entry: SupporterEntry; wrap?: boolean }) {
-    const cls = wrap ? '[overflow-wrap:anywhere]' : 'min-w-0 truncate';
-    if (!entry.link) return <span className={cls}>{entry.name}</span>;
-    return (
-        <a href={entry.link} rel="nofollow ugc noopener" target="_blank" className={`${cls} underline-offset-2 hover:underline`}>
-            {entry.name}
-        </a>
-    );
+function Name({ entry, wrap = false }: { entry: SupporterEntry & { name: string }; wrap?: boolean }) {
+    return <span className={wrap ? '[overflow-wrap:anywhere]' : 'min-w-0 truncate'}>{entry.name}</span>;
 }
+
+const hasName = (entry: SupporterEntry): entry is SupporterEntry & { name: string } => entry.name !== null;
 
 function Grid({ entries }: { entries: SupporterEntry[] }) {
     return (
         <ul className="grid grid-cols-1 gap-x-6 gap-y-2.5 text-[14px] sm:grid-cols-2 lg:grid-cols-3">
             {entries.map((entry) => (
-                <li key={entry.number} className="flex min-w-0 items-baseline gap-2.5" title={entry.name.length > SUPPORTER_NAME_MAX ? entry.name : undefined}>
-                    <span className="w-10 shrink-0 font-mono text-[12px] tabular-nums" style={{ color: 'var(--muted)' }}>
-                        {padded(entry.number)}
+                <li
+                    key={entry.number}
+                    className="flex min-w-0 items-baseline"
+                    title={entry.name !== null && entry.name.length > SUPPORTER_NAME_MAX ? entry.name : undefined}
+                >
+                    <span className="shrink-0 font-mono text-[12px] tabular-nums" style={{ color: 'var(--muted)' }}>
+                        #{padded(entry.number)}
                     </span>
-                    <span className="flex min-w-0" style={{ color: 'var(--fg)' }}>
-                        <Name entry={entry} />
-                    </span>
+                    {hasName(entry) ? (
+                        <>
+                            {/* Non-breaking spaces: real text, so the row reads "#0001 · Name" when copied or spoken. */}
+                            <span className="shrink-0 whitespace-pre" style={{ color: 'var(--muted)' }}>{'\u00A0·\u00A0'}</span>
+                            <span className="flex min-w-0" style={{ color: 'var(--fg)' }}>
+                                <Name entry={entry} />
+                            </span>
+                        </>
+                    ) : null}
                 </li>
             ))}
         </ul>
@@ -154,10 +156,12 @@ export function SupporterWall({ limit }: { limit?: number }) {
                 <div className="mb-8 rounded-2xl p-5 md:p-6 surface-card" style={{ boxShadow: 'inset 0 0 0 1px var(--card-border)' }}>
                     {holder ? (
                         <p className="font-display text-[22px] leading-[1.3] tracking-[-0.02em] [text-wrap:balance] md:text-[26px]" style={{ color: 'var(--fg)' }}>
-                            {SUPPORTERS_PAGE.entry.split('{name}').flatMap((part, i, parts) => {
-                                const text = fill(part, { n: holder.number, since: holder.since });
-                                return i < parts.length - 1 ? [text, <Name key={i} entry={holder} wrap />] : [text];
-                            })}
+                            {hasName(holder)
+                                ? (holder.since !== null ? SUPPORTERS_PAGE.entry : SUPPORTERS_PAGE.entryNoYear).split('{name}').flatMap((part, i, parts) => {
+                                    const text = fill(part, { n: holder.number, since: holder.since ?? '' });
+                                    return i < parts.length - 1 ? [text, <Name key={i} entry={holder} wrap />] : [text];
+                                })
+                                : fill(holder.since !== null ? SUPPORTERS_PAGE.entryAnonymous : SUPPORTERS_PAGE.entryAnonymousNoYear, { n: holder.number, since: holder.since ?? '' })}
                         </p>
                     ) : (
                         <p className="text-[17px] leading-[1.55]" style={{ color: 'var(--fg)' }}>

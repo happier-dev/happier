@@ -22,6 +22,7 @@ export const OPEN_INTRO = {
 export const OPEN_PILLS = {
     supporter: 'Become a supporter',
     star: 'Star on GitHub',
+    contributors: 'Contributors',
     selfHost: 'Self-host Happier',
 } as const;
 

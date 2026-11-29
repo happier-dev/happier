@@ -12,10 +12,13 @@ import { SupporterWall } from './SupporterWall';
 const WALL = {
     schemaVersion: 1,
     generatedAt: '2026-11-03T08:00:00Z',
-    total: 3,
+    total: 5,
     entries: [
         { number: 1, name: 'Mara K.', since: 2026, link: 'https://example.com/mara' },
         { number: 2, name: 'jonas.dev', since: 2026, link: 'javascript:alert(1)' },
+        // Supporters who chose no public name are on the wall by number alone.
+        { number: 3, name: null, since: 2026 },
+        { number: 7, since: 2026 },
         { number: 42, name: 'Sofia Ortega', since: 2026 },
     ],
 };
@@ -74,13 +77,34 @@ describe('the supporter wall', () => {
         await unmount();
     });
 
-    it('links only https names, as user-generated nofollow links', async () => {
+    it('lists named supporters as "#0001 · Name" and the rest by number alone, linking nowhere', async () => {
         const { container, unmount } = await mountAt('/supporters');
-        const links = [...container.querySelectorAll('a')];
-        expect(links.map((a) => a.textContent)).toEqual(['Mara K.']);
-        expect(links[0].getAttribute('rel')).toBe('nofollow ugc noopener');
-        expect(container.textContent).toContain('jonas.dev');
+        const rows = [...container.querySelectorAll('li')].map((li) => li.textContent?.replace(/\s+/g, ' ').trim());
+        expect(rows).toEqual(['#0001 · Mara K.', '#0002 · jonas.dev', '#0003', '#0007', '#0042 · Sofia Ortega']);
+        // Links on the wall are kept for company sponsorships; a supporter's name is plain text.
+        expect(container.querySelectorAll('a')).toHaveLength(0);
         await unmount();
+    });
+
+    it('thanks an anonymous pass holder by number on /s/<n>', async () => {
+        const { container, unmount } = await mountAt('/s/3');
+        expect(container.querySelector('p')?.textContent).toBe('No. 3 · since 2026, thank you');
+        await unmount();
+    });
+
+    it('reads the live API row, { number, name }, which carries no year', async () => {
+        const live = { ...WALL, entries: [{ number: 1, name: 'Mara K.' }, { number: 3, name: null }] };
+        const wall = await mountAt('/supporters', live);
+        const rows = [...wall.container.querySelectorAll('li')].map((li) => li.textContent?.replace(/\s+/g, ' ').trim());
+        expect(rows).toEqual(['#0001 · Mara K.', '#0003']);
+        await wall.unmount();
+
+        const named = await mountAt('/s/1', live);
+        expect(named.container.querySelector('p')?.textContent).toBe('No. 1 · Mara K., thank you');
+        await named.unmount();
+        const anonymous = await mountAt('/s/3', live);
+        expect(anonymous.container.querySelector('p')?.textContent).toBe('No. 3, thank you');
+        await anonymous.unmount();
     });
 
     it('keeps the empty wall when the document is malformed', async () => {

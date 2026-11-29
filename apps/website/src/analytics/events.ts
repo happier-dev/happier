@@ -253,6 +253,7 @@ export const SECTION_NAMES = [
     'plans-faq',
     // /supporters
     'supporters-wall',
+    'contributors-wall',
 ] as const;
 
 export type SectionName = (typeof SECTION_NAMES)[number];
