@@ -1,4 +1,4 @@
-import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, teamDirectoryQueryKeyV1, mergeTeamCredentialCatalogResourcesV1, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, teamDirectoryQueryKeyV1, mergeTeamCredentialCatalogResourcesV1, type TeamAddress, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveAccountAgentTeamCredentialDemand, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -11,6 +11,15 @@ import type { TeamCredentialResourceStatus, TeamCredentialResourceStatusByKey } 
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 
 const EMPTY_RESOURCES: readonly TeamCredentialResourceCatalogEntryV1[] = Object.freeze([]);
+
+export function homeTeamCredentialCatalogSelection(
+    address: TeamAddress,
+    application?: ProviderBrokerApplicationBindingV1,
+    executionMachineId?: string,
+) {
+    // Generic discovery is Home-scoped. Only the application projection resolves native delivery.
+    return { address, application, executionMachineId: application ? executionMachineId : undefined };
+}
 
 type CatalogSnapshot = ReturnType<typeof getTeamCredentialResourceCatalogSnapshot>;
 type CatalogDemand = ReturnType<typeof resolveAccountAgentTeamCredentialDemand> | null;
@@ -74,18 +83,17 @@ export async function loadHomeTeamCredentialModelCatalog(input: Readonly<{
     const directory = getTeamsDirectorySnapshot(input.scope, queryKey);
     const demand = resolveAccountAgentTeamCredentialDemand(input.agentTargetKey, input.declarationContext);
     const applications: readonly (ProviderBrokerApplicationBindingV1 | undefined)[] = [undefined, ...demand.applications];
-    const targets = (directory?.data ?? []).flatMap(team => applications.map(application => ({
-        address: { serverId: input.scope.serverId, teamId: team.id }, application,
-    })));
-    await Promise.all(targets.map(async ({ address, application }) => {
-        const held = getTeamCredentialResourceCatalogSnapshot(input.scope, address, application, input.machineId);
+    const targets = (directory?.data ?? []).flatMap(team => applications.map(application =>
+        homeTeamCredentialCatalogSelection({ serverId: input.scope.serverId, teamId: team.id }, application, input.machineId)));
+    await Promise.all(targets.map(async ({ address, application, executionMachineId }) => {
+        const held = getTeamCredentialResourceCatalogSnapshot(input.scope, address, application, executionMachineId);
         if (held?.status !== 'ready' || held.stale || !held.selectionCurrent) {
-            await refreshTeamCredentialResourceCatalog(input.scope, address, application, input.machineId);
+            await refreshTeamCredentialResourceCatalog(input.scope, address, application, executionMachineId);
         }
     }));
     input.assertCurrent();
-    const projected = projectHomeCatalogSnapshots(targets.map(({ address, application }) =>
-        getTeamCredentialResourceCatalogSnapshot(input.scope, address, application, input.machineId)), demand,
+    const projected = projectHomeCatalogSnapshots(targets.map(({ address, application, executionMachineId }) =>
+        getTeamCredentialResourceCatalogSnapshot(input.scope, address, application, executionMachineId)), demand,
         directory?.error?.kind === 'unreachable');
     for (const team of directory?.data ?? []) teamNameById[team.id] = team.name;
     return { ...projected, teamNameById,

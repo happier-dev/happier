@@ -1,5 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 
 import { createDeferred, renderHook, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
@@ -142,6 +143,45 @@ describe('Account-scoped Team credential catalog demand', () => {
         expect(catalog.getCurrent().codex.resources.map(resource => resource.id)).toEqual(['codex', 'claude']);
         expect(catalog.getCurrent().claude.resources.map(resource => resource.id)).toEqual(['claude', 'claude-empty']);
         expect(catalog.getCurrent().generic.resources.map(resource => resource.id)).toEqual(['codex', 'claude', 'foreign-service', 'claude-empty']);
+    });
+
+    it('reuses generic discovery across execution targets and refreshes a changed Team offer', async () => {
+        const serverId = await home.addHome({ name: 'Warm catalog Home', serverUrl: 'https://catalog-warm.example.test',
+            accountId: 'account-ada', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'shared-source', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Shared source'),
+            resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true,
+            mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [], providerModels: [],
+            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+        });
+        const answerCatalog = (resourceRevision: number) => home.answer(serverId, DISCOVER, {
+            body: { resources: [{ ...resource, resourceRevision }], nextCursor: null, failures: [] },
+        });
+        answerCatalog(1);
+        const catalog = await renderHook(({ machineId }: { machineId: string | null }) => useHomeTeamCredentialModelCatalog({
+            serverId, enabled: true, machineId, managedPresetCatalogControllerId: 'preset-controller',
+        }), { initialProps: { machineId: 'machine-a' } });
+        await waitForHomeGovernance(() => expect(catalog.getCurrent().current).toBe(true));
+        expect(catalog.getCurrent().resources).toMatchObject([{ id: resource.id, resourceRevision: 1 }]);
+
+        await catalog.rerender({ machineId: 'machine-b' });
+        await waitForHomeGovernance(() => expect(catalog.getCurrent().current).toBe(true));
+        expect(home.requestsFor(DISCOVER)).toHaveLength(1);
+
+        await catalog.rerender({ machineId: null });
+        await waitForHomeGovernance(() => expect(catalog.getCurrent().current).toBe(true));
+        expect(home.requestsFor(DISCOVER)).toHaveLength(1);
+        expect(catalog.getCurrent().resources).toMatchObject([{ id: resource.id, resourceRevision: 1 }]);
+
+        answerCatalog(2);
+        await act(async () => { publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
+        await waitForHomeGovernance(() => {
+            expect(catalog.getCurrent().current).toBe(true);
+            expect(catalog.getCurrent().resources).toMatchObject([{ id: resource.id, resourceRevision: 2 }]);
+        });
+        expect(home.requestsFor(DISCOVER)).toHaveLength(2);
     });
 
     it('keeps execution-Machine entitlement batches and retained results separate', async () => {

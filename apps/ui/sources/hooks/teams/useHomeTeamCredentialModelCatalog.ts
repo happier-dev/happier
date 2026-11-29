@@ -6,14 +6,15 @@ import { teamsUnavailableHomeReason, teamsUnavailableReason, type TeamsDirectory
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 
 import { observeTeamCredentialResourceCatalog, refreshTeamCredentialResourceCatalog } from '@/sync/engine/teams/teamsDirectoryEngine';
-import { getTeamCredentialResourceCatalogSnapshot, getTeamCredentialResourceCatalogsSelectionKey, subscribeTeamsSnapshots } from '@/sync/store/teams/teamsSnapshots';
+import { getTeamCredentialResourceCatalogSnapshot, getTeamCredentialResourceCatalogsSelectionKey, subscribeTeamsSnapshots, teamCredentialResourceCatalogKey } from '@/sync/store/teams/teamsSnapshots';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, resolveAccountAgentTeamCredentialDemand, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
-import { projectHomeCatalogSnapshots } from './homeTeamCredentialModelCatalog';
+import { homeTeamCredentialCatalogSelection, projectHomeCatalogSnapshots } from './homeTeamCredentialModelCatalog';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { useTeamsDirectory } from './useTeamsDirectory';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamCredentialResourceStatus, TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 
@@ -34,6 +35,21 @@ export type HomeTeamCredentialModelCatalog = Readonly<{
 }>;
 
 const EMPTY_RESOURCES: readonly TeamCredentialResourceCatalogEntryV1[] = Object.freeze([]);
+
+type CatalogSelection = ReturnType<typeof homeTeamCredentialCatalogSelection>;
+
+function useObserveCatalogSelections(enabled: boolean, scope: ServerAccountScope | null, selections: readonly CatalogSelection[]) {
+    const selectionKey = React.useMemo(() => scope ? JSON.stringify(selections.map(({ address, application, executionMachineId }) =>
+        teamCredentialResourceCatalogKey(scope, address, application, executionMachineId))) : '', [scope, selections]);
+    React.useEffect(() => {
+        if (!enabled || !scope) return;
+        const releases = selections.map(({ address, application, executionMachineId }) =>
+            observeTeamCredentialResourceCatalog(scope, address, application, executionMachineId));
+        return () => { for (const release of releases) release(); };
+        // The key is the loader's identity for every observed selection.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [enabled, selectionKey]);
+}
 
 /**
  * Recipient-safe model catalog for the exact Home selected by Session authoring.
@@ -77,38 +93,37 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     const scopeServerId = resolveServerProfileScopeIdForIdentifier(serverId);
     const scope = directory.scopes.find((candidate) => candidate.serverId === scopeServerId) ?? null;
     // Team loaders accept canonical Home addresses, not device-local route aliases.
-    const { rows, rowsKey } = React.useMemo(() => {
-        const rows = directory.rows.map(row => ({ ...row,
-            address: { ...row.address, serverId: resolveServerProfileScopeIdForIdentifier(row.address.serverId) },
-        }));
-        return { rows, rowsKey: JSON.stringify(rows.map(row => [row.address.serverId, row.address.teamId])) };
-    }, [directory.rows]);
+    const rows = React.useMemo(() => directory.rows.map(row => ({ ...row,
+        address: { ...row.address, serverId: resolveServerProfileScopeIdForIdentifier(row.address.serverId) },
+    })), [directory.rows]);
     const applications = React.useMemo<readonly (ProviderBrokerApplicationBindingV1 | undefined)[]>(() => {
         // Generic Connected Account choices do not require model compatibility.
         // Unknown requirements admit no model application and keep `current` false.
         if (!demand || demand.requirements === null) return [undefined];
         return [undefined, ...demand.applications];
     }, [demand]);
-    const { demands, demandsKey } = React.useMemo(() => ({
-        demands: rows.flatMap(row => applications.map(application => ({ row, application }))),
-        demandsKey: JSON.stringify([rowsKey, applications, executionMachineId]),
-    }), [rows, rowsKey, applications, executionMachineId]);
-    const catalogSelections = React.useMemo(() => demands.map(({ row, application }) => ({ address: row.address, application, executionMachineId })), [demands, executionMachineId]);
+    const { catalogSelections, genericSelections, applicationSelections } = React.useMemo(() => {
+        const catalogSelections = rows.flatMap(({ address }) => applications.map(application =>
+            homeTeamCredentialCatalogSelection(address, application, executionMachineId)));
+        return {
+            catalogSelections,
+            genericSelections: catalogSelections.filter(selection => !selection.application),
+            applicationSelections: catalogSelections.filter(selection => selection.application),
+        };
+    }, [rows, applications, executionMachineId]);
 
-    React.useEffect(() => {
-        if (!enabled || !scope) return;
-        const releases = demands.map(({ row, application }) => observeTeamCredentialResourceCatalog(scope, row.address, application, executionMachineId));
-        return () => { for (const release of releases) release(); };
-        // demandsKey includes every Team address and exact admitted application.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [enabled, demandsKey, scope?.accountId, scope?.serverId]);
+    // A placement change only replaces application observers. An in-flight
+    // generic read still belongs to this Home and keeps its observer.
+    useObserveCatalogSelections(enabled, scope, genericSelections);
+    useObserveCatalogSelections(enabled, scope, applicationSelections);
 
     const reloadHomeCatalog = React.useCallback(async () => {
         if (!enabled) return;
         directory.refresh();
         if (!scope) return;
-        await Promise.all(demands.map(({ row, application }) => refreshTeamCredentialResourceCatalog(scope, row.address, application, executionMachineId)));
-    }, [directory.refresh, demands, executionMachineId, enabled, scope]);
+        await Promise.all(catalogSelections.map(({ address, application, executionMachineId }) =>
+            refreshTeamCredentialResourceCatalog(scope, address, application, executionMachineId)));
+    }, [directory.refresh, catalogSelections, enabled, scope]);
 
     const subscribeCatalogs = React.useCallback((listener: () => void) =>
         subscribeTeamsSnapshots(listener, { scope, credentialCatalogs: catalogSelections }), [scope, catalogSelections]);
@@ -140,10 +155,12 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         let current = directory.kind !== 'loading' && !directory.partial
             && (!demand || demand.requirements !== null);
         if (directory.kind === 'loading' && !condition) condition = { reason: 'loading', retryable: false };
-        for (const { row, application } of demands) {
+        for (const row of rows) {
             teamNameById[row.address.teamId] = row.team.name;
             homeNameByTeamId[row.address.teamId] = row.homeName;
-            const snapshot = getTeamCredentialResourceCatalogSnapshot(scope, row.address, application, executionMachineId);
+        }
+        for (const { address, application, executionMachineId } of catalogSelections) {
+            const snapshot = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId);
             if (snapshot?.error && (!condition || condition.reason === 'loading')) condition = teamsUnavailableReason(snapshot.error);
             else if (snapshot?.status !== 'ready' && !condition) condition = { reason: 'loading', retryable: false };
             pages.push(snapshot);
@@ -172,7 +189,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         });
         // snapshotVersion is the scoped store change signal.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [awaitingDeclarations, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, demandsKey, scope?.accountId, scope?.serverId, serverId, snapshotVersion]);
+    }, [awaitingDeclarations, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, catalogSelections, scope, serverId, snapshotVersion]);
 
     const needsMachineProjection = Boolean(input.agentTargetKey && catalogMachineId
         && discovered.resources.some(resource => resource.providerModels.length > 0));
