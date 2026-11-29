@@ -15,113 +15,12 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fixNodePtyPackageSpawnHelperPermissions } from '../../nodePtySpawnHelperPermissions.cjs';
+import { projectDuplicateRuntimePackages } from './projectDuplicateRuntimePackages.js';
 import type { BinaryTarget } from './targets.js';
 import { PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS } from '../workspaces/index.js';
 import { resolveInstalledRuntimePackage } from '../../workspaceRuntimeDependencies.mjs';
-
-const AUDITED_DUPLICATE_PACKAGE_PAIRS = [
-  { duplicate: '@happier-dev/agents/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/protocol/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@modelcontextprotocol/sdk/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugin-sdk/node_modules/esbuild', survivor: 'esbuild' },
-  { duplicate: '@happier-dev/plugin-sdk/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-claude/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-codex/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-cursor/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-elevenlabs/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-google/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-kimi/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-openai/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-opencode/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-xai/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/cli-common/node_modules/tar', survivor: 'tar' },
-  { duplicate: '@happier-dev/release-runtime/node_modules/tar', survivor: 'tar' },
-  {
-    duplicate: 'fastify/node_modules/@fastify/fast-json-stringify-compiler/node_modules/fast-json-stringify',
-    survivor: 'fastify/node_modules/fast-json-stringify',
-  },
-  { duplicate: '@happier-dev/protocol/node_modules/ajv', survivor: 'ajv' },
-  { duplicate: '@happier-dev/protocol/node_modules/ajv-formats/node_modules/ajv', survivor: 'ajv' },
-  { duplicate: '@modelcontextprotocol/sdk/node_modules/ajv', survivor: 'ajv' },
-  { duplicate: '@modelcontextprotocol/sdk/node_modules/ajv-formats/node_modules/ajv', survivor: 'ajv' },
-  { duplicate: 'fastify/node_modules/fast-json-stringify/node_modules/ajv', survivor: 'ajv' },
-  {
-    duplicate: 'fastify/node_modules/fast-json-stringify/node_modules/ajv-formats/node_modules/ajv',
-    survivor: 'ajv',
-  },
-  { duplicate: 'fastify/node_modules/@fastify/ajv-compiler/node_modules/ajv', survivor: 'ajv' },
-  {
-    duplicate: 'fastify/node_modules/@fastify/ajv-compiler/node_modules/ajv-formats/node_modules/ajv',
-    survivor: 'ajv',
-  },
-  { duplicate: '@happier-dev/sdk/node_modules/undici', survivor: 'undici' },
-  {
-    duplicate: 'archiver/node_modules/zip-stream/node_modules/archiver-utils',
-    survivor: 'archiver/node_modules/archiver-utils',
-  },
-  {
-    duplicate: '@modelcontextprotocol/sdk/node_modules/express/node_modules/body-parser/node_modules/qs',
-    survivor: '@modelcontextprotocol/sdk/node_modules/express/node_modules/qs',
-  },
-  // Sharp 0.34.5 declares libvips 1.2.4 on Darwin/Linux; Windows bundles its libraries.
-  ...['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'linuxmusl-arm64', 'linuxmusl-x64'].map((target) => ({
-    duplicate: `sharp/node_modules/@img/sharp-${target}/node_modules/@img/sharp-libvips-${target}`,
-    survivor: `sharp/node_modules/@img/sharp-libvips-${target}`,
-  })),
-] as const;
-
-async function lstatIfPresent(path: string) {
-  return lstat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-}
-
-async function arePathsRecursivelyByteEquivalent(left: string, right: string): Promise<boolean> {
-  const [leftStat, rightStat] = await Promise.all([lstatIfPresent(left), lstatIfPresent(right)]);
-  if (!leftStat || !rightStat) return false;
-  if (leftStat.isFile() && rightStat.isFile()) {
-    if (leftStat.size !== rightStat.size || (leftStat.mode & 0o777) !== (rightStat.mode & 0o777)) return false;
-    const [leftBytes, rightBytes] = await Promise.all([readFile(left), readFile(right)]);
-    return leftBytes.equals(rightBytes);
-  }
-  if (!leftStat.isDirectory() || !rightStat.isDirectory()) return false;
-  if ((leftStat.mode & 0o777) !== (rightStat.mode & 0o777)) return false;
-  const [leftEntries, rightEntries] = await Promise.all([readdir(left), readdir(right)]);
-  leftEntries.sort();
-  rightEntries.sort();
-  if (leftEntries.length !== rightEntries.length
-    || leftEntries.some((entry, index) => entry !== rightEntries[index])) return false;
-  for (const entry of leftEntries) {
-    if (!await arePathsRecursivelyByteEquivalent(join(left, entry), join(right, entry))) return false;
-  }
-  return true;
-}
-
-async function projectAuditedDuplicatePackages(nodeModulesDir: string): Promise<void> {
-  for (const pair of AUDITED_DUPLICATE_PACKAGE_PAIRS) {
-    const duplicate = join(nodeModulesDir, pair.duplicate);
-    const survivor = join(nodeModulesDir, pair.survivor);
-    if (!await arePathsRecursivelyByteEquivalent(duplicate, survivor)) continue;
-    const nestedModulesOffset = pair.duplicate.lastIndexOf('/node_modules/');
-    const consumerDir = join(nodeModulesDir, pair.duplicate.slice(0, nestedModulesOffset));
-    const packageName = pair.duplicate.slice(nestedModulesOffset + '/node_modules/'.length);
-    const lookupPaths = createRequire(resolve(consumerDir, 'package.json')).resolve.paths(packageName) ?? [];
-    // Retain the copy if another installed package would shadow the audited survivor.
-    for (const lookupPath of lookupPaths) {
-      const candidate = join(lookupPath, packageName);
-      if (candidate === resolve(duplicate)) continue;
-      if (candidate === resolve(survivor)) {
-        await rm(duplicate, { recursive: true, force: true });
-        break;
-      }
-      if (await lstatIfPresent(candidate)) break;
-    }
-  }
-}
 
 async function readDirectories(directory: string) {
   return (await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
@@ -679,7 +578,7 @@ export async function finalizeRuntimeArtifactPayload(
     throw new Error('[component-artifacts] runtime payload finalization left linked entries behind');
   }
   if (target) {
-    await projectAuditedDuplicatePackages(join(payloadDir, 'node_modules'));
+    await projectDuplicateRuntimePackages(payloadDir);
     await projectNativePackages(join(payloadDir, 'node_modules'), target, join(payloadDir, 'node_modules'));
     await projectCliRuntimeTools(payloadDir, target);
     await projectPublicSdkGovernanceFiles(payloadDir);

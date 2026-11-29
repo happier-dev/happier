@@ -2508,13 +2508,14 @@ shipped helper's one-shot `job-join`; session custody adds no resident helper an
 does not enable kill-on-close. Managed-service/finite-PTY custody keeps its existing
 holder. See [machine process ownership](cli-architecture.md#machine-processes-03-development)
 for holder-death fallback and the one shipped tree terminator.
-The finalizer removes only explicitly audited
-nested dependency copies whose complete physical trees and permission bits match
-an ancestor that Node will reach without an intervening package. Missing,
-shadowed, or divergent copies remain; SDK declarations, licenses, and other
-authoring files remain in the surviving tree. The audited 0.3 package closures
-have no peer dependencies; a dependency update introducing peers requires a new
-resolution audit before extending this list. The binary CLI's root `package-dist`
+The binary finalizer consolidates identical physical dependency trees with
+matching permission bits. An incoming copy can reuse the next package Node
+would resolve when the surviving tree sees the same declared dependencies and
+peers. Identical leaf packages can share the root when their dependency
+bindings stay the same and previously absent optional dependencies stay absent.
+Divergent copies and shadowed versions retain their local placement. SDK
+declarations, licenses, and the Babel compiler used by packaged Plugin
+authoring remain available in the resulting tree. The binary CLI's root `package-dist`
 also drops its unused CJS build and declarations. Declaration maps and incremental
 compiler metadata are removed from both the host and isolated components. Host dependency
 declarations remain available for plugin authoring; isolated inference components omit their

@@ -637,6 +637,44 @@ describe('finalizeRuntimeArtifactPayload', () => {
         expect(await realpath(resolved)).toBe(await realpath(join(survivor, 'index.cjs')));
     });
 
+    it('shares identical transitive packages while preserving divergent peers and absent optionals', async () => {
+        const root = await createTempDir();
+        const modules = join(root, 'node_modules');
+        const put = async (path: string, name: string, source: string, edges = {}) => {
+            const dir = join(modules, path);
+            await mkdir(dir, { recursive: true });
+            await writeFile(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0', main: 'index.cjs', ...edges }));
+            await writeFile(join(dir, 'index.cjs'), source);
+        };
+        for (const parent of ['compiler-a', 'compiler-b']) {
+            await put(parent, parent, 'module.exports = [require("@example/common"), require("extension")]', {
+                dependencies: { '@example/common': '1.0.0', extension: '1.0.0', adapter: '1.0.0' },
+            });
+            await put(`${parent}/node_modules/@example/common`, '@example/common', 'module.exports = "common"');
+            await put(`${parent}/node_modules/optional-bridge`, 'optional-bridge', 'module.exports = "bridge"');
+            await put(`${parent}/node_modules/extension`, 'extension', 'module.exports = require("adapter")', {
+                peerDependencies: { adapter: '*' },
+            });
+            await put(`${parent}/node_modules/adapter`, 'adapter', `module.exports = "${parent}"`);
+        }
+        await put('unrelated', 'unrelated', 'try { module.exports = require("optional-bridge") } catch { module.exports = "absent" }', {
+            optionalDependencies: { 'optional-bridge': '1.0.0' },
+        });
+
+        await finalizeRuntimeArtifactPayload(root, CLI_BINARY_TARGETS[0]);
+
+        const { createRequire } = await import('node:module');
+        const load = createRequire(join(root, 'entry.cjs'));
+        for (const parent of ['compiler-a', 'compiler-b']) {
+            await expect(stat(join(modules, parent, 'node_modules', '@example', 'common'))).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(load(parent)).toEqual(['common', parent]);
+            expect(load.resolve(`${parent}/node_modules/extension`)).toContain(parent);
+            await expect(stat(join(modules, parent, 'node_modules', 'optional-bridge'))).resolves.toBeDefined();
+        }
+        expect(load('@example/common')).toBe('common');
+        expect(load('unrelated')).toBe('absent');
+    });
+
     it('retains MCP divergent and peer-shadowed Zod copies', async () => {
         const root = await createTempDir();
         const rootZod = join(root, 'node_modules/zod');

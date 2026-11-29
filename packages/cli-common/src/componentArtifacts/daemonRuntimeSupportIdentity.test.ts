@@ -272,6 +272,7 @@ module.exports = { unpackTools };
     'packages/cli-common/src/componentArtifacts/stageCliTargetRuntimeDependencies.ts',
     'packages/cli-common/src/componentArtifacts/copyCliNodeRuntimePayload.ts',
     'packages/cli-common/src/componentArtifacts/finalizeRuntimeArtifactPayload.ts',
+    'packages/cli-common/src/componentArtifacts/projectDuplicateRuntimePackages.ts',
     'packages/cli-common/src/componentArtifacts/targets.ts',
     'packages/cli-common/nodePtySpawnHelperPermissions.cjs',
     'packages/cli-common/src/componentArtifacts/stageCliProxyApiManagedRuntime.ts',
