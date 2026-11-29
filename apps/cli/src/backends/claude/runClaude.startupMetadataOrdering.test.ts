@@ -712,12 +712,12 @@ describe('runClaude startup metadata ordering', () => {
             metadataUpdateDeferred.resolve();
             await runPromise;
 
-            expect(enqueueSessionUserMessageMock).toHaveBeenCalledExactlyOnceWith({
+            expect(enqueueSessionUserMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 text: 'Commit this first turn before launch.',
                 localId: 'spawn-first:claude-direct',
                 meta: { model: 'opus', source: 'ui', sentFrom: 'cli' },
                 requestedAction: { v: 1, kind: 'send_now' },
-            });
+            }));
             expect(lastSessionClient!.onUserMessage.mock.invocationCallOrder[0]!).toBeLessThan(
                 enqueueSessionUserMessageMock.mock.invocationCallOrder[0]!,
             );

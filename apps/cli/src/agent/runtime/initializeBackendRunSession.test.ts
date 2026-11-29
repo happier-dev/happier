@@ -737,12 +737,12 @@ describe('initializeBackendRunSession', () => {
         },
       )
 
-      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith({
+      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         text: 'Commit me through Pending.',
         localId: 'spawn-first:stable-nonce',
         meta: { model: 'opus', profileId: 'profile-work', source: 'ui', sentFrom: 'cli' },
         requestedAction: { v: 1, kind: 'send_now' },
-      })
+      }))
       expect(events).toEqual(['pending-committed', 'daemon-report'])
       expect(process.env.HAPPIER_DAEMON_PENDING_FIRST_INPUT).toBeUndefined()
     } finally {
@@ -790,19 +790,19 @@ describe('initializeBackendRunSession', () => {
       const commit = result.commitPendingFirstInputAfterRuntimeReady
       expect(commit).toBeTypeOf('function')
       await Promise.all([commit!(), commit!()])
-      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith({
+      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         text: 'Commit after runtime readiness.',
         localId: 'spawn-first:runtime-ready',
         meta: { source: 'ui', sentFrom: 'cli' },
         requestedAction: { v: 1, kind: 'send_now' },
-      })
+      }))
       expect(process.env.HAPPIER_DAEMON_PENDING_FIRST_INPUT).toBeUndefined()
     } finally {
       vi.unstubAllEnvs()
     }
   })
 
-  it('retains daemon-carried first input for retry when the Pending commit fails', async () => {
+  it('retains daemon-carried first input for retry on the same deferred callback after a failure', async () => {
     vi.stubEnv('HAPPIER_DAEMON_PENDING_FIRST_INPUT', JSON.stringify({
       text: 'Retry this exact turn.',
       localId: 'spawn-first:retry-stable',
@@ -825,6 +825,7 @@ describe('initializeBackendRunSession', () => {
       startupMetadataOverrides: {
         permissionModeOverride: { mode: 'default' as const, updatedAt: 1 },
       },
+      deferPendingFirstInputCommitUntilRuntimeReady: true,
     }
     const deps = {
       setupOfflineReconnectionFn: () => ({ session, reconnectionHandle: null, isOffline: false }),
@@ -835,10 +836,14 @@ describe('initializeBackendRunSession', () => {
     }
 
     try {
-      await expect(initializeBackendRunSession(options, deps)).rejects.toThrow('temporary Pending failure')
+      const startup = await initializeBackendRunSession(options, deps)
+      const commit = startup.commitPendingFirstInputAfterRuntimeReady!
+      const first = commit()
+      expect(commit()).toBe(first)
+      await expect(first).rejects.toThrow('temporary Pending failure')
       expect(process.env.HAPPIER_DAEMON_PENDING_FIRST_INPUT).toBeDefined()
 
-      await initializeBackendRunSession(options, deps)
+      await expect(commit()).resolves.toBeUndefined()
 
       expect(enqueueSessionUserMessage).toHaveBeenCalledTimes(2)
       expect(enqueueSessionUserMessage.mock.calls[0]?.[0]).toEqual(enqueueSessionUserMessage.mock.calls[1]?.[0])

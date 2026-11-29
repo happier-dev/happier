@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { serializeOutboundError } from './outboundErrorSerialization';
 
@@ -33,6 +33,116 @@ vi.mock('axios', () => ({
         ),
     },
 }));
+
+/** Creates a daemon bootstrap enqueue request bound to the supplied runner lifecycle. */
+function firstInputRequest(signal = new AbortController().signal) {
+    return {
+        token: 'token',
+        sessionId: 'session-1',
+        body: {
+            localId: 'bootstrap-1',
+            ciphertext: 'cipher',
+            requestedAction: { v: 1, kind: 'send_now' } as const,
+        },
+        firstInput: { signal },
+    };
+}
+
+describe('daemon first input acknowledgement', () => {
+    beforeEach(() => {
+        mockPost.mockReset();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+        vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+    });
+
+    it('waits for typed overload, rate limiting and connection loss before retrying the same write', async () => {
+        mockPost.mockRejectedValueOnce({ isAxiosError: true, response: {
+            status: 503, data: { error: 'transaction-unavailable', retryAfterMs: 1_750 },
+            headers: { 'Retry-After': '2' },
+        } });
+        mockPost.mockRejectedValueOnce({ isAxiosError: true, response: {
+            status: 429, headers: { 'Retry-After': '3' },
+        } });
+        mockPost.mockRejectedValueOnce({ isAxiosError: true, code: 'ECONNRESET' });
+        mockPost.mockRejectedValueOnce({ isAxiosError: true, code: 'ERR_BAD_RESPONSE', message: 'stream has been aborted' });
+        mockPost.mockResolvedValueOnce({ data: { didWrite: true } });
+
+        const result = enqueuePendingQueueV2MessageViaHttp(firstInputRequest()).catch((error: unknown) => error);
+        for (const [index, delayMs] of [1_750, 3_000, 2_000, 4_000].entries()) {
+            await vi.advanceTimersByTimeAsync(delayMs - 1);
+            expect(mockPost).toHaveBeenCalledTimes(index + 1);
+            await vi.advanceTimersByTimeAsync(1);
+        }
+        expect(await result).toMatchObject({ didWrite: true });
+        expect(mockPost.mock.calls.map(([, body]) => body)).toEqual(Array(5).fill(firstInputRequest().body));
+    });
+
+    it.each([400, 401, 403, 404, 409, 500])('surfaces a permanent HTTP %i response without retrying', async (status) => {
+        const error = { isAxiosError: true, response: { status, data: { error: 'requested-action-conflict' } } };
+        mockPost.mockRejectedValueOnce(error);
+
+        await expect(enqueuePendingQueueV2MessageViaHttp(firstInputRequest())).rejects.toBe(error);
+        expect(mockPost).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('retries an ambiguous internal server failure and accepts an empty success without write evidence', async () => {
+        mockPost.mockRejectedValueOnce({ isAxiosError: true, response: { status: 500, data: { error: 'internal' } } });
+        mockPost.mockResolvedValueOnce({ data: '' });
+
+        await Promise.all([
+            expect(enqueuePendingQueueV2MessageViaHttp(firstInputRequest()))
+                .resolves.toEqual({ didWrite: null, terminal: false, suppressed: false }),
+            vi.advanceTimersByTimeAsync(500),
+        ]);
+    });
+
+    it('rejects a mismatched terminal acknowledgement without retrying', async () => {
+        mockPost.mockResolvedValueOnce({ data: {
+            didWrite: false,
+            terminal: true,
+            message: { id: 'message-1', seq: 1, localId: 'other-input', requestedAction: { v: 1, kind: 'send_now' } },
+        } });
+
+        await expect(enqueuePendingQueueV2MessageViaHttp(firstInputRequest())).rejects.toThrow('Invalid Pending enqueue terminal proof');
+        expect(mockPost).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('clears the outstanding backoff on abort', async () => {
+        const controller = new AbortController();
+        mockPost.mockRejectedValueOnce({ isAxiosError: true, code: 'ECONNABORTED' });
+
+        const result = enqueuePendingQueueV2MessageViaHttp(firstInputRequest(controller.signal)).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(1);
+        controller.abort();
+        expect(await result).toMatchObject({ name: 'AbortError' });
+        expect(vi.getTimerCount()).toBe(0);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(mockPost).toHaveBeenCalledTimes(1);
+    });
+
+    it('limits the last request to the remaining budget and reports exhaustion', async () => {
+        vi.stubEnv('HAPPIER_FIRST_INPUT_ADMISSION_BUDGET_MS', '600');
+        mockPost.mockImplementation(async (_url, _body, { timeout }: { timeout: number }) => {
+            if (mockPost.mock.calls.length > 1) await new Promise((resolve) => setTimeout(resolve, timeout));
+            throw Object.assign(new Error('Request timed out'), { isAxiosError: true, code: 'ECONNABORTED' });
+        });
+
+        await Promise.all([
+            expect(enqueuePendingQueueV2MessageViaHttp(firstInputRequest())).rejects.toThrow(/first input.*600 ms/i),
+            vi.advanceTimersByTimeAsync(600),
+        ]);
+        expect(mockPost.mock.calls.map(([, , config]) => config.timeout)).toEqual([600, 100]);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+});
 
 describe('pendingQueueV2Transport', () => {
     beforeEach(() => {
