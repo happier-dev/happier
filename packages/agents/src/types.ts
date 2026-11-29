@@ -203,11 +203,19 @@ export type AgentCore = Readonly<{
       supportedServiceIds: ReadonlyArray<ConnectedServiceId>;
       quotaResetServiceIds?: ReadonlyArray<ConnectedServiceId>;
       /**
-       * Connected services whose provider-account features (quota reads, onboarding, verification
-       * lookups, automatic account switching) run only for pool members: creating a pool is the
-       * consent. Resolved by `resolveConnectedServicePoolConsentPolicy`.
+       * Connected services whose quota/usage Happier reads itself (polling and probes), declared by
+       * the agent that owns the reader. Each gets one "Read account usage" switch. `defaultEnabled`
+       * is its value when unset; a default-off service keeps provider-account features (quota
+       * reads, onboarding, verification lookups, automatic switching) to pool members until the
+       * switch is on, and `confirmBeforeEnabling` asks in a dialog before either. Resolved by
+       * `packages/agents/src/connectedServices/poolConsent.ts`.
        */
-      poolConsentServices?: ReadonlyArray<Readonly<{ serviceId: ConnectedServiceId; learnMoreUrl?: string }>>;
+      accountUsageReads?: ReadonlyArray<Readonly<{
+        serviceId: ConnectedServiceId;
+        defaultEnabled: boolean;
+        confirmBeforeEnabling: boolean;
+        learnMoreUrl?: string;
+      }>>;
       providerStateSharing?: ConnectedServicesProviderStateSharingCapability;
       sessionAuthSwitch?: Readonly<{
         continuityMode: 'hot_apply' | 'restart_same_home' | 'restart_shared_state_required';

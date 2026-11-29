@@ -50,9 +50,10 @@ describe('ConnectedServiceAccountStatusSettings', () => {
         standardCleanup();
     });
 
-    it('turns on only after the account-status consent dialog is continued', async () => {
-        const screen = await renderScreen(<ConnectedServiceAccountStatusSettings agentId="agy" />);
-        const switchId = 'settings-provider-account-status:agy:switch';
+    it('turns Antigravity reads on only after the consent dialog is continued', async () => {
+        const screen = await renderScreen(<ConnectedServiceAccountStatusSettings serviceId="antigravity" />);
+        const switchId = 'settings-connected-service-usage-reads:antigravity:switch';
+        expect(screen.tree.findByTestId(switchId)!.props.value).toBe(false);
 
         dialog.answers = ['connectedServices.accountStatusConsent.learnMore', 'common.cancel'];
         await act(async () => { await screen.tree.findByTestId(switchId)!.props.onValueChange(true); });
@@ -61,21 +62,39 @@ describe('ConnectedServiceAccountStatusSettings', () => {
             'connectedServices.accountStatusConsent.noticeBody',
             'connectedServices.accountStatusConsent.noticeBody',
         ]);
-        expect(storage.getState().settings.connectedServicesAccountStatusByAgentIdV1.agy).not.toBe(true);
+        expect(storage.getState().settings.connectedServicesAccountUsageReadsByServiceIdV1.antigravity).not.toBe(true);
         expect(screen.tree.findByTestId(switchId)!.props.value).toBe(false);
 
         dialog.answers = ['common.continue'];
         await act(async () => { await screen.tree.findByTestId(switchId)!.props.onValueChange(true); });
-        expect(storage.getState().settings.connectedServicesAccountStatusByAgentIdV1).toEqual({ agy: true });
+        expect(storage.getState().settings.connectedServicesAccountUsageReadsByServiceIdV1).toEqual({ antigravity: true });
 
         // Turning it off needs no consent.
         await act(async () => { await screen.tree.findByTestId(switchId)!.props.onValueChange(false); });
         expect(dialog.messages).toHaveLength(3);
-        expect(storage.getState().settings.connectedServicesAccountStatusByAgentIdV1).toEqual({ agy: false });
+        expect(storage.getState().settings.connectedServicesAccountUsageReadsByServiceIdV1).toEqual({ antigravity: false });
     });
 
-    it('renders nothing for an agent without consent-gated account reads', async () => {
-        const screen = await renderScreen(<ConnectedServiceAccountStatusSettings agentId="codex" />);
-        expect(screen.tree.findByTestId('settings-provider-account-status:codex')).toBeNull();
+    it('shows a released per-agent Google value as on', async () => {
+        storage.setState((state) => ({ ...state, settings: { ...state.settings,
+            connectedServicesAccountStatusByAgentIdV1: { agy: true } } }));
+        const screen = await renderScreen(<ConnectedServiceAccountStatusSettings serviceId="antigravity" />);
+        expect(screen.tree.findByTestId('settings-connected-service-usage-reads:antigravity:switch')!.props.value).toBe(true);
+    });
+
+    it('starts on for a default-on service and turns off without a dialog', async () => {
+        const screen = await renderScreen(<ConnectedServiceAccountStatusSettings serviceId="claude-subscription" />);
+        const switchId = 'settings-connected-service-usage-reads:claude-subscription:switch';
+        expect(screen.tree.findByTestId(switchId)!.props.value).toBe(true);
+
+        await act(async () => { await screen.tree.findByTestId(switchId)!.props.onValueChange(false); });
+        expect(dialog.messages).toEqual([]);
+        expect(storage.getState().settings.connectedServicesAccountUsageReadsByServiceIdV1).toEqual({ 'claude-subscription': false });
+        expect(screen.tree.findByTestId(switchId)!.props.value).toBe(false);
+    });
+
+    it('renders nothing for a service without Happier-side usage reads', async () => {
+        const screen = await renderScreen(<ConnectedServiceAccountStatusSettings serviceId="anthropic" />);
+        expect(screen.tree.findByTestId('settings-connected-service-usage-reads:anthropic')).toBeNull();
     });
 });

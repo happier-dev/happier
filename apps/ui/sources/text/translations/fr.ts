@@ -418,6 +418,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
  */
 export const fr: TranslationStructure = {
     keepOrLetGo: {
+        cardLeaves: ({ date, tab }: { date: string; tab: string }) => `Quitte Happier Cloud le ${date} et reste dans ta liste, sous ${tab}.`,
         localLeaving: ({ count }: { count: number }) => `${count} sessions conservées expirent bientôt`,
         localKeepFor: ({ days }: { days: number }) => `Conserver ${days} jours de plus`,
         localLetGoHint: 'L’agent peut supprimer ce journal à la date prévue.',
@@ -466,6 +467,7 @@ export const fr: TranslationStructure = {
         },
     },
     supporterAsk: {
+        notNow: "Pas maintenant",
         starTitle: "Happier vous plaît ?",
         starBody: "Une étoile sur GitHub aide d’autres développeurs à le découvrir.",
         supportTitle: "Soutenez le développement de Happier",
@@ -2616,8 +2618,9 @@ export const fr: TranslationStructure = {
     connectedServices: {
         accountStatusConsent: {
             sectionTitle: "État du compte",
-            toggleTitle: "Afficher le quota et l’état du compte",
-            toggleSubtitle: "Lit les limites d’utilisation et l’état de vérification des comptes connectés de cet agent. Les pools l’activent pour leurs membres.",
+            toggleTitle: "Lire l’utilisation du compte",
+            toggleSubtitle: "Lit les limites d’utilisation et l’état de vérification des comptes de ce service. Les pools l’activent pour leurs membres.",
+            toggleSubtitleDefaultOn: "Affiche le quota et les heures de réinitialisation des comptes de ce service.",
             noticeTitle: "À propos de l’état du compte",
             noticeBody: "Lit l’utilisation depuis le service de compte de Google. Google ne prend pas officiellement en charge l’accès tiers à ces services ; l’activer relève de votre choix.",
             learnMore: "En savoir plus",
@@ -2733,6 +2736,7 @@ export const fr: TranslationStructure = {
                 auth_surface_weakly_verified: 'Réécriture de l’authentification vérifiée',
                 connected_service_restart_requested: 'Redémarrage du compte connecté demandé',
                 connected_service_credential_reconnect_required: 'Le compte connecté doit être reconnecté',
+                connected_service_profile_missing: 'Le compte connecté n’existe plus',
                 claude_subscription_missing_claude_code_scope: 'L’accès à Claude Code doit être reconnecté',
                 claude_subscription_native_auth_materialization_failed: 'Les identifiants Claude Code n’ont pas pu être préparés',
                 claude_subscription_setup_token_not_supported_for_unified: 'Un setup token Claude ne peut pas démarrer le mode Unified',
@@ -2764,6 +2768,7 @@ export const fr: TranslationStructure = {
                 auth_surface_weakly_verified: 'Réécriture de l’authentification faiblement vérifiée',
                 connected_service_restart_requested: 'Redémarrage du compte connecté demandé',
                 connected_service_credential_reconnect_required: 'Le compte connecté doit être reconnecté',
+                connected_service_profile_missing: 'Le compte connecté n’existe plus',
                 claude_subscription_missing_claude_code_scope: 'Reconnecte l’abonnement Claude pour Claude Code',
                 claude_subscription_native_auth_materialization_failed: 'L’auth native Claude Code n’a pas pu être préparée',
                 claude_subscription_setup_token_not_supported_for_unified: 'Reconnecte Claude avec OAuth pour le mode Unified',
@@ -2792,6 +2797,7 @@ export const fr: TranslationStructure = {
                 auth_surface_weakly_verified: 'Happier a vérifié que les fichiers d’authentification sélectionnés ont été réécrits, mais ce provider n’expose pas l’identité exacte du compte en direct.',
                 connected_service_restart_requested: 'Happier a demandé un redémarrage sûr de la session pour que le compte connecté sélectionné prenne effet.',
                 connected_service_credential_reconnect_required: 'Le compte connecté sélectionné doit être reconnecté avant que cette session puisse reprendre. Reconnecte le profil, puis réessaie.',
+                connected_service_profile_missing: 'Cette session est réglée sur un compte connecté qui n’existe plus, elle ne peut donc pas démarrer. Choisissez un autre compte pour la session dans le menu des comptes, puis réessayez.',
                 claude_subscription_missing_claude_code_scope: 'Ce profil Claude a été connecté avant l’octroi des scopes Claude Code. Reconnecte-le, puis réessaie le basculement de session ou de pool.',
                 claude_subscription_native_auth_materialization_failed: 'Happier n’a pas pu créer le fichier d’identifiants natif Claude Code pour ce profil. Reconnecte le profil ou choisis un autre membre du pool.',
                 claude_subscription_setup_token_not_supported_for_unified: 'Le mode Claude Unified doit lancer le CLI Claude avec des identifiants OAuth natifs. Reconnecte ce profil avec OAuth plutôt qu’avec un setup token.',
@@ -4504,7 +4510,11 @@ export const fr: TranslationStructure = {
                 title: "Grok Build"
             },
             pi: {
-                title: "Pi"
+                title: "Pi",
+                nativeTerminal: {
+                    title: "Utiliser le terminal natif de Pi",
+                    subtitle: "S’applique aux nouvelles sessions Pi lancées dans votre terminal. La lecture automatique en mode natif nécessite une version à jour de Happier.",
+                },
             },
             qwen: {
                 title: "Qwen Code"
@@ -5071,6 +5081,8 @@ export const fr: TranslationStructure = {
     },
 
     newSession: {
+        modelMissingFromCatalogTitle: "Le modèle configuré ne figure pas dans la liste Codex",
+        modelMissingFromCatalogMessage: ({ model }: { model: string }) => `La liste des modèles de Codex ne contient pas ${model}, le modèle défini dans les paramètres de la CLI. Reviens en arrière pour choisir un modèle de la liste ou mets à jour Codex sur la machine sélectionnée.`,
       terminalHostUnavailableTitle: "Hôte de terminal indisponible",
       terminalHostUnavailableBody: ({ host }: { host: string }) => `Installez ou mettez à jour ${host} et redémarrez son serveur sur cette machine, ou choisissez un autre hôte de terminal. Votre brouillon est conservé.`,
         ...newSessionMcpTranslationExtension,
@@ -5588,6 +5600,8 @@ export const fr: TranslationStructure = {
                     targetUnavailable: ({ agent }: { agent: string }) => `${agent} n’est pas disponible sur cette machine. Rien n’a été envoyé.`,
                     sourceNotIdle: ({ agent }: { agent: string }) => `${agent} travaille encore. Rien n’a été envoyé : réessaie une fois terminé.`,
                     sourceStopFailed: ({ agent }: { agent: string }) => `Impossible d’arrêter ${agent}, donc rien n’a changé. Rien n’a été envoyé.`,
+                    connectedAccountUnsupported: ({ agent }: { agent: string }) => `Ce compte ne peut pas être utilisé avec ${agent}. Rien n’a été envoyé — choisissez un autre compte et réessayez.`,
+                    connectedAccountMissing: ({ account }: { account: string }) => `Le compte sélectionné « ${account} » n’existe plus. Le changement n’a pas démarré et votre session actuelle est inchangée. Choisissez un autre compte et réessayez.`,
                 },
                 conflictingDestination: ({ agent }: { agent: string }) => `Rien n’a été envoyé. Ce message a déjà une autre destination, il ne peut donc pas aussi faire passer cette session à ${agent}. Retirez l’un des deux et renvoyez.`,
                 sourceStopped: ({ source, agent }: { source: string; agent: string }) => `${source} s’est arrêté, mais le passage à ${agent} n’a pas abouti. Ton message n’a pas été envoyé.`,

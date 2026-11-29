@@ -1,3 +1,4 @@
+import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
 import { fanoutRuntimeAuthUsageLimitRecovery } from './connectedServices/runtimeAuth/fanoutRuntimeAuthUsageLimitRecovery';
 import { createLocalServerStormTracker, createRuntimeAuthRecoveryLocalServerGate, shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
 export { shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
@@ -10,6 +11,9 @@ import { dirname, join, resolve } from 'node:path';
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import {
   AGENT_IDS,
+  AGENTS_CORE,
+  readSessionMetadataRuntimeDescriptor,
+  resolveAgentIdFromFlavor,
   resolveAgentIdFromSessionMetadata,
   resolveAgentNativeSpawnDefinitiveRejection,
 } from '@happier-dev/agents';
@@ -287,6 +291,7 @@ import {
   buildConnectedServiceCredentialSpawnErrorResult,
   buildConnectedServiceDiagnosticSpawnValidationErrorResult,
   buildConnectedServiceMaterializationSpawnErrorResult,
+  readConnectedServiceSpawnFailureLogFields,
 } from './connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { buildConnectedServiceUxDiagnostic } from './connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { shouldResolveConnectedServiceAuthForSpawn } from './connectedServices/shouldResolveConnectedServiceAuthForSpawn';
@@ -489,6 +494,10 @@ import { persistExplicitSessionStopUsageLimitRecoveryCancellation } from '@/sess
 import { UsageLimitRecoveryScheduler } from './connectedServices/usageLimitRecovery/UsageLimitRecoveryScheduler';
 import { createInactiveUsageLimitRecoveryCheckOwner } from './connectedServices/usageLimitRecovery/inactiveUsageLimitRecoveryCheckOwner';
 import { resolveInactiveUsageLimitRecoverySchedulerResult } from './connectedServices/usageLimitRecovery/resolveInactiveUsageLimitRecoverySchedulerResult';
+import { readQuotaRecoveryTrigger } from './connectedServices/usageLimitRecovery/selectEarlyQuotaRecovery';
+import { readUsageLimitIssueFingerprintAgentId } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFingerprintAgentId';
+import { resolveUsageLimitRecoveryFeatureEnabled } from '@/features/usageLimitRecoveryFeatureGate';
+import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { createUsageLimitRecoveryWakeGate } from './connectedServices/usageLimitRecovery/usageLimitRecoveryWakeGate';
 import {
   TemporaryThrottleRecoveryScheduler,
@@ -547,7 +556,12 @@ import { resolveCurrentCodexRuntimeAuthFailureSource } from './connectedServices
 import { resolveRuntimeAuthFailureSourceProfile } from './connectedServices/runtimeAuth/resolveRuntimeAuthFailureSourceProfile';
 import { resolveConnectedServiceGroupMemberByProviderAccountId } from './connectedServices/shared/resolveConnectedServiceGroupMemberByProviderAccountId';
 import { readCredentialAccountIdentity } from './connectedServices/quotas/coordinator/support';
-import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import {
+  resolveSessionEncryptionContextFromCredentials,
+  resolveSessionStoredContentEncryptionMode,
+  tryDecryptSessionMetadata,
+} from '@/session/transport/encryption/sessionEncryptionContext';
+import { getSessionUsageLimitRecoveryControlAdapter } from '@/backends/catalog';
 
 function resolvePositiveIntEnv(raw: string | undefined, fallback: number, bounds: { min: number; max: number }): number {
   const value = (raw ?? '').trim();
@@ -806,8 +820,8 @@ async function resumeInactiveSessionWhenUsageLimitReady(params: Readonly<{
       const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: fresh });
       const current = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
       return current.success && current.data.status !== 'cancelled' && current.data.status !== 'exhausted'
-        && current.data.issueFingerprint === recovery.data.issueFingerprint
-        && current.data.armedAtMs === recovery.data.armedAtMs;
+        && hasSameUsageLimitRecoveryIdentity(current.data, recovery.data)
+        && (params.readiness !== 'provider_ready' || current.data.status !== 'paused');
     },
     ensureRuntime: async () => (await params.spawnSession(spawnOptions)).type === 'success',
   });
@@ -1238,6 +1252,7 @@ export async function resolveSessionConnectedServiceSwitchContinuity(input: Read
   targetMaterializedEnv?: Readonly<Record<string, string>> | null;
   cwd?: string | null;
   candidatePersistedSessionFile?: string | null;
+  failedFirstLaunch?: 'retry_original_transition';
 }>) {
   const continuity = await resolveConnectedServiceSwitchContinuity(input.agentId, {
     sessionId: input.sessionId,
@@ -1267,6 +1282,7 @@ export async function resolveSessionConnectedServiceSwitchContinuity(input: Read
   }
   if (continuity.mode === 'restart_shared_state_required') {
     return resolveSharedStateRequiredSwitchContinuity({
+      failedFirstLaunch: input.failedFirstLaunch,
       agentId: input.agentId,
       accountSettings: input.accountSettings,
       warnings: continuity.reason ? [continuity.reason] : [],
@@ -1845,7 +1861,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
       const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
       const connectedServiceRuntimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
-      const providerAccountUsageStore = createProviderAccountUsageStore();
+      let onQuotaRecoveryObservation: NonNullable<Parameters<typeof createProviderAccountUsageStore>[0]>['onSnapshotAdvanced'];
+      const providerAccountUsageStore = createProviderAccountUsageStore({
+        onSnapshotAdvanced: (previous, current) => onQuotaRecoveryObservation?.(previous, current),
+      });
       const connectedServiceContinuationApplicationCorrelation =
         createConnectedServiceContinuationApplicationCorrelation<
           Readonly<{
@@ -2478,6 +2497,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         let connectedServiceAuthGroupGenerationConsumer: ConnectedServiceAuthGroupGenerationConsumer | null = null;
         let connectedServiceGenerationReconciliationTail = Promise.resolve();
         let latestConnectedServiceProjectionSnapshot: ConnectedServiceProjectionSnapshot | null = null;
+        const resolveProjectedCredentialHealth = (serviceId: ConnectedServiceId, profileId: string) =>
+          latestConnectedServiceProjectionSnapshot?.resolveCredentialHealth(serviceId, profileId) ?? { kind: 'unknown' as const };
         let connectedServiceProjectionReconciliationBaseline: ConnectedServiceProjectionSnapshot | null = null;
         let connectedServiceProjectionEpoch = 0;
         const lastReconciledProjectionEpochByRuntimeTarget = new WeakMap<ConnectedServiceRuntimeTarget, number>();
@@ -3047,6 +3068,53 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         };
 
             // Spawn a new session (sessionId reserved for future Happy session resume; vendor resume uses options.resume).
+        const connectedServiceAuthQuotaFreshnessMs = resolvePositiveIntEnv(
+          process.env.HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_QUOTA_FRESHNESS_MS,
+          5 * 60_000,
+          { min: 1_000, max: 60 * 60_000 },
+        );
+        const createLaunchAuthGroupSwitchCoordinator = (sessionId: string) => createDaemonConnectedServiceAuthGroupSwitchCoordinator({
+          resolveProjectedCredentialHealth,
+          resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
+            ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
+          }),
+          api,
+          consumeAvailableRecoveryCreditForProfile: async (input) => connectedServiceQuotasCoordinator
+            ? await connectedServiceQuotasCoordinator.consumeAvailableRecoveryCreditForProfile(input)
+            : { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable', error: 'Quota coordinator unavailable' },
+          prepareCandidateForSwitch: prepareAuthGroupCandidateForSwitch,
+          resolveCredentialRevision: (serviceId, profileId) => profileId
+            ? latestConnectedServiceProjectionSnapshot?.resolveCredentialRevision(serviceId, profileId) ?? null
+            : null,
+          resolveCurrentCredentialRevision: resolveCurrentConnectedServiceCredentialRevision,
+          runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
+          accountUsageStore: providerAccountUsageStore,
+          leases: connectedServiceAuthGroupSwitchLeases,
+          quotaFreshnessMs: connectedServiceAuthQuotaFreshnessMs,
+          nowMs: () => Date.now(),
+          restartSession: async () => {},
+          probeQuotaSnapshotsForGroup: async (input) => {
+            if (!connectedServiceQuotasCoordinator) return {
+              status: 'incomplete' as const,
+              requestedProfileCount: input.profileIds.length,
+              completedProfileCount: 0,
+              completedProfileIds: [],
+              reason: 'probe_unavailable' as const,
+            };
+            return await connectedServiceQuotasCoordinator.probeGroupQuotaSnapshots(input);
+          },
+          emitEvent: (event) => {
+            if (!event.success || event.resultStatus !== 'switched') return;
+            // Pre-turn/preemptive group switch — surface transcript event + notification
+            // through the single choke point. The committer no-ops on an unknown session,
+            // so the materialization-key fallback stays non-fatal when no session id exists.
+            surfaceConnectedServiceAccountSwitchOutcomeForSession({
+              sessionId,
+              event,
+            });
+          },
+        });
+
                 const spawnSessionNow = async (
                   options: SpawnSessionOptions,
                   acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks,
@@ -3071,6 +3139,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
           }
           const key = computeDaemonSpawnRequestKey(normalizedOptions);
+          let transitionLaunch: ReturnType<typeof observeTransitionTargetSpawn>;
           return await spawnRequestCoalescer.run(key, async () => {
             if (typeof normalizedOptions.accountSettingsVersionHint === 'number') {
               try {
@@ -3083,6 +3152,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               }
             }
             const normalizedExistingSessionId = typeof normalizedOptions.existingSessionId === 'string' ? normalizedOptions.existingSessionId.trim() : '';
+            if (normalizedExistingSessionId) {
+              const authorization = normalizedOptions.executionAuthorization;
+              transitionLaunch = observeTransitionTargetSpawn(
+                normalizedExistingSessionId,
+                requestedSpawnNonce,
+                authorization?.provenance === 'user_request' ? authorization.requestId : undefined,
+              );
+            }
             if (!normalizedExistingSessionId && !normalizeSpawnNonceForAck(normalizedOptions.spawnNonce)) {
               normalizedOptions = {
                 ...normalizedOptions,
@@ -3632,53 +3709,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     connectedServiceMaterializationIdentityV1,
                   };
                   try {
-                    const connectedServiceAuthQuotaFreshnessMs = resolvePositiveIntEnv(
-                      process.env.HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_QUOTA_FRESHNESS_MS,
-                      5 * 60_000,
-                      { min: 1_000, max: 60 * 60_000 },
-                    );
                     const connectedServiceSpawnQuotaProbeDeadlineAtMs = Date.now()
                       + DEFAULT_CONNECTED_SERVICE_QUOTA_FETCH_TIMEOUT_MS;
-                    const preTurnSwitchCoordinator = createDaemonConnectedServiceAuthGroupSwitchCoordinator({
-                      resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
-                        ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
-                      }),
-                      api,
-                      consumeAvailableRecoveryCreditForProfile: async (input) => connectedServiceQuotasCoordinator
-                        ? await connectedServiceQuotasCoordinator.consumeAvailableRecoveryCreditForProfile(input)
-                        : { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable', error: 'Quota coordinator unavailable' },
-                      prepareCandidateForSwitch: prepareAuthGroupCandidateForSwitch,
-                      resolveCredentialRevision: (serviceId, profileId) => profileId
-                        ? latestConnectedServiceProjectionSnapshot?.resolveCredentialRevision(serviceId, profileId) ?? null
-                        : null,
-                      resolveCurrentCredentialRevision: resolveCurrentConnectedServiceCredentialRevision,
-                      runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
-                      accountUsageStore: providerAccountUsageStore,
-                      leases: connectedServiceAuthGroupSwitchLeases,
-                      quotaFreshnessMs: connectedServiceAuthQuotaFreshnessMs,
-                      nowMs: () => Date.now(),
-                      restartSession: async () => {},
-                      probeQuotaSnapshotsForGroup: async (input) => {
-                        if (!connectedServiceQuotasCoordinator) return {
-                          status: 'incomplete' as const,
-                          requestedProfileCount: input.profileIds.length,
-                          completedProfileCount: 0,
-                          completedProfileIds: [],
-                          reason: 'probe_unavailable' as const,
-                        };
-                        return await connectedServiceQuotasCoordinator.probeGroupQuotaSnapshots(input);
-                      },
-                      emitEvent: (event) => {
-                        if (!event.success || event.resultStatus !== 'switched') return;
-                        // Pre-turn/preemptive group switch — surface transcript event + notification
-                        // through the single choke point. The committer no-ops on an unknown session,
-                        // so the materialization-key fallback stays non-fatal when no session id exists.
-                        surfaceConnectedServiceAccountSwitchOutcomeForSession({
-                          sessionId: connectedServiceAuthSessionId ?? materializationKey,
-                          event,
-                        });
-                      },
-                    });
                     const activeAccountSettings = getActiveAccountSettingsSnapshot();
                     // K1 §2: only continuity-gate the spawn when shared-state continuity was requested
                     // for this agent. The gate proves the post-materialization target the vendor reads;
@@ -3694,7 +3726,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       ).stateMode,
                       descriptor: await getConnectedServiceStateSharingDescriptor(catalogAgentId),
                     }) === 'shared';
+                    const admittedAuth = transitionLaunch?.admittedAuth;
                     connectedServiceAuth = await resolveConnectedServiceAuthForSpawn({
+                      ...(admittedAuth && admittedAuth.materializationId === connectedServiceMaterializationIdentityV1.id
+                        ? { admittedAuth: admittedAuth.credentials } : {}),
                       agentId: catalogAgentId,
                       sessionDirectory: resolvedDirectory,
                       connectedServicesBindingsRaw: normalizedOptions.connectedServices,
@@ -3709,7 +3744,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       quotaFreshnessMs: connectedServiceAuthQuotaFreshnessMs,
                       nowMs: () => Date.now(),
                       sessionId: connectedServiceAuthSessionId,
-                      authGroupSwitchCoordinator: preTurnSwitchCoordinator,
+                      authGroupSwitchCoordinator: createLaunchAuthGroupSwitchCoordinator(connectedServiceAuthSessionId ?? materializationKey),
                       quotaProbeDeadlineAtMs: connectedServiceSpawnQuotaProbeDeadlineAtMs,
                       accountSettings: activeAccountSettings?.settings ?? null,
                       processEnv: process.env,
@@ -3803,7 +3838,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       logger.warn('[DAEMON RUN] Connected services credential preflight failed; failing closed before spawn', {
                         agentId: catalogAgentId,
                         code: credentialRefreshErrorResult.errorMessage,
+                        // Which account refused the spawn: the code alone cannot say.
+                        ...readConnectedServiceSpawnFailureLogFields(credentialRefreshErrorResult),
                       });
+                      if (!effectiveResume) transitionLaunch?.credentialRefused();
                       return credentialRefreshErrorResult;
                     }
                     logger.debug('[DAEMON RUN] Connected services resolution failed', error);
@@ -4807,7 +4845,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     };
                   }
               });
-          });
+          }).finally(() => transitionLaunch?.finish());
                 };
 
         // Resume spawns of an existing session read its connected-service binding before their
@@ -6223,6 +6261,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               }),
           });
           const switchCoordinator = createDaemonConnectedServiceAuthGroupSwitchCoordinator({
+            resolveProjectedCredentialHealth,
             resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
               ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
             }),
@@ -6606,7 +6645,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             5,
             { min: 1, max: 25 },
           ),
-          continueAfterUsageLimitReset: async (intent) => {
+          continueAfterUsageLimitReset: async (intent, options) => {
             const rawSession = await fetchSessionByIdCompat({ token: credentials.token, sessionId: intent.sessionId });
             if (!rawSession) throw new Error('usage_limit_recovery_session_unavailable');
             const storedMetadata = tryDecryptSessionMetadata({ credentials, rawSession });
@@ -6652,10 +6691,33 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             const spawnOptions = buildInactiveUsageLimitResumeSpawnOptions({
               sessionId: intent.sessionId, fallbackMachineId: machineId, rawSession, metadata,
             });
+            if (options?.probeBeforeReset) {
+              const agentId = resolveAgentIdFromSessionMetadata(metadata);
+              const affinity = agentId === 'codex' ? readSessionMetadataRuntimeDescriptor(metadata, agentId) : null;
+              // A background profile check must not fall back to the machine's native home.
+              if (!agentId || !affinity || affinity.home !== 'connectedService' || !affinity.homePath
+                || affinity.connectedServiceId !== intent.serviceId || affinity.connectedServiceProfileId !== intent.profileId
+                || affinity.connectedServiceGroupId !== null) {
+                return { status: 'not_ready' };
+              }
+              if (!await isCurrent()) return { status: 'recovery_superseded' };
+              const adapter = await getSessionUsageLimitRecoveryControlAdapter(agentId);
+              const probe = await adapter?.checkNow?.({
+                credentials, token: credentials.token, sessionId: intent.sessionId, rawSession, metadata,
+                currentMachineId: machineId, sessionMachineId: typeof metadata.machineId === 'string' ? metadata.machineId : null,
+                cwd: typeof metadata.path === 'string' ? metadata.path : null,
+                ctx: resolveSessionEncryptionContextFromCredentials(credentials, rawSession),
+                mode: resolveSessionStoredContentEncryptionMode(rawSession),
+                resumePromptMode: recovery.data.resumePromptMode,
+              });
+              if (!probe || typeof probe !== 'object' || !('ok' in probe) || probe.ok !== true
+                || !('status' in probe) || probe.status !== 'ready') return { status: 'not_ready' };
+            }
             const result = await continueSessionAfterUsageLimitReset({
               credentials, sessionId: intent.sessionId, rawSession, metadata, recovery: recovery.data,
               customResumePrompt: readContinuationCustomResumePrompt(getActiveAccountSettingsSnapshot()?.settings ?? null),
               nowMs: Date.now(), isCurrent,
+              ...(options?.probeBeforeReset ? { readiness: 'provider_ready' as const } : {}),
               ensureRuntime: async () => Boolean(spawnOptions && (await spawnSession(spawnOptions)).type === 'success'),
             });
             if (result.status === 'continued') return { ok: true, status: 'continuation_enqueued' };
@@ -6675,6 +6737,59 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           recordDiagnostic: recordRuntimeAuthRecoveryDiagnostic,
         });
         runtimeAuthRecoveryScheduler = runtimeAuthRecoveryComposition.scheduler;
+        const logEarlyQuotaRecoveryError = (error: unknown) => {
+          logger.warn('[DAEMON RUN] Early quota recovery could not progress', serializeAxiosErrorForLog(error));
+        };
+        onQuotaRecoveryObservation = (previous, snapshot) => {
+          const isAvailable = () => !shutdownInitiated && daemonServerWorkOnline && !connectedServiceQuotaProducersQuiesced;
+          if (!isAvailable()) return;
+          const matchesAllowance = readQuotaRecoveryTrigger(previous, snapshot, Date.now());
+          if (!matchesAllowance) return;
+          void (async () => {
+            if (!await resolveUsageLimitRecoveryFeatureEnabled() || !isAvailable()) return;
+            const provider = resolveAgentIdFromFlavor(snapshot.providerId);
+            await Promise.all([
+              inactiveUsageLimitRecoveryScheduler.wakeMatchingQuotaRecoveries({
+                fetchedAtMs: snapshot.fetchedAtMs,
+                matches: (intent, sessionId) => {
+                  if (!provider || !inactiveUsageLimitRecoveryCheckOwner.hasRunner(sessionId)
+                    || intent.runtimeAuthRecoveryAttemptId
+                    || resolveAgentIdFromFlavor(readUsageLimitIssueFingerprintAgentId(intent.issueFingerprint)) !== provider) return false;
+                  const auth = intent.selectedAuth;
+                  if (auth.kind === 'group') return false;
+                  const linked = auth.kind === 'profile' ? providerAccountUsageStore.resolveBySource({
+                    serviceId: auth.serviceId, profileId: auth.profileId, bindingKind: 'profile',
+                  }) : null;
+                  return !linked || linked.recordId === snapshot.recordId;
+                },
+              }),
+              runtimeAuthRecoveryScheduler?.wakeMatchingQuotaRecoveries({
+                providerAccountId: snapshot.accountSubject.kind === 'providerSubject'
+                  ? snapshot.recordKey.accountSubjectId : null,
+                providerOrganizationId: snapshot.recordKey.quotaScope === 'organization'
+                  ? snapshot.recordKey.quotaScopeId ?? null : null,
+                fetchedAtMs: snapshot.fetchedAtMs,
+                matchesSource: ({ serviceId, profileId, groupId, groupGeneration }) => {
+                  const service = ConnectedServiceIdSchema.safeParse(serviceId);
+                  if (!service.success || !profileId || !groupId || groupGeneration == null) return false;
+                  return providerAccountUsageStore.resolveBySource({
+                    serviceId: service.data, profileId, bindingKind: 'group_member', groupId, groupGeneration,
+                  })?.recordId === snapshot.recordId;
+                },
+                matchesProfile: ({ serviceId, profileId }) => {
+                  const service = ConnectedServiceIdSchema.safeParse(serviceId);
+                  if (!service.success || !profileId || !provider
+                    || !AGENTS_CORE[provider].connectedServices?.supportedServiceIds.some(id => id === service.data)) return false;
+                  const linked = providerAccountUsageStore.resolveBySource({
+                    serviceId: service.data, profileId, bindingKind: 'profile',
+                  });
+                  return !linked || linked.recordId === snapshot.recordId;
+                },
+                matchesAllowance,
+              }),
+            ]);
+          })().catch(logEarlyQuotaRecoveryError);
+        };
         runtimeAuthRecoveryScheduler.schedulePendingVisibleEventDrain({
           delayMs: 0,
           deliver: async (delivery) => {
@@ -6816,6 +6931,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       resolveResumePromptMode: resolveRuntimeAuthReportResumePromptMode,
       isShuttingDown: () => shutdownInitiated || connectedServiceQuotaProducersQuiesced,
       switchCoordinator: createDaemonConnectedServiceAuthGroupSwitchCoordinator({
+        resolveProjectedCredentialHealth,
         resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
           ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
         }),
@@ -7018,6 +7134,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             cwd: inactiveCwd,
             candidatePersistedSessionFile: inactiveCandidatePersistedSessionFile,
             persistedSessionMetadata: inactivePersistedSessionMetadata,
+            failedFirstLaunch,
           }) => {
             const persistedSessionMetadata = tracked
               ? await resolvePersistedConnectedServiceSwitchSessionMetadata({
@@ -7041,6 +7158,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               runtimeAuthSelection,
             });
             return await resolveSessionConnectedServiceSwitchContinuity({
+              failedFirstLaunch,
               sessionId,
               agentId,
               serviceId,
@@ -7679,6 +7797,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         return { appliedRuntimeIdentityKeys };
       };
       const refreshStartup = startConnectedServiceRefreshStartup({
+        resolveProjectedCredentialHealth,
         env: process.env,
         api,
         credentials,
@@ -7754,6 +7873,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         switchReason: ConnectedServiceSessionAuthSwitchReason;
         executionAuthority: ConnectedServiceExecutionAuthorityV1;
       }>) => createQuotaDrivenConnectedServiceAuthGroupSwitchCoordinator({
+        resolveProjectedCredentialHealth,
         resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
           ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
         }),
@@ -8695,6 +8815,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               });
               connectedApiMachine.setRPCHandlers({
                 spawnSession,
+                connectedServiceAdmission: { api, credentialRefreshService: connectedServiceRefreshCoordinator,
+                  accountUsageStore: providerAccountUsageStore, runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
+                  quotaFreshnessMs: connectedServiceAuthQuotaFreshnessMs,
+                  createAuthGroupSwitchCoordinator: createLaunchAuthGroupSwitchCoordinator },
                 spawnSessionForHandoff: spawnSession,
                 resolveSpawnSessionByNonce: resolveDaemonSpawnSessionByNonce,
                 abandonSpawnSessionByNonce: async (spawnNonce) => await abandonSpawnedSessionUntilCompleted({

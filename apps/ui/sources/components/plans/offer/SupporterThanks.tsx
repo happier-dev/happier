@@ -593,7 +593,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // On the web the turning pass and its sheen are compositor layers: the browser rotates the
     // rasterised art instead of repainting the dense SVG on every pointer frame.
-    passLayer: Platform.OS === 'web' ? { willChange: 'transform' } : {},
+    passLayer: Platform.OS === 'web' ? { _web: { willChange: 'transform' } } : {},
     controlsBlock: {
         alignItems: 'center',
         gap: 14,

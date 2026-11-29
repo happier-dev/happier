@@ -600,6 +600,7 @@ function plural({
 
 export const zhHans: TranslationStructure = {
     keepOrLetGo: {
+        cardLeaves: ({ date, tab }: { date: string; tab: string }) => `${date} 离开 Happier Cloud，仍保留在你列表中的“${tab}”下。`,
         localLeaving: ({ count }: { count: number }) => `有 ${count} 个保留的会话即将到期`,
         localKeepFor: ({ days }: { days: number }) => `再保留 ${days} 天`,
         localLetGoHint: '代理可能会在预定日期删除此日志。',
@@ -648,6 +649,7 @@ export const zhHans: TranslationStructure = {
         },
     },
     supporterAsk: {
+        notNow: "暂不",
         starTitle: "喜欢 Happier 吗？",
         starBody: "在 GitHub 上点星可以帮助其他开发者找到它。",
         supportTitle: "支持 Happier 的开发",
@@ -2765,8 +2767,9 @@ export const zhHans: TranslationStructure = {
   connectedServices: {
     accountStatusConsent: {
       sectionTitle: "账号状态",
-      toggleTitle: "显示配额和账号状态",
-      toggleSubtitle: "读取此代理已连接账号的用量上限和验证状态。池会为其成员开启此功能。",
+      toggleTitle: "读取账号用量",
+      toggleSubtitle: "读取此服务账号的用量上限和验证状态。池会为其成员开启此功能。",
+      toggleSubtitleDefaultOn: "显示此服务账号的配额和重置时间。",
       noticeTitle: "关于账号状态",
       noticeBody: "从 Google 的账号服务读取用量。Google 并未正式支持第三方访问这些服务；是否启用由你自行决定。",
       learnMore: "了解更多",
@@ -3096,6 +3099,7 @@ export const zhHans: TranslationStructure = {
         auth_surface_weakly_verified: "身份验证重写已验证",
         connected_service_restart_requested: "已请求重启会话",
         connected_service_credential_reconnect_required: "已连接的账户需要重新连接",
+        connected_service_profile_missing: '已连接的账户不存在了',
         claude_subscription_missing_claude_code_scope: "Claude Code 访问需要重新连接",
         claude_subscription_native_auth_materialization_failed: "无法准备 Claude Code 凭据",
         claude_subscription_setup_token_not_supported_for_unified: "Claude 设置令牌无法启动 Unified 模式",
@@ -3127,6 +3131,7 @@ export const zhHans: TranslationStructure = {
         auth_surface_weakly_verified: "身份验证重写仅弱验证",
         connected_service_restart_requested: "已请求重启会话",
         connected_service_credential_reconnect_required: "已连接的账户需要重新连接",
+        connected_service_profile_missing: '已连接的账户不存在了',
         claude_subscription_missing_claude_code_scope: "为 Claude Code 重新连接 Claude 订阅",
         claude_subscription_native_auth_materialization_failed: "无法准备 Claude Code 原生认证",
         claude_subscription_setup_token_not_supported_for_unified: "为 Unified 模式使用 OAuth 重新连接 Claude",
@@ -3155,6 +3160,7 @@ export const zhHans: TranslationStructure = {
         auth_surface_weakly_verified: "Happier 已验证所选身份验证文件已被重写，但该提供商不公开确切的当前账号身份。",
         connected_service_restart_requested: "Happier 已请求安全重启会话，以应用所选的已连接账户。",
         connected_service_credential_reconnect_required: "恢复此会话前，需要重新连接所选的已连接账户。请重新连接该配置，然后重试。",
+        connected_service_profile_missing: '此会话设置为一个已不存在的已连接账户，因此无法启动。请在账户菜单中为该会话选择其他账户，然后重试。',
         claude_subscription_missing_claude_code_scope: "此 Claude 配置是在授予 Claude Code 范围之前连接的。请重新连接它，然后重试会话或账号池切换。",
         claude_subscription_native_auth_materialization_failed: "Happier 无法为此配置创建 Claude Code 原生凭据文件。请重新连接该配置，或选择账号池中的其他成员。",
         claude_subscription_setup_token_not_supported_for_unified: "Claude Unified 模式必须使用原生 OAuth 凭据启动 Claude CLI。请使用 OAuth 重新连接此配置，而不是设置令牌。",
@@ -4685,7 +4691,11 @@ export const zhHans: TranslationStructure = {
                 title: "Grok Build"
             },
             pi: {
-                title: "Pi"
+                title: "Pi",
+                nativeTerminal: {
+                    title: "使用 Pi 的原生终端",
+                    subtitle: "适用于在终端启动的新 Pi 会话。在原生模式下使用自动朗读需要更新 Happier 应用。",
+                },
             },
             qwen: {
                 title: "Qwen Code"
@@ -5277,6 +5287,8 @@ export const zhHans: TranslationStructure = {
   },
 
   newSession: {
+    modelMissingFromCatalogTitle: "Codex 列表中缺少已配置的模型",
+    modelMissingFromCatalogMessage: ({ model }: { model: string }) => `Codex 的模型列表中没有 CLI 设置中指定的 ${model}。请返回并选择列表中的模型，或在所选设备上更新 Codex。`,
     terminalHostUnavailableTitle: "终端宿主不可用",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `请在此设备上安装或更新 ${host} 并重启其服务器，或选择其他终端宿主。草稿已保留。`,
     ...newSessionMcpTranslationExtension,
@@ -5757,6 +5769,8 @@ export const zhHans: TranslationStructure = {
           targetUnavailable: ({ agent }: { agent: string }) => `${agent} 在这台机器上不可用。尚未发送任何内容。`,
           sourceNotIdle: ({ agent }: { agent: string }) => `${agent} 仍在工作。尚未发送任何内容，请在它完成后重试。`,
           sourceStopFailed: ({ agent }: { agent: string }) => `无法停止 ${agent}，因此没有任何变化。尚未发送任何内容。`,
+          connectedAccountUnsupported: ({ agent }: { agent: string }) => `该账户无法用于 ${agent}。尚未发送任何内容——请选择其他账户后重试。`,
+          connectedAccountMissing: ({ account }: { account: string }) => `所选账户“${account}”已不存在。切换未开始，当前会话保持不变。请选择其他账户后重试。`,
         },
         conflictingDestination: ({ agent }: { agent: string }) => `尚未发送任何内容。这条消息已经有另一个目标，因此不能同时把此会话切换到 ${agent}。请去掉其中之一后重新发送。`,
         sourceStopped: ({ source, agent }: { source: string; agent: string }) => `${source} 已停止，但切换到 ${agent} 未完成。你的消息未发送。`,

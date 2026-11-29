@@ -455,6 +455,7 @@ export const en = {
         errorLine: ({ message }: { message: string }) => `The export stopped: ${message}`,
     },
     keepOrLetGo: {
+        cardLeaves: ({ date, tab }: { date: string; tab: string }) => `Leaves Happier Cloud ${date}, stays in your list under ${tab}.`,
         localLeaving: ({ count }: { count: number }) => (count === 1 ? '1 kept session leaves soon' : `${count} kept sessions leave soon`),
         localKeepFor: ({ days }: { days: number }) => `Keep for another ${days} days`,
         localLetGoHint: 'The agent can remove this log on its scheduled date.',
@@ -503,6 +504,7 @@ export const en = {
         },
     },
     supporterAsk: {
+        notNow: "Not now",
         starTitle: "Enjoying Happier?",
         starBody: "A star on GitHub helps other developers find it.",
         supportTitle: "Support Happier's development",
@@ -2616,8 +2618,9 @@ export const en = {
     connectedServices: {
         accountStatusConsent: {
             sectionTitle: "Account status",
-            toggleTitle: "Show quota and account status",
-            toggleSubtitle: "Reads usage limits and verification status for this agent's connected accounts. Pools turn this on for their members.",
+            toggleTitle: "Read account usage",
+            toggleSubtitle: "Reads usage limits and verification status for this service's accounts. Pools turn this on for their members.",
+            toggleSubtitleDefaultOn: "Show quota and reset times for this service's accounts.",
             noticeTitle: "About account status",
             noticeBody: "Reads usage from Google's account service. Google doesn't officially support third-party access to these services; enabling this is at your discretion.",
             learnMore: "Learn more",
@@ -2733,6 +2736,7 @@ export const en = {
                 auth_surface_weakly_verified: 'Authentication rewrite verified',
                 connected_service_restart_requested: 'Connected account restart requested',
                 connected_service_credential_reconnect_required: 'Connected account needs reconnect',
+                connected_service_profile_missing: 'Connected account no longer exists',
                 claude_subscription_missing_claude_code_scope: 'Claude Code access needs reconnect',
                 claude_subscription_native_auth_materialization_failed: 'Claude Code credentials could not be prepared',
                 claude_subscription_setup_token_not_supported_for_unified: 'Claude setup token cannot start Unified mode',
@@ -2764,6 +2768,7 @@ export const en = {
                 auth_surface_weakly_verified: 'Authentication rewrite weakly verified',
                 connected_service_restart_requested: 'Connected account restart requested',
                 connected_service_credential_reconnect_required: 'Connected account needs reconnect',
+                connected_service_profile_missing: 'Connected account no longer exists',
                 claude_subscription_missing_claude_code_scope: 'Reconnect Claude subscription for Claude Code',
                 claude_subscription_native_auth_materialization_failed: 'Claude Code native auth could not be prepared',
                 claude_subscription_setup_token_not_supported_for_unified: 'Reconnect Claude with OAuth for Unified mode',
@@ -2792,6 +2797,7 @@ export const en = {
                 auth_surface_weakly_verified: 'Happier verified the selected authentication files were rewritten, but this provider does not expose exact live account identity.',
                 connected_service_restart_requested: 'Happier requested a safe session restart so the selected connected account can take effect.',
                 connected_service_credential_reconnect_required: 'The selected connected account needs to be reconnected before this session can resume. Reconnect the profile, then retry.',
+                connected_service_profile_missing: 'This session is set to a connected account that no longer exists, so it can’t start. Choose another account for the session from the account menu, then try again.',
                 claude_subscription_missing_claude_code_scope: 'This Claude profile was connected before Claude Code scopes were granted. Reconnect it, then retry the session or pool switch.',
                 claude_subscription_native_auth_materialization_failed: 'Happier could not create the native Claude Code credential file for this profile. Reconnect the profile or choose another pool member.',
                 claude_subscription_setup_token_not_supported_for_unified: 'Claude Unified mode must launch the Claude CLI with native OAuth credentials. Reconnect this profile with OAuth instead of a setup token.',
@@ -4523,7 +4529,11 @@ export const en = {
                 title: "Grok Build"
             },
             pi: {
-                title: "Pi"
+                title: "Pi",
+                nativeTerminal: {
+                    title: "Use Pi's native terminal",
+                    subtitle: "Applies to new Pi sessions started in your terminal. Auto-read in native mode requires an updated Happier app.",
+                },
             },
             qwen: {
                 title: "Qwen Code"
@@ -5090,6 +5100,8 @@ export const en = {
     },
 
     newSession: {
+        modelMissingFromCatalogTitle: "Configured model missing from the Codex list",
+        modelMissingFromCatalogMessage: ({ model }: { model: string }) => `The Codex model list does not include ${model}, the model set in your CLI settings. Go back to choose a listed model or update Codex on the selected machine.`,
       terminalHostUnavailableTitle: "Terminal host unavailable",
       terminalHostUnavailableBody: ({ host }: { host: string }) => `Install or update ${host} and restart its server on this machine, or choose another terminal host. Your draft is kept.`,
         ...newSessionMcpTranslationExtension,
@@ -5621,6 +5633,8 @@ export const en = {
                     targetUnavailable: ({ agent }: { agent: string }) => `${agent} isn’t available on this machine. Nothing was sent.`,
                     sourceNotIdle: ({ agent }: { agent: string }) => `${agent} is still working. Nothing was sent — try again once it finishes.`,
                     sourceStopFailed: ({ agent }: { agent: string }) => `${agent} couldn’t be stopped, so nothing changed. Nothing was sent.`,
+                    connectedAccountUnsupported: ({ agent }: { agent: string }) => `That account can’t be used with ${agent}. Nothing was sent — choose another account and try again.`,
+                    connectedAccountMissing: ({ account }: { account: string }) => `The selected account “${account}” no longer exists. The switch didn’t start and your current session is unchanged. Choose another account and try again.`,
                 },
                 conflictingDestination: ({ agent }: { agent: string }) => `Nothing was sent. This message already has another destination, so it can’t also switch this Session to ${agent}. Clear one of the two and send again.`,
                 sourceStopped: ({ source, agent }: { source: string; agent: string }) => `${source} stopped, but the switch to ${agent} didn’t complete. Your message wasn’t sent.`,

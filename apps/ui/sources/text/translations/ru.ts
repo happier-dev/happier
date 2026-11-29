@@ -617,6 +617,7 @@ function plural({
  */
 export const ru: TranslationStructure = {
     keepOrLetGo: {
+        cardLeaves: ({ date, tab }: { date: string; tab: string }) => `Покинет Happier Cloud ${date} и останется в вашем списке во вкладке «${tab}».`,
         localLeaving: ({ count }: { count: number }) => `Скоро истечёт срок хранения сеансов: ${count}`,
         localKeepFor: ({ days }: { days: number }) => `Хранить ещё ${days} дн.`,
         localLetGoHint: 'Агент может удалить этот журнал в запланированный день.',
@@ -665,6 +666,7 @@ export const ru: TranslationStructure = {
         },
     },
     supporterAsk: {
+        notNow: "Не сейчас",
         starTitle: "Нравится Happier?",
         starBody: "Звезда на GitHub поможет другим разработчикам найти Happier.",
         supportTitle: "Поддержите разработку Happier",
@@ -2788,8 +2790,9 @@ export const ru: TranslationStructure = {
   connectedServices: {
     accountStatusConsent: {
       sectionTitle: "Статус аккаунта",
-      toggleTitle: "Показывать квоту и статус аккаунта",
-      toggleSubtitle: "Считывает лимиты использования и статус проверки подключённых аккаунтов этого агента. Пулы включают это для своих участников.",
+      toggleTitle: "Считывать использование аккаунта",
+      toggleSubtitle: "Считывает лимиты использования и статус проверки аккаунтов этого сервиса. Пулы включают это для своих участников.",
+      toggleSubtitleDefaultOn: "Показывает квоту и время сброса для аккаунтов этого сервиса.",
       noticeTitle: "О статусе аккаунта",
       noticeBody: "Считывает использование из сервиса аккаунтов Google. Google официально не поддерживает доступ третьих сторон к этим сервисам; включайте это на своё усмотрение.",
       learnMore: "Подробнее",
@@ -3128,6 +3131,7 @@ export const ru: TranslationStructure = {
         auth_surface_weakly_verified: "Перезапись аутентификации проверена",
         connected_service_restart_requested: "Запрошен перезапуск сеанса",
         connected_service_credential_reconnect_required: "Подключенную учетную запись нужно переподключить",
+        connected_service_profile_missing: 'Подключённый аккаунт больше не существует',
         claude_subscription_missing_claude_code_scope: "Для доступа к Claude Code нужно переподключение",
         claude_subscription_native_auth_materialization_failed: "Не удалось подготовить учетные данные Claude Code",
         claude_subscription_setup_token_not_supported_for_unified: "Токен настройки Claude не может запустить режим Unified",
@@ -3159,6 +3163,7 @@ export const ru: TranslationStructure = {
         auth_surface_weakly_verified: "Перезапись аутентификации слабо проверена",
         connected_service_restart_requested: "Запрошен перезапуск сеанса",
         connected_service_credential_reconnect_required: "Подключенную учетную запись нужно переподключить",
+        connected_service_profile_missing: 'Подключённый аккаунт больше не существует',
         claude_subscription_missing_claude_code_scope: "Переподключите подписку Claude для Claude Code",
         claude_subscription_native_auth_materialization_failed: "Не удалось подготовить нативную авторизацию Claude Code",
         claude_subscription_setup_token_not_supported_for_unified: "Переподключите Claude через OAuth для режима Unified",
@@ -3187,6 +3192,7 @@ export const ru: TranslationStructure = {
         auth_surface_weakly_verified: "Happier проверил, что выбранные файлы аутентификации были перезаписаны, но этот провайдер не раскрывает точную идентичность активного аккаунта.",
         connected_service_restart_requested: "Happier запросил безопасный перезапуск сеанса, чтобы применить выбранный подключённый аккаунт.",
         connected_service_credential_reconnect_required: "Выбранную подключенную учетную запись нужно переподключить, прежде чем эту сессию можно будет возобновить. Переподключите профиль и повторите попытку.",
+        connected_service_profile_missing: 'Для этого сеанса выбран подключённый аккаунт, которого больше нет, поэтому он не может запуститься. Выберите другой аккаунт для сеанса в меню аккаунтов и повторите попытку.',
         claude_subscription_missing_claude_code_scope: "Этот профиль Claude был подключен до выдачи областей Claude Code. Переподключите его, затем повторите сессию или переключение пула.",
         claude_subscription_native_auth_materialization_failed: "Happier не смог создать файл нативных учетных данных Claude Code для этого профиля. Переподключите профиль или выберите другого участника пула.",
         claude_subscription_setup_token_not_supported_for_unified: "Режим Claude Unified должен запускать CLI Claude с нативными учетными данными OAuth. Переподключите этот профиль через OAuth вместо токена настройки.",
@@ -4751,7 +4757,11 @@ export const ru: TranslationStructure = {
                 title: "Grok Build"
             },
             pi: {
-                title: "Pi"
+                title: "Pi",
+                nativeTerminal: {
+                    title: "Использовать встроенный терминал Pi",
+                    subtitle: "Применяется к новым сеансам Pi, запущенным из терминала. Для автоматического озвучивания во встроенном режиме требуется актуальная версия Happier.",
+                },
             },
             qwen: {
                 title: "Qwen Code"
@@ -5372,6 +5382,8 @@ export const ru: TranslationStructure = {
   },
 
   newSession: {
+    modelMissingFromCatalogTitle: "Настроенной модели нет в списке Codex",
+    modelMissingFromCatalogMessage: ({ model }: { model: string }) => `В списке моделей Codex нет модели ${model}, выбранной в настройках CLI. Вернитесь, чтобы выбрать модель из списка, или обновите Codex на выбранной машине.`,
     terminalHostUnavailableTitle: "Терминал недоступен",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Установите или обновите ${host} и перезапустите его сервер на этой машине либо выберите другой терминал. Черновик сохранён.`,
     ...newSessionMcpTranslationExtension,
@@ -6497,6 +6509,8 @@ export const ru: TranslationStructure = {
           targetUnavailable: ({ agent }: { agent: string }) => `${agent} недоступен на этой машине. Ничего не отправлено.`,
           sourceNotIdle: ({ agent }: { agent: string }) => `${agent} ещё работает. Ничего не отправлено — попробуйте, когда он закончит.`,
           sourceStopFailed: ({ agent }: { agent: string }) => `Не удалось остановить ${agent}, поэтому ничего не изменилось. Ничего не отправлено.`,
+          connectedAccountUnsupported: ({ agent }: { agent: string }) => `Этот аккаунт нельзя использовать с ${agent}. Ничего не отправлено — выберите другой аккаунт и попробуйте снова.`,
+          connectedAccountMissing: ({ account }: { account: string }) => `Выбранный аккаунт «${account}» больше не существует. Переключение не началось, текущий сеанс остался без изменений. Выберите другой аккаунт и попробуйте снова.`,
         },
         conflictingDestination: ({ agent }: { agent: string }) => `Ничего не отправлено. У этого сообщения уже есть другой адресат, поэтому оно не может заодно переключить сессию на ${agent}. Уберите одно из двух и отправьте снова.`,
         sourceStopped: ({ source, agent }: { source: string; agent: string }) => `${source} остановлен, но переключение на ${agent} не завершилось. Ваше сообщение не отправлено.`,

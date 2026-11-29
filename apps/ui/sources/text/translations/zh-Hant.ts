@@ -622,6 +622,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 
 const zhHantOverrides: DeepPartial<TranslationStructure> = {
     keepOrLetGo: {
+        cardLeaves: ({ date, tab }: { date: string; tab: string }) => `${date} 離開 Happier Cloud，仍保留在你清單中的「${tab}」下。`,
         localLeaving: ({ count }: { count: number }) => `有 ${count} 個保留的工作階段即將到期`,
         localKeepFor: ({ days }: { days: number }) => `再保留 ${days} 天`,
         localLetGoHint: '代理程式可能會在預定日期刪除此記錄。',
@@ -670,6 +671,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
     },
     supporterAsk: {
+        notNow: "暫時不要",
         starTitle: "喜歡 Happier 嗎？",
         starBody: "在 GitHub 上加星可以讓其他開發者更容易找到它。",
         supportTitle: "支持 Happier 的開發",
@@ -1523,8 +1525,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     connectedServices: {
         accountStatusConsent: {
             sectionTitle: "帳號狀態",
-            toggleTitle: "顯示配額和帳號狀態",
-            toggleSubtitle: "讀取此代理已連結帳號的用量上限和驗證狀態。池會為其成員開啟此功能。",
+            toggleTitle: "讀取帳號用量",
+            toggleSubtitle: "讀取此服務帳號的用量上限和驗證狀態。池會為其成員開啟此功能。",
+            toggleSubtitleDefaultOn: "顯示此服務帳號的配額和重置時間。",
             noticeTitle: "關於帳號狀態",
             noticeBody: "從 Google 的帳號服務讀取用量。Google 並未正式支援第三方存取這些服務；是否啟用由你自行決定。",
             learnMore: "了解更多",
@@ -1845,6 +1848,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 auth_surface_weakly_verified: '驗證重寫已驗證',
                 connected_service_restart_requested: '已要求重新啟動工作階段',
                 connected_service_credential_reconnect_required: '已連線的帳戶需要重新連線',
+                connected_service_profile_missing: '已連接的帳戶已不存在',
                 claude_subscription_missing_claude_code_scope: 'Claude Code 存取需要重新連線',
                 claude_subscription_native_auth_materialization_failed: '無法準備 Claude Code 憑證',
                 claude_subscription_setup_token_not_supported_for_unified: 'Claude 設定權杖無法啟動 Unified 模式',
@@ -1876,6 +1880,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 auth_surface_weakly_verified: '驗證重寫僅弱驗證',
                 connected_service_restart_requested: '已要求重新啟動工作階段',
                 connected_service_credential_reconnect_required: '已連線的帳戶需要重新連線',
+                connected_service_profile_missing: '已連接的帳戶已不存在',
                 claude_subscription_missing_claude_code_scope: '為 Claude Code 重新連線 Claude 訂閱',
                 claude_subscription_native_auth_materialization_failed: '無法準備 Claude Code 原生認證',
                 claude_subscription_setup_token_not_supported_for_unified: '為 Unified 模式使用 OAuth 重新連線 Claude',
@@ -1904,6 +1909,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 auth_surface_weakly_verified: 'Happier 已驗證所選驗證檔案已重寫，但此供應商不公開確切的目前帳號身分。',
                 connected_service_restart_requested: 'Happier 已要求安全地重新啟動工作階段，以套用所選的已連線帳戶。',
                 connected_service_credential_reconnect_required: '恢復此工作階段前，需要重新連線所選的已連線帳戶。請重新連線該設定檔，然後重試。',
+                connected_service_profile_missing: '此工作階段設定為一個已不存在的已連接帳戶，因此無法啟動。請在帳戶選單中為此工作階段選擇其他帳戶，然後再試一次。',
                 claude_subscription_missing_claude_code_scope: '此 Claude 設定檔是在授予 Claude Code 範圍之前連線的。請重新連線，然後重試工作階段或帳號池切換。',
                 claude_subscription_native_auth_materialization_failed: 'Happier 無法為此設定檔建立 Claude Code 原生憑證檔案。請重新連線該設定檔，或選擇帳號池中的其他成員。',
                 claude_subscription_setup_token_not_supported_for_unified: 'Claude Unified 模式必須使用原生 OAuth 憑證啟動 Claude CLI。請使用 OAuth 重新連線此設定檔，而不是設定權杖。',
@@ -4470,7 +4476,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 title: "Grok Build"
             },
             pi: {
-                title: "Pi"
+                title: "Pi",
+                nativeTerminal: {
+                    title: "使用 Pi 的原生終端機",
+                    subtitle: "適用於從終端機啟動的新 Pi 工作階段。在原生模式下使用自動朗讀需要更新 Happier 應用程式。",
+                },
             },
             qwen: {
                 title: "Qwen Code"
@@ -4903,6 +4913,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
   newSession: {
+    modelMissingFromCatalogTitle: "Codex 清單中缺少已設定的模型",
+    modelMissingFromCatalogMessage: ({ model }: { model: string }) => `Codex 的模型清單中沒有 CLI 設定中指定的 ${model}。請返回並選擇清單中的模型，或在所選裝置上更新 Codex。`,
     terminalHostUnavailableTitle: '終端宿主無法使用',
     terminalHostUnavailableBody: ({ host }: { host: string }) => `請在此裝置上安裝或更新 ${host} 並重新啟動其伺服器，或選擇其他終端宿主。草稿已保留。`,
     ...newSessionMcpTranslationExtension,
@@ -5301,6 +5313,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                         targetUnavailable: ({ agent }: { agent: string }) => `${agent} 在這台機器上無法使用。尚未傳送任何內容。`,
                         sourceNotIdle: ({ agent }: { agent: string }) => `${agent} 仍在工作。尚未傳送任何內容，請在它完成後重試。`,
                         sourceStopFailed: ({ agent }: { agent: string }) => `無法停止 ${agent}，因此沒有任何變化。尚未傳送任何內容。`,
+                        connectedAccountUnsupported: ({ agent }: { agent: string }) => `該帳戶無法用於 ${agent}。尚未傳送任何內容——請選擇其他帳戶後再試一次。`,
+                        connectedAccountMissing: ({ account }: { account: string }) => `所選帳戶「${account}」已不存在。切換尚未開始，目前的工作階段維持不變。請選擇其他帳戶後再試一次。`,
                     },
                     conflictingDestination: ({ agent }: { agent: string }) => `尚未傳送任何內容。這則訊息已經有另一個目標，因此不能同時把此工作階段切換到 ${agent}。請去掉其中之一後重新傳送。`,
                     sourceStopped: ({ source, agent }: { source: string; agent: string }) => `${source} 已停止，但切換到 ${agent} 未完成。你的訊息未傳送。`,

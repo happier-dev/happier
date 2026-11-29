@@ -124,6 +124,82 @@ describe('codexAppServerUsageLimitRecoveryControlAdapter', () => {
     }));
   });
 
+  it('returns the check result while the fresh daemon observation is still in flight', async () => {
+    const rawSnapshot = { primary: { used_percent: 42 } };
+    let nowMs = 42_000;
+    const runWithControlClient: RunWithControlClient = async (params) => {
+      const value = await params.run(createClient(async () => rawSnapshot));
+      // The temporary client may take time to close after the provider response.
+      nowMs = 43_000;
+      return { ok: true, value };
+    };
+    const reportRateLimitSnapshot = vi.fn(async (_input: Readonly<{
+      sessionId: string;
+      rawSnapshot: unknown;
+      env: NodeJS.ProcessEnv;
+      session: Readonly<{ getMetadataSnapshot?: () => unknown }>;
+    }>) => new Promise<void>(() => {}));
+    const adapter = createCodexAppServerUsageLimitRecoveryControlAdapter({
+      runWithControlClient,
+      reportRateLimitSnapshot,
+      processEnv: { CODEX_HOME: '/native-codex-home' },
+    });
+    const metadata = {
+      machineId: 'machine-local',
+      agentRuntimeDescriptorV1: {
+        v: 1,
+        providerId: 'codex',
+        provider: { backendMode: 'appServer', vendorSessionId: 'thread-1' },
+      },
+      sessionUsageLimitRecoveryV1: {
+        v: 1, status: 'waiting', issueFingerprint: 'usage-limit:sess_1:reset', armedAtMs: 1,
+        resetAtMs: 2, nextCheckAtMs: 2, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+        selectedAuth: { kind: 'native', serviceId: 'openai-codex' },
+      },
+    };
+
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    try {
+      await expect(adapter.checkNow?.(createParams(metadata))).resolves.toMatchObject({ ok: true, status: 'ready' });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(reportRateLimitSnapshot).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess_1',
+      rawSnapshot,
+      nowMs: 42_000,
+    }));
+    const reportInput = reportRateLimitSnapshot.mock.calls[0]?.[0];
+    expect(reportInput?.env.CODEX_HOME).toBe('/native-codex-home');
+    expect(reportInput?.session.getMetadataSnapshot?.()).toBe(metadata);
+  });
+
+  it('keeps the recovery check result when reporting the observation fails', async () => {
+    const runWithControlClient: RunWithControlClient = async (params) => ({
+      ok: true,
+      value: await params.run(createClient(async () => ({ primary: { used_percent: 42 } }))),
+    });
+    const adapter = createCodexAppServerUsageLimitRecoveryControlAdapter({
+      runWithControlClient,
+      reportRateLimitSnapshot: vi.fn(async () => { throw new Error('daemon offline'); }),
+    });
+    const metadata = {
+      machineId: 'machine-local',
+      agentRuntimeDescriptorV1: {
+        v: 1,
+        providerId: 'codex',
+        provider: { backendMode: 'appServer', vendorSessionId: 'thread-1' },
+      },
+      sessionUsageLimitRecoveryV1: {
+        v: 1, status: 'waiting', issueFingerprint: 'usage-limit:sess_1:reset', armedAtMs: 1,
+        resetAtMs: 2, nextCheckAtMs: 2, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+        selectedAuth: { kind: 'native', serviceId: 'openai-codex' },
+      },
+    };
+
+    await expect(adapter.checkNow?.(createParams(metadata))).resolves.toMatchObject({ ok: true, status: 'ready' });
+  });
+
   it('arms a check from the latest failed usage-limit issue when no persisted intent exists', async () => {
     const runWithControlClient: RunWithControlClient = async (params) => ({
       ok: true,

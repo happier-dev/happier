@@ -36,7 +36,10 @@ describe('classifyOpenCodeUsageLimitError', () => {
         action: { url: 'https://opencode.ai/go' },
       },
     })).toMatchObject({
-      kind: 'rate_limit',
+      // Upstream OpenCode reports the Go allowance as QuotaExceeded (`provider.go-limit`), a capped
+      // allowance rather than a throttle (sol S2 engines #3).
+      kind: 'usage_limit',
+      limitCategory: 'usage_limit',
       retryAfterMs: 5000,
       quotaScope: 'workspace',
       providerLimitId: 'daily_tokens',
@@ -72,7 +75,7 @@ describe('classifyOpenCodeUsageLimitError', () => {
         metadata: { limitName: 'daily_tokens' },
       },
     })).toMatchObject({
-      kind: 'rate_limit',
+      kind: 'usage_limit',
       retryAfterMs: 150_000,
       resetAtMs: now + 150_000,
       providerLimitId: 'daily_tokens',
@@ -96,8 +99,8 @@ describe('classifyOpenCodeUsageLimitError', () => {
         action: { url: 'https://opencode.ai/billing' },
       },
     })).toMatchObject({
-      kind: 'rate_limit',
-      limitCategory: 'rate_limit',
+      kind: 'usage_limit',
+      limitCategory: 'usage_limit',
       serviceId: 'openai',
       profileId: 'primary',
       groupId: 'team-pool',

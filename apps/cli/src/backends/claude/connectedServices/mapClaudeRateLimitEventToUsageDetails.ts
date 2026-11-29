@@ -544,7 +544,7 @@ export function mapClaudeRateLimitEventToUsageDetails(event: unknown): Normalize
     recoverability: 'wait',
     ...(rateLimitType ? { providerLimitId: rateLimitType } : {}),
     planType: null,
-    utilization: readUtilization(info.utilization),
+    utilization: readUtilizationPercent(info.utilization),
     overage: overageStatusRaw === undefined && overageResetAtMs === null && overageDisabledReason === null
       ? null
       : {

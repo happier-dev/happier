@@ -7,6 +7,7 @@ import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { auth } from "@/app/auth/auth";
 import { db, isPrismaErrorCode } from "@/storage/db";
+import { warn } from "@/utils/logging/log";
 
 import { readGitHubContributor } from "./readGitHubContributor";
 import { DEFAULT_PLAN_RETURN_URL, supporterOAuthStartSchema } from "./supporterOAuthReturn";
@@ -43,6 +44,26 @@ function resultUrl(result: "supporter" | "contributor" | "none" | "error", retur
     if (returnUrl) url.searchParams.set("discord", result === "supporter" || result === "contributor" ? "linked" : result);
     if (retry) url.searchParams.set("retry", "1");
     return url.href;
+}
+
+/** A failed Discord call, named by its step. Carries only the status and Discord's error code. */
+class DiscordStepError extends Error {}
+
+async function describeDiscordFailure(step: string, response: Response): Promise<DiscordStepError> {
+    let detail = "";
+    try {
+        const body = await response.json() as { error?: unknown; code?: unknown; message?: unknown };
+        detail = [body.error, body.code, body.message].filter((value) => typeof value === "string" || typeof value === "number").join(" ");
+    } catch {
+        // A non-JSON body adds nothing a status code does not already say.
+    }
+    return new DiscordStepError(`${step} failed: HTTP ${response.status}${detail ? ` ${detail.slice(0, 120)}` : ""}`);
+}
+
+function describeCallbackError(error: unknown): string {
+    if (error instanceof DiscordStepError) return error.message;
+    if (error instanceof z.ZodError) return `unexpected Discord response at ${error.issues.map((issue) => issue.path.join(".") || "(root)").join(", ")}`;
+    return `unexpected ${error instanceof Error ? error.name : "error"}`;
 }
 
 function digestProof(code: string): string {
@@ -150,16 +171,23 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
     }, async (request, reply) => {
         const { state, code, error } = request.query;
         const attempt = await readAttempt(state);
-        if (!attempt || error || !code) return reply.redirect(resultUrl("error", attempt?.returnUrl));
+        // Every refusal is logged by step so a failed link can be diagnosed; never with tokens or codes.
+        const refuse = (reason: string) => {
+            warn({ module: "supporter-discord" }, `Discord link refused: ${reason}`);
+            return reply.redirect(resultUrl("error", attempt?.returnUrl));
+        };
+        if (!attempt) return refuse("sign-in attempt invalid, expired or already used");
+        if (error) return refuse(`Discord returned ${error.replace(/[^\w.-]/g, "").slice(0, 60)}`);
+        if (!code) return refuse("no authorization code");
 
-        const callDiscord = async (path: string, init: RequestInit) => {
+        const callDiscord = async (step: string, path: string, init: RequestInit) => {
             const response = await fetchImpl(`${discordApi}${path}`, { ...init, redirect: "error" });
-            if (!response.ok) throw new Error("Discord Linked Roles request failed");
+            if (!response.ok) throw await describeDiscordFailure(step, response);
             return response;
         };
 
         try {
-            const token = await callDiscord("/oauth2/token", {
+            const token = await callDiscord("token exchange", "/oauth2/token", {
                 method: "POST",
                 headers: { "content-type": "application/x-www-form-urlencoded" },
                 body: new URLSearchParams({
@@ -171,8 +199,8 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
             const { access_token } = z.object({ access_token: z.string().min(1) }).parse(await token.json());
             const headers = { authorization: `Bearer ${access_token}` };
             const [userResponse, connectionsResponse] = await Promise.all([
-                callDiscord("/users/@me", { headers }),
-                callDiscord("/users/@me/connections", { headers }),
+                callDiscord("profile read", "/users/@me", { headers }),
+                callDiscord("connections read", "/users/@me/connections", { headers }),
             ]);
             const { id } = z.object({ id: z.string().regex(/^\d+$/) }).parse(await userResponse.json());
             const connections = z.array(z.object({ type: z.string(), name: z.string(), verified: z.boolean() }))
@@ -188,9 +216,9 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
                 githubLogin ? readGitHubContributor(githubLogin, fetchImpl) : false,
             ]);
             const supporter = number !== null;
-            if (attempt.supporterDiscord && !supporter) return reply.redirect(resultUrl("error", attempt.returnUrl));
+            if (attempt.supporterDiscord && !supporter) return refuse("supporter record not found, revoked or linked to another Discord account");
             const contributor = contribution === true;
-            await callDiscord(`/users/@me/applications/${config.clientId}/role-connection`, {
+            await callDiscord("role update", `/users/@me/applications/${config.clientId}/role-connection`, {
                 method: "PUT",
                 headers: { ...headers, "content-type": "application/json" },
                 body: JSON.stringify({
@@ -200,8 +228,8 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
                 }),
             });
             return reply.redirect(resultUrl(supporter ? "supporter" : contributor ? "contributor" : "none", attempt.returnUrl, contribution === null));
-        } catch {
-            return reply.redirect(resultUrl("error", attempt.returnUrl));
+        } catch (failure) {
+            return refuse(describeCallbackError(failure));
         }
     });
 }

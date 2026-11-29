@@ -73,6 +73,16 @@ function readRequiredValue(args: readonly string[], index: number, label: string
   return value;
 }
 
+function readSessionControlTimestamp(args: readonly string[], index: number, flag: string): number {
+  const raw = readRequiredValue(args, index, `${flag} (expected: unix ms timestamp)`);
+  const parsed = Number(raw);
+  // Persisted session controls use zero before the first explicit update.
+  if (!raw.trim() || !Number.isFinite(parsed) || parsed < 0) {
+    fail(`Invalid ${flag} value: ${raw}. Expected a non-negative number (unix ms)`);
+  }
+  return Math.floor(parsed);
+}
+
 function isNumericOptionValue(value: string | undefined): boolean {
   return typeof value === 'string' && /^-?\d+$/.test(value.trim());
 }
@@ -219,12 +229,7 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
       continue;
     }
     if (arg === '--permission-mode-updated-at') {
-      const raw = readRequiredValue(args, i, '--permission-mode-updated-at (expected: unix ms timestamp)');
-      const parsedAt = Number(raw);
-      if (!Number.isFinite(parsedAt) || parsedAt <= 0) {
-        fail(`Invalid --permission-mode-updated-at value: ${raw}. Expected a positive number (unix ms)`);
-      }
-      permissionModeUpdatedAt = Math.floor(parsedAt);
+      permissionModeUpdatedAt = readSessionControlTimestamp(args, i, arg);
       i += 1;
       continue;
     }
@@ -237,12 +242,7 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
       continue;
     }
     if (arg === '--agent-mode-updated-at') {
-      const raw = readRequiredValue(args, i, '--agent-mode-updated-at (expected: unix ms timestamp)');
-      const parsedAt = Number(raw);
-      if (!Number.isFinite(parsedAt) || parsedAt <= 0) {
-        fail(`Invalid --agent-mode-updated-at value: ${raw}. Expected a positive number (unix ms)`);
-      }
-      agentModeUpdatedAt = Math.floor(parsedAt);
+      agentModeUpdatedAt = readSessionControlTimestamp(args, i, arg);
       i += 1;
       continue;
     }
@@ -258,12 +258,7 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
       continue;
     }
     if (arg === '--model-updated-at') {
-      const raw = readRequiredValue(args, i, '--model-updated-at (expected: unix ms timestamp)');
-      const parsedAt = Number(raw);
-      if (!Number.isFinite(parsedAt) || parsedAt <= 0) {
-        fail(`Invalid --model-updated-at value: ${raw}. Expected a positive number (unix ms)`);
-      }
-      modelUpdatedAt = Math.floor(parsedAt);
+      modelUpdatedAt = readSessionControlTimestamp(args, i, arg);
       i += 1;
       continue;
     }

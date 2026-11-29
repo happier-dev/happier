@@ -585,6 +585,7 @@ const settingsSessionHandoffTranslationExtensions = {
 
 export const ja: TranslationStructure = {
     keepOrLetGo: {
+        cardLeaves: ({ date, tab }: { date: string; tab: string }) => `${date} に Happier Cloud を離れ、リストの「${tab}」に残ります。`,
         localLeaving: ({ count }: { count: number }) => `保存したセッション ${count} 件がまもなく期限を迎えます`,
         localKeepFor: ({ days }: { days: number }) => `あと ${days} 日間保持`,
         localLetGoHint: '予定の日付にエージェントがこのログを削除する場合があります。',
@@ -633,6 +634,7 @@ export const ja: TranslationStructure = {
         },
     },
     supporterAsk: {
+        notNow: "今はしない",
         starTitle: "Happier を気に入っていただけましたか？",
         starBody: "GitHub でスターを付けると、他の開発者が Happier を見つけやすくなります。",
         supportTitle: "Happier の開発を支援する",
@@ -3143,8 +3145,9 @@ localTailscale: {
   connectedServices: {
     accountStatusConsent: {
       sectionTitle: "アカウントの状態",
-      toggleTitle: "クォータとアカウントの状態を表示",
-      toggleSubtitle: "このエージェントの接続済みアカウントの使用量上限と確認状態を読み取ります。プールはメンバーに対してこれを有効にします。",
+      toggleTitle: "アカウントの使用量を読み取る",
+      toggleSubtitle: "このサービスのアカウントの使用量上限と確認状態を読み取ります。プールはメンバーに対してこれを有効にします。",
+      toggleSubtitleDefaultOn: "このサービスのアカウントのクォータとリセット時刻を表示します。",
       noticeTitle: "アカウントの状態について",
       noticeBody: "Google のアカウントサービスから使用量を読み取ります。Google はこれらのサービスへのサードパーティからのアクセスを公式にはサポートしていません。有効にするかどうかはご自身でご判断ください。",
       learnMore: "詳細",
@@ -3262,6 +3265,7 @@ localTailscale: {
         auth_surface_weakly_verified: "認証の書き換えを確認しました",
         connected_service_restart_requested: "セッションの再起動が要求されました",
         connected_service_credential_reconnect_required: "接続済みアカウントの再接続が必要です",
+        connected_service_profile_missing: '接続済みのアカウントが存在しません',
         claude_subscription_missing_claude_code_scope: "Claude Code のアクセスには再接続が必要です",
         claude_subscription_native_auth_materialization_failed: "Claude Code の認証情報を準備できませんでした",
         claude_subscription_setup_token_not_supported_for_unified: "Claude のセットアップトークンでは Unified モードを開始できません",
@@ -3293,6 +3297,7 @@ localTailscale: {
         auth_surface_weakly_verified: "認証の書き換えは弱く確認されました",
         connected_service_restart_requested: "セッションの再起動が要求されました",
         connected_service_credential_reconnect_required: "接続済みアカウントの再接続が必要です",
+        connected_service_profile_missing: '接続済みのアカウントが存在しません',
         claude_subscription_missing_claude_code_scope: "Claude Code 用に Claude サブスクリプションを再接続してください",
         claude_subscription_native_auth_materialization_failed: "Claude Code のネイティブ認証を準備できませんでした",
         claude_subscription_setup_token_not_supported_for_unified: "Unified モード用に OAuth で Claude を再接続してください",
@@ -3321,6 +3326,7 @@ localTailscale: {
         auth_surface_weakly_verified: "Happier は選択された認証ファイルが書き換えられたことを確認しましたが、このプロバイダーは現在の正確なアカウント本人性を公開していません。",
         connected_service_restart_requested: "選択した接続済みアカウントを反映するため、Happier が安全なセッション再起動を要求しました。",
         connected_service_credential_reconnect_required: "このセッションを再開するには、選択した接続済みアカウントを再接続する必要があります。プロファイルを再接続してから再試行してください。",
+        connected_service_profile_missing: 'このセッションは存在しなくなった接続済みアカウントに設定されているため、開始できません。アカウントメニューでこのセッションに別のアカウントを選び、もう一度お試しください。',
         claude_subscription_missing_claude_code_scope: "この Claude プロファイルは Claude Code のスコープが付与される前に接続されました。再接続してから、セッションまたはプール切り替えを再試行してください。",
         claude_subscription_native_auth_materialization_failed: "Happier はこのプロファイル用の Claude Code ネイティブ認証情報ファイルを作成できませんでした。プロファイルを再接続するか、別のプールメンバーを選択してください。",
         claude_subscription_setup_token_not_supported_for_unified: "Claude Unified モードでは、ネイティブ OAuth 認証情報で Claude CLI を起動する必要があります。セットアップトークンではなく OAuth でこのプロファイルを再接続してください。",
@@ -5094,7 +5100,11 @@ localTailscale: {
                 title: "Grok Build"
             },
             pi: {
-                title: "Pi"
+                title: "Pi",
+                nativeTerminal: {
+                    title: "Pi のネイティブターミナルを使用",
+                    subtitle: "ターミナルから開始する新しい Pi セッションに適用されます。ネイティブモードで自動読み上げを使うには、Happier アプリの更新が必要です。",
+                },
             },
             qwen: {
                 title: "Qwen Code"
@@ -5709,6 +5719,8 @@ localTailscale: {
   },
 
   newSession: {
+    modelMissingFromCatalogTitle: "設定したモデルが Codex の一覧にありません",
+    modelMissingFromCatalogMessage: ({ model }: { model: string }) => `CLI 設定で指定した ${model} が Codex のモデル一覧にありません。戻って一覧からモデルを選ぶか、選択したマシンの Codex を更新してください。`,
     terminalHostUnavailableTitle: "ターミナルホストを利用できません",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `このマシンで ${host} をインストールまたは更新してサーバーを再起動するか、別のターミナルホストを選択してください。下書きは保持されます。`,
     ...newSessionMcpTranslationExtension,
@@ -6217,6 +6229,8 @@ localTailscale: {
           targetUnavailable: ({ agent }: { agent: string }) => `${agent} はこのマシンでは利用できません。何も送信されていません。`,
           sourceNotIdle: ({ agent }: { agent: string }) => `${agent} はまだ作業中です。何も送信されていません。完了してからもう一度お試しください。`,
           sourceStopFailed: ({ agent }: { agent: string }) => `${agent} を停止できなかったため、何も変わっていません。何も送信されていません。`,
+          connectedAccountUnsupported: ({ agent }: { agent: string }) => `そのアカウントは ${agent} では使用できません。何も送信されていません。別のアカウントを選んでもう一度お試しください。`,
+          connectedAccountMissing: ({ account }: { account: string }) => `選択したアカウント「${account}」は存在しません。切り替えは開始されず、現在のセッションはそのままです。別のアカウントを選んで再試行してください。`,
         },
         conflictingDestination: ({ agent }: { agent: string }) => `何も送信されていません。このメッセージには別の宛先がすでにあるため、同時にこのセッションを ${agent} に切り替えることはできません。どちらかを解除してから、もう一度送信してください。`,
         sourceStopped: ({ source, agent }: { source: string; agent: string }) => `${source} は停止しましたが、${agent} への切り替えは完了しませんでした。メッセージは送信されていません。`,

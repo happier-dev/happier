@@ -56,11 +56,21 @@ export {
 } from './sessionMessages/pendingLocalId.js';
 
 export {
+  SessionMessagePresenceRequestSchema,
+  SessionMessagePresenceResponseSchema,
+} from './sessionMessages/sessionMessagePresence.js';
+
+export {
   ACCEPTED_PENDING_SETTLEMENT_EVENT_V1,
+  AcceptedPendingSettlementRequestSchema,
   AcceptedPendingSettlementRequestV1Schema,
   AcceptedPendingSettlementResponseV1Schema,
   type AcceptedPendingSettlementRequestV1,
   type AcceptedPendingSettlementResponseV1,
+  AcceptedPendingSettlementRequestV2Schema,
+  AcceptedPendingSettlementResponseV2Schema,
+  type AcceptedPendingSettlementRequestV2,
+  type AcceptedPendingSettlementResponseV2,
 } from './sessionMessages/acceptedPendingSettlementV1.js';
 
 export {
@@ -1619,7 +1629,7 @@ export {
 export { applyInstallablePolicyOverride, resolveInstallablePolicy, type InstallablePolicyOverride } from './installablesPolicy.js';
 export { SOCKET_RPC_EVENTS, type SocketRpcEvent } from './socketRpc.js';
 export type { SocketRpcTargetFailureV1 } from './socketRpc.js';
-export { SESSION_UPDATE_INTEREST_SOCKET_AUTH_FIELD } from './socketSessionUpdateInterest.js';
+export { SESSION_UPDATE_INTEREST_SOCKET_AUTH_FIELD, LIVE_TRANSCRIPT_DISABLED_SOCKET_AUTH_FIELD } from './socketSessionUpdateInterest.js';
 export * from './tools/structuredQuestionAnswersV1.js';
 export {
   ChangeEntrySchema,
@@ -2447,7 +2457,9 @@ export {
   SessionUserMessageSendRequestSchema,
   SessionUserMessageSendResponseSchema,
   admitStructuredInputMentionsForText,
+  normalizeSessionAttachmentUploadPath,
   readAttachmentEnvelopeLocalImagePaths,
+  readAttachmentEnvelopeUploads,
   readHappierStructuredInputV1FromMeta,
   readStructuredInputMentionSourcesV1,
   sanitizeHappierStructuredInputV1,
@@ -3564,6 +3576,9 @@ export {
   ConnectedServicesAccountStatusByAgentIdV1Schema,
   DEFAULT_CONNECTED_SERVICES_ACCOUNT_STATUS_BY_AGENT_ID_V1,
   type ConnectedServicesAccountStatusByAgentIdV1,
+  ConnectedServicesAccountUsageReadsByServiceIdV1Schema,
+  DEFAULT_CONNECTED_SERVICES_ACCOUNT_USAGE_READS_BY_SERVICE_ID_V1,
+  type ConnectedServicesAccountUsageReadsByServiceIdV1,
   ForegroundBehaviorSchema,
   NotificationsSettingsV1Schema,
   DEFAULT_ACTIONS_SETTINGS_V1,

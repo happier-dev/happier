@@ -592,6 +592,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
  */
 export const ca: TranslationStructure = {
     keepOrLetGo: {
+        cardLeaves: ({ date, tab }: { date: string; tab: string }) => `Surt de Happier Cloud el ${date} i continua a la teva llista, a ${tab}.`,
         localLeaving: ({ count }: { count: number }) => `${count} sessions conservades caducaran aviat`,
         localKeepFor: ({ days }: { days: number }) => `Conserva durant ${days} dies més`,
         localLetGoHint: 'L’agent pot eliminar aquest registre en la data prevista.',
@@ -640,6 +641,7 @@ export const ca: TranslationStructure = {
         },
     },
     supporterAsk: {
+        notNow: "Ara no",
         starTitle: "T’agrada Happier?",
         starBody: "Una estrella a GitHub ajuda altres desenvolupadors a descobrir-lo.",
         supportTitle: "Dona suport al desenvolupament de Happier",
@@ -2702,8 +2704,9 @@ export const ca: TranslationStructure = {
     connectedServices: {
         accountStatusConsent: {
             sectionTitle: "Estat del compte",
-            toggleTitle: "Mostra la quota i l’estat del compte",
-            toggleSubtitle: "Llegeix els límits d’ús i l’estat de verificació dels comptes connectats d’aquest agent. Els pools ho activen per als seus membres.",
+            toggleTitle: "Llegeix l’ús del compte",
+            toggleSubtitle: "Llegeix els límits d’ús i l’estat de verificació dels comptes d’aquest servei. Els pools ho activen per als seus membres.",
+            toggleSubtitleDefaultOn: "Mostra la quota i les hores de restabliment dels comptes d’aquest servei.",
             noticeTitle: "Sobre l’estat del compte",
             noticeBody: "Llegeix l’ús des del servei de comptes de Google. Google no admet oficialment l’accés de tercers a aquests serveis; activar-ho queda a criteri teu.",
             learnMore: "Més informació",
@@ -2819,6 +2822,7 @@ export const ca: TranslationStructure = {
                 auth_surface_weakly_verified: 'Reescriptura d’autenticació verificada',
                 connected_service_restart_requested: 'S’ha sol·licitat reiniciar la sessió',
                 connected_service_credential_reconnect_required: 'Cal reconnectar el compte connectat',
+                connected_service_profile_missing: 'El compte connectat ja no existeix',
                 claude_subscription_missing_claude_code_scope: 'L’accés a Claude Code necessita reconnexió',
                 claude_subscription_native_auth_materialization_failed: 'No s’han pogut preparar les credencials de Claude Code',
                 claude_subscription_setup_token_not_supported_for_unified: 'El testimoni de configuració de Claude no pot iniciar el mode Unified',
@@ -2850,6 +2854,7 @@ export const ca: TranslationStructure = {
                 auth_surface_weakly_verified: 'Reescriptura d’autenticació verificada dèbilment',
                 connected_service_restart_requested: 'S’ha sol·licitat reiniciar la sessió',
                 connected_service_credential_reconnect_required: 'Cal reconnectar el compte connectat',
+                connected_service_profile_missing: 'El compte connectat ja no existeix',
                 claude_subscription_missing_claude_code_scope: 'Torna a connectar la subscripció de Claude per a Claude Code',
                 claude_subscription_native_auth_materialization_failed: 'No s’ha pogut preparar l’autenticació nativa de Claude Code',
                 claude_subscription_setup_token_not_supported_for_unified: 'Torna a connectar Claude amb OAuth per al mode Unified',
@@ -2878,6 +2883,7 @@ export const ca: TranslationStructure = {
                 auth_surface_weakly_verified: 'Happier ha verificat que els fitxers d’autenticació seleccionats s’han reescrit, però aquest proveïdor no exposa la identitat exacta del compte actiu.',
                 connected_service_restart_requested: 'Happier ha sol·licitat un reinici segur de la sessió perquè el compte connectat seleccionat tingui efecte.',
                 connected_service_credential_reconnect_required: 'Cal reconnectar el compte connectat seleccionat abans que aquesta sessió es pugui reprendre. Reconnecta el perfil i torna-ho a provar.',
+                connected_service_profile_missing: 'Aquesta sessió està configurada amb un compte connectat que ja no existeix, per això no es pot iniciar. Tria un altre compte per a la sessió al menú de comptes i torna-ho a provar.',
                 claude_subscription_missing_claude_code_scope: 'Aquest perfil de Claude es va connectar abans que es concedissin els permisos de Claude Code. Torna’l a connectar i després reintenta la sessió o el canvi de Pool.',
                 claude_subscription_native_auth_materialization_failed: 'Happier no ha pogut crear el fitxer de credencials natives de Claude Code per a aquest perfil. Torna a connectar el perfil o tria un altre membre del Pool.',
                 claude_subscription_setup_token_not_supported_for_unified: 'El mode Claude Unified ha d’iniciar la CLI de Claude amb credencials OAuth natives. Torna a connectar aquest perfil amb OAuth en lloc d’un testimoni de configuració.',
@@ -4593,7 +4599,11 @@ export const ca: TranslationStructure = {
                 title: "Grok Build"
             },
             pi: {
-                title: "Pi"
+                title: "Pi",
+                nativeTerminal: {
+                    title: "Fes servir el terminal natiu de Pi",
+                    subtitle: "S’aplica a les sessions noves de Pi que iniciïs al terminal. La lectura automàtica en mode natiu requereix una versió actualitzada de Happier.",
+                },
             },
             qwen: {
                 title: "Qwen Code"
@@ -5141,6 +5151,8 @@ deps: {
     },
 
   newSession: {
+    modelMissingFromCatalogTitle: "El model configurat no apareix a la llista de Codex",
+    modelMissingFromCatalogMessage: ({ model }: { model: string }) => `La llista de models de Codex no inclou ${model}, el model triat a la configuració de la CLI. Torna enrere per triar un model de la llista o actualitza Codex a la màquina seleccionada.`,
     terminalHostUnavailableTitle: "Terminal no disponible",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Instal·la o actualitza ${host} i reinicia el seu servidor en aquesta màquina, o tria un altre terminal. Es conserva l’esborrany.`,
     ...newSessionMcpTranslationExtension,
@@ -5604,6 +5616,8 @@ deps: {
                     targetUnavailable: ({ agent }: { agent: string }) => `${agent} no està disponible en aquesta màquina. No s’ha enviat res.`,
                     sourceNotIdle: ({ agent }: { agent: string }) => `${agent} encara està treballant. No s’ha enviat res: torna-ho a provar quan acabi.`,
                     sourceStopFailed: ({ agent }: { agent: string }) => `No s’ha pogut aturar ${agent}, així que no ha canviat res. No s’ha enviat res.`,
+                    connectedAccountUnsupported: ({ agent }: { agent: string }) => `Aquest compte no es pot fer servir amb ${agent}. No s’ha enviat res: tria un altre compte i torna-ho a provar.`,
+                    connectedAccountMissing: ({ account }: { account: string }) => `El compte «${account}» ja no existeix. El canvi no ha començat i la sessió actual continua igual. Tria un altre compte i torna-ho a provar.`,
                 },
                 conflictingDestination: ({ agent }: { agent: string }) => `No s’ha enviat res. Aquest missatge ja té una altra destinació, així que no pot canviar també aquesta sessió a ${agent}. Treu-ne una de les dues i torna a enviar.`,
                 sourceStopped: ({ source, agent }: { source: string; agent: string }) => `${source} s’ha aturat, però el canvi a ${agent} no s’ha completat. El teu missatge no s’ha enviat.`,

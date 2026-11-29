@@ -613,6 +613,7 @@ function plural({
  */
 export const pl: TranslationStructure = {
     keepOrLetGo: {
+        cardLeaves: ({ date, tab }: { date: string; tab: string }) => `Opuści Happier Cloud ${date} i zostanie na Twojej liście w karcie „${tab}”.`,
         localLeaving: ({ count }: { count: number }) => `Zbliża się termin usunięcia zachowanych sesji (${count})`,
         localKeepFor: ({ days }: { days: number }) => `Zachowaj na kolejne ${days} dni`,
         localLetGoHint: 'Agent może usunąć ten zapis w wyznaczonym dniu.',
@@ -661,6 +662,7 @@ export const pl: TranslationStructure = {
         },
     },
     supporterAsk: {
+        notNow: "Nie teraz",
         starTitle: "Podoba Ci się Happier?",
         starBody: "Gwiazdka na GitHubie pomaga innym programistom znaleźć Happier.",
         supportTitle: "Wesprzyj rozwój Happier",
@@ -2865,8 +2867,9 @@ export const pl: TranslationStructure = {
   connectedServices: {
     accountStatusConsent: {
       sectionTitle: "Stan konta",
-      toggleTitle: "Pokaż limit i stan konta",
-      toggleSubtitle: "Odczytuje limity użycia i stan weryfikacji połączonych kont tego agenta. Pule włączają to dla swoich członków.",
+      toggleTitle: "Odczytuj użycie konta",
+      toggleSubtitle: "Odczytuje limity użycia i stan weryfikacji kont tej usługi. Pule włączają to dla swoich członków.",
+      toggleSubtitleDefaultOn: "Pokazuje limit i godziny odnowienia kont tej usługi.",
       noticeTitle: "O stanie konta",
       noticeBody: "Odczytuje użycie z usługi kont Google. Google oficjalnie nie wspiera dostępu stron trzecich do tych usług; włączenie tego zależy od Ciebie.",
       learnMore: "Dowiedz się więcej",
@@ -3205,6 +3208,7 @@ export const pl: TranslationStructure = {
         auth_surface_weakly_verified: "Przepisanie uwierzytelniania zweryfikowane",
         connected_service_restart_requested: "Zażądano ponownego uruchomienia sesji",
         connected_service_credential_reconnect_required: "Połączone konto wymaga ponownego połączenia",
+        connected_service_profile_missing: 'Połączone konto już nie istnieje',
         claude_subscription_missing_claude_code_scope: "Dostęp Claude Code wymaga ponownego połączenia",
         claude_subscription_native_auth_materialization_failed: "Nie można było przygotować poświadczeń Claude Code",
         claude_subscription_setup_token_not_supported_for_unified: "Token konfiguracyjny Claude nie może uruchomić trybu Unified",
@@ -3236,6 +3240,7 @@ export const pl: TranslationStructure = {
         auth_surface_weakly_verified: "Przepisanie uwierzytelniania słabo zweryfikowane",
         connected_service_restart_requested: "Zażądano ponownego uruchomienia sesji",
         connected_service_credential_reconnect_required: "Połączone konto wymaga ponownego połączenia",
+        connected_service_profile_missing: 'Połączone konto już nie istnieje',
         claude_subscription_missing_claude_code_scope: "Połącz ponownie subskrypcję Claude dla Claude Code",
         claude_subscription_native_auth_materialization_failed: "Nie można było przygotować natywnego uwierzytelniania Claude Code",
         claude_subscription_setup_token_not_supported_for_unified: "Połącz ponownie Claude przez OAuth dla trybu Unified",
@@ -3264,6 +3269,7 @@ export const pl: TranslationStructure = {
         auth_surface_weakly_verified: "Happier zweryfikował, że wybrane pliki uwierzytelniania zostały przepisane, ale ten dostawca nie ujawnia dokładnej tożsamości aktywnego konta.",
         connected_service_restart_requested: "Happier zażądał bezpiecznego ponownego uruchomienia sesji, aby zastosować wybrane połączone konto.",
         connected_service_credential_reconnect_required: "Wybrane połączone konto musi zostać połączone ponownie, zanim będzie można wznowić tę sesję. Połącz profil ponownie, a potem spróbuj jeszcze raz.",
+        connected_service_profile_missing: 'Ta sesja jest ustawiona na połączone konto, które już nie istnieje, więc nie może się uruchomić. Wybierz inne konto dla sesji w menu kont i spróbuj ponownie.',
         claude_subscription_missing_claude_code_scope: "Ten profil Claude został połączony przed nadaniem zakresów Claude Code. Połącz go ponownie, a potem ponów sesję lub przełączenie puli.",
         claude_subscription_native_auth_materialization_failed: "Happier nie mógł utworzyć natywnego pliku poświadczeń Claude Code dla tego profilu. Połącz profil ponownie albo wybierz innego członka puli.",
         claude_subscription_setup_token_not_supported_for_unified: "Tryb Claude Unified musi uruchamiać CLI Claude z natywnymi poświadczeniami OAuth. Połącz ten profil ponownie przez OAuth zamiast tokenu konfiguracyjnego.",
@@ -4831,7 +4837,11 @@ export const pl: TranslationStructure = {
                 title: "Grok Build"
             },
             pi: {
-                title: "Pi"
+                title: "Pi",
+                nativeTerminal: {
+                    title: "Używaj natywnego terminala Pi",
+                    subtitle: "Dotyczy nowych sesji Pi uruchamianych w terminalu. Automatyczne odczytywanie w trybie natywnym wymaga aktualnej aplikacji Happier.",
+                },
             },
             qwen: {
                 title: "Qwen Code"
@@ -5463,6 +5473,8 @@ export const pl: TranslationStructure = {
   },
 
   newSession: {
+    modelMissingFromCatalogTitle: "Skonfigurowanego modelu nie ma na liście Codex",
+    modelMissingFromCatalogMessage: ({ model }: { model: string }) => `Lista modeli Codex nie zawiera modelu ${model} wybranego w ustawieniach CLI. Wróć, aby wybrać model z listy, lub zaktualizuj Codex na wybranej maszynie.`,
     terminalHostUnavailableTitle: "Host terminala niedostępny",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Zainstaluj lub zaktualizuj ${host} i uruchom jego serwer ponownie na tej maszynie albo wybierz inny host terminala. Szkic zostaje zachowany.`,
     ...newSessionMcpTranslationExtension,
@@ -5961,6 +5973,8 @@ export const pl: TranslationStructure = {
           targetUnavailable: ({ agent }: { agent: string }) => `${agent} nie jest dostępny na tym komputerze. Nic nie zostało wysłane.`,
           sourceNotIdle: ({ agent }: { agent: string }) => `${agent} nadal pracuje. Nic nie zostało wysłane — spróbuj ponownie po zakończeniu.`,
           sourceStopFailed: ({ agent }: { agent: string }) => `Nie udało się zatrzymać ${agent}, więc nic się nie zmieniło. Nic nie zostało wysłane.`,
+          connectedAccountUnsupported: ({ agent }: { agent: string }) => `Tego konta nie można używać z ${agent}. Nic nie zostało wysłane — wybierz inne konto i spróbuj ponownie.`,
+          connectedAccountMissing: ({ account }: { account: string }) => `Wybrane konto „${account}” już nie istnieje. Przełączenie się nie rozpoczęło, a bieżąca sesja pozostała bez zmian. Wybierz inne konto i spróbuj ponownie.`,
         },
         conflictingDestination: ({ agent }: { agent: string }) => `Nic nie zostało wysłane. Ta wiadomość ma już inny cel, więc nie może jednocześnie przełączyć tej sesji na ${agent}. Usuń jedno z dwóch i wyślij ponownie.`,
         sourceStopped: ({ source, agent }: { source: string; agent: string }) => `${source} został zatrzymany, ale przełączenie na ${agent} nie zostało ukończone. Twoja wiadomość nie została wysłana.`,
