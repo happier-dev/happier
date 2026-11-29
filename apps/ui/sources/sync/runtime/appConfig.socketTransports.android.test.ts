@@ -3,15 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const globalWithDev = globalThis as typeof globalThis & { __DEV__?: boolean };
 let previousDev: boolean | undefined;
 
-const platformState = vi.hoisted(() => ({ os: 'node' }));
+const platform = vi.hoisted(() => ({ OS: 'node' as string }));
 
-vi.mock('react-native', () => ({
-    Platform: {
-        get OS() {
-            return platformState.os;
-        },
-    },
-}));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Platform: { get OS() { return platform.OS; } } });
+});
 
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('expo-constants', () => ({
@@ -33,7 +30,7 @@ describe('loadAppConfig (socketForceWebsocketOnly Android default)', () => {
         previousDev = globalWithDev.__DEV__;
         globalWithDev.__DEV__ = false;
         manifestAppExtra.app = {};
-        platformState.os = 'node';
+        platform.OS = 'node';
     });
 
     afterEach(() => {
@@ -44,28 +41,28 @@ describe('loadAppConfig (socketForceWebsocketOnly Android default)', () => {
     });
 
     it('defaults Android to websocket-only sockets', () => {
-        platformState.os = 'android';
+        platform.OS = 'android';
         expect(loadAppConfig().socketForceWebsocketOnly).toBe(true);
     });
 
     it('keeps polling upgrades on other platforms', () => {
-        platformState.os = 'ios';
+        platform.OS = 'ios';
         expect(loadAppConfig().socketForceWebsocketOnly).toBeUndefined();
-        platformState.os = 'web';
+        platform.OS = 'web';
         expect(loadAppConfig().socketForceWebsocketOnly).toBeUndefined();
     });
 
     it('lets the manifest override the Android default in either direction', () => {
-        platformState.os = 'android';
+        platform.OS = 'android';
         manifestAppExtra.app = { socketForceWebsocketOnly: false };
         expect(loadAppConfig().socketForceWebsocketOnly).toBe(false);
         manifestAppExtra.app = { socketForceWebsocketOnly: true };
-        platformState.os = 'ios';
+        platform.OS = 'ios';
         expect(loadAppConfig().socketForceWebsocketOnly).toBe(true);
     });
 
     it('lets EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET disable websocket-only on Android', () => {
-        platformState.os = 'android';
+        platform.OS = 'android';
         process.env.EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET = '0';
         try {
             expect(loadAppConfig().socketForceWebsocketOnly).toBe(false);
