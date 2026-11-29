@@ -7,14 +7,13 @@ import type { PluginContributionIdentityV1, ProviderRuntimeBindingBasisV1 } from
 
 import type { PluginStorePaths } from '../../store/paths';
 import type { PluginSourceCustody } from '../sourceAuthority';
-import { isMachinePluginSourceCustody } from '../sourceAuthority';
 import { attestRetainedPluginSource } from '../retainedPluginSourceAttestation';
 
 export type RetainedManagedProviderAttestation = Readonly<{
     identity: PluginContributionIdentityV1;
     sessionId: string;
     occurrenceId: string;
-    sourceCustody: Exclude<PluginSourceCustody, Readonly<{ kind: 'development' }>>;
+    sourceCustody: PluginSourceCustody;
     manifestAuthority: 'external' | 'bundled_first_party';
     runtimeBindingBasis: ProviderRuntimeBindingBasisV1 & Readonly<{
         deployment: Extract<
@@ -35,6 +34,7 @@ export async function attestRetainedManagedProvider(input: Readonly<{
     occurrenceId: string;
     sourceCustody: PluginSourceCustody;
     manifestAuthority: 'external' | 'bundled_first_party';
+    runnerSnapshotIdentity?: string;
     runtimeBindingBasis: ProviderRuntimeBindingBasisV1;
 }>): Promise<RetainedManagedProviderAttestation | null> {
     const identity = createPluginContributionIdentity(input.identity);
@@ -44,11 +44,6 @@ export async function attestRetainedManagedProvider(input: Readonly<{
     if (
         !sessionId
         || !occurrenceId
-        || !isMachinePluginSourceCustody(input.sourceCustody)
-        || input.sourceCustody.kind === 'development'
-        || (input.sourceCustody.kind === 'managed'
-            ? input.manifestAuthority !== 'external'
-            : input.manifestAuthority !== 'bundled_first_party')
         || runtimeBindingBasis.deployment.kind !== 'managedLocal'
         || !isDeepStrictEqual(
             runtimeBindingBasis.deployment.implementationIdentity,
@@ -63,6 +58,10 @@ export async function attestRetainedManagedProvider(input: Readonly<{
             paths: input.paths,
             pluginId: identity.pluginId,
             custody: input.sourceCustody,
+            // Development custody needs the retained authority and runner path.
+            // Managed and packaged custody derive their authority from the source.
+            manifestAuthority: input.sourceCustody.kind === 'development' ? input.manifestAuthority : undefined,
+            runnerSnapshotIdentity: input.runnerSnapshotIdentity,
         });
     } catch {
         return null;
@@ -93,7 +92,7 @@ export async function attestRetainedManagedProvider(input: Readonly<{
         sessionId,
         occurrenceId,
         sourceCustody: input.sourceCustody,
-        manifestAuthority: input.manifestAuthority,
+        manifestAuthority: retainedSource.manifestAuthority,
         runtimeBindingBasis: managedRuntimeBindingBasis,
         declaration,
         pluginVersion: retainedSource.manifest.version,

@@ -123,6 +123,8 @@ export type RetainedManagedProviderRuntimeInvocationScope = Readonly<{
     sourceCustody: PluginSourceCustody;
     manifestAuthority: 'external' | 'bundled_first_party';
     operationClaimId: string;
+    /** Host-verified process identity for attesting first-party development custody. */
+    runnerSnapshotIdentity?: string;
 }>;
 
 export type ManagedProviderAdoptedPublicOutcome = Readonly<{

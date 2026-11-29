@@ -2433,9 +2433,12 @@ materializer and its private stdin file publisher, rather than command arguments
 
 The runner keeps its own loopback access endpoint across daemon replacement.
 Each new request obtains fresh access through the retained binding.
-On reconnect, the replacement daemon attests the exact installed Provider
-source and checks that the retained requester's grant is still active. If the
-requester's Provider catalog is cold, preparation loads it through that
+On reconnect, the replacement daemon attests the exact Provider source and
+checks that the retained requester's grant is still active. For bundled
+first-party Providers in a development source snapshot, attestation binds the
+recorded plugin root and bundled declaration to the surviving runner's
+authenticated source path. If the requester's Provider catalog is cold,
+preparation loads it through that
 Account's existing catalog owner. For a Gateway on the Session's Machine,
 the daemon binds the retained claim to the current physical Gateway activation
 of that source. For a Gateway on a peer Machine, it opens a fresh private

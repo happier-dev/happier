@@ -6216,6 +6216,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 occurrenceId: scope.occurrenceId,
                 sourceCustody: scope.sourceCustody,
                 manifestAuthority: scope.manifestAuthority,
+                runnerSnapshotIdentity: scope.runnerSnapshotIdentity,
                 runtimeBindingBasis: basis,
             });
             if (!attested) return null;
@@ -6302,6 +6303,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             occurrenceId: scope.occurrenceId,
             sourceCustody: scope.sourceCustody,
             manifestAuthority: scope.manifestAuthority,
+            runnerSnapshotIdentity: scope.runnerSnapshotIdentity,
             runtimeBindingBasis: scope.runtimeBindingBasis,
         });
         if (

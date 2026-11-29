@@ -1,8 +1,10 @@
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import axios from 'axios';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ProviderConnectionIdSchema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import { DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
@@ -16,6 +18,7 @@ import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spaw
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { attestRetainedManagedProvider } from '@/plugins/runtime/composition/retainedProviderAssembly';
+import { readRetainedFirstPartyDevelopmentManifest, resolveRetainedFirstPartyDevelopmentRoot } from '@/plugins/runtime/retainedPluginSourceAttestation';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { configuration } from '@/configuration';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
@@ -548,6 +551,45 @@ it.each([
         occurrenceId: providerRuntime.activationOccurrenceId, sourceCustody: providerRuntime.sourceCustody,
         manifestAuthority: 'external', runtimeBindingBasis: basis });
       expect(retained).toMatchObject({ identity: basis.deployment.implementationIdentity });
+
+      if (requesterBootstrap) {
+        const pluginId = 'happier.provider.cliproxyapi';
+        const cliRoot = resolve(__dirname, '../../..');
+        const pluginRoot = await resolveRetainedFirstPartyDevelopmentRoot({ pluginId, repoRoot: resolve(cliRoot, '../..') });
+        if (!pluginRoot) throw new Error('Expected bundled Provider source');
+        const manifest = readRetainedFirstPartyDevelopmentManifest({ pluginId, runtimeRoot: cliRoot });
+        const provider = manifest.contributes.providers.find(candidate => candidate.managedRuntime?.kind === 'managed');
+        const endpoint = provider?.endpointTemplates.find(candidate => candidate.protocol === 'openai-responses');
+        if (provider?.managedRuntime?.kind !== 'managed' || !endpoint) throw new Error('Expected bundled managed Responses Provider');
+        const identity = { pluginId, localId: provider.id };
+        const bundled = {
+          paths: resolvePluginStorePaths({ happyHomeDir: homeDir }),
+          sessionId, identity, occurrenceId: 'retained-bundled-provider',
+          sourceCustody: { kind: 'development', registeredRootId: pluginRoot },
+          manifestAuthority: 'bundled_first_party',
+          runnerSnapshotIdentity: `path:${cliRoot}`,
+          runtimeBindingBasis: {
+            ...basis,
+            contributionKey: buildQualifiedPluginContributionKey(identity),
+            deployment: {
+              ...basis.deployment,
+              implementationIdentity: identity,
+              managedRuntime: resolveProviderManagedRuntimeFromContributionV1({
+                implementationIdentity: identity,
+                definition: { ...provider, managedRuntime: provider.managedRuntime },
+              }),
+              purposeBindings: { v: 1, bindings: [] },
+            },
+            endpoint: { ...basis.endpoint, endpointTemplateId: endpoint.id, protocol: endpoint.protocol },
+          },
+        } satisfies Parameters<typeof attestRetainedManagedProvider>[0];
+        const attested = await attestRetainedManagedProvider(bundled);
+        expect(attested).toMatchObject({ identity, sourceCustody: bundled.sourceCustody, manifestAuthority: 'bundled_first_party' });
+        await expect(attested?.assertStillAvailable()).resolves.toBeUndefined();
+        const differentRunner = { ...bundled, runnerSnapshotIdentity: `path:${join(homeDir, 'apps', 'cli')}` };
+        await expect(attestRetainedManagedProvider(differentRunner)).resolves.toBeNull();
+        await expect(attestRetainedManagedProvider({ ...bundled, manifestAuthority: 'external' })).resolves.toBeNull();
+      }
     } finally {
       warning.mockRestore();
       await runtime?.stopControlServer();

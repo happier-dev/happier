@@ -576,6 +576,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     sessionId: scope.sessionId, runtimeBindingBasis: retainedBasis,
                     identity: { pluginId: scope.pluginId, localId: scope.providerLocalId }, occurrenceId: scope.occurrenceId,
                     sourceCustody: scope.sourceCustody, manifestAuthority: scope.manifestAuthority, operationClaimId: scope.operationClaimId,
+                    runnerSnapshotIdentity: runner.snapshotIdentity,
                   });
               }
               if (
@@ -609,6 +610,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   sourceCustody: scope.sourceCustody,
                   manifestAuthority: scope.manifestAuthority,
                   operationClaimId: scope.operationClaimId,
+                  runnerSnapshotIdentity: runner.snapshotIdentity,
                 },
                 signal,
                 isCurrent: readsRetainedAuthorityCurrent,
