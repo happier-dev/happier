@@ -1008,7 +1008,7 @@ describe('workspace tabs production composition', () => {
             await screen.pressByTestIdAsync('workspace-overflow-close-all');
             await settle(() => { expect(group().tabIds).toEqual([sessionTab]); });
             await open(`/session/keyboard-all?serverId=${homeId}`);
-            const closeAllKey = new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+            const closeAllKey = new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, altKey: true, shiftKey: true, bubbles: true, cancelable: true });
             await act(async () => {
                 window.dispatchEvent(closeAllKey);
             });
