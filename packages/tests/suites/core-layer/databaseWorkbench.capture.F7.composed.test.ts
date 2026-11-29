@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { access, mkdir, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { once, type EventEmitter } from 'node:events';
+import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { createConnection } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
@@ -13,7 +15,7 @@ import {
   DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_RESOURCE_REF_V1,
   DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
   DatabaseCaptureConfigureResultV1Schema, DatabaseCaptureQueriesListResultV1Schema,
-  DatabaseCaptureEndpointsListResultV1Schema, DatabaseCaptureLogsListResultV1Schema,
+  DatabaseCaptureEndpointsListResultV1Schema, DatabaseCaptureLogsListResultV1Schema, DatabaseCaptureQueryGetResultV1Schema,
   DatabaseCaptureStatusResultV1Schema, DatabaseCaptureTracesListResultV1Schema, DatabaseCaptureTraceGetResultV1Schema,
   databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
@@ -23,24 +25,64 @@ import { sanitizeDockerEnv } from '../../scripts/extended-db-docker.plan.mjs';
 import { LocalServiceLauncherSnapshotV1Schema,
   DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, ScmWorktreeRemoveResponseSchema } from '@happier-dev/protocol/scm/worktrees';
 import { installDatabaseCapturePluginFixture, startDatabaseWorkbenchAgent, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
+import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { settleReviewedSessionMcpAction } from '../../src/testkit/sessionMcpAgent';
 import { waitFor } from '../../src/testkit/timing';
+import { createEphemeralTlsServerFixture } from '../../src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 const run = createRunDirs({ runLabel: 'core' });
 const execute = promisify(execFile);
 
+async function createCaptureCheckouts() {
+  const owned = await createTempDirHandle({ prefix: 'dbw-f7-worktrees-' });
+  try {
+    const repository = join(owned.path, 'repository');
+    const selected = join(owned.path, 'selected');
+    await execute('git', ['init', '--quiet', repository]);
+    await execute('git', ['-C', repository, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+      'commit', '--quiet', '--allow-empty', '-m', 'Initial Capture Project']);
+    await writeFile(join(repository, '.git', 'info', 'exclude'), '/.env\n/.env.local\n/.happier/\n');
+    await execute('git', ['-C', repository, 'worktree', 'add', '--quiet', '--detach', selected]);
+    return { ...owned, repository: await realpath(repository), selected: await realpath(selected) };
+  } catch (error) {
+    await owned.cleanup();
+    throw error;
+  }
+}
+
+// The actual fixture loads pg from its disposable workload image.
+type NativeQuery = object;
+type NativeClient = {
+  connection: EventEmitter;
+  connect(): Promise<void>;
+  query(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
+  query(query: NativeQuery): NativeQuery;
+  cancel(client: NativeClient, query: NativeQuery): void;
+  end(): Promise<void>;
+};
+type NativePostgres = {
+  Client: new (configuration: { connectionString: string }) => NativeClient;
+  Query: new (config: { text: string }, callback: (error: (Error & { code?: string }) | null) => void) => NativeQuery;
+};
+
 it('P5-F7-known-good-capture records a Happier-started service query and turns recording off', async () => {
   const testDir = run.testDir('dbw-capture-f7');
-  const fixture = await startDatabaseWorkbenchInsightsFixture({ testDir });
   // Extract the pinned fixture dependencies on Linux. The reviewed launcher owns the service process and its loopback listeners.
   const image = process.platform === 'linux' ? `happier-f7-app:${randomUUID()}` : undefined;
+  const checkouts = image ? await createCaptureCheckouts() : undefined;
+  let tls: Awaited<ReturnType<typeof createEphemeralTlsServerFixture>> | undefined;
   const dockerOptions = { env: sanitizeDockerEnv(process.env) };
   let imageBuilt = false;
   let agent: Awaited<ReturnType<typeof startDatabaseWorkbenchAgent>> | undefined;
+  let startedFixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>> | undefined;
   try {
+    tls = image ? await createEphemeralTlsServerFixture() : undefined;
+    const fixture = startedFixture = await startDatabaseWorkbenchInsightsFixture({ testDir, postgresTls: tls, workspaceDir: checkouts?.selected });
     const serviceName = 'capture';
     const target = fixture.targets.selected;
     const pluginId = DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId;
@@ -50,7 +92,8 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
     const source = { kind: 'worktree' as const, ...project, workspaceId: target.workspace.workspaceId };
     async function capture(actionId: typeof DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1 | typeof DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_STATUS_ACTION_ID_V1
       | typeof DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1
-      | typeof DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, input: unknown) {
+      | typeof DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1
+      | typeof DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input: unknown) {
       const result = await fixture.owner.executeReviewed('action.invoke', { action: { pluginId, localId: databaseActionLocalIdV1(actionId) }, input },
         { externalActionTarget: { kind: 'machine', machineId: project.machineId }, presentUserConfirmation: { actionId: 'action.invoke' } });
       expect(result.ok, JSON.stringify(result)).toBe(true);
@@ -69,10 +112,11 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
     let command: string;
     let clientVersion: string;
     if (image) {
+      if (!checkouts) throw new Error('F7 did not allocate its disposable Checkouts');
       const workload = join(repoRootDir(), 'apps/cli/src/deployments/testkit/telemetryApp');
       await execute('docker', ['build', '--tag', image, workload], dockerOptions);
       imageBuilt = true;
-      const appDir = join(root, 'capture-app');
+      const appDir = join(checkouts.path, 'capture-app');
       await mkdir(appDir);
       const { stdout } = await execute('docker', ['create', image], dockerOptions);
       const containerId = stdout.trim();
@@ -81,7 +125,7 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       } finally {
         await execute('docker', ['rm', containerId], dockerOptions);
       }
-      command = `${JSON.stringify(process.execPath)} --expose-gc capture-app/app.cjs`;
+      command = `${JSON.stringify(process.execPath)} --expose-gc ${JSON.stringify(join(appDir, 'app.cjs'))}`;
       const client = createRequire(join(appDir, 'app.cjs'))('pg/package.json') as { version: string };
       clientVersion = client.version;
     } else {
@@ -97,10 +141,11 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       command = `${JSON.stringify(process.execPath)} capture-app.cjs`;
     }
     await writeFile(join(root, '.env'), `DATABASE_URL=${fixture.postgres.selectedDatabaseUrl}\n`);
-    await writeFile(join(root, '.happier/project.json'), JSON.stringify({ version: 1,
+    const serviceConfig = JSON.stringify({ version: 1,
       environmentVariables: [{ name: 'DATABASE_URL', kind: 'config' }],
       services: { [serviceName]: { source: { kind: 'command', command }, runtime: { portSlot: 0 } } },
-      worktreePorts: { enabled: true, slots: 1 } }));
+      worktreePorts: { enabled: true, slots: 1 } });
+    await writeFile(join(root, '.happier/project.json'), serviceConfig);
     const snapshot = await fixture.owner.execute('localServices.launcher.snapshot', { machineId: project.machineId, workspaceRoot: root });
     expect(snapshot.ok, JSON.stringify(snapshot)).toBe(true);
     if (!snapshot.ok) throw new Error(`F7 launcher read refused (${snapshot.errorCode})`);
@@ -395,9 +440,222 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       targetId: service.id, workspace: service.workspace, declaration: service.declaration },
       { presentUserConfirmation: { actionId: 'localServices.launcher.start' } });
     if (!restarted.ok) throw new Error(`F7 Restart refused (${restarted.errorCode})`);
-    expect(DaemonLocalServiceLauncherStartResponseV1Schema.parse(restarted.result).status).toBe('succeeded');
+    const replay = DaemonLocalServiceLauncherStartResponseV1Schema.parse(restarted.result);
+    expect(replay.status).toBe('succeeded');
+    if (image && tls && checkouts) {
+      const provenance = async () => {
+        const snapshot = await fixture.owner.execute('localServices.launcher.snapshot', { machineId: project.machineId, workspaceRoot: root });
+        if (!snapshot.ok) throw new Error(`F7 service snapshot refused (${snapshot.errorCode})`);
+        const url = LocalServiceLauncherSnapshotV1Schema.parse(snapshot.result).targets.find(row => row.id === service.id)?.endpointUrl;
+        if (!url) throw new Error('F7 wire replay is waiting for its service endpoint');
+        const response = await fetch(new URL('/f7/database-provenance', url));
+        if (!response.ok) throw new Error('F7 wire replay is waiting for its native database');
+        return await response.json() as { port: number; fixtureUrlDigest: string; ssl: boolean };
+      };
+      let relayPort = 0;
+      const original = new URL(fixture.postgres.selectedDatabaseUrl);
+      await waitFor(async () => {
+        const live = await provenance();
+        relayPort = live.port;
+        return relayPort > 0 && relayPort !== Number(original.port) && live.ssl === false;
+      }, { context: 'F7 restarted workload reaches PostgreSQL through its assigned recorder' });
+      const relayUrl = new URL(original);
+      relayUrl.port = String(relayPort);
+      relayUrl.searchParams.set('application_name', 'dbw_f7_native_wire');
+      const pg = createRequire(join(checkouts.path, 'capture-app', 'app.cjs'))('pg') as NativePostgres;
+      const connection = { connectionString: relayUrl.href };
+      const client = new pg.Client(connection);
+      let failedTransactionId: string | null | undefined;
+      const waitForCapturedQuery = async (matches: (shape: string) => boolean, context: string) => {
+        let selected: Extract<ReturnType<typeof DatabaseCaptureQueriesListResultV1Schema.parse>, { ok: true }>['items'][number] | undefined;
+        await waitFor(async () => {
+          const result = DatabaseCaptureQueriesListResultV1Schema.parse(await capture(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
+            { source, databaseTarget, page: { limit: 20 } }));
+          if (!result.ok) throw new Error(`F7 capture query read refused (${result.code})`);
+          selected = result.items.find(row => typeof row.shape === 'string' && matches(row.shape));
+          return selected !== undefined;
+        }, { context });
+        if (!selected) throw new Error('F7 observation disappeared after readback');
+        return selected;
+      };
+      await waitForCapturedQuery(shape => shape.startsWith('select ssl from pg_stat_ssl'), 'F7 restarted service provenance is recorded');
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        await waitForCapturedQuery(shape => shape === 'begin', 'F7 transaction Begin is recorded');
+        await client.query('INSERT INTO sentinel VALUES (57, \'rolled back\')');
+        await waitForCapturedQuery(shape => shape.startsWith('insert into sentinel'), 'F7 transaction write is recorded');
+        await expect(client.query('SELECT 1 / 0 AS dbw_f7_transaction_failure')).rejects.toMatchObject({ code: '22012' });
+        const errorQuery = await waitForCapturedQuery(shape => shape.includes('dbw_f7_transaction_failure'),
+          'F7 transaction failure is retained through the public Action');
+        expect(errorQuery).toMatchObject({ outcome: 'error', transactionId: expect.any(String) });
+        failedTransactionId = errorQuery.transactionId;
+        expect(DatabaseCaptureQueryGetResultV1Schema.parse(await capture(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
+          { source, databaseTarget, id: errorQuery.id }))).toMatchObject({
+          ok: true, detail: { error: { code: '22012', message: '[redacted]' }, transactionId: errorQuery.transactionId },
+        });
+        await client.query('ROLLBACK');
+        await waitForCapturedQuery(shape => shape === 'rollback', 'F7 transaction Rollback is recorded');
+        expect(await fixture.postgres.sql('dbw_selected', 'SELECT count(*) FROM sentinel WHERE id = 57')).toBe('0');
+        // The pg client sends its ordinary PostgreSQL CancelRequest to the same relay port.
+        const canceller = new pg.Client(connection);
+        let query: NativeQuery | undefined;
+        const cancelled = new Promise<string | undefined>(resolve => {
+          query = new pg.Query({ text: 'SELECT pg_sleep(600) AS dbw_f7_cancelled' }, error => resolve(error?.code));
+          client.query(query);
+        });
+        const activity = `datname = 'dbw_selected' AND application_name = 'dbw_f7_native_wire' AND state = 'active' AND query LIKE '%dbw_f7_cancelled%'`;
+        try {
+          await waitFor(async () => await fixture.postgres.sql('dbw_neighbor', `SELECT count(*) FROM pg_stat_activity WHERE ${activity}`) === '1',
+            { context: 'F7 statement is active before its native cancel' });
+          if (!query) throw new Error('F7 cancel query was not submitted');
+          // pg opens only the CancelRequest connection here. PostgreSQL closes it after receiving the packet.
+          const cancelSocketEnded = once(canceller.connection, 'end');
+          canceller.cancel(client, query);
+          await cancelSocketEnded;
+          await waitFor(async () => await fixture.postgres.sql('dbw_neighbor', `SELECT count(*) FROM pg_stat_activity WHERE ${activity}`) === '0',
+            { context: 'F7 CancelRequest reached the original backend' });
+          expect(await cancelled).toBe('57014');
+          const cancelledQuery = await waitForCapturedQuery(shape => shape.includes('dbw_f7_cancelled'),
+            'F7 native cancellation is retained through the public Action');
+          expect(DatabaseCaptureQueryGetResultV1Schema.parse(await capture(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
+            { source, databaseTarget, id: cancelledQuery.id }))).toMatchObject({
+            ok: true, detail: { error: { code: '57014', message: '[redacted]' } },
+          });
+          expect((await client.query('SELECT 1 AS value')).rows).toEqual([{ value: 1 }]);
+        } finally {
+          await fixture.postgres.sql('dbw_neighbor', `SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE ${activity}`);
+          await cancelled;
+        }
+      } finally { await client.end(); }
+      console.info('P5 F7 reviewed native transaction error, rollback and CancelRequest passed');
+
+      async function stopService(target: typeof replay.currentTarget) {
+        if (!target) throw new Error('F7 Start omitted its managed target');
+        const stopped = await fixture.owner.executeReviewed('localServices.actions.stopManaged', {
+          requestId: randomUUID(), action: 'stop_managed', target, force: false,
+        }, { presentUserConfirmation: { actionId: 'localServices.actions.stopManaged' } });
+        expect(stopped).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+      }
+      await stopService(replay.currentTarget);
+      await waitFor(() => new Promise<boolean>((resolve, reject) => {
+        const socket = createConnection({ host: '127.0.0.1', port: relayPort });
+        socket.once('connect', () => { socket.destroy(); resolve(false); });
+        socket.once('error', (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ECONNREFUSED') resolve(true);
+          else reject(error);
+        });
+      }), { context: 'F7 reviewed Stop releases the stopped service’s relay listener' });
+
+      const localEnvironmentPath = join(root, '.env.local');
+      const localEnvironment = await readFile(localEnvironmentPath, 'utf8');
+      const startWithOriginalUrl = async (url: URL, expectedSsl: boolean, context: string) => {
+        await writeFile(localEnvironmentPath, localEnvironment.replace(/^DATABASE_URL=.*$/m, () => `DATABASE_URL=${url.href}`), { mode: 0o600 });
+        const started = await fixture.owner.executeReviewed('localServices.launcher.start', {
+          machineId: project.machineId, targetId: service.id, workspace: service.workspace, declaration: service.declaration,
+        }, { presentUserConfirmation: { actionId: 'localServices.launcher.start' } });
+        if (!started.ok) throw new Error(`F7 pass-through Start refused (${started.errorCode})`);
+        const launch = DaemonLocalServiceLauncherStartResponseV1Schema.parse(started.result);
+        expect(launch.status).toBe('succeeded');
+        const expectedDigest = createHash('sha256').update(url.href).digest('hex');
+        await waitFor(async () => {
+          const live = await provenance();
+          return live.port === Number(url.port) && live.fixtureUrlDigest === expectedDigest && live.ssl === expectedSsl;
+        }, { context });
+        const snapshot = await fixture.owner.execute('localServices.launcher.snapshot', { machineId: project.machineId, workspaceRoot: root });
+        if (!snapshot.ok) throw new Error(`F7 pass-through service snapshot refused (${snapshot.errorCode})`);
+        expect(LocalServiceLauncherSnapshotV1Schema.parse(snapshot.result).targets.find(row => row.id === service.id))
+          .toMatchObject({ diagnostics: expect.arrayContaining([
+            expect.objectContaining({ code: 'telemetry_capture_unavailable', severity: 'warning' }),
+          ]) });
+        return launch.currentTarget;
+      };
+
+      const tlsUrl = new URL(original);
+      tlsUrl.searchParams.set('sslmode', 'verify-ca');
+      tlsUrl.searchParams.set('sslrootcert', tls.caCertificatePath);
+      await stopService(await startWithOriginalUrl(tlsUrl, true, 'F7 TLS-required URL reaches PostgreSQL unchanged'));
+
+      const hostOverrideUrl = new URL(original);
+      hostOverrideUrl.searchParams.set('hostaddr', '127.0.0.1');
+      await stopService(await startWithOriginalUrl(hostOverrideUrl, false, 'F7 unsafe host override reaches PostgreSQL unchanged'));
+      const sqlite = new DatabaseSync(storePath, { readOnly: true });
+      try {
+        expect(sqlite.prepare('SELECT outcome FROM captureSummaries WHERE id = ? AND kind = ?')
+          .get(failedTransactionId ?? '', 'transaction')).toMatchObject({ outcome: 'rollback' });
+      } finally { sqlite.close(); }
+      console.info('P5 F7 wire matrix passed: rollback, native cancel, managed Stop, TLS and host override');
+
+      const neighbor = checkouts.repository;
+      await mkdir(join(neighbor, '.happier'), { recursive: true });
+      await writeFile(join(neighbor, '.happier/project.json'), serviceConfig);
+      await writeFile(join(neighbor, '.env'), `DATABASE_URL=${fixture.postgres.neighborDatabaseUrl}\n`, { mode: 0o600 });
+      const neighborOpen = await fixture.owner.executeReviewed('projects.open', {
+        ...fixture.machine.target, source: { kind: 'folder', path: neighbor }, materialization: { kind: 'attach' },
+      }, { presentUserConfirmation: { actionId: 'projects.open' } });
+      if (!neighborOpen.ok) throw new Error(`F7 neighbor Project Open refused (${neighborOpen.errorCode})`);
+      const opened = OpenProjectResultV1Schema.parse(neighborOpen.result);
+      if (opened.kind !== 'opened' || !opened.facts?.projectKey) throw new Error('F7 neighbor did not open');
+      expect(opened.workspace.workspaceId).not.toBe(source.workspaceId);
+      const neighborProject = { ...project, projectId: opened.facts.projectKey };
+      expect(DatabaseCaptureConfigureResultV1Schema.parse(await capture(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
+        { project: neighborProject, enabled: true }))).toMatchObject({ ok: true, enabled: true });
+      const readNeighborService = async () => {
+        const snapshot = await fixture.owner.execute('localServices.launcher.snapshot', { machineId: project.machineId, workspaceRoot: neighbor });
+        if (!snapshot.ok) throw new Error(`F7 neighbor snapshot refused (${snapshot.errorCode})`);
+        return LocalServiceLauncherSnapshotV1Schema.parse(snapshot.result).targets
+          .find(row => row.declaration?.selection.kind === 'manifest' && row.declaration.selection.name === serviceName);
+      };
+      const neighborService = await readNeighborService();
+      if (!neighborService) throw new Error('F7 launcher omitted the neighbor Service');
+      const neighborStart = await fixture.owner.executeReviewed('localServices.launcher.start', {
+        machineId: project.machineId, targetId: neighborService.id, workspace: neighborService.workspace, declaration: neighborService.declaration,
+      }, { presentUserConfirmation: { actionId: 'localServices.launcher.start' } });
+      if (!neighborStart.ok) throw new Error(`F7 neighbor Start refused (${neighborStart.errorCode})`);
+      const managedNeighbor = DaemonLocalServiceLauncherStartResponseV1Schema.parse(neighborStart.result);
+      expect(managedNeighbor.status).toBe('succeeded');
+      let neighborEndpoint: URL | undefined;
+      await waitFor(async () => {
+        const endpointUrl = (await readNeighborService())?.endpointUrl;
+        if (!endpointUrl) return false;
+        neighborEndpoint = new URL('/checkout', endpointUrl);
+        return (await fetch(neighborEndpoint)).ok;
+      }, { context: 'F7 neighbor Service reaches native PostgreSQL' });
+      if (!neighborEndpoint) throw new Error('F7 neighbor omitted its live endpoint');
+
+      const removalStore = new DatabaseSync(storePath, { readOnly: true });
+      try {
+        const observationIds = (physicalRoot: string) => removalStore.prepare(`SELECT summaries.id
+          FROM captureWorktrees AS roots JOIN captureSummaries AS summaries USING (worktree)
+          WHERE roots.physicalRoot = ? AND summaries.source = 'wire' ORDER BY summaries.id`).all(physicalRoot).map(row => row.id);
+        await waitFor(() => observationIds(neighbor).length > 0, { context: 'F7 neighbor retained a wire query before removal' });
+        const retainedNeighbor = observationIds(neighbor);
+        expect(observationIds(root)).toContain(failedTransactionId);
+        const removed = await fixture.owner.executeReviewed('scm.worktree.remove', {
+          cwd: root, worktreePath: root, confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
+        }, { presentUserConfirmation: { actionId: 'scm.worktree.remove' }, externalActionTarget: {
+          kind: 'machine', machineId: project.machineId, project: { machineId: project.machineId, directory: root },
+        } });
+        if (!removed.ok) throw new Error(`F7 Worktree removal Action refused (${removed.errorCode})`);
+        const removal = ScmWorktreeRemoveResponseSchema.parse(removed.result);
+        if (!removal.success) throw new Error(`F7 Worktree removal refused (${removal.errorCode ?? 'no error code'})`);
+        await expect(access(root)).rejects.toMatchObject({ code: 'ENOENT' });
+        await waitFor(() => !removalStore.prepare('SELECT 1 FROM captureWorktrees WHERE physicalRoot = ?').get(root),
+          { context: 'F7 scoped removal releases the selected root’s capture retention' });
+        expect(removalStore.prepare('SELECT 1 FROM captureSummaries WHERE id = ?').get(failedTransactionId ?? '')).toBeUndefined();
+        expect(observationIds(neighbor)).toEqual(retainedNeighbor);
+        expect((await fetch(neighborEndpoint)).ok).toBe(true);
+        await waitFor(() => observationIds(neighbor).length > retainedNeighbor.length,
+          { context: 'F7 neighbor still records after scoped removal' });
+      } finally { removalStore.close(); }
+      await stopService(managedNeighbor.currentTarget);
+      console.info('P5 F7 reviewed scoped Worktree removal and live neighbor passed');
+    }
   } finally {
-    try { try { await agent?.stop(); } finally { await fixture.stop(); } }
-    finally { if (image && imageBuilt) await execute('docker', ['image', 'rm', image], dockerOptions); }
+    try { try { await agent?.stop(); } finally { try { await startedFixture?.stop(); } finally { await tls?.cleanup(); } } }
+    finally {
+      try { await checkouts?.cleanup(); }
+      finally { if (image && imageBuilt) await execute('docker', ['image', 'rm', image], dockerOptions); }
+    }
   }
 }, 0);

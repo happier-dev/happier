@@ -132,6 +132,7 @@ export async function startDatabaseWorkbenchFixture(params: Readonly<{
  * fixture prerequisites, never the named G1 control for any of those flows. */
 export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
   testDir: string;
+  postgresTls?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['postgresTls'];
   workspaceDir?: string;
   workbenchModuleImportJournal?: string;
   completeTerminalConnect?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['completeTerminalConnect'];

@@ -1,5 +1,5 @@
 const { createServer } = require('node:http');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { performance, PerformanceObserver } = require('node:perf_hooks');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { context, trace, metrics, SpanKind, SpanStatusCode } = require('@opentelemetry/api');
@@ -58,6 +58,21 @@ const work = { requests: 0, queries: 0 };
 let continueCapture;
 const server = createServer(async (request, response) => {
     if (request.url === '/health') { response.end('ready'); return; }
+    if (request.url === '/f7/database-provenance') {
+        try {
+            const { rows: [connection] } = await database.query('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()');
+            response.setHeader('Content-Type', 'application/json');
+            response.end(JSON.stringify({
+                port: Number(new URL(process.env.DATABASE_URL).port),
+                fixtureUrlDigest: createHash('sha256').update(process.env.DATABASE_URL).digest('hex'),
+                ssl: connection.ssl,
+            }));
+        } catch {
+            response.statusCode = 503;
+            response.end('database connection unavailable');
+        }
+        return;
+    }
     if (request.url === '/f7/continue' && request.method === 'POST') {
         const resume = continueCapture;
         continueCapture = undefined;
