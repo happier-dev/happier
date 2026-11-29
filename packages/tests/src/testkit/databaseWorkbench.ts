@@ -14,6 +14,7 @@ import { DatabaseDescriptorV1Schema as DatabaseTargetsConnectResultV1Schema } fr
 
 import { startDatabaseWorkbenchPostgres } from './process/databaseWorkbenchPostgres';
 export { prepareDatabaseWorkbenchPostgresService } from './process/databaseWorkbenchPostgres';
+import type { EnvOverrides } from './env';
 import type { RecordedHttpProxyRequest } from './httpRequestRecordingProxy';
 import { repoRootDir } from './paths';
 import { startSessionMcpAgent } from './sessionMcpAgent';
@@ -96,7 +97,7 @@ export async function startDatabaseWorkbenchFixture(params: Readonly<{
   testDir: string;
   postgresTls?: NonNullable<Parameters<typeof startDatabaseWorkbenchPostgres>[0]>['tls'];
   completeTerminalConnect?: Parameters<typeof import('./daemon/projectDaemon').startProjectDaemonFixture>[0]['completeTerminalConnect'];
-  serverEnv?: NodeJS.ProcessEnv;
+  serverEnv?: EnvOverrides;
   guestReachableHome?: Parameters<typeof import('./teamSetupF').startTeamSetupFFixture>[0]['guestReachableHome'];
   serverPreloadModules?: Parameters<typeof import('./teamSetupF').startTeamSetupFFixture>[0]['serverPreloadModules'];
   advertiseRequestObservationEndpoint?: boolean;
@@ -136,8 +137,8 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
   workspaceDir?: string;
   workbenchModuleImportJournal?: string;
   completeTerminalConnect?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['completeTerminalConnect'];
-  serverEnv?: NodeJS.ProcessEnv;
-  daemonEnv?: NodeJS.ProcessEnv;
+  serverEnv?: EnvOverrides;
+  daemonEnv?: EnvOverrides;
   guestReachableHome?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['guestReachableHome'];
   captureRequestBody?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['captureRequestBody'];
   beforeForwardResponse?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['beforeForwardResponse'];

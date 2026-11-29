@@ -25,8 +25,11 @@ import { sanitizeDockerEnv } from '../../scripts/extended-db-docker.plan.mjs';
 import { LocalServiceLauncherSnapshotV1Schema,
   DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, ScmWorktreeRemoveResponseSchema } from '@happier-dev/protocol/scm/worktrees';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { installDatabaseCapturePluginFixture, startDatabaseWorkbenchAgent, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -585,6 +588,47 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
           .get(failedTransactionId ?? '', 'transaction')).toMatchObject({ outcome: 'rollback' });
       } finally { sqlite.close(); }
       console.info('P5 F7 wire matrix passed: rollback, native cancel, managed Stop, TLS and host override');
+
+      const member = await fixture.createAccount('capture-member');
+      const ownerId = readAccountIdFromToken(fixture.owner.credentials.token);
+      const memberId = readAccountIdFromToken(member.credentials.token);
+      if (!ownerId || !memberId || memberId === ownerId) throw new Error('F7 Machine Use needs a distinct Account');
+      const created = await fixture.owner.executeAsPerson('teams.create', {
+        v: 1, name: 'F7 Machine users', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
+      });
+      if (!created.ok) throw new Error(`F7 Machine Use Team creation refused (${created.errorCode})`);
+      const team = TeamSummaryV1Schema.parse(created.result);
+      expect(await fixture.owner.executeAsPerson('teams.members.add', {
+        v: 1, teamId: team.id, accountId: memberId, role: 'member', historyAccess: 'all_existing',
+      })).toMatchObject({ ok: true });
+      const statusAction = { pluginId, localId: databaseActionLocalIdV1(DATABASE_CAPTURE_STATUS_ACTION_ID_V1) };
+      const memberTarget = { kind: 'machine' as const, machineId: project.machineId };
+      const invokeStatus = (requester: typeof member, selectedSource: typeof source, presented = true) => requester.executeAsPerson('action.invoke',
+        { action: statusAction, input: { source: selectedSource } }, { externalActionTarget: memberTarget },
+        presented ? { action: statusAction, machineId: project.machineId } : undefined);
+      // A caller without Use cannot acquire the rendered Machine control.
+      const beforeGrant = await invokeStatus(member, source, false);
+      expect(beforeGrant.ok).toBe(false);
+      expect(await fixture.owner.executeAsPerson('machines.access.grant.set', {
+        ...fixture.machine.target, principal: { kind: 'account', accountId: memberId }, level: 'view',
+      })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+      const memberAccess = () => member.execute('machines.access.grants.list', fixture.machine.target);
+      const initialAccess = await memberAccess();
+      if (initialAccess.ok && MachineAccessGrantsListResponseV1Schema.parse(initialAccess.result).access?.accessState === 'key_pending') {
+        await fixture.owner.executeAsPerson('machines.access.prepareKeys', fixture.machine.target);
+      }
+      expect(await memberAccess()).toMatchObject({ ok: true, result: { access: { role: 'use', accessState: 'ready' } } });
+      const outsider = await fixture.createAccount('capture-outsider');
+      expect((await invokeStatus(outsider, source, false)).ok).toBe(false);
+      console.info('P5 F7 signed person Machine Use ready and foreign Account refused');
+      const admitted = await invokeStatus(member, source);
+      expect.soft(admitted, admitted.ok ? undefined : `F7 member Capture Status refused (${admitted.errorCode})`)
+        .toMatchObject({ ok: true, result: { ok: true, source } });
+      const wrongSource = await invokeStatus(member, { ...source, machineId: randomUUID() });
+      expect.soft(wrongSource).toMatchObject({ ok: false, errorCode: 'capture_source_unavailable' });
+      if (admitted.ok && !wrongSource.ok && wrongSource.errorCode === 'capture_source_unavailable') {
+        console.info('P5 F7 distinct Account Machine Use approval and wrong-source refusal passed');
+      }
 
       const neighbor = checkouts.repository;
       await mkdir(join(neighbor, '.happier'), { recursive: true });
