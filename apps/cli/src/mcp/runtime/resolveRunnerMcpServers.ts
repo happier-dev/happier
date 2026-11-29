@@ -37,7 +37,12 @@ import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { McpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings, readMcpServersSettingsForStartup } from '../servers/readMcpServersSettingsFromAccountSettings';
-import { hasExplicitlyEmptyManagedMcpSelection, resolveSessionCapabilitiesForDirectory } from '../servers/resolveSessionCapabilitiesForDirectory';
+import {
+  hasExplicitlyEmptyManagedMcpSelection,
+  reprojectSessionCapabilitiesWithNativeServerNames,
+  resolveSessionCapabilitiesForDirectory,
+} from '../servers/resolveSessionCapabilitiesForDirectory';
+import { RemoteMcpAuthenticationRequiredError } from '../bridges/remoteMcpAuthenticationFailure';
 import {
   deriveSettingsSecretsReadKeysForCredentials,
 } from '@/settings/secrets/settingsSecretsKey';
@@ -435,6 +440,24 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   recordStartupPhase('plugin_projection');
   const detected = params.detectedMcpServers ?? [];
   const nativeServerNames = readLoadedMcpNativeServerNames({ servers: detected, agentId: params.agentId });
+  const discoverNativeServers = async (): Promise<readonly DetectedMcpServerV1[]> => {
+    const discoverySignal = run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined;
+    const nativeServers = params.detectedMcpServers ?? (daemonPluginPreparation
+      ? await daemonPluginPreparation.discoverNativeServers().catch(error => {
+        if (!isPluginError(error) || error.code !== 'requester_native_discovery_unavailable') throw error;
+        const requestId = readPluginErrorRequestIdV1(error);
+        nativeDiscoveryNotices.push({ kind: 'mcp_server', name: 'Native MCP discovery', code: error.code,
+          detail: 'Native MCP configuration cannot be discovered as this member. Selected MCP servers remain available.',
+          ...(requestId === undefined ? {} : { requestId }) });
+        return [];
+      })
+      : pluginRegistry?.discoverMcpServersForDetection && params.agentId
+        ? (await detectProviderMcpServers({ directory: params.directory, providers: [params.agentId], env,
+          sessionId: params.session.sessionId, signal: discoverySignal, runtimeRegistry: pluginRegistry })).servers : []);
+    discoverySignal?.throwIfAborted();
+    return nativeServers;
+  };
+  let nativeDiscoveryDone = false;
   let resolvedSelection: Awaited<ReturnType<typeof resolveSessionCapabilitiesForDirectory>> | null = null;
   const selectedServerFacts = (selection: NonNullable<typeof resolvedSelection>) =>
     Object.values(selection.selectedServersByName).map(({ serverId, name }) => ({ serverId, wireName: name }));
@@ -462,26 +485,30 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     recordStartupPhase('capability_selection', { selectedServers: selectedServerFacts(initialSelection) });
     const sharedReferences = listSelectedMcpSharedSecretReferences(initialSelection.selectedServersByName);
     if (sharedReferences.length > 0) {
-      let admitted: Awaited<ReturnType<typeof refreshSavedSecretCatalogForOperation>>;
-      try {
-        const refresh = () => refreshSavedSecretCatalogForOperation({
-          expectedScopeKey: resolveAccountSettingsScopeKeyForToken(accountCredentials.token),
-          references: sharedReferences,
-          ...(operationContext ? { operationContext } : {}),
-          ...(run?.signal ? { signal: run.signal } : {}),
-        });
-        admitted = await (operationContext ? runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, refresh) : refresh());
-      } catch (error) {
-        if (error instanceof SavedSecretOperationAdmissionError) {
-          throw new SavedSecretResolutionError({
-            status: savedSecretOperationAdmissionStatus(error.reason),
-            reference: error.reference,
-            consumer: 'mcp',
-            field: 'operation',
+      const refreshSecrets = async () => {
+        try {
+          const refresh = () => refreshSavedSecretCatalogForOperation({
+            expectedScopeKey: resolveAccountSettingsScopeKeyForToken(accountCredentials.token),
+            references: sharedReferences,
+            ...(operationContext ? { operationContext } : {}),
+            ...(run?.signal ? { signal: run.signal } : {}),
           });
+          return await (operationContext ? runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, refresh) : refresh());
+        } catch (error) {
+          if (error instanceof SavedSecretOperationAdmissionError) {
+            throw new SavedSecretResolutionError({
+              status: savedSecretOperationAdmissionStatus(error.reason),
+              reference: error.reference,
+              consumer: 'mcp',
+              field: 'operation',
+            });
+          }
+          throw error;
         }
-        throw error;
-      }
+      };
+      const [admitted, nativeServers] = await Promise.all([refreshSecrets(), discoverNativeServers()]);
+      nativeDiscoveryDone = true;
+      const discoveredNativeNames = readLoadedMcpNativeServerNames({ servers: nativeServers, agentId: params.agentId });
       accountSettings = admitted.settings;
       recordStartupPhase('saved_secret_admission');
       savedSecretResources = admitted.savedSecretResources;
@@ -498,39 +525,30 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
         agentAcceptsUserMcp: nativeMcpEligible || selectForSessionTools,
         projectKey: initialSelection.projectKey,
         sessionProject: projectInput,
-        mcpPluginItems, nativeServerNames,
+        mcpPluginItems,
+        nativeServerNames: discoveredNativeNames.length > 0 ? discoveredNativeNames : nativeServerNames,
       }));
       recordStartupPhase('capability_reselection', { selectedServers: selectedServerFacts(resolvedSelection) });
+      recordStartupPhase('native_discovery', {
+        ...(discoveredNativeNames.length > 0 ? { selectedServers: selectedServerFacts(resolvedSelection) } : {}),
+        refusalCode: nativeDiscoveryNotices[0]?.code,
+        requestId: nativeDiscoveryNotices[0]?.requestId,
+      });
     }
   }
-  if (resolvedSelection && Object.values(resolvedSelection.selectedServersByName).some(server => server.enabled)) {
+  if (!nativeDiscoveryDone && resolvedSelection && Object.values(resolvedSelection.selectedServersByName).some(server => server.enabled)) {
     if (!params.admittedStdio) await admitStdio(run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined);
     // Native config reads happen in the plugin host's filesystem, not under an
     // Agent UID. Only an admitted selected profile can request name collision
     // discovery; an empty profile needs no native host configuration.
-    const discoverySignal = run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined;
-    const nativeServers = params.detectedMcpServers ?? (daemonPluginPreparation
-      ? await daemonPluginPreparation.discoverNativeServers().catch(error => {
-        if (!isPluginError(error) || error.code !== 'requester_native_discovery_unavailable') throw error;
-        const requestId = readPluginErrorRequestIdV1(error);
-        nativeDiscoveryNotices.push({ kind: 'mcp_server', name: 'Native MCP discovery', code: error.code,
-          detail: 'Native MCP configuration cannot be discovered as this member. Selected MCP servers remain available.',
-          ...(requestId === undefined ? {} : { requestId }) });
-        return [];
-      })
-      : pluginRegistry?.discoverMcpServersForDetection && params.agentId
-        ? (await detectProviderMcpServers({ directory: params.directory, providers: [params.agentId], env,
-          sessionId: params.session.sessionId, signal: discoverySignal, runtimeRegistry: pluginRegistry })).servers : []);
-    discoverySignal?.throwIfAborted();
+    const nativeServers = await discoverNativeServers();
     const nativeNames = readLoadedMcpNativeServerNames({ servers: nativeServers, agentId: params.agentId });
-    if (nativeNames.length > 0) {
-      const serverBinding = params.session.getServerBinding();
-      const selection = readSessionCapabilitySelectionFromMetadataV1(params.sessionMetadata ?? null).mcp;
-      resolvedSelection = await runWithServerHttpBaseUrl(serverBinding.serverUrl, () => resolveSessionCapabilitiesForDirectory({
-        settings: mcpSettings!, machineId: params.machineId, directory: params.directory,
-        selection: selection ? { mcp: selection } : {}, agentId: params.agentId, agentAcceptsUserMcp: nativeMcpEligible || selectForSessionTools,
-        projectKey: resolvedSelection!.projectKey, mcpPluginItems, nativeServerNames: nativeNames,
-      }));
+    if (params.detectedMcpServers === undefined && nativeNames.length > 0) {
+      resolvedSelection = reprojectSessionCapabilitiesWithNativeServerNames({
+        resolved: resolvedSelection,
+        settings: mcpSettings!,
+        nativeServerNames: nativeNames,
+      });
     }
     recordStartupPhase('native_discovery', {
       ...(nativeNames.length > 0 ? { selectedServers: selectedServerFacts(resolvedSelection) } : {}),
@@ -765,10 +783,50 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     await Promise.all(retiring);
   };
   let materialized: Awaited<ReturnType<typeof materializeMcpServerConfigRecord>>;
+  const lazyOnDemandNames = !mcpSettings.strictMode && onDemandNames.size > 0 ? onDemandNames : undefined;
+  const openLazyRequestAuth = lazyOnDemandNames
+    ? async (input: Readonly<{ serverId: string; serverName: string; resolvedUrl: string; signal: AbortSignal }>) => {
+      input.signal.throwIfAborted();
+      if (!requestAuthPort) {
+        throw Object.assign(new Error('mcp_request_auth_unavailable'), { code: 'mcp_request_auth_unavailable' });
+      }
+      const occurrence = run?.readCurrentRunOccurrence(run.runId);
+      if (run && (!occurrence || !run.isCurrent() || run.signal.aborted)) {
+        throw Object.assign(new Error('mcp_request_auth_not_active'), { code: 'mcp_request_auth_not_active' });
+      }
+      const materializationId = randomUUID();
+      let capability: McpRequestAuthCapability;
+      try {
+        capability = await requestAuthPort.open({
+          serverId: input.serverId,
+          resource: canonicalMcpOAuthResourceUrlV1(input.resolvedUrl),
+          materializationId,
+          ...(daemonPluginPreparation && isMcpPluginItemIdV1(input.serverId)
+            ? { pluginPreparationId: daemonPluginPreparation.preparationId } : {}),
+          ...(run && occurrence ? { executionRun: { runId: run.runId, occurrenceId: occurrence.occurrenceId } } : {}),
+        });
+      } catch (error) {
+        const failureCode = readMcpRequestAuthFailureCode(error);
+        if (failureCode === 'mcp_sign_in_required') throw new RemoteMcpAuthenticationRequiredError();
+        throw Object.assign(new Error(failureCode), { code: failureCode });
+      }
+      materializationIds.add(materializationId);
+      return {
+        capability,
+        dispose: async () => {
+          if (!materializationIds.delete(materializationId)) return;
+          await requestAuthPort.close({ materializationId }).catch(() => {
+            logger.debug('[mcp] Request-auth capability retirement failed');
+          });
+        },
+      };
+    }
+    : undefined;
   try {
-    const authIssuances = await Promise.allSettled(Object.values(resolvedSelection.selectedServersByName).map(async ({ config: server }) => {
+    const authIssuances = await Promise.allSettled(Object.entries(resolvedSelection.selectedServersByName).map(async ([serverName, { config: server }]) => {
       const remote = server.remote;
       if (server.transport === 'stdio' || remote?.auth?.kind !== 'oauth') return;
+      if (lazyOnDemandNames?.has(serverName)) return;
       if (!requestAuthPort) {
         requestAuthFailuresByServerId[server.id] = 'mcp_request_auth_unavailable';
         requestAuthDiagnosticsByServerId[server.id] = { failureCode: 'mcp_request_auth_unavailable', failureCheckpoint: 'request_auth_port' };
@@ -815,8 +873,11 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     strictMode: mcpSettings.strictMode,
     requestAuthByServerId,
     requestAuthFailuresByServerId,
-    sessionConnections: { hostOnlyNames: nativeMcpEligible ? onDemandNames
-      : new Set(Object.keys(resolvedSelection.selectedServersByName)) },
+    sessionConnections: {
+      hostOnlyNames: nativeMcpEligible ? onDemandNames
+        : new Set(Object.keys(resolvedSelection.selectedServersByName)),
+      ...(lazyOnDemandNames ? { lazyNames: lazyOnDemandNames, openLazyRequestAuth } : {}),
+    },
   });
     recordStartupPhase('config_materialization', {
       materializedServers: Object.keys(materialized.mcpServers).map(wireName => ({

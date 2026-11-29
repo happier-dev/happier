@@ -67,6 +67,39 @@ async function resolveForSession(params: DirectoryCapabilityParams, sessionProje
   return resolveForContext({ ...params, projectKey: project.kind === 'resolved' ? project.projectKey : null });
 }
 
+function projectCapabilitiesWithWireNames(params: Readonly<{
+  result: ResolveSessionCapabilitiesV1Result;
+  settings: McpServersSettingsV1;
+  context: ReachContextV1;
+  projectKey?: string | null;
+  selection?: SessionCapabilitySelectionV1['mcp'] | null;
+  nativeServerNames?: readonly string[];
+}>): DirectoryCapabilityResult {
+  const identities = assignMcpWireNames({ nativeServerNames: params.nativeServerNames, items: params.result.mcp.items.map(item => {
+    const plugin = item.source === 'plugin' ? parseMcpPluginItemIdV1(item.id) : null;
+    return { serverId: item.id, name: item.name, serverTitle: item.title ?? item.name, ...(plugin ? { plugin } : {}) };
+  }) });
+  return { ...params.result, context: params.context, projectKey: params.projectKey, mcpServerIdentities: identities.mcpServerIdentities,
+    ...projectManagedMcpSelectionV1(params.result, { settings: params.settings, context: params.context,
+      selection: params.selection, wireNamesByServerId: identities.wireNamesByServerId }) };
+}
+
+/** Re-assigns wire names and re-projects managed MCP selection on an already-resolved capability result without re-running realpath sweeps or reach resolution. */
+export function reprojectSessionCapabilitiesWithNativeServerNames(params: Readonly<{
+  resolved: DirectoryCapabilityResult;
+  settings: McpServersSettingsV1;
+  nativeServerNames: readonly string[];
+}>): DirectoryCapabilityResult {
+  return projectCapabilitiesWithWireNames({
+    result: params.resolved,
+    settings: params.settings,
+    context: params.resolved.context,
+    projectKey: params.resolved.projectKey,
+    selection: params.resolved.selection,
+    nativeServerNames: params.nativeServerNames,
+  });
+}
+
 function resolveForContext(params: DirectoryCapabilityParams): DirectoryCapabilityResult {
   const normalizePath = createRealpathNormalizer();
   const context: ReachContextV1 = { machineId: params.machineId, directory: params.directory === null ? null : normalizePath(params.directory),
@@ -84,10 +117,12 @@ function resolveForContext(params: DirectoryCapabilityParams): DirectoryCapabili
     // A neutral machine projection has no Agent; named Agents supply their declared fact.
     agentAcceptsUserMcp: params.agentAcceptsUserMcp ?? params.agentId == null });
   // Undefined means no association read was required; null is an observed unassociated Session.
-  const identities = assignMcpWireNames({ nativeServerNames: params.nativeServerNames, items: result.mcp.items.map(item => {
-    const plugin = item.source === 'plugin' ? parseMcpPluginItemIdV1(item.id) : null;
-    return { serverId: item.id, name: item.name, serverTitle: item.title ?? item.name, ...(plugin ? { plugin } : {}) };
-  }) });
-  return { ...result, context, projectKey: params.projectKey, mcpServerIdentities: identities.mcpServerIdentities,
-    ...projectManagedMcpSelectionV1(result, { settings, context, selection: params.selection?.mcp, wireNamesByServerId: identities.wireNamesByServerId }) };
+  return projectCapabilitiesWithWireNames({
+    result,
+    settings,
+    context,
+    projectKey: params.projectKey,
+    selection: params.selection?.mcp,
+    nativeServerNames: params.nativeServerNames,
+  });
 }

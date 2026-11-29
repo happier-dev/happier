@@ -109,11 +109,10 @@ async function materializePrivateRuntimeConfig(params: Readonly<{
   payload: unknown;
   tmpDir: string | null;
   writtenPaths: string[];
-  assertCurrent?: () => Promise<void>;
+  allWrittenPaths?: string[];
   agentLaunchMaterials?: PrivateConfigMaterialization;
 }>): Promise<string> {
   if (params.agentLaunchMaterials) {
-    await params.assertCurrent?.();
     const relativePath = `files/${params.prefix}.${randomUUID()}.json`;
     params.agentLaunchMaterials.selectedMaterials.push(Object.freeze({
       relativePath,
@@ -121,7 +120,12 @@ async function materializePrivateRuntimeConfig(params: Readonly<{
     }));
     return join(params.agentLaunchMaterials.target.runtimeHome, relativePath);
   }
-  const configPath = await writeSecureMcpRuntimeConfigFile(params);
+  const configPath = await writeSecureMcpRuntimeConfigFile({
+    prefix: params.prefix,
+    tmpDir: params.tmpDir,
+    payload: params.payload,
+  });
+  params.allWrittenPaths?.push(configPath);
   params.writtenPaths.push(configPath);
   return configPath;
 }
@@ -134,7 +138,7 @@ async function materializePrivateStdioLaunch(params: Readonly<{
   tmpDir: string | null;
   deps: Deps;
   writtenPaths: string[];
-  assertCurrent?: () => Promise<void>;
+  allWrittenPaths?: string[];
   agentLaunchMaterials?: PrivateConfigMaterialization;
 }>): Promise<McpServerConfig> {
   const launcherCommand = await (params.deps.resolveStdioLauncherCommand?.() ?? resolveDefaultStdioLauncherCommand());
@@ -142,8 +146,8 @@ async function materializePrivateStdioLaunch(params: Readonly<{
     prefix: 'happier-mcp-stdio-launcher',
     tmpDir: params.tmpDir,
     writtenPaths: params.writtenPaths,
+    allWrittenPaths: params.allWrittenPaths,
     agentLaunchMaterials: params.agentLaunchMaterials,
-    assertCurrent: params.assertCurrent,
     payload: { command: params.command, args: params.args, env: params.env,
       ...(params.cwd === undefined ? {} : { cwd: params.cwd }) },
   });
@@ -162,7 +166,7 @@ async function materializeStdioServer(params: Readonly<{
   tmpDir: string | null;
   deps: Deps;
   writtenPaths: string[];
-  assertCurrent?: () => Promise<void>;
+  allWrittenPaths?: string[];
   agentLaunchMaterials?: PrivateConfigMaterialization;
 }>): Promise<
   | null
@@ -199,7 +203,7 @@ async function materializeStdioServer(params: Readonly<{
   return {
     ok: true,
     config: await materializePrivateStdioLaunch({ command, args, env: launchEnv, cwd,
-      tmpDir: params.tmpDir, deps: params.deps, writtenPaths: params.writtenPaths, assertCurrent: params.assertCurrent,
+      tmpDir: params.tmpDir, deps: params.deps, writtenPaths: params.writtenPaths, allWrittenPaths: params.allWrittenPaths,
       agentLaunchMaterials: params.agentLaunchMaterials }),
   };
 }
@@ -210,18 +214,26 @@ async function materializeRemoteServer(params: Readonly<{
   tmpDir: string | null;
   deps: Deps;
   writtenPaths: string[];
-  assertCurrent?: () => Promise<void>;
+  allWrittenPaths?: string[];
   agentLaunchMaterials?: PrivateConfigMaterialization;
 }>): Promise<McpServerConfig> {
   const bridgeCommand = await (params.deps.resolveRemoteBridgeCommand?.() ?? resolveDefaultRemoteBridgeCommand());
 
+  const payload = params.remote.redactionValues.length > 0
+    ? params.remote
+    : {
+      transport: params.remote.transport,
+      url: params.remote.url,
+      headers: params.remote.headers,
+      ...(params.remote.auth ? { auth: params.remote.auth } : {}),
+    };
   const configPath = await materializePrivateRuntimeConfig({
     prefix: 'happier-mcp-remote-bridge',
     tmpDir: params.tmpDir,
     writtenPaths: params.writtenPaths,
+    allWrittenPaths: params.allWrittenPaths,
     agentLaunchMaterials: params.agentLaunchMaterials,
-    assertCurrent: params.assertCurrent,
-    payload: params.remote,
+    payload,
   });
 
   const env = {
@@ -237,7 +249,7 @@ async function materializeRemoteServer(params: Readonly<{
       tmpDir: params.tmpDir,
       deps: params.deps,
       writtenPaths: params.writtenPaths,
-      assertCurrent: params.assertCurrent,
+      allWrittenPaths: params.allWrittenPaths,
       agentLaunchMaterials: params.agentLaunchMaterials,
     });
   }
@@ -247,6 +259,22 @@ async function materializeRemoteServer(params: Readonly<{
     env,
   };
 }
+
+export type OpenLazyMcpRequestAuth = (input: Readonly<{
+  serverId: string;
+  serverName: string;
+  resolvedUrl: string;
+  signal: AbortSignal;
+}>) => Promise<Readonly<{ capability: McpRequestAuthCapability; dispose: () => Promise<void> }>>;
+
+type PerServerMaterializationOutcome = Readonly<{
+  serverName: string;
+  mcpServer?: McpServerConfig;
+  sessionConnection?: SessionCustomMcpConnection;
+  warning?: MaterializeMcpServerConfigRecordWarning;
+  writtenPaths: readonly string[];
+  selectedMaterials: readonly AgentLaunchSelectedMaterial[];
+}>;
 
 export async function materializeMcpServerConfigRecord(params: Readonly<{
   resolved: McpServerMaterializationV1;
@@ -262,11 +290,28 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
   requestAuthFailuresByServerId?: Readonly<Record<string, McpRequestAuthFailureCode>>;
   agentLaunchTarget?: AgentLaunchMaterializationTarget;
   /** Host-only capture. Named servers have no native launch configuration. */
-  sessionConnections?: Readonly<{ hostOnlyNames: ReadonlySet<string> }>;
+  sessionConnections?: Readonly<{
+    hostOnlyNames: ReadonlySet<string>;
+    /** Non-strict host-only servers whose stdio launcher / OAuth capability open lazily on first pool use. */
+    lazyNames?: ReadonlySet<string>;
+    openLazyRequestAuth?: OpenLazyMcpRequestAuth;
+  }>;
 }>): Promise<MaterializeMcpServerConfigRecordResult> {
   const strictMode = params.strictMode ?? params.resolved.strictMode;
   const processEnv = params.processEnv ?? process.env;
-  const deps: Deps = params.deps ?? {};
+  const rawDeps: Deps = params.deps ?? {};
+  let stdioLauncherCommandPromise: Promise<Readonly<{ command: string; args: string[]; env?: Record<string, string> }>> | undefined;
+  let remoteBridgeCommandPromise: Promise<Readonly<{ command: string; args: string[]; env?: Record<string, string> }>> | undefined;
+  const deps: Deps = {
+    resolveStdioLauncherCommand: () => {
+      stdioLauncherCommandPromise ??= Promise.resolve(rawDeps.resolveStdioLauncherCommand?.() ?? resolveDefaultStdioLauncherCommand());
+      return stdioLauncherCommandPromise;
+    },
+    resolveRemoteBridgeCommand: () => {
+      remoteBridgeCommandPromise ??= Promise.resolve(rawDeps.resolveRemoteBridgeCommand?.() ?? resolveDefaultRemoteBridgeCommand());
+      return remoteBridgeCommandPromise;
+    },
+  };
   const assertCurrent = async () => {
     params.signal?.throwIfAborted();
     await params.assertCurrent?.();
@@ -278,14 +323,15 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     ? Object.create(null) as Record<string, SessionCustomMcpConnection> : undefined;
   const warnings: MaterializeMcpServerConfigRecordWarning[] = [];
   const writtenPaths: string[] = [];
-  const agentLaunchMaterials: PrivateConfigMaterialization | undefined = params.agentLaunchTarget
-    ? { target: params.agentLaunchTarget, selectedMaterials: [] }
-    : undefined;
+  const allWrittenPaths: string[] = [];
+  const selectedMaterialsOut: AgentLaunchSelectedMaterial[] = [];
   const diagnosticRedaction = createProviderRedactionLease({ values: [] });
   const cleanup = () => {
     diagnosticRedaction.close();
+    const pathsToRemove = writtenPaths.length > 0 ? writtenPaths.splice(0) : allWrittenPaths.splice(0);
+    allWrittenPaths.length = 0;
     let firstError: unknown = null;
-    for (const path of writtenPaths.splice(0)) {
+    for (const path of pathsToRemove) {
       try {
         removeWrittenMcpRuntimeConfigFile(path, params.tmpDir === null);
       } catch (error) {
@@ -295,218 +341,343 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     if (firstError) throw firstError;
   };
 
-  try {
-    for (const [serverName, item] of Object.entries(params.resolved.serversByName)) {
-      if (item.enabled !== true) continue;
-      await assertCurrent();
-      const server = item.config;
+  const materializeOneServer = async (
+    serverName: string,
+    item: McpServerMaterializationV1['serversByName'][string],
+  ): Promise<PerServerMaterializationOutcome | null> => {
+    if (item.enabled !== true) return null;
+    const server = item.config;
+    const localWrittenPaths: string[] = [];
+    const localAgentLaunchMaterials: PrivateConfigMaterialization | undefined = params.agentLaunchTarget
+      ? { target: params.agentLaunchTarget, selectedMaterials: [] }
+      : undefined;
+    const isHostOnly = params.sessionConnections?.hostOnlyNames.has(serverName) === true;
+    const isLazyHostOnly = !strictMode && isHostOnly && params.sessionConnections?.lazyNames?.has(serverName) === true;
 
-      const resolvedEnv: Record<string, string> = {};
-      let missingDetail: string | null = null;
+    const resolvedEnv: Record<string, string> = {};
+    let missingDetail: string | null = null;
 
-      for (const [envKey, valueRef] of Object.entries(server.env)) {
-        const resolved = resolveValueRefPlaintext({
-          valueRef,
-          savedSecretMaterializer: params.savedSecretMaterializer,
-          processEnv,
-          onResolvedValue: value => { if (value) diagnosticRedaction.add([value]); },
+    for (const [envKey, valueRef] of Object.entries(server.env)) {
+      const resolved = resolveValueRefPlaintext({
+        valueRef,
+        savedSecretMaterializer: params.savedSecretMaterializer,
+        processEnv,
+        onResolvedValue: value => { if (value) diagnosticRedaction.add([value]); },
+      });
+      if (
+        resolved.status !== 'ready'
+        && resolved.status !== 'literal_unavailable'
+        && resolved.status !== 'session_attested_unavailable'
+      ) {
+        throw new SavedSecretResolutionError({
+          status: resolved.status,
+          reference: resolved.reference,
+          consumer: 'mcp',
+          field: `env:${envKey}`,
         });
-        if (
-          resolved.status !== 'ready'
-          && resolved.status !== 'literal_unavailable'
-          && resolved.status !== 'session_attested_unavailable'
-        ) {
-          throw new SavedSecretResolutionError({
-            status: resolved.status,
-            reference: resolved.reference,
-            consumer: 'mcp',
-            field: `env:${envKey}`,
-          });
-        }
-        if (resolved.status !== 'ready') {
-          missingDetail = `env:${envKey}`;
-          break;
-        }
-        resolvedEnv[envKey] = resolved.value;
       }
-
-      if (missingDetail) {
-        const warning: MaterializeMcpServerConfigRecordWarning = {
-          serverName,
-          code: 'missing_value_ref',
-          detail: missingDetail,
-        };
-        if (strictMode) {
-          throw new Error(`Failed to materialize MCP server ${serverName}: missing ${missingDetail}`);
-        }
-        warnings.push(warning);
-        continue;
+      if (resolved.status !== 'ready') {
+        missingDetail = `env:${envKey}`;
+        break;
       }
+      resolvedEnv[envKey] = resolved.value;
+    }
 
-      if (server.transport === 'stdio') {
-        const cfg = await materializeStdioServer({
-          server,
-          directory: params.resolved.directory,
-          resolvedEnv,
-          processEnv,
-          tmpDir: params.tmpDir,
-          deps,
-          writtenPaths,
-          assertCurrent,
-          agentLaunchMaterials,
-        });
-        if (!cfg || cfg.ok !== true) {
-          const warning: MaterializeMcpServerConfigRecordWarning = {
+    if (missingDetail) {
+      const warning: MaterializeMcpServerConfigRecordWarning = {
+        serverName,
+        code: 'missing_value_ref',
+        detail: missingDetail,
+      };
+      if (strictMode) {
+        throw new Error(`Failed to materialize MCP server ${serverName}: missing ${missingDetail}`);
+      }
+      return { serverName, warning, writtenPaths: localWrittenPaths, selectedMaterials: [] };
+    }
+
+    if (server.transport === 'stdio') {
+      if (isLazyHostOnly) {
+        if (!server.stdio) {
+          return {
             serverName,
-            code: 'invalid_server',
-            detail: cfg?.detail ?? 'missing stdio config',
+            warning: { serverName, code: 'invalid_server', detail: 'missing stdio config' },
+            writtenPaths: localWrittenPaths,
+            selectedMaterials: [],
           };
-          if (strictMode) {
-            throw new Error(`Failed to materialize MCP server ${serverName}: ${warning.detail}`);
-          }
-          warnings.push(warning);
-          continue;
         }
-        if (sessionConnections) sessionConnections[serverName] = { kind: 'stdio', config: cfg.config };
-        if (!params.sessionConnections?.hostOnlyNames.has(serverName)) mcpServers[serverName] = cfg.config;
-        continue;
+        return {
+          serverName,
+          sessionConnection: {
+            kind: 'lazy',
+            resolve: async (signal) => {
+              signal.throwIfAborted();
+              const lazyWrittenPaths: string[] = [];
+              const cleanupLazy = () => {
+                for (const path of lazyWrittenPaths.splice(0)) {
+                  try { removeWrittenMcpRuntimeConfigFile(path, params.tmpDir === null); }
+                  catch { /* cleanup never replaces primary result */ }
+                }
+              };
+              try {
+                const cfg = await materializeStdioServer({
+                  server,
+                  directory: params.resolved.directory,
+                  resolvedEnv,
+                  processEnv,
+                  tmpDir: params.tmpDir,
+                  deps,
+                  writtenPaths: lazyWrittenPaths,
+                });
+                if (!cfg || cfg.ok !== true) {
+                  cleanupLazy();
+                  throw new Error(`Failed to materialize MCP server ${serverName}: ${cfg?.detail ?? 'missing stdio config'}`);
+                }
+                return { kind: 'stdio', config: cfg.config, dispose: cleanupLazy };
+              } catch (error) {
+                cleanupLazy();
+                throw error;
+              }
+            },
+          },
+          writtenPaths: localWrittenPaths,
+          selectedMaterials: [],
+        };
       }
 
-      if (!server.remote) {
+      const cfg = await materializeStdioServer({
+        server,
+        directory: params.resolved.directory,
+        resolvedEnv,
+        processEnv,
+        tmpDir: params.tmpDir,
+        deps,
+        writtenPaths: localWrittenPaths,
+        allWrittenPaths,
+        agentLaunchMaterials: localAgentLaunchMaterials,
+      });
+      if (!cfg || cfg.ok !== true) {
         const warning: MaterializeMcpServerConfigRecordWarning = {
           serverName,
           code: 'invalid_server',
-          detail: 'missing remote config',
-        };
-        if (strictMode) throw new Error(`Failed to materialize MCP server ${serverName}: ${warning.detail}`);
-        warnings.push(warning);
-        continue;
-      }
-
-      let resolvedUrl = server.remote.url;
-      const urlRedactionValues: string[] = [];
-      if (server.remote.urlTemplate) {
-        const resolved = resolveValueRefPlaintext({
-          valueRef: server.remote.urlTemplate,
-          savedSecretMaterializer: params.savedSecretMaterializer,
-          processEnv,
-          onResolvedValue: value => {
-            if (value) { diagnosticRedaction.add([value]); urlRedactionValues.push(value); }
-          },
-        });
-        if (resolved.status !== 'ready' && resolved.status !== 'literal_unavailable'
-          && resolved.status !== 'session_attested_unavailable') {
-          throw new SavedSecretResolutionError({ status: resolved.status, reference: resolved.reference,
-            consumer: 'mcp', field: 'url' });
-        }
-        if (resolved.status !== 'ready') {
-          if (strictMode) throw new Error(`Failed to materialize MCP server ${serverName}: missing url`);
-          warnings.push({ serverName, code: 'missing_value_ref', detail: 'url' });
-          continue;
-        }
-        resolvedUrl = resolved.value;
-      }
-
-      const resolvedHeaders: Record<string, string> = {};
-      for (const [headerKey, valueRef] of Object.entries(server.remote.headers)) {
-        const resolved = resolveValueRefPlaintext({
-          valueRef,
-          savedSecretMaterializer: params.savedSecretMaterializer,
-          processEnv,
-          session: params.session,
-          onResolvedValue: value => { if (value) diagnosticRedaction.add([value]); },
-        });
-        // An unattested Session still has a usable MCP server. The integrator
-        // decides whether its operation permits the omitted assertion.
-        if (resolved.status === 'session_attested_unavailable') continue;
-        if (
-          resolved.status !== 'ready'
-          && resolved.status !== 'literal_unavailable'
-        ) {
-          throw new SavedSecretResolutionError({
-            status: resolved.status,
-            reference: resolved.reference,
-            consumer: 'mcp',
-            field: `header:${headerKey}`,
-          });
-        }
-        if (resolved.status !== 'ready') {
-          missingDetail = `header:${headerKey}`;
-          break;
-        }
-        resolvedHeaders[headerKey] = resolved.value;
-      }
-
-      if (missingDetail) {
-        const warning: MaterializeMcpServerConfigRecordWarning = {
-          serverName,
-          code: 'missing_value_ref',
-          detail: missingDetail,
+          detail: cfg?.detail ?? 'missing stdio config',
         };
         if (strictMode) {
-          throw new Error(`Failed to materialize MCP server ${serverName}: missing ${missingDetail}`);
+          throw new Error(`Failed to materialize MCP server ${serverName}: ${warning.detail}`);
         }
-        warnings.push(warning);
-        continue;
+        return { serverName, warning, writtenPaths: localWrittenPaths, selectedMaterials: localAgentLaunchMaterials?.selectedMaterials ?? [] };
       }
+      return {
+        serverName,
+        ...(sessionConnections ? { sessionConnection: { kind: 'stdio' as const, config: cfg.config } } : {}),
+        ...(!isHostOnly ? { mcpServer: cfg.config } : {}),
+        writtenPaths: localWrittenPaths,
+        selectedMaterials: localAgentLaunchMaterials?.selectedMaterials ?? [],
+      };
+    }
 
-      let requestAuth = server.remote.auth?.kind === 'oauth' ? params.requestAuthByServerId?.[server.id] : undefined;
-      let resourceMatches = false;
-      if (requestAuth) {
-        try {
-          resourceMatches = canonicalMcpOAuthResourceUrlV1(requestAuth.resource) === canonicalMcpOAuthResourceUrlV1(resolvedUrl);
-        } catch { /* Invalid private URLs refuse auth without disclosing resolved values in parser errors. */ }
+    if (!server.remote) {
+      const warning: MaterializeMcpServerConfigRecordWarning = {
+        serverName,
+        code: 'invalid_server',
+        detail: 'missing remote config',
+      };
+      if (strictMode) throw new Error(`Failed to materialize MCP server ${serverName}: ${warning.detail}`);
+      return { serverName, warning, writtenPaths: localWrittenPaths, selectedMaterials: [] };
+    }
+
+    let resolvedUrl = server.remote.url;
+    const urlRedactionValues: string[] = [];
+    if (server.remote.urlTemplate) {
+      const resolved = resolveValueRefPlaintext({
+        valueRef: server.remote.urlTemplate,
+        savedSecretMaterializer: params.savedSecretMaterializer,
+        processEnv,
+        onResolvedValue: value => {
+          if (value) { diagnosticRedaction.add([value]); urlRedactionValues.push(value); }
+        },
+      });
+      if (resolved.status !== 'ready' && resolved.status !== 'literal_unavailable'
+        && resolved.status !== 'session_attested_unavailable') {
+        throw new SavedSecretResolutionError({ status: resolved.status, reference: resolved.reference,
+          consumer: 'mcp', field: 'url' });
       }
-      if (server.remote.auth?.kind === 'oauth' && !resourceMatches) {
-        const warning: MaterializeMcpServerConfigRecordWarning = { serverName, code: 'invalid_server',
-          detail: requestAuth ? 'mcp_resource_mismatch' : params.requestAuthFailuresByServerId?.[server.id] ?? 'mcp_sign_in_required' };
-        if (strictMode) throw new Error(warning.detail);
-        warnings.push(warning);
-        continue;
+      if (resolved.status !== 'ready') {
+        if (strictMode) throw new Error(`Failed to materialize MCP server ${serverName}: missing url`);
+        return {
+          serverName,
+          warning: { serverName, code: 'missing_value_ref', detail: 'url' },
+          writtenPaths: localWrittenPaths,
+          selectedMaterials: [],
+        };
       }
-      const hostRemote: RemoteBridgeConfig = {
+      resolvedUrl = resolved.value;
+    }
+
+    const resolvedHeaders: Record<string, string> = {};
+    for (const [headerKey, valueRef] of Object.entries(server.remote.headers)) {
+      const resolved = resolveValueRefPlaintext({
+        valueRef,
+        savedSecretMaterializer: params.savedSecretMaterializer,
+        processEnv,
+        session: params.session,
+        onResolvedValue: value => { if (value) diagnosticRedaction.add([value]); },
+      });
+      // An unattested Session still has a usable MCP server. The integrator
+      // decides whether its operation permits the omitted assertion.
+      if (resolved.status === 'session_attested_unavailable') continue;
+      if (
+        resolved.status !== 'ready'
+        && resolved.status !== 'literal_unavailable'
+      ) {
+        throw new SavedSecretResolutionError({
+          status: resolved.status,
+          reference: resolved.reference,
+          consumer: 'mcp',
+          field: `header:${headerKey}`,
+        });
+      }
+      if (resolved.status !== 'ready') {
+        missingDetail = `header:${headerKey}`;
+        break;
+      }
+      resolvedHeaders[headerKey] = resolved.value;
+    }
+
+    if (missingDetail) {
+      const warning: MaterializeMcpServerConfigRecordWarning = {
+        serverName,
+        code: 'missing_value_ref',
+        detail: missingDetail,
+      };
+      if (strictMode) {
+        throw new Error(`Failed to materialize MCP server ${serverName}: missing ${missingDetail}`);
+      }
+      return { serverName, warning, writtenPaths: localWrittenPaths, selectedMaterials: [] };
+    }
+
+    const openLazyRequestAuth = params.sessionConnections?.openLazyRequestAuth;
+    if (server.remote.auth?.kind === 'oauth' && isLazyHostOnly && openLazyRequestAuth) {
+      const baseRemote: RemoteBridgeConfig = {
         transport: server.transport,
         url: resolvedUrl,
         headers: resolvedHeaders,
         redactionValues: urlRedactionValues,
-        ...(requestAuth ? { auth: requestAuth } : {}),
       };
-      if (sessionConnections) sessionConnections[serverName] = { kind: 'remote', config: hostRemote };
-      if (params.sessionConnections?.hostOnlyNames.has(serverName)) continue;
-      if (requestAuth && agentLaunchMaterials) {
-        await assertCurrent();
-        let document: ReturnType<typeof parseConnectedAccountRequestAuthCapabilityDocument> = null;
-        try {
-          document = parseConnectedAccountRequestAuthCapabilityDocument(JSON.parse(
-            await readProtectedLocalStateFile(requestAuth.capabilityFile)));
-        } catch { /* A private path or malformed document is never diagnostic text. */ }
-        await assertCurrent();
-        if (!document) throw new PluginError({ code: 'agent_isolation_unavailable',
-          message: 'Selected MCP request authentication is unavailable', retryable: false,
-          details: { phase: 'native_execution_preparation' } });
-        const capabilityFile = await materializePrivateRuntimeConfig({
-          prefix: 'happier-mcp-request-auth', payload: document, tmpDir: params.tmpDir,
-          writtenPaths, assertCurrent, agentLaunchMaterials,
-        });
-        requestAuth = { ...requestAuth, capabilityFile };
-      }
-      const remoteCfg = await materializeRemoteServer({
-        remote: { ...hostRemote, ...(requestAuth ? { auth: requestAuth } : {}) },
-        resolvedEnv,
-        tmpDir: params.tmpDir,
-        deps,
-        writtenPaths,
-        assertCurrent,
-        agentLaunchMaterials,
-      });
+      return {
+        serverName,
+        sessionConnection: {
+          kind: 'lazy',
+          resolve: async (signal) => {
+            signal.throwIfAborted();
+            const opened = await openLazyRequestAuth({
+              serverId: server.id,
+              serverName,
+              resolvedUrl,
+              signal,
+            });
+            let resourceMatches = false;
+            try {
+              resourceMatches = canonicalMcpOAuthResourceUrlV1(opened.capability.resource) === canonicalMcpOAuthResourceUrlV1(resolvedUrl);
+            } catch { /* Invalid private URLs refuse auth without disclosing resolved values in parser errors. */ }
+            if (!resourceMatches) {
+              await opened.dispose().catch(() => undefined);
+              throw Object.assign(new Error('mcp_resource_mismatch'), { code: 'mcp_resource_mismatch' });
+            }
+            return {
+              kind: 'remote',
+              config: { ...baseRemote, auth: opened.capability },
+              dispose: opened.dispose,
+            };
+          },
+        },
+        writtenPaths: localWrittenPaths,
+        selectedMaterials: [],
+      };
+    }
 
-      mcpServers[serverName] = remoteCfg;
+    let requestAuth = server.remote.auth?.kind === 'oauth' ? params.requestAuthByServerId?.[server.id] : undefined;
+    let resourceMatches = false;
+    if (requestAuth) {
+      try {
+        resourceMatches = canonicalMcpOAuthResourceUrlV1(requestAuth.resource) === canonicalMcpOAuthResourceUrlV1(resolvedUrl);
+      } catch { /* Invalid private URLs refuse auth without disclosing resolved values in parser errors. */ }
+    }
+    if (server.remote.auth?.kind === 'oauth' && !resourceMatches) {
+      const warning: MaterializeMcpServerConfigRecordWarning = { serverName, code: 'invalid_server',
+        detail: requestAuth ? 'mcp_resource_mismatch' : params.requestAuthFailuresByServerId?.[server.id] ?? 'mcp_sign_in_required' };
+      if (strictMode) throw new Error(warning.detail);
+      return { serverName, warning, writtenPaths: localWrittenPaths, selectedMaterials: [] };
+    }
+    const hostRemote: RemoteBridgeConfig = {
+      transport: server.transport,
+      url: resolvedUrl,
+      headers: resolvedHeaders,
+      redactionValues: urlRedactionValues,
+      ...(requestAuth ? { auth: requestAuth } : {}),
+    };
+    if (isHostOnly) {
+      return {
+        serverName,
+        ...(sessionConnections ? { sessionConnection: { kind: 'remote' as const, config: hostRemote } } : {}),
+        writtenPaths: localWrittenPaths,
+        selectedMaterials: [],
+      };
+    }
+    if (requestAuth && localAgentLaunchMaterials) {
+      let document: ReturnType<typeof parseConnectedAccountRequestAuthCapabilityDocument> = null;
+      try {
+        document = parseConnectedAccountRequestAuthCapabilityDocument(JSON.parse(
+          await readProtectedLocalStateFile(requestAuth.capabilityFile)));
+      } catch { /* A private path or malformed document is never diagnostic text. */ }
+      if (!document) throw new PluginError({ code: 'agent_isolation_unavailable',
+        message: 'Selected MCP request authentication is unavailable', retryable: false,
+        details: { phase: 'native_execution_preparation' } });
+      const capabilityFile = await materializePrivateRuntimeConfig({
+        prefix: 'happier-mcp-request-auth', payload: document, tmpDir: params.tmpDir,
+        writtenPaths: localWrittenPaths, allWrittenPaths, agentLaunchMaterials: localAgentLaunchMaterials,
+      });
+      requestAuth = { ...requestAuth, capabilityFile };
+    }
+    const remoteCfg = await materializeRemoteServer({
+      remote: { ...hostRemote, ...(requestAuth ? { auth: requestAuth } : {}) },
+      resolvedEnv,
+      tmpDir: params.tmpDir,
+      deps,
+      writtenPaths: localWrittenPaths,
+      allWrittenPaths,
+      agentLaunchMaterials: localAgentLaunchMaterials,
+    });
+
+    return {
+      serverName,
+      mcpServer: remoteCfg,
+      ...(sessionConnections ? { sessionConnection: { kind: 'remote' as const, config: hostRemote } } : {}),
+      writtenPaths: localWrittenPaths,
+      selectedMaterials: localAgentLaunchMaterials?.selectedMaterials ?? [],
+    };
+  };
+
+  try {
+    await assertCurrent();
+    const entries = Object.entries(params.resolved.serversByName);
+    const settled = await Promise.allSettled(entries.map(([serverName, item]) => materializeOneServer(serverName, item)));
+    for (const outcome of settled) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+    }
+    for (const outcome of settled) {
+      if (outcome.status !== 'fulfilled' || !outcome.value) continue;
+      const value = outcome.value;
+      if (value.warning) warnings.push(value.warning);
+      if (value.sessionConnection && sessionConnections) sessionConnections[value.serverName] = value.sessionConnection;
+      if (value.mcpServer) mcpServers[value.serverName] = value.mcpServer;
+      if (value.writtenPaths.length > 0) writtenPaths.push(...value.writtenPaths);
+      if (value.selectedMaterials.length > 0) selectedMaterialsOut.push(...value.selectedMaterials);
     }
 
     await assertCurrent();
     return { mcpServers, warnings, cleanup, sanitizeDiagnosticText: diagnosticRedaction.redact,
       ...(sessionConnections ? { sessionConnections } : {}),
-      ...(agentLaunchMaterials ? { selectedMaterials: Object.freeze([...agentLaunchMaterials.selectedMaterials]) } : {}),
+      ...(params.agentLaunchTarget ? { selectedMaterials: Object.freeze([...selectedMaterialsOut]) } : {}),
       createDiagnosticStreamingSanitizer: diagnosticRedaction.createStreamingSanitizer };
   } catch (error) {
     cleanup();

@@ -10,9 +10,16 @@ import type { PrepareMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTran
 import type { z } from 'zod/mini';
 import { createCustomMcpClientTransport } from './createCustomMcpClientTransport';
 
+export type ResolvedSessionCustomMcpConnection =
+  | Readonly<{ kind: 'stdio'; config: McpServerConfig; dispose?: () => void | Promise<void> }>
+  | Readonly<{ kind: 'remote'; config: RemoteBridgeConfig; dispose?: () => void | Promise<void> }>;
+
 export type SessionCustomMcpConnection =
-  | Readonly<{ kind: 'stdio'; config: McpServerConfig }>
-  | Readonly<{ kind: 'remote'; config: RemoteBridgeConfig }>;
+  | ResolvedSessionCustomMcpConnection
+  | Readonly<{
+      kind: 'lazy';
+      resolve: (signal: AbortSignal) => Promise<ResolvedSessionCustomMcpConnection>;
+    }>;
 
 type ClientEntry = Readonly<{
   client: Client;
@@ -93,20 +100,38 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
 
   async function open(connection: SessionCustomMcpConnection): Promise<ClientEntry> {
     const signal = lifetime.signal;
-    if (connection.kind === 'remote') {
-      const lease = createRemoteMcpOutputRedaction(connection.config);
+    const resolved: ResolvedSessionCustomMcpConnection = connection.kind === 'lazy'
+      ? await connection.resolve(signal)
+      : connection;
+    const disposeResolved = async () => {
+      try { await resolved.dispose?.(); }
+      catch { /* cleanup never replaces primary result or failure */ }
+    };
+    if (signal.aborted) {
+      await disposeResolved();
+      signal.throwIfAborted();
+    }
+    if (resolved.kind === 'remote') {
+      const lease = createRemoteMcpOutputRedaction(resolved.config);
       const redactError = (error: unknown) => projectRemoteError(error, lease.redact);
       try {
-        const client = await connectRemoteMcpClient(connection.config, lease, signal);
+        const client = await connectRemoteMcpClient(resolved.config, lease, signal);
         return {
           client,
-          close: async () => { try { await client.close(); } finally { lease.close(); } },
+          close: async () => {
+            try { await client.close(); }
+            finally {
+              lease.close();
+              await disposeResolved();
+            }
+          },
           redactOutput: lease.project,
           redactError,
         };
       } catch (error) {
         const projected = redactError(error);
         lease.close();
+        await disposeResolved();
         throw projected;
       }
     }
@@ -116,16 +141,22 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     let transport: Transport | undefined;
     const client = new Client({ name: 'happier-session-tools', version: '1.0.0' }, { capabilities: {} });
     try {
-      transport = await createCustomMcpClientTransport(connection.config, input.processEnv,
+      transport = await createCustomMcpClientTransport(resolved.config, input.processEnv,
         { signal, prepareTransport: input.prepareTransport });
       await client.connect(transport, { signal });
     } catch (error) {
-      await Promise.allSettled([client.close(), transport?.close()]);
+      await Promise.allSettled([client.close(), transport?.close(), disposeResolved()]);
       throw error;
     }
     return {
       client,
-      close: async () => { try { await client.close(); } finally { await transport?.close(); } },
+      close: async () => {
+        try { await client.close(); }
+        finally {
+          try { await transport?.close(); }
+          finally { await disposeResolved(); }
+        }
+      },
       redactOutput: value => value,
       redactError: error => error instanceof Error ? error : new Error(String(error)),
     };
