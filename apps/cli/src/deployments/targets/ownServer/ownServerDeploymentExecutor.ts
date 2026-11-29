@@ -26,6 +26,7 @@ import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_
     DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
+import { nativeComposeActivationPhases, type NativeComposeActivationPhase } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { DeploymentNativeCleanupWarningV1Schema, type DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
@@ -1060,8 +1061,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const publishContent = async (content: OwnServerDeploymentReceipt['content']) => {
                 receipt = await publishOwnServerDeploymentReceiptContentForHost(receipt, content, request.context, host.writeTransition);
             };
-            const publishStageProvenance: NonNullable<Parameters<typeof openOwnServerDeploymentStageLog>[0]['onProvenance']> = provenance =>
-                publishContent(captureOwnServerDeploymentStageLog(receipt.content, { provenance }));
+            let phaseWrites = Promise.resolve();
+            const publishStageProvenance: NonNullable<Parameters<typeof openOwnServerDeploymentStageLog>[0]['onProvenance']> = async provenance => {
+                await phaseWrites;
+                await publishContent(captureOwnServerDeploymentStageLog(receipt.content, { provenance }));
+            };
             if (input.machineId !== host.machineId || !snapshot.link.members.some(member => member.machineId === host.machineId
                 && member.installationId === input.installationId)) refuse('target_mismatch');
             if (receipt.deployment.state !== 'running') return failure('outcome_unknown');
@@ -1170,6 +1174,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             let incumbent: NativeComposeActivatedProject | undefined;
             let incumbentStopped = previous?.incumbentStopped;
             const onIncumbentServicesChanged = async (services: readonly string[]) => {
+                await phaseWrites;
                 incumbentStopped = services.length > 0;
                 const current = receipt.content.machineResults.find(result => result.machineId === host.machineId);
                 const observed: DeploymentMachineResultV1 = { machineId: host.machineId, installationId: input.installationId,
@@ -1477,6 +1482,31 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             await publishContent(content);
                         },
                     });
+                    // Compose can stream several phase events during one native command.
+                    // Serialize receipt writes without blocking its output or varying its command.
+                    const phases = Object.keys(nativeComposeActivationPhases);
+                    let currentPhase: NativeComposeActivationPhase | undefined;
+                    const writePhase = (id: NativeComposeActivationPhase, state: OwnServerDeploymentReceipt['content']['steps'][number]['state'],
+                        previousPhase?: NativeComposeActivationPhase) => {
+                        phaseWrites = phaseWrites.then(async () => {
+                            const steps = new Map(receipt.content.steps.map(step => [step.id, step]));
+                            const previous = previousPhase ? steps.get(previousPhase) : undefined;
+                            if (previous) steps.set(previous.id, { ...previous, state: 'succeeded' });
+                            steps.set(id, { id, label: nativeComposeActivationPhases[id], state });
+                            await publishContent({ ...receipt.content, steps: [...steps.values()] });
+                        }).catch(error => {
+                            logger.warnLocalFile('[Deployment] Native phase publication failed', { code: codeOf(error) });
+                        });
+                    };
+                    const onPhase = input.phase === 'activate' && !parentApproval.buildServices?.length
+                        ? (phase: NativeComposeActivationPhase) => {
+                            if (currentPhase && phases.indexOf(phase) <= phases.indexOf(currentPhase)) return;
+                            writePhase(phase, 'running', currentPhase);
+                            currentPhase = phase;
+                            if (phase === 'pull' || phase === 'health') {
+                                prepared.stageOutput?.appendRedacted('stderr', Buffer.from(`${nativeComposeActivationPhases[phase]}\n`));
+                            }
+                        } : undefined;
                     const activate = async () => {
                         await prepared.stageOutput?.beginStep({ stepId: input.phase });
                         await settlePublications(context);
@@ -1510,7 +1540,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     target = observed.activation;
                                 }
                                 const result = await activationProject.activateStartFirst({ render: activationRender, context, incumbent,
-                                    ...(target ? { target } : {}), routes, signal: snapshot.signal });
+                                    ...(target ? { target } : {}), ...(onPhase ? { onPhase } : {}), routes, signal: snapshot.signal });
                                 if (result.kind !== 'activated') {
                                     await result.activation.dispose();
                                     return refuse('outcome_unknown');
@@ -1521,7 +1551,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         const activateReplacement = () => {
                             activated = true;
                             return activationProject.activate({ render: activationRender, context, signal: snapshot.signal,
-                                onIncumbentServicesChanged,
+                                onIncumbentServicesChanged, ...(onPhase ? { onPhase } : {}),
                                 ...(!snapshot.link.activeDeploymentId && receipt.content.onFailure === 'rollbackAll'
                                     ? { cleanupOnFailure: restored ? 'retain-images' : 'abandon-images' } : {}) });
                         };
@@ -1543,7 +1573,16 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             }
                         } finally { await docker.dispose(); }
                     };
-                    const project = await activate().catch((error: unknown) => {
+                    const project = await activate().then(async project => {
+                        if (currentPhase) writePhase(currentPhase,
+                            project.health === 'healthy' ? 'succeeded' : project.health === 'unhealthy' ? 'failed' : 'outcome_unknown');
+                        await phaseWrites;
+                        return project;
+                    }, async (error: unknown) => {
+                        if (currentPhase) {
+                            writePhase(currentPhase, backupFailureOutcome(error, failureCode(error, snapshot.signal.aborted)));
+                        }
+                        await phaseWrites;
                         if (error instanceof MachineNativeEffectAdmissionError && error.code === 'plan_changed') activated = false;
                         throw error;
                     });

@@ -4,6 +4,7 @@ import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '../..
 import { configuration } from '@/configuration';
 import { DeploymentOwnServerContentV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentOwnServerContentV1, type DeploymentImageV1, type OwnServerDeploymentDetailsV1 } from '@happier-dev/deployments/contracts/v1';
 import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nativeComposeLifecycle';
+import { nativeComposeActivationPhases } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { nativeRailpackBuildVariableAliases } from '@/daemon/local/services/launch/nativeComposeRailpack';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { normalizeNativeComposePlatform, resolveNativeComposeImageDistributionRegistry } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
@@ -146,18 +147,19 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                 || !matchesDeploymentSourceIntentForHost(runtime.source, initial.content.sourceIntent)) refuse('target_mismatch');
             const previousLog = initial.content.ownServer?.stageLogs?.find(log => log.machineId === host.machineId
                 && log.installationId === runtime.source.installationId);
+            const publishRunningContent = async (content: DeploymentOwnServerContentV1) => {
+                const written = await host.writeTransition({ environmentId: initial.receipt.deployment.environmentId,
+                    deploymentId: initial.receipt.deployment.id, receiptHeader: initial.deployment,
+                    expectedRevision: initial.receipt.deployment.revision, state: 'running', content, context: request.context });
+                if (!written.ok) refuse(written.errorCode);
+                const deployment = { ...initial.deployment, revision: written.deploymentRevision };
+                initial = { ...initial, content, deployment, receipt: { ...initial.receipt, content, deployment } };
+            };
             stageOutput = await openOwnServerDeploymentStageLog({ deploymentRoot: runtime.source.deploymentRoot,
                 environmentInstanceId: runtime.source.environmentInstanceId, deploymentId: initial.receipt.deployment.id,
                 machineId: host.machineId, installationId: runtime.source.installationId,
-                ...(previousLog ? { expected: previousLog } : {}), async onProvenance(provenance) {
-                    const content = captureOwnServerDeploymentStageLog(initial.content, { provenance });
-                    const written = await host.writeTransition({ environmentId: initial.receipt.deployment.environmentId,
-                        deploymentId: initial.receipt.deployment.id, receiptHeader: initial.deployment,
-                        expectedRevision: initial.receipt.deployment.revision, state: 'running', content, context: request.context });
-                    if (!written.ok) refuse(written.errorCode);
-                    const deployment = { ...initial.deployment, revision: written.deploymentRevision };
-                    initial = { ...initial, content, deployment, receipt: { ...initial.receipt, content, deployment } };
-                } });
+                ...(previousLog ? { expected: previousLog } : {}), onProvenance: provenance =>
+                    publishRunningContent(captureOwnServerDeploymentStageLog(initial.content, { provenance })) });
             const sourceOutput = stageOutput;
             const source = await createDeploymentSourceMaterializationPort({ admit: async () => ({ ...runtime.source,
                 assertCurrent: runtime.assertSourceCurrent }),
@@ -242,6 +244,13 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                         operation: { operationId: initial.receipt.deployment.actionOperationId, kind: request.actionId, signal },
                         keys: described.keys, settleNative: project.settleNative,
                     }, async context => {
+                        if (!described.buildServices.length) {
+                            await publishRunningContent({ ...initial.content, steps: [
+                                ...initial.content.steps.filter(step => step.id !== 'pull'),
+                                { id: 'pull', label: nativeComposeActivationPhases.pull, state: 'running' },
+                            ] });
+                            sourceOutput.appendRedacted('stderr', Buffer.from(`${nativeComposeActivationPhases.pull}\n`));
+                        }
                         const { images, railpackBuilds } = await project.prepareImages({ servicePlatforms,
                             build: { noCacheServices, secretVariableNames: buildBindings.map(binding => binding.name),
                                 ...(railpackBuildVariableNames === undefined ? {} : { railpackBuildVariableNames,
@@ -258,7 +267,9 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                             serverId: expectedIdentity.homeServerIdentityId, signal, assertCurrent });
                         return { images, imageArchives, railpackBuilds };
                     });
-                    const content = DeploymentOwnServerContentV1Schema.parse({ ...initial.content, images, ownServer: {
+                    const steps = initial.content.steps.map(step => step.id === 'pull' && step.state === 'running'
+                        ? { ...step, state: 'succeeded' as const } : step);
+                    const content = DeploymentOwnServerContentV1Schema.parse({ ...initial.content, steps, images, ownServer: {
                         ...initial.content.ownServer, imageArchives, buildSecretRevisions: revisions,
                         ...(railpackBuilds === undefined ? {} : { railpackBuilds }),
                         ...(referenceAddresses.length ? { referenceAddresses } : {}) } });
@@ -277,7 +288,10 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             } finally { if (!committed) await source.abort(); }
         } catch (error) {
             const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'deployment_failed';
-            const captured = captureOwnServerDeploymentStageLog(initial.content, stageOutput);
+            const state = code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? 'outcome_unknown'
+                : signal.aborted ? 'cancelled' : 'failed';
+            const steps = initial.content.steps.map(step => step.id === 'pull' && step.state === 'running' ? { ...step, state } : step);
+            const captured = captureOwnServerDeploymentStageLog({ ...initial.content, steps }, stageOutput);
             const written = await host.writeTransition({ environmentId: initial.receipt.deployment.environmentId,
                 deploymentId: initial.receipt.deployment.id, receiptHeader: initial.deployment,
                 expectedRevision: initial.receipt.deployment.revision, state: 'running',

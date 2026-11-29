@@ -652,6 +652,56 @@ it.each([false, true])('erases after the joined target is removed only when no d
     expect(account).toEqual(retainedPlatform ? { id: f.owner.id } : null);
 });
 
+it.each(['unaccepted', 'accepted-before-start', 'started', 'serving', 'earlier-attempt'] as const)(
+    'deletes a failed-only own-server Environment only when the attempt never acquired native custody (%s)', async variant => {
+        const f = await fixture();
+        if (variant === 'earlier-attempt') await f.receipt('failed');
+        const receipt = await f.receipt('failed');
+        const accepted = deploymentAcceptedExecutionColumns(createDeploymentAcceptedExecution({
+            controller: { machineId: f.machine.id, installationId: f.machine.installationId! },
+        }));
+        const needsNoTeardown = variant === 'unaccepted' || variant === 'accepted-before-start';
+        await db.deployment.update({ where: { id: receipt.id }, data: { settledAt: new Date(),
+            ...(variant === 'accepted-before-start' || variant === 'started' ? accepted : {}),
+            ...(variant === 'started' ? { startedAt: new Date() } : {}) } });
+        if (variant === 'serving') {
+            const serving = await f.receipt('succeeded');
+            await db.deploymentTargetLink.update({ where: { id: f.link.id },
+                data: { activeDeploymentId: serving.id, state: 'deployed' } });
+        }
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const response = await app.inject({ method: 'POST',
+                url: `/v1/deployments/environments/${f.environment.id}/delete`,
+                headers: { 'x-test-user-id': f.owner.id }, payload: { ...f.base, teardownDeploymentIds: [receipt.id] } });
+            expect(response.statusCode, response.body).toBe(needsNoTeardown ? 200 : 409);
+            expect(response.json()).toMatchObject(needsNoTeardown ? { ok: true, detached: false }
+                : { ok: false, error: 'deployment_teardown_required' });
+        });
+        const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } });
+        expect(environment.deletedAt !== null).toBe(needsNoTeardown);
+
+        if (variant === 'started') {
+            const cleanup = await f.receipt('running', 'teardown');
+            await db.deployment.update({ where: { id: cleanup.id }, data: accepted });
+            const machineId = f.machine.id;
+            const installationId = f.machine.installationId!;
+            const body: Omit<DeploymentTransitionInputV1, 'proof'> = { serverId, environmentId: f.environment.id,
+                deploymentId: cleanup.id, expectedRevision: cleanup.revision, actionOperationId: cleanup.actionOperationId,
+                machineId, installationId, kind: 'settle', state: 'succeeded',
+                teardownProof: { targetLinkRevision: f.link.revision, machines: [{ machineId, installationId }], workloadAbsent: true,
+                    retainedProviderResource: false,
+                    steps: ['admit', 'settleDeploy', 'removeTarget', 'removeDomain', 'removeRelease', 'withdrawBindings', 'verify'] } };
+            const proof = signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId: f.owner.id,
+                deploymentTransition: { serverId, environmentId: f.environment.id, deploymentId: cleanup.id, actionOperationId: cleanup.actionOperationId,
+                    expectedRevision: cleanup.revision, requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) },
+            }, privateKey: f.keys.secretKey });
+            expect(await inTx(tx => transitionDeploymentInTx(tx, f.owner.id, { ...body, proof }))).toMatchObject({ ok: true });
+            expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, { ...f.base, requestKey: crypto.randomUUID(),
+                teardownDeploymentIds: [cleanup.id] }))).toMatchObject({ ok: true, detached: false });
+        }
+    },
+);
+
 it.each([false, true])('removes a never-deployed Environment through teardown without a receipt, and refuses other-target work (deployed=%s)', async deployed => {
     const f = await fixture();
     if (deployed) {

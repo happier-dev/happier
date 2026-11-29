@@ -13,6 +13,7 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { Text } from '@/components/ui/text/Text';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
+import { readDeploymentActionError } from './deploymentActionOutcome';
 import { keepNamesWhole } from '@/utils/text/keepNamesWhole';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -138,7 +139,8 @@ function DeploymentDispositionSheet(
   const domainInput = choice === 'remove' ? props.domains : undefined;
   const domains = useDeploymentEnvironmentDomains(domainInput?.controller ?? null, domainInput?.environmentId ?? null, PRESENTED);
   const domainsReady = !domainInput || domains.result.status === 'ready' || domains.result.status === 'empty';
-  const failure = refused?.failure ? presentActionFailureOutcome(refused.failure, 'deployment') : null;
+  const failure = refused ? presentActionFailureOutcome(refused.failure ?? { error: refused.code, errorCode: refused.code },
+    'deployment', t('common.requestFailed')) : null;
   // The owner's typed cause: a refusal the Action records as before any effect changed nothing. A stop then is the
   // request's, not a deployment's, so its deploy-time remedy ("The deployment was stopped…") never applies. A refusal
   // without that fact (a scope change after the effect ran) claims nothing.
@@ -146,7 +148,7 @@ function DeploymentDispositionSheet(
   const refusedReason = notAttempted && (refused?.code === 'cancelled' || !failure?.reason)
     ? props.provider ? t('projects.deployments.refusedNothingChanged', { place: keepNamesWhole(props.provider) })
       : t('projects.deployments.nothingChanged')
-    : failure?.reason;
+    : failure?.reason ?? t('common.requestFailed');
   const volumeFailure = volumeError ? presentActionFailureOutcome(volumeError, 'deployment') : null;
   const platform = props.provider ? keepNamesWhole(props.provider) : null;
   const resourceName = resource ? keepNamesWhole(resource.name) : null;
@@ -182,7 +184,7 @@ function DeploymentDispositionSheet(
         // The person types the volume's own name (R15-D9: never Compose's 70-character project prefix); having typed
         // it, the request carries the exact volume it confirmed.
         ? { name: volume.name, disposition: 'delete', confirmation: volume.name }
-        : { name: volume.name, disposition: 'keep' }) : undefined);
+        : { name: volume.name, disposition: 'keep' }) : undefined).catch(readDeploymentActionError);
     setBusy(false);
     if (outcome.kind === 'deleted' || outcome.kind === 'unlinked') {
       onClose();
@@ -467,6 +469,7 @@ function DeploymentDispositionSheet(
       {refused ? (
         <SurfaceStateCard
           testID="project-deployments.disposition.refused"
+          accessibilitySemantics="alert"
           size="line"
           kind="error"
           // Titled by what was chosen: deleting a provider resource names that resource, never an unlink.
@@ -477,7 +480,7 @@ function DeploymentDispositionSheet(
               ? t('projects.deployments.unlinkRefused', { machine: resourceName ?? machine })
               : t('projects.deployments.deleteRefused', { name: props.name })
           }
-          reason={refusedReason ?? undefined}
+          reason={refusedReason}
           action={blockedId && props.recovery ? { label: t('projects.deployments.history'),
             testID: 'project-deployments.disposition.history', onPress: () => { props.onClose(); props.recovery!.onHistory(); } }
             // Nothing happened: the person is back on this same review and confirms again from here.

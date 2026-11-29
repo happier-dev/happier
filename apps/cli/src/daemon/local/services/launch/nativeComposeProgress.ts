@@ -2,18 +2,40 @@ type NativeOutputStream = 'stdout' | 'stderr';
 type NativeOutputSink = (stream: NativeOutputStream, chunk: Uint8Array) => void;
 
 const resourcePrefixes = [Buffer.from(' Network '), Buffer.from(' Volume ')];
+const containerPrefix = Buffer.from(' Container ');
+
+export const nativeComposeActivationPhases = {
+    pull: 'Acquire images',
+    create: 'Create containers',
+    start: 'Start containers',
+    health: 'Check health',
+} as const;
+export type NativeComposeActivationPhase = keyof typeof nativeComposeActivationPhases;
+export type NativeComposeActivationProgress = (phase: NativeComposeActivationPhase) => void;
+
+const containerPhases = new Map<string, NativeComposeActivationPhase>([
+    ['Creating', 'create'], ['Created', 'create'], ['Recreating', 'create'], ['Recreated', 'create'],
+    ['Starting', 'start'], ['Started', 'start'], ['Waiting', 'health'], ['Healthy', 'health'],
+]);
 
 /** Compose 5.6.0 repeats resource progress notifications even with JSON progress.
  * Normalize those events at the native adapter, before the byte-preserving log
  * writer. State belongs to one command; diagnostics and application bytes pass
  * through unchanged, including repeated lines.
  */
-export function createNativeComposeProgressOutput(append: NativeOutputSink) {
+export function createNativeComposeProgressOutput(append: NativeOutputSink, onPhase?: NativeComposeActivationProgress) {
+    const prefixes = onPhase ? [...resourcePrefixes, containerPrefix] : resourcePrefixes;
     const transitions = new Map<string, string>();
     let pending = Buffer.alloc(0);
     let passthrough = false;
     const emitLine = (line: Buffer) => {
-        const event = /^ (Network|Volume) (\S+) (Creating|Created|Removing|Removed)[ \t]*(?:\r?\n)?$/u.exec(line.toString('utf8'));
+        const text = line.toString('utf8');
+        if (onPhase) {
+            const container = /^ Container \S+ (\w+)[ \t]*(?:\r?\n)?$/u.exec(text);
+            const phase = container ? containerPhases.get(container[1]) : undefined;
+            if (phase) onPhase(phase);
+        }
+        const event = /^ (Network|Volume) (\S+) (Creating|Created|Removing|Removed)[ \t]*(?:\r?\n)?$/u.exec(text);
         if (event) {
             const resource = `${event[1]} ${event[2]}`;
             if (transitions.get(resource) === event[3]) return;
@@ -38,7 +60,7 @@ export function createNativeComposeProgressOutput(append: NativeOutputSink) {
                 }
                 const line = pending.length ? Buffer.concat([pending, part]) : Buffer.from(part);
                 pending = Buffer.alloc(0);
-                const candidate = resourcePrefixes.some(prefix => {
+                const candidate = prefixes.some(prefix => {
                     const length = Math.min(prefix.length, line.length);
                     return prefix.subarray(0, length).equals(line.subarray(0, length));
                 });

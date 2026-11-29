@@ -2174,6 +2174,37 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
+  it('shows an accessible refusal when Delete returns only a typed cleanup code', async () => {
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
+      targetLink: { ...item.targetLink, activeDeploymentId: undefined } })) };
+    const { controller } = controllerFor({ detail, history: [] });
+    const { ModalProvider } = await import('@/modal');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const actions = createDeploymentActions(lifetime, scope.projectSourceId);
+    const deleteEnvironment = vi.fn(async () => ({ ok: false as const, error: 'deployment_teardown_required' as const }));
+    try {
+      const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+        environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} lifetime={lifetime}
+        disposition={{ ...actions, deleteEnvironment }} /></ModalProvider>);
+      await waitForContent(screen, 'project-deployments.environment.menu');
+      await screen.pressByTestIdAsync('project-deployments.environment.menu');
+      await waitForContent(screen, 'project-deployments.environment.menu.delete');
+      await screen.pressByTestIdAsync('project-deployments.environment.menu.delete');
+      await waitForHomeGovernance(() =>
+        expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
+      await waitForHomeGovernance(() => {
+        expect(deleteEnvironment).toHaveBeenCalledOnce();
+        expect(screen.getTextContent()).toContain('Review Stop and remove before deleting it');
+        expect(screen.findAllByProps({ accessibilityRole: 'alert' }).some(alert =>
+          alert.findAllByProps({ testID: 'project-deployments.disposition.refused' }).length > 0)).toBe(true);
+      });
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
   it('shows the stored definition on Overview in the kept order (dEnvOv KEEP item 3, owner-approved 11-13)', async () => {
     const base = environmentDetailForHome();
     const detail = { ...base, content: { ...base.content, definition: {

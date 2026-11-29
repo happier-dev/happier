@@ -14,7 +14,8 @@ import { deploymentFailure, admitDeploymentDefinitionMachinesInTx, readDeploymen
     type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
     type DeploymentEnvironmentRow, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
-import { deploymentInProgressStates } from './deploymentAcceptedExecution';
+import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
+import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deploymentAcceptedExecution';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx } from './deploymentPublication';
@@ -115,13 +116,23 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
     const state = readDeploymentTargetLinkState(link);
     if (teardownDeploymentIds === undefined && state === 'none' && link.deletedAt && !link.activeDeploymentId
         && link.sourceKind === 'host' && link.targetKind === 'ownServer' && link.machines.length > 0) return true;
-    const subjects = await readDeploymentTeardownSubjectsInTx(tx, link, teardown.accepted, runtimeTargetLinkId, knownLinks);
-    if (!teardown.latest) return state === 'configured' && !link.activeDeploymentId;
-    const { proof } = teardown;
+    const { latest, proof } = teardown;
+    if (state === 'configured' && !link.activeDeploymentId) {
+        if (!latest) return true;
+        // A native rollout must publish running before any build or activation.
+        // A settled first-deploy refusal on a fresh link never held native custody.
+        if (isOwnServerDeploymentTarget(link) && !link.predecessorTargetLinkId
+            && latest.operation === 'deploy' && latest.state === 'failed' && latest.settledAt && !latest.startedAt) {
+            const earlier = await tx.deployment.findFirst({ where: { environmentId: link.environmentId, targetLinkId: link.id,
+                id: { not: latest.id }, state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } }, select: { id: true } });
+            if (!earlier) return true;
+        }
+    }
     if (!proof || link.activeDeploymentId
         || state !== 'detached' && state !== (proof.retainedProviderResource ? 'provisioned' : 'configured')) return false;
     // Signed settlement advances once; canonical unlink/delete advances once
     // more. Only a retained read consumes that disposition, never new admission.
+    const subjects = await readDeploymentTeardownSubjectsInTx(tx, link, teardown.accepted, runtimeTargetLinkId, knownLinks);
     const dispositionRevision = teardownDeploymentIds === undefined && link.deletedAt !== null ? 1 : 0;
     const subject = { teardownDeploymentIds, targetLinkRevision: link.revision - 1 - dispositionRevision, machines: subjects };
     // Erasure consumes completed disposition for the tombstone. Later changes to

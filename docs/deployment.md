@@ -2040,8 +2040,11 @@ recovery choice consume that same consequence. Historical evidence
 needs no additional request. In 0.3 development, the receipt hook also joins the
 Environment's runtime pointer with its shared retained-history page. That page
 opens visible receipt contents in one Account batch, projecting revision and
-recorded failure into each attempt's title. The receipt projection derives the
-previous retained version, retained predecessor count and rollback choice from
+recorded failure into each attempt's title. Image-only own-server Compose
+deploys publish image acquisition, observed container creation and startup,
+and health verification through the private receipt's existing step list.
+History and Overview consume the receipt step list. The receipt projection
+derives the previous retained version, retained predecessor count and rollback choice from
 that same page, using the selection shared with native release retention. The
 retention setting is capacity, not an observed count. A rollback choice cannot
 be the serving receipt or another receipt of its revision. Pending, failed and
@@ -2542,7 +2545,10 @@ The development-source final-disposition Actions are
 `deployments.targets.unlink` and `deployments.environments.delete`. Both use
 Environment-scoped policy and irreversible consequence review; Agent callers
 require approval by default. A resource-free configured association can be
-unlinked directly. An owned or active association requires a current, complete,
+removed directly. For an own-server link with no predecessor or active
+deployment, a sole settled deploy that failed before recording its start is
+resource-free. The disposition owner still checks pending work and live Domains
+during admission. An owned or active association requires a current, complete,
 settled teardown receipt, including its selected retention choices, or explicit
 `detachKeepRunning`. Queued/running receipts and pending deployment intent
 must settle through their existing owners first. An `outcome_unknown` receipt

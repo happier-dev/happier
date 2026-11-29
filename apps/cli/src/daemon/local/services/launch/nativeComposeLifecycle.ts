@@ -63,7 +63,7 @@ import { RESTIC_RUNTIME_V1 } from '@happier-dev/deployments';
 import { createNativeComposeActivatedProject } from './nativeComposeActivatedProject';
 import { readNativeComposePorts } from './nativeComposePorts';
 import { projectNativeComposeConfigurationDetails } from './nativeComposeConfigurationDetails';
-import { createNativeComposeProgressOutput } from './nativeComposeProgress';
+import { createNativeComposeProgressOutput, type NativeComposeActivationProgress } from './nativeComposeProgress';
 import { attachNativeComposeReferenceNetworks, prepareNativeComposeReferenceNetwork,
     readNativeComposeReferenceConsumers, readNativeComposeReferenceNetwork } from './nativeComposeReferenceNetwork';
 import { projectNativeComposeAppEnrollments, type NativeComposeAppEnrollment } from './nativeComposeAppEnrollments';
@@ -224,6 +224,7 @@ export type NativeComposeEnvironmentProject = Readonly<{
     }>>;
     activate(input: Readonly<{ render: NativeComposeProjectRender; context: MachineNativeEffectContext; signal?: AbortSignal;
         volumeRebind?: Readonly<{ volume: string; physicalName: string; runningServices: readonly string[] }>;
+        onPhase?: NativeComposeActivationProgress;
         cleanupOnFailure?: 'abandon-images' | 'retain-images'; onIncumbentServicesChanged?(services: readonly string[]): Promise<void> }>): Promise<NativeComposeActivatedProject>;
     settleNative(): Promise<void>;
     dispose(): Promise<void>;
@@ -966,14 +967,14 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         } catch (error) { attachment?.dispose(); throw error; }
     };
     const runAuthorized = async (launch: HostAuthorizedPluginExecLaunch, signal?: AbortSignal, checkExit = true,
-        authority?: NativeComposeEffectAuthority) => {
+        authority?: NativeComposeEffectAuthority, onPhase?: NativeComposeActivationProgress) => {
         assertOpen(signal);
         if (!launch.cwd) return nativeRefusal('native_compose_cwd_unavailable');
         await launch.recheckInputs?.();
         const tuple = authorizedPrefixes.get(launch) ?? nativeRefusal('native_service_admission_required');
         const stageOutput = authority ? input.stageOutput : undefined;
         const progress = stageOutput && launch.args[tuple.prefix.length] === 'compose'
-            ? createNativeComposeProgressOutput(stageOutput.appendRedacted) : undefined;
+            ? createNativeComposeProgressOutput(stageOutput.appendRedacted, onPhase) : undefined;
         let output: Awaited<ReturnType<ProjectNativeToolchainIo['run']>>;
         try { output = await input.io.run({ command: launch.command, args: launch.args, cwd: launch.cwd,
             env: tuple.env, ...(launch.stdin ? { stdin: launch.stdin } : {}), ...(signal ? { signal } : {}),
@@ -1397,6 +1398,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         const acquired = new Map(capture.localImages);
         if (input.storage?.sharedData && current.sharedData) await assertNativeComposeSharedDataPaths({
             storage: input.storage.sharedData, paths: current.sharedData.paths });
+        request.onPhase?.('pull');
         for (const service of current.services) {
             const image = pin(service);
             const local = await identity.acquire(image, { references: localReferences(service), acquisition: input.imageAcquisition, authority,
@@ -1865,7 +1867,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 // Native up can start the candidate before its health wait settles.
                 // From this effect onward, the stopped incumbent no longer proves an outage.
                 if (incumbentQuiesced) await request.onIncumbentServicesChanged?.([]);
-                await runAuthorized(launch, request.signal, true, authority);
+                await runAuthorized(launch, request.signal, true, authority, request.onPhase);
                 if (runningServices?.length) {
                     // Supported Compose builds expose --wait on up but not start.
                     // Resume the admitted running set without recreating containers
@@ -1877,6 +1879,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 }
                 input.onReferenceAddresses?.(launch.deploymentReferenceAddresses ?? []);
                 input.onTelemetryProjection?.(telemetryProjection);
+                request.onPhase?.('health');
                 if (selectiveHealth && !runningServices) {
                     // Compose 2.39.4 start.go:72-107 waits on every service in
                     // the selected project. up.go:60-67 makes --no-deps select

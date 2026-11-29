@@ -249,8 +249,17 @@ describe('admitted builder receipt production', () => {
             basis.runtimeProjections = [{ ...basis.runtimeProjections![0], ...member }];
             environment.targetLinks[0].targetLink.machines = [host.machineId];
             environment.targetLinks[0].targetLink.members = [{ ...member, state: 'active' }];
+            let pullPublishedBeforeNativePull = false;
             const prepared = requiresOwnServerBuildReceipt(receipt.content)
-                ? await buildOwnServerDeploymentReceipt(host, request) : null;
+                ? await buildOwnServerDeploymentReceipt({ ...host, async writeTransition(input) {
+                    if (input.content.steps.some(step => step.id === 'pull' && step.state === 'running')
+                        && !nativeRequests.some(call => call.args[0] === 'image' && call.args[1] === 'pull')) {
+                        pullPublishedBeforeNativePull = true;
+                    }
+                    return host.writeTransition(input);
+                } }, request) : null;
+            expect(pullPublishedBeforeNativePull).toBe(true);
+            expect(receipt.content.steps).toContainEqual(expect.objectContaining({ id: 'pull', state: 'succeeded' }));
             expect(prepared, JSON.stringify({ prepared, failure: receipt.content.failure,
                 native: nativeRequests.map(call => call.args.slice(0, 4)) })).toMatchObject({ ok: true, state: 'running' });
             expect(isOwnServerBuildReceiptComplete(receipt.content)).toBe(true);

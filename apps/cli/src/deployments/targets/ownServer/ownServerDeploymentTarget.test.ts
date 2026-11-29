@@ -410,6 +410,7 @@ describe('own-server target at the Action host boundary', () => {
         await writeFile(join(repository, 'compose.yaml'), JSON.stringify({ services: { app: { image: image.registryReference,
             ...(exactProductionPromotion ? { build: { context: '.' } } : {}),
             ...(scenario === 'iroh_publication_host_network' ? { network_mode: 'host' } : {}),
+            ...(scenario === 'runtime_stage' ? { healthcheck: { test: ['CMD', 'true'] } } : {}),
             privileged: true, restart: 'on-failure', deploy: { replicas: scenario === 'public_restore_drill' ? 1 : 2,
                 resources: { limits: { cpus: '1.0', memory: '128M' } } },
             ...(startFirst || replacesStartFirst || scenario.startsWith('joining_current') ? { healthcheck: { test: ['CMD', 'true'] }, stop_grace_period: '17s' } : scenario === 'routing_review' || previewCopy ? {} : {
@@ -802,6 +803,7 @@ describe('own-server target at the Action host boundary', () => {
         let firewallElevationAvailable = true;
         let definitionEditedAfterAdmission = false;
         let transitionWrites = 0;
+        const runningComposePhases = new Set<string>();
         let failCandidateImageAcquisition = scenario === 'cleanup_source_failure';
         let migrationBackupActivationCount: number | undefined;
         const routeWrites: number[] = [];
@@ -955,6 +957,10 @@ describe('own-server target at the Action host boundary', () => {
                     || scenario === 'transition_log_reason' && transitionWrites === 2) {
                     return projectDeploymentTransitionOutcomeUnknownForHost({ response: { status: 503,
                         data: { error: 'database_transaction_conflict_exhausted' } } });
+                }
+                if (scenario === 'runtime_stage') {
+                    const header = createDeploymentReceiptArtifactHeaderV1('Deploy', input.content);
+                    for (const step of header.steps ?? []) if (step.state === 'running') runningComposePhases.add(step.id);
                 }
                 if (scenario === 'runtime_stage' || scenario === 'member_cost' || scenario === 'candidate_pending_check_zero'
                     || migrationBackup)
@@ -4780,6 +4786,10 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             }
             if (scenario === 'runtime_stage') {
                 phase('capture-read');
+                const phases = ['pull', 'create', 'start', 'health'];
+                const historyHeader = createDeploymentReceiptArtifactHeaderV1('Deploy', receipt.content);
+                expect(historyHeader.steps).toEqual(phases.map(id => expect.objectContaining({ id, state: 'succeeded' })));
+                expect([...runningComposePhases]).toEqual(phases);
                 expect(receipt.content.ownServer?.referenceAddresses).toEqual([{
                     machineId: 'machine-a', installationId: 'installation-a', phase: 'runtime', name: 'RUNNING_SERVICE_URL',
                     source: { kind: 'reference', environmentId: environment.environment.id, export: 'application', via: 'auto' },

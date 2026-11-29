@@ -649,6 +649,9 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 process.stderr.write(' '+resource+' '+transition+' \n');
             }
         }
+        for (const transition of ['Creating', 'Created', 'Starting', 'Started', 'Waiting', 'Healthy']) {
+            process.stderr.write(' Container '+project+'-app-1 '+transition+' \n');
+        }
         const value = Object.values(model.services).map(service => service.environment?.[state.stageOutputEnvironmentKey])
             .find(value => typeof value === 'string' && value.length > 0);
         if (!value) throw new Error('fixture_stage_environment_missing');
