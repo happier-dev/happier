@@ -21,7 +21,7 @@ import {
     acquireAccountEncryptionTransitionFenceInTx,
 } from "@/app/encryption/accountEncryptionTransition";
 import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import {
     getDbProviderFromEnv,
@@ -1124,7 +1124,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         });
     }
 
-    async function persistCreateInTx(tx: Tx, params: ReviewCommentCanonicalCreateParams, publisher = publishReviewCommentChangeInTx): Promise<ReviewCommentCanonicalCreateResult> {
+    function prepareCanonicalWrite(params: ReviewCommentCanonicalCommitParams) {
         const comment = ReviewCommentStructuralV1Schema.parse(params.comment);
         const event = ReviewCommentEventV1Schema.parse(params.event);
         const mode = storageMode(params);
@@ -1135,25 +1135,12 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             eventEnvelope: params.eventEnvelope,
             storageMode: mode,
         }));
-        const existingRows = await tx.$queryRaw<ReviewCommentRow[]>(
-            createMutationLookupQuery(params.reviewAccess?.ownerAccountId ?? params.accountId, params.createClientMutationId),
-        );
-        const existing = existingRows[0];
-        if (existing) {
-            const replay = resolveCanonicalCreateReplay(existing, params.createRequestFingerprint);
-            if (params.appearance && replay.comment.structural.reviewId) await recordAppearanceInTx(tx, { ...params.appearance, reviewId: replay.comment.structural.reviewId, commentId: replay.comment.structural.id }, true, publisher);
-            return replay;
-        }
+        return { comment, event, values, eventEnvelopeJson };
+    }
 
+    function canonicalCommentCreateData(prepared: ReturnType<typeof prepareCanonicalWrite>, identity?: Pick<ReviewCommentCanonicalCreateParams, 'createClientMutationId' | 'createRequestFingerprint'>) {
+        const { comment, values } = prepared;
         const key = findingScopeKey(comment);
-        if (key) {
-            const rows = await tx.$queryRaw<ReviewCommentRow[]>(findingLookupQuery(params.accountId, key, comment));
-            if (rows[0]) {
-                const found = rowToSource(rows[0]);
-                if (params.appearance && found.structural.reviewId) await recordAppearanceInTx(tx, { ...params.appearance, reviewId: found.structural.reviewId, commentId: found.structural.id }, true, publisher);
-                return { comment: found, replayed: true };
-            }
-        }
         const data = {
             id: comment.id,
             accountId: comment.accountId,
@@ -1171,8 +1158,8 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             runId: comment.runId,
             engineId: comment.engineId,
             findingId: comment.findingId,
-            createClientMutationId: params.createClientMutationId,
-            createRequestFingerprint: params.createRequestFingerprint,
+            createClientMutationId: identity?.createClientMutationId ?? null,
+            createRequestFingerprint: identity?.createRequestFingerprint ?? null,
             threadId: comment.threadId,
             parentCommentId: comment.parentCommentId,
             state: comment.state,
@@ -1197,6 +1184,49 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             createdAt: BigInt(comment.createdAt),
             updatedAt: BigInt(comment.updatedAt),
         };
+        return data;
+    }
+
+    function prepareCanonicalCreate(params: ReviewCommentCanonicalCreateParams) {
+        const prepared = prepareCanonicalWrite(params);
+        return { ...prepared, key: findingScopeKey(prepared.comment), data: canonicalCommentCreateData(prepared, params) };
+    }
+
+    async function insertCanonicalEventsInTx(tx: Tx, writes: readonly ReturnType<typeof prepareCanonicalWrite>[]): Promise<void> {
+        const rows = writes.map(({ event, eventEnvelopeJson }) => Prisma.sql`(
+            ${event.eventId}, ${event.commentId}, ${event.accountId}, ${event.projectId ?? null}, ${stringifyOptionalJson(event.workspace)},
+            ${event.eventKind}, ${eventEnvelopeJson}, ${event.bulkActionId ?? null}, ${eventClientMutationId(event)},
+            ${stringifyJson(event.actor)}, ${event.authorDeviceId ?? null}, ${event.clientLamport ?? null},
+            ${event.serverRevision}, ${event.createdAt})`);
+        for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: row => row.values.length })) {
+            await tx.$executeRaw(Prisma.sql`INSERT INTO review_comment_events (
+                event_id, comment_id, account_id, project_id, workspace_json, event_kind, event_envelope_json,
+                bulk_action_id, client_mutation_id, actor_json, author_device_id, client_lamport, server_revision, created_at
+            ) VALUES ${Prisma.join(chunk)}`);
+        }
+    }
+
+    async function persistCreateInTx(tx: Tx, params: ReviewCommentCanonicalCreateParams, publisher = publishReviewCommentChangeInTx): Promise<ReviewCommentCanonicalCreateResult> {
+        const prepared = prepareCanonicalCreate(params);
+        const { comment, key, data } = prepared;
+        const existingRows = await tx.$queryRaw<ReviewCommentRow[]>(
+            createMutationLookupQuery(params.reviewAccess?.ownerAccountId ?? params.accountId, params.createClientMutationId),
+        );
+        const existing = existingRows[0];
+        if (existing) {
+            const replay = resolveCanonicalCreateReplay(existing, params.createRequestFingerprint);
+            if (params.appearance && replay.comment.structural.reviewId) await recordAppearanceInTx(tx, { ...params.appearance, reviewId: replay.comment.structural.reviewId, commentId: replay.comment.structural.id }, true, publisher);
+            return replay;
+        }
+
+        if (key) {
+            const rows = await tx.$queryRaw<ReviewCommentRow[]>(findingLookupQuery(params.accountId, key, comment));
+            if (rows[0]) {
+                const found = rowToSource(rows[0]);
+                if (params.appearance && found.structural.reviewId) await recordAppearanceInTx(tx, { ...params.appearance, reviewId: found.structural.reviewId, commentId: found.structural.id }, true, publisher);
+                return { comment: found, replayed: true };
+            }
+        }
         if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") {
             // SQLite admits one writer, so the lookup above observes the winning write.
             await tx.reviewComment.create({ data });
@@ -1216,19 +1246,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                 return result;
             }
         }
-        await tx.$executeRaw(Prisma.sql`
-            INSERT INTO review_comment_events (
-                event_id, comment_id, account_id, project_id, workspace_json, event_kind, event_envelope_json,
-                bulk_action_id, client_mutation_id, actor_json, author_device_id, client_lamport,
-                server_revision, created_at
-            ) VALUES (
-                ${event.eventId}, ${event.commentId}, ${event.accountId}, ${event.projectId ?? null}, ${stringifyOptionalJson(event.workspace)},
-                ${event.eventKind}, ${eventEnvelopeJson}, ${event.bulkActionId ?? null},
-                ${eventClientMutationId(event)}, ${stringifyJson(event.actor)},
-                ${event.authorDeviceId ?? null}, ${event.clientLamport ?? null},
-                ${event.serverRevision}, ${event.createdAt}
-            )
-        `);
+        await insertCanonicalEventsInTx(tx, [prepared]);
         if (params.appearance && comment.reviewId) await recordAppearanceInTx(tx, { ...params.appearance, reviewId: comment.reviewId, commentId: comment.id }, false);
         await publisher(tx, comment);
         return { comment: canonicalSource(params), replayed: false };
@@ -1242,10 +1260,8 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         });
     }
 
-    async function persistCommitInTx(tx: Tx, params: ReviewCommentCanonicalCommitParams, revisions: ReadonlyMap<string, number>, publisher = publishReviewCommentChangeInTx): Promise<void> {
-        const comment = ReviewCommentStructuralV1Schema.parse(params.comment);
-        const event = ReviewCommentEventV1Schema.parse(params.event);
-        const mode = storageMode(params);
+    function assertCanonicalCommitRevision(params: ReviewCommentCanonicalCommitParams, revisions: ReadonlyMap<string, number>) {
+        const comment = params.comment;
         if (params.parentCurrentness && revisions.get(params.parentCurrentness.commentId) !== params.parentCurrentness.serverRevision) {
             throw new ReviewCommentOperationError("review_comment_conflict", "Review comment parent revision is stale");
         }
@@ -1256,49 +1272,59 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         if (existing !== undefined && existing !== comment.serverRevision - 1) {
             throw new ReviewCommentOperationError("review_comment_conflict", "Review comment serverRevision is stale");
         }
-        const values = canonicalCommentValues(comment, params.sensitiveEnvelope, mode);
-        const eventEnvelopeJson = stringifyJson(bindReviewCommentEventSensitiveForStorage({
-            event, requestBinding: params.requestBinding, eventEnvelope: params.eventEnvelope, storageMode: mode,
-        }));
+        return existing;
+    }
+
+    function canonicalUpdateFields({ comment, values }: ReturnType<typeof prepareCanonicalWrite>) {
+        return {
+            review_id: comment.reviewId ?? null,
+            round_ordinal: comment.roundOrdinal ?? null,
+            project_id: comment.projectId ?? null,
+            workspace_json: stringifyOptionalJson(comment.workspace),
+            finding_identity: comment.findingIdentity ?? null,
+            finding_severity: comment.findingSeverity ?? null,
+            reviewed_fingerprint: comment.reviewedFingerprint ?? null,
+            review_triage_status: comment.reviewTriageStatus ?? null,
+            workspace_id: comment.workspaceId ?? null,
+            session_id: comment.sessionId ?? null,
+            run_id: comment.runId ?? null,
+            engine_id: comment.engineId ?? null,
+            finding_id: comment.findingId ?? null,
+            thread_id: comment.threadId,
+            parent_comment_id: comment.parentCommentId ?? null,
+            state: comment.state,
+            flags_json: values.flagsJson,
+            anchor_json: values.anchorJson,
+            anchor_file_path: values.anchorFilePath,
+            anchor_folder_path: values.anchorFolderPath,
+            snapshot_envelope_json: values.snapshotEnvelopeJson,
+            body_envelope_json: values.bodyEnvelopeJson,
+            body_version: comment.bodyVersion,
+            author_json: values.authorJson,
+            edits_json: values.editsJson,
+            dispositions_json: values.dispositionsJson,
+            evidence_json: values.evidenceJson,
+            transitions_json: values.transitionsJson,
+            fingerprint_json: values.fingerprintJson,
+            linked_refs_json: values.linkedRefsJson,
+            suggested_fix_json: values.suggestedFixJson,
+            metadata_json: values.metadataJson,
+            tombstone_json: values.tombstoneJson,
+            server_revision: comment.serverRevision,
+            updated_at: comment.updatedAt,
+        };
+    }
+
+    async function persistCommitInTx(tx: Tx, params: ReviewCommentCanonicalCommitParams, revisions: ReadonlyMap<string, number>, publisher = publishReviewCommentChangeInTx): Promise<void> {
+        const prepared = prepareCanonicalWrite(params);
+        const { comment, values } = prepared;
+        const existing = assertCanonicalCommitRevision(params, revisions);
 
         if (existing) {
             const updated = await tx.$executeRaw(Prisma.sql`
                 UPDATE review_comments
-                SET review_id = ${comment.reviewId ?? null},
-                    round_ordinal = ${comment.roundOrdinal ?? null},
-                    project_id = ${comment.projectId ?? null},
-                    workspace_json = ${stringifyOptionalJson(comment.workspace)},
-                    finding_identity = ${comment.findingIdentity ?? null},
-                    finding_severity = ${comment.findingSeverity ?? null},
-                    reviewed_fingerprint = ${comment.reviewedFingerprint ?? null},
-                    review_triage_status = ${comment.reviewTriageStatus ?? null},
-                    workspace_id = ${comment.workspaceId ?? null},
-                    session_id = ${comment.sessionId ?? null},
-                    run_id = ${comment.runId ?? null},
-                    engine_id = ${comment.engineId ?? null},
-                    finding_id = ${comment.findingId ?? null},
-                    thread_id = ${comment.threadId},
-                    parent_comment_id = ${comment.parentCommentId ?? null},
-                    state = ${comment.state},
-                    flags_json = ${values.flagsJson},
-                    anchor_json = ${values.anchorJson},
-                    anchor_file_path = ${values.anchorFilePath},
-                    anchor_folder_path = ${values.anchorFolderPath},
-                    snapshot_envelope_json = ${values.snapshotEnvelopeJson},
-                    body_envelope_json = ${values.bodyEnvelopeJson},
-                    body_version = ${comment.bodyVersion},
-                    author_json = ${values.authorJson},
-                    edits_json = ${values.editsJson},
-                    dispositions_json = ${values.dispositionsJson},
-                    evidence_json = ${values.evidenceJson},
-                    transitions_json = ${values.transitionsJson},
-                    fingerprint_json = ${values.fingerprintJson},
-                    linked_refs_json = ${values.linkedRefsJson},
-                    suggested_fix_json = ${values.suggestedFixJson},
-                    metadata_json = ${values.metadataJson},
-                    tombstone_json = ${values.tombstoneJson},
-                    server_revision = ${comment.serverRevision},
-                    updated_at = ${comment.updatedAt}
+                SET ${Prisma.join(Object.entries(canonicalUpdateFields(prepared)).map(([column, value]) =>
+                    Prisma.sql`${Prisma.raw(column)} = ${value}`))}
                 WHERE ${commentAccessPredicate(params)} AND id = ${comment.id} AND server_revision = ${comment.serverRevision - 1}
             `);
             if (updated !== 1) throw new ReviewCommentOperationError("review_comment_conflict", "Review comment serverRevision changed before persistence");
@@ -1327,18 +1353,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             `);
         }
 
-        await tx.$executeRaw(Prisma.sql`
-            INSERT INTO review_comment_events (
-                event_id, comment_id, account_id, project_id, workspace_json, event_kind, event_envelope_json,
-                bulk_action_id, client_mutation_id, actor_json, author_device_id, client_lamport,
-                server_revision, created_at
-            ) VALUES (
-                ${event.eventId}, ${event.commentId}, ${event.accountId}, ${event.projectId ?? null}, ${stringifyOptionalJson(event.workspace)},
-                ${event.eventKind}, ${eventEnvelopeJson}, ${event.bulkActionId ?? null},
-                ${eventClientMutationId(event)}, ${stringifyJson(event.actor)}, ${event.authorDeviceId ?? null},
-                ${event.clientLamport ?? null}, ${event.serverRevision}, ${event.createdAt}
-            )
-        `);
+        await insertCanonicalEventsInTx(tx, [prepared]);
         await publisher(tx, comment);
     }
 
@@ -1393,10 +1408,182 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         });
     }
 
+    async function readCreateBatchRowsInTx(tx: Tx, params: readonly ReviewCommentCanonicalCreateParams[]): Promise<ReviewCommentRow[]> {
+        const rows: ReviewCommentRow[] = [];
+        const mutations = new Map<string, Set<string>>();
+        const findings = new Map<string, Set<string>>();
+        for (const item of params) {
+            const accountId = item.reviewAccess?.ownerAccountId ?? item.accountId;
+            const ids = mutations.get(accountId) ?? new Set<string>();
+            ids.add(item.createClientMutationId); mutations.set(accountId, ids);
+            if (item.comment.reviewId && findingScopeKey(item.comment)) {
+                const identities = findings.get(item.comment.reviewId) ?? new Set<string>();
+                identities.add(item.comment.findingIdentity!); findings.set(item.comment.reviewId, identities);
+            }
+        }
+        for (const [accountId, ids] of mutations) {
+            for (const chunk of portableQueryChunks({ values: [...ids], bindingsPerValue: 1, fixedBindings: 1 })) {
+                rows.push(...await tx.$queryRaw<ReviewCommentRow[]>(Prisma.sql`SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)}
+                    FROM review_comments WHERE account_id = ${accountId} AND create_client_mutation_id IN (${Prisma.join(chunk)})`));
+            }
+        }
+        for (const [reviewId, identities] of findings) {
+            for (const chunk of portableQueryChunks({ values: [...identities], bindingsPerValue: 1, fixedBindings: 1 })) {
+                rows.push(...await tx.$queryRaw<ReviewCommentRow[]>(Prisma.sql`SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)}
+                    FROM review_comments WHERE review_id = ${reviewId} AND finding_identity IN (${Prisma.join(chunk)}) AND parent_comment_id IS NULL`));
+            }
+        }
+        return rows;
+    }
+
+    /** Every appearance writer holds its Review parent, so one set read owns replay detection. */
+    async function recordAppearancesInTx(tx: Tx, appearances: readonly Readonly<{ appearance: ReviewCommentAppearanceV1; publish: boolean }>[],
+        publisher: typeof publishReviewCommentChangeInTx): Promise<void> {
+        if (appearances.length === 0) return;
+        const key = (commentId: string, roundOrdinal: number, sourceKey: string) => JSON.stringify([commentId, roundOrdinal, sourceKey]);
+        const pending = new Map(appearances.map(item => [key(item.appearance.commentId, item.appearance.roundOrdinal, appearanceSourceKey(item.appearance)), item]));
+        for (const ids of portableQueryChunks({ values: [...new Set(appearances.map(item => item.appearance.commentId))], bindingsPerValue: 1 })) {
+            const rows = await tx.$queryRaw<Array<{ comment_id: string; round_ordinal: number | bigint; source_key: string }>>(Prisma.sql`
+                SELECT comment_id, round_ordinal, source_key FROM review_comment_appearances WHERE comment_id IN (${Prisma.join(ids)})`);
+            for (const row of rows) pending.delete(key(row.comment_id, toNumber(row.round_ordinal), row.source_key));
+        }
+        const inserts = [...pending.values()];
+        const rows = inserts.map(({ appearance }) => Prisma.sql`(${appearance.reviewId}, ${appearance.commentId}, ${appearance.roundOrdinal},
+            ${appearanceSourceKey(appearance)}, ${appearance.runId}, ${appearance.reviewerId}, ${appearance.machineId ?? null}, ${appearance.sessionId ?? null})`);
+        for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: row => row.values.length })) {
+            await tx.$executeRaw(Prisma.sql`INSERT INTO review_comment_appearances
+                (review_id, comment_id, round_ordinal, source_key, run_id, reviewer_id, machine_id, session_id) VALUES ${Prisma.join(chunk)}`);
+        }
+        for (const ids of portableQueryChunks({ values: [...new Set(inserts.filter(item => item.publish).map(item => item.appearance.commentId))], bindingsPerValue: 1 })) {
+            const changed = await tx.$queryRaw<Array<ReviewCommentRow & { appearance_count: number | bigint }>>(Prisma.sql`
+                SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)},
+                    (SELECT COUNT(*) FROM review_comment_appearances appearance WHERE appearance.comment_id = review_comments.id) AS appearance_count
+                FROM review_comments WHERE id IN (${Prisma.join(ids)})`);
+            for (const row of changed) await publisher(tx, rowToSource(row).structural, toNumber(row.appearance_count));
+        }
+    }
+
+    async function persistCreateBatchInTx(tx: Tx, params: readonly ReviewCommentCanonicalCreateParams[], publisher: typeof publishReviewCommentChangeInTx) {
+        const results = new Map<ReviewCommentCanonicalCreateParams, ReviewCommentCanonicalBatchResult<ReviewCommentCanonicalCreateResult>>();
+        const reviewItems = params.filter(item => item.comment.reviewId);
+        const existingRows = await readCreateBatchRowsInTx(tx, reviewItems);
+        const mutationKey = (accountId: string, mutationId: string) => JSON.stringify([accountId, mutationId]);
+        const mutations = new Map<string, Readonly<{ fingerprint: string | null; comment: ReviewCommentStoredSourceV1 }>>();
+        const findings = new Map<string, ReviewCommentStoredSourceV1>();
+        for (const row of existingRows) {
+            const comment = rowToSource(row);
+            if (row.create_client_mutation_id !== null) mutations.set(mutationKey(row.account_id, row.create_client_mutation_id), { fingerprint: row.create_request_fingerprint, comment });
+            const key = findingScopeKey(comment.structural);
+            if (key) findings.set(key, comment);
+        }
+        const writes: Array<{ item: ReviewCommentCanonicalCreateParams; prepared: ReturnType<typeof prepareCanonicalCreate> }> = [];
+        const appearances: Array<{ appearance: ReviewCommentAppearanceV1; publish: boolean }> = [];
+        for (const item of params) {
+            try {
+                // Personal comments retain the existing unique-race path without a Review parent lock.
+                if (!item.comment.reviewId) { results.set(item, await persistCreateInTx(tx, item, publisher)); continue; }
+                const prepared = prepareCanonicalCreate(item);
+                const id = mutationKey(item.reviewAccess?.ownerAccountId ?? item.accountId, item.createClientMutationId);
+                const replay = mutations.get(id);
+                if (replay && replay.fingerprint !== item.createRequestFingerprint) {
+                    throw new ReviewCommentOperationError("review_comment_idempotency_conflict", "Review comment create mutation was already used for a different request");
+                }
+                const found = replay?.comment ?? (prepared.key ? findings.get(prepared.key) : undefined);
+                const comment = found ?? canonicalSource(item);
+                results.set(item, { comment, replayed: found !== undefined });
+                if (item.appearance && comment.structural.reviewId) appearances.push({ appearance: { ...item.appearance, reviewId: comment.structural.reviewId, commentId: comment.structural.id }, publish: found !== undefined });
+                if (found) continue;
+                writes.push({ item, prepared });
+                mutations.set(id, { fingerprint: item.createRequestFingerprint, comment });
+                if (prepared.key) findings.set(prepared.key, comment);
+            } catch (error) {
+                if (!(error instanceof ReviewCommentOperationError)) throw error;
+                results.set(item, { error });
+            }
+        }
+        for (const chunk of portableQueryChunks({ values: writes, bindingsPerValue: write => Object.keys(write.prepared.data).length })) {
+            const inserted = await tx.reviewComment.createMany({ data: chunk.map(write => write.prepared.data),
+                ...(getDbProviderFromEnv(process.env, "postgres") === "sqlite" ? {} : { skipDuplicates: true }) });
+            if (inserted.count !== chunk.length) {
+                // Mutation ids are Account-wide even though the held parent locks are Review-scoped.
+                // Roll back this attempt only when a canonical winner explains every skipped insert.
+                const winners = await readCreateBatchRowsInTx(tx, chunk.map(write => write.item));
+                for (const { item, prepared } of chunk) {
+                    const winner = winners.find(row => row.account_id === (item.reviewAccess?.ownerAccountId ?? item.accountId)
+                        && row.create_client_mutation_id === item.createClientMutationId
+                        || prepared.key !== null && row.review_id === item.comment.reviewId && row.finding_identity === item.comment.findingIdentity && row.parent_comment_id === null);
+                    if (!winner) {
+                        // An unrelated unique violation retains Prisma's original failure and rolls back all rows.
+                        await tx.reviewComment.create({ data: prepared.data });
+                        throw new Error("Conflicting Review comment insert did not resolve to its canonical identity");
+                    }
+                }
+                throw new TransactionReplayRequiredError("review-comment-create-identity-changed");
+            }
+        }
+        await insertCanonicalEventsInTx(tx, writes.map(write => write.prepared));
+        for (const { prepared } of writes) await publisher(tx, prepared.comment);
+        await recordAppearancesInTx(tx, appearances, publisher);
+        return results;
+    }
+
+    async function persistCommitBatchInTx(tx: Tx, params: readonly ReviewCommentCanonicalCommitParams[], publisher: typeof publishReviewCommentChangeInTx,
+        revisions: ReadonlyMap<string, number>) {
+        const results = new Map<ReviewCommentCanonicalCommitParams, ReviewCommentCanonicalBatchResult<Readonly<{ comment: ReviewCommentStoredSourceV1 }>>>();
+        const groups = new Map<string, Array<{ item: ReviewCommentCanonicalCommitParams; prepared: ReturnType<typeof prepareCanonicalWrite> }>>();
+        const inserts: Array<{ item: ReviewCommentCanonicalCommitParams; prepared: ReturnType<typeof prepareCanonicalWrite> }> = [];
+        const changedIds = new Set<string>();
+        for (const item of params) {
+            try {
+                if (!item.comment.reviewId) {
+                    await persistCommitInTx(tx, item, revisions, publisher);
+                    results.set(item, { comment: canonicalSource(item) });
+                    continue;
+                }
+                const prepared = prepareCanonicalWrite(item);
+                const existing = assertCanonicalCommitRevision(item, revisions);
+                if (changedIds.has(item.comment.id)) throw new ReviewCommentOperationError("review_comment_conflict", "Review comment serverRevision changed before persistence");
+                changedIds.add(item.comment.id);
+                if (existing === undefined) inserts.push({ item, prepared });
+                else {
+                    const scope = JSON.stringify([item.accountId, item.reviewAccess?.reviewId]);
+                    const group = groups.get(scope) ?? [];
+                    group.push({ item, prepared }); groups.set(scope, group);
+                }
+                results.set(item, { comment: canonicalSource(item) });
+            } catch (error) {
+                if (!(error instanceof ReviewCommentOperationError)) throw error;
+                results.set(item, { error });
+            }
+        }
+        for (const group of groups.values()) {
+            const predicate = commentAccessPredicate(group[0]!.item);
+            const columns = Object.keys(canonicalUpdateFields(group[0]!.prepared)) as Array<keyof ReturnType<typeof canonicalUpdateFields>>;
+            for (const chunk of portableQueryChunks({ values: group, bindingsPerValue: columns.length * 2 + 2, fixedBindings: predicate.values.length })) {
+                // The existing column anchors each CASE's SQL type, including all-null batches.
+                const assignments = columns.map(column => Prisma.sql`${Prisma.raw(column)} = CASE id
+                    ${Prisma.join(chunk.map(({ prepared }) => Prisma.sql`WHEN ${prepared.comment.id} THEN ${canonicalUpdateFields(prepared)[column]}`), ' ')} ELSE ${Prisma.raw(column)} END`);
+                const matches = chunk.map(({ prepared }) => Prisma.sql`(id = ${prepared.comment.id} AND server_revision = ${prepared.comment.serverRevision - 1})`);
+                const updated = await tx.$executeRaw(Prisma.sql`UPDATE review_comments SET ${Prisma.join(assignments)}
+                    WHERE ${predicate} AND (${Prisma.join(matches, ' OR ')})`);
+                // Every Review writer holds the same Artifact lock. A mismatch is an invariant failure;
+                // rolling back prevents an event for an update that did not happen.
+                if (updated !== chunk.length) throw new Error("Review comment revisions changed while holding the Artifact publication lock");
+            }
+        }
+        for (const chunk of portableQueryChunks({ values: inserts, bindingsPerValue: write => Object.keys(canonicalCommentCreateData(write.prepared)).length })) {
+            await tx.reviewComment.createMany({ data: chunk.map(write => canonicalCommentCreateData(write.prepared)) });
+        }
+        const writes = [...groups.values()].flat().concat(inserts);
+        await insertCanonicalEventsInTx(tx, writes.map(write => write.prepared));
+        for (const { prepared } of writes) await publisher(tx, prepared.comment);
+        return results;
+    }
+
     /** One admission and publication for a batch; typed item conflicts never abort valid siblings. */
     async function persistCanonicalBatch<T extends ReviewCommentCanonicalCommitParams, R>(
         params: readonly T[],
-        persist: (tx: Tx, item: T, publisher: typeof publishReviewCommentChangeInTx, revisions: ReadonlyMap<string, number>) => Promise<R>,
+        persist: (tx: Tx, items: readonly T[], publisher: typeof publishReviewCommentChangeInTx, revisions: ReadonlyMap<string, number>) => Promise<ReadonlyMap<T, ReviewCommentCanonicalBatchResult<R>>>,
         readRevisions: boolean,
         replayAppearances: readonly ReviewCommentAppearanceV1[] = [],
     ): Promise<readonly ReviewCommentCanonicalBatchResult<R>[]> {
@@ -1412,14 +1599,12 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                 group.set(comment.id, reviewCommentChangeHint(comment, appearanceCount));
                 changes.set(comment.reviewId, group);
             };
-            const results: ReviewCommentCanonicalBatchResult<R>[] = [];
-            for (const item of params) {
+            const persisted = await persist(tx, admitted, publisher, revisions);
+            const results = params.map(item => {
                 const error = failures.get(item);
-                if (error) { results.push({ error }); continue; }
-                try { results.push(await persist(tx, item, publisher, revisions)); }
-                catch (error) { if (!(error instanceof ReviewCommentOperationError)) throw error; results.push({ error }); }
-            }
-            for (const appearance of replayAppearances) await recordAppearanceInTx(tx, appearance, true, publisher);
+                return error ? { error } : persisted.get(item)!;
+            });
+            await recordAppearancesInTx(tx, replayAppearances.map(appearance => ({ appearance, publish: true })), publisher);
             for (const [reviewId, group] of changes) await publishReviewChangeInTx(tx, { reviewId, commentChanges: [...group.values()] });
             return results;
         });
@@ -1492,12 +1677,8 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         async commit(params) { await persistCommit(canonicalizePlainCommit(params)); },
         createCanonical: persistCreate,
         commitCanonical: persistCommit,
-        createCanonicalBatch: (params, replayAppearances) => persistCanonicalBatch(params,
-            (tx, item, publisher) => persistCreateInTx(tx, item, publisher), false, replayAppearances),
-        commitCanonicalBatch: params => persistCanonicalBatch(params, async (tx, item, publisher, revisions) => {
-            await persistCommitInTx(tx, item, revisions, publisher);
-            return { comment: canonicalSource(item) };
-        }, true),
+        createCanonicalBatch: (params, replayAppearances) => persistCanonicalBatch(params, persistCreateBatchInTx, false, replayAppearances),
+        commitCanonicalBatch: params => persistCanonicalBatch(params, persistCommitBatchInTx, true),
         async claimPublicationDispatch(params) {
             const expectedCorrelations = [
                 ...params.entries.map((entry) => entry.publicationCorrelationId),

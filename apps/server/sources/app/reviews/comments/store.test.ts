@@ -29,7 +29,7 @@ const currentAccount = { ...binding, encryptionMode: "e2ee", seq: 2, settings: n
 const tx = {
     ...inTxPostgresControlStatementMock,
     account: { findUnique: vi.fn(async () => currentAccount) },
-    reviewComment: { create: vi.fn(async () => ({})) },
+    reviewComment: { create: vi.fn(async () => ({})), createMany: vi.fn(async ({ data }: { data: readonly Prisma.ReviewCommentCreateManyInput[] }) => ({ count: data.length })) },
     $queryRawUnsafe: vi.fn(async () => [{ id: "account-1" }]),
     $queryRaw: vi.fn(async (query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) =>
         "raw" in query ? await inTxPostgresControlStatementMock.$queryRaw(query, ...values) : []),

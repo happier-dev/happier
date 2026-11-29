@@ -1,5 +1,5 @@
 import type { ReviewMetadata } from '@prisma/client';
-import { resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx } from '@/app/artifacts/artifactAccessService';
+import { resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx, type ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
 import type { ResourceGrantAccess } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
 
@@ -9,14 +9,15 @@ export type ReviewAccessCapability = Readonly<ResourceGrantAccess & { reviewId: 
 /** Admitted Review display facts for the current read snapshot. */
 export type ReviewDetailAdmission = ReviewAccessCapability & Readonly<{
     detail: Readonly<{ metadata: ReviewMetadata; createdAt: Date; updatedAt: Date }>;
+    content?: ArtifactFullReadResult;
 }>;
 
 type ReviewAccessInput = Readonly<{ actorAccountId: string; reviewId: string }>;
 
-export function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput & { includeDetail: true }): Promise<ReviewDetailAdmission | null>;
+export function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput & { includeDetail: true; includeContentArtifact?: boolean }): Promise<ReviewDetailAdmission | null>;
 export function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput): Promise<ReviewAccessCapability | null>;
-export async function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput & { includeDetail?: true }): Promise<ReviewAccessCapability | ReviewDetailAdmission | null> {
-    const artifactInput = { actorAccountId: input.actorAccountId, artifactId: input.reviewId };
+export async function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput & { includeDetail?: true; includeContentArtifact?: boolean }): Promise<ReviewAccessCapability | ReviewDetailAdmission | null> {
+    const artifactInput = { actorAccountId: input.actorAccountId, artifactId: input.reviewId, includeContent: input.includeContentArtifact };
     const artifact = input.includeDetail ? await resolveArtifactAccessWithTimestampsInTx(tx, artifactInput) : null;
     const access = input.includeDetail ? artifact?.access : await resolveArtifactAccessInTx(tx, artifactInput);
     if (!access) return null;
@@ -25,7 +26,8 @@ export async function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput &
     const where = { artifactId: input.reviewId };
     if (artifact) {
         const metadata = await tx.reviewMetadata.findUnique({ where });
-        return metadata ? { ...capability, detail: { metadata, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt } } : null;
+        return metadata ? { ...capability, detail: { metadata, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt },
+            ...(artifact.content ? { content: artifact.content } : {}) } : null;
     }
     return await tx.reviewMetadata.findUnique({ where, select: { artifactId: true } }) ? capability : null;
 }

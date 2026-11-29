@@ -108,10 +108,21 @@ export async function resolveArtifactAccessInTx(tx: Tx, input: Readonly<{
     return resolveResourceGrantAccessInTx(tx, artifactGrantStorageAdapter, { resourceId: input.artifactId, actorAccountId: input.actorAccountId });
 }
 
-/** Read details can project timestamps from the same Artifact row that admitted the caller. */
+/** Read details can project timestamps and requested content from the row that admitted the caller. */
 export async function resolveArtifactAccessWithTimestampsInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifactId: string;
-}>): Promise<Readonly<{ access: ArtifactAccess; createdAt: Date; updatedAt: Date }> | null> {
+    actorAccountId: string; artifactId: string; includeContent?: boolean;
+}>): Promise<Readonly<{ access: ArtifactAccess; createdAt: Date; updatedAt: Date; content?: ArtifactFullReadResult }> | null> {
+    if (input.includeContent) {
+        const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId), select: {
+            ...artifactReadAdmissionSelect(input.actorAccountId), body: true, bodyVersion: true, provenance: true,
+        } });
+        if (!row) return null;
+        const [admitted] = await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId);
+        const access = resolveArtifactAccessFromFacts(admitted!, input.actorAccountId);
+        if (!access) return null;
+        return { access, createdAt: row.createdAt, updatedAt: row.updatedAt,
+            content: await readArtifactAdmittedRowForCallerInTx(tx, input, admitted!, access) };
+    }
     const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId),
         select: { ...artifactAccessFactsSelect(input.actorAccountId), createdAt: true, updatedAt: true } });
     if (!row) return null;
@@ -424,9 +435,21 @@ export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
     } });
     if (!row) return { ok: false, error: "artifact_not_found" };
     const admitted = (await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId, input.projectSourceId))[0]!;
-    const header = projectArtifactAdmittedHeader(admitted, input.actorAccountId);
+    return readArtifactAdmittedRowForCallerInTx(tx, input, admitted);
+}
+
+function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; artifactId: string; projection?: never; pinnedContent?: DeploymentArtifactContentReferenceV1;
+}>, row: ArtifactPageReadRow & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference }>, access?: ArtifactAccess): Promise<ArtifactFullReadResult>;
+function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; artifactId: string; projection?: 'headers'; pinnedContent?: DeploymentArtifactContentReferenceV1;
+}>, row: ArtifactPageReadRow & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference }>, access?: ArtifactAccess): Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure>;
+async function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; artifactId: string; projection?: 'headers'; pinnedContent?: DeploymentArtifactContentReferenceV1;
+}>, row: ArtifactPageReadRow & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference }>, access?: ArtifactAccess): Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure> {
+    const header = projectArtifactAdmittedHeader(row, input.actorAccountId, undefined, access);
     if (!header.ok) return header;
-    if (admitted.projectSourceContentReference && admitted.projectSourceContentReference.contentBodyVersion !== row.bodyVersion) {
+    if (row.projectSourceContentReference && row.projectSourceContentReference.contentBodyVersion !== row.bodyVersion) {
         return { ok: false, error: 'artifact_content_unavailable', reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, ownerAccountId: row.accountId };
     }
     // A retained content pin selects the version after ordinary Artifact access grants the read.
@@ -521,8 +544,8 @@ function projectArtifactHeaderForRecipient(row: Prisma.ArtifactGetPayload<{ sele
 
 function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactReadAdmissionSelect> }>
     & Pick<ArtifactAccessFacts, 'sourceReaderAccounts'> & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference }>, actorAccountId: string,
-    recipientReadiness?: AccountRecipientEnvelopeReadiness): ArtifactHeaderReadResult {
-    const access = resolveArtifactAccessFromFacts(row, actorAccountId);
+    recipientReadiness?: AccountRecipientEnvelopeReadiness, admittedAccess?: ArtifactAccess): ArtifactHeaderReadResult {
+    const access = admittedAccess ?? resolveArtifactAccessFromFacts(row, actorAccountId);
     if (!access) return { ok: false, error: 'artifact_not_found' };
     if (row.projectSourceContentReference && row.projectSourceContentReference.contentHeaderVersion !== row.headerVersion) {
         return { ok: false, error: 'artifact_content_unavailable', reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, ownerAccountId: row.accountId };

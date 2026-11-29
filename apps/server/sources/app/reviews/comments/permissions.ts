@@ -4,6 +4,7 @@ import { isWorkflowSessionScopeTargetV1, type ReviewCommentPrincipalHeaderV1 } f
 import { type ReviewCommentStoredSourceV1, reviewCommentActorsEqualV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 
 import type { AccountEncryptionCurrentness } from "@/app/encryption/accountContentKeyAdmission";
+import type { ReviewCommentPreparationReceipt } from "./mutations";
 import { ReviewCommentOperationError } from "./errors";
 import type { ReviewAccessCapability } from '../reviewAccess';
 export type { ReviewAccessCapability } from '../reviewAccess';
@@ -16,6 +17,8 @@ export type ReviewCommentPrincipal = Readonly<{
     storageMode?: "plain" | "e2ee";
     accountVersion?: number;
     accountEncryptionCurrentness?: AccountEncryptionCurrentness;
+    /** Request-local decoded receipt, bound to the exact commit input by the route. */
+    preparationReceipt?: Readonly<{ receipt: string; value: ReviewCommentPreparationReceipt }>;
     workflowOriginSessionId?: string;
     workflowScope?: ReviewCommentPrincipalHeaderV1["workflowScope"];
     /** Current readable subtree proved by the server's Session relation owner. */

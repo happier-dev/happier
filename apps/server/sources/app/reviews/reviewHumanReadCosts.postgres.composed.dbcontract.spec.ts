@@ -20,6 +20,8 @@ import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { listReviewsInTx } from './reviewListService';
 import { readAdmittedReviewHumanStateInTx, readAdmittedReviewNeedsYouInTx } from './reviewHumanService';
 import { registerReviewReadRoutes } from './readRoutes';
+import { registerReviewHumanRoutes } from './reviewHumanRoutes';
+import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { buildReviewCommentCanonicalStorageValues } from './comments/accountEncryptionMigrationPersistence';
 
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -33,6 +35,7 @@ beforeAll(async () => {
     enableSchemaValidation(app);
     enableAuthentication(app);
     registerReviewReadRoutes(app);
+    registerReviewHumanRoutes(app);
     await app.listen({ port: 0, host: '127.0.0.1' });
     const address = app.server.address();
     if (!address || typeof address === 'string') throw new Error('Expected HTTP listener');
@@ -55,6 +58,74 @@ afterAll(async () => {
     if (originalTransaction) db.$transaction = originalTransaction;
     await observedClient?.$disconnect();
     await harness?.close();
+});
+
+it('batches human reviewer admission and writes while reusing mutation round facts', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const eligible = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const excluded = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const teams = [];
+    for (let index = 0; index < 6; index++) {
+        const team = await db.team.create({ data: { name: `Admission ${index}` } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: eligible.id, role: 'member' } });
+        const guest = await db.teamMembership.create({ data: { teamId: team.id, accountId: excluded.id, role: 'guest' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Reviewers' } });
+        await db.teamGroupMembership.createMany({ data: [member, guest].map(row => ({ teamId: team.id,
+            teamGroupId: group.id, teamMembershipId: row.id, nativeContribution: true })) });
+        teams.push({ teamId: team.id, groupId: group.id });
+    }
+    const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+    for (const size of [2, 6]) {
+        const reviewId = randomUUID();
+        await db.artifact.create({ data: { id: reviewId, accountId: owner.id, header: new Uint8Array(), body: new Uint8Array(),
+            dataEncryptionKey: new Uint8Array(), reviewMetadata: { create: { subjectKind: 'repository', sourceKind: 'direct',
+                state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1) } } } });
+        const reviewers = [{ principal: { kind: 'account' as const, accountId: owner.id }, required: true },
+            ...teams.slice(0, size).flatMap(team => [
+                { principal: { kind: 'team' as const, teamId: team.teamId }, required: true },
+                { principal: { kind: 'group' as const, ...team }, required: false },
+            ])];
+        const queries: { model?: string; action: string }[] = [];
+        const mutate = async (tail: string, payload: unknown) => {
+            statements.length = 0;
+            queries.length = 0;
+            const metadataReads: string[] = [];
+            const restore = observePrismaRequests(db, { before: query => {
+                queries.push({ model: query.model, action: query.action });
+                if (query.model === 'ReviewMetadata') metadataReads.push(query.action);
+            } });
+            try {
+                const response = await fetch(`${origin}/v1/reviews/${reviewId}/${tail}`, { method: 'POST',
+                    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+                const body: unknown = await response.json();
+                expect(response.status, JSON.stringify(body)).toBe(200);
+                const result = ReviewHumanStateV1Schema.parse(body);
+                // Admission checks existence once; the mutation reads its current round once.
+                expect(metadataReads).toHaveLength(2);
+                return result;
+            } finally { restore(); }
+        };
+        const admitted = await mutate('reviewers', { roundOrdinal: 1, reviewers });
+        expect(admitted.requests).toHaveLength(1 + size * 2);
+        const sqlFor = (verb: string, table: string) => statements.filter(query => new RegExp(`^\\s*(?:${verb}).*["\\x60]${table}["\\x60]`, 's').test(query));
+        expect(queries.filter(query => query.model === 'TeamMembership' && query.action === 'findMany')).toHaveLength(1);
+        expect(queries.filter(query => query.model === 'TeamGroupMembership' && query.action === 'findMany')).toHaveLength(1);
+        expect(sqlFor('INSERT', 'ReviewRequestedReviewer')).toHaveLength(1);
+        expect(sqlFor('INSERT', 'ReviewRequestedReviewerAccount')).toHaveLength(1);
+        const stored = await db.reviewRequestedReviewer.findMany({ where: { reviewId }, include: { eligibleAccounts: true } });
+        for (const row of stored) expect(row.eligibleAccounts.map(account => account.accountId)).toEqual([
+            row.principalKey.startsWith('account:') ? owner.id : eligible.id,
+        ]);
+        const changed = await mutate('reviewers', { roundOrdinal: 1,
+            reviewers: reviewers.map(reviewer => ({ ...reviewer, required: !reviewer.required })) });
+        expect(changed.requests.every(row => row.required === !admitted.requests.find(previous => previous.id === row.id)!.required)).toBe(true);
+        expect(sqlFor('UPDATE', 'ReviewRequestedReviewer')).toHaveLength(2);
+        const verdict = await mutate('verdicts', { roundOrdinal: 1, verdict: 'approve' });
+        expect(verdict.verdicts).toMatchObject([{ accountId: owner.id, revision: 1, verdict: 'approve' }]);
+        expect((await mutate('verdicts', { roundOrdinal: 1, verdict: 'approve' })).verdicts).toEqual(verdict.verdicts);
+        expect(sqlFor('INSERT|UPDATE', 'ReviewVerdict')).toHaveLength(0);
+        console.info(`[review-human-mutation] reviewers=${reviewers.length} membershipReads=2 admissionInserts=2 requiredUpdates=2 metadataReads=2`);
+    }
 });
 
 it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless at 1k/10k owned and shared Reviews', async encryptionMode => {

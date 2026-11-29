@@ -8,6 +8,7 @@ import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSch
 
 import type { Tx } from "@/storage/inTx";
 import { prismaRuntime as Prisma } from "@/storage/prisma";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type {
     ReviewCommentAccountEncryptionMigrationPersistence,
     ReviewCommentAccountEncryptionMigrationStoredComment,
@@ -505,56 +506,13 @@ const EVENT_MIGRATION_SELECT_COLUMNS = [
     "created_at",
 ].join(", ");
 
-async function readCommentRow(
-    tx: Tx,
-    accountId: string,
-    commentId: string,
-): Promise<ReviewCommentMigrationStorageCommentRow | null> {
-    const rows = await tx.$queryRaw<ReviewCommentMigrationStorageCommentRow[]>(Prisma.sql`
-        SELECT ${Prisma.raw(COMMENT_MIGRATION_SELECT_COLUMNS)}
-        FROM review_comments
-        WHERE account_id = ${accountId} AND id = ${commentId} AND review_id IS NULL
-        LIMIT 1
-    `);
-    return rows[0] ?? null;
-}
-
-async function readEventRow(
-    tx: Tx,
-    accountId: string,
-    commentId: string,
-    eventId: string,
-): Promise<ReviewCommentMigrationStorageEventRow | null> {
-    const rows = await tx.$queryRaw<ReviewCommentMigrationStorageEventRow[]>(Prisma.sql`
-        SELECT ${Prisma.raw(EVENT_MIGRATION_SELECT_COLUMNS)}
-        FROM review_comment_events
-        WHERE account_id = ${accountId} AND comment_id = ${commentId} AND event_id = ${eventId}
-            AND comment_id IN (SELECT id FROM review_comments WHERE review_id IS NULL)
-        LIMIT 1
-    `);
-    return rows[0] ?? null;
-}
-
-function assertExactEnvelope(left: unknown, right: unknown): void {
-    if (!exactJson(left, right)) {
-        throw new Error("review_comment_migration_envelope_mismatch");
-    }
-}
-
-function assertTargetEventBinding(
-    event: ReviewCommentEventV1,
-    target: BoundReviewCommentEventSensitiveEnvelopeV1,
-): BoundReviewCommentEventSensitiveEnvelopeV1 {
-    const parsed = BoundReviewCommentEventSensitiveEnvelopeV1Schema.parse(target);
-    if (!reviewCommentEventSensitiveBindingMatchesV1({ event, bound: parsed })) {
-        throw new Error("review_comment_migration_event_binding_mismatch");
-    }
-    return parsed;
-}
-
 export function createReviewCommentAccountEncryptionMigrationPersistenceInTx(
     tx: Tx,
 ): ReviewCommentAccountEncryptionMigrationPersistence {
+    // Keep the exact storage bytes read for admission, including legacy JSON
+    // serialization, so batched writes retain the original compare-and-swap.
+    let commentsById = new Map<string, ReviewCommentMigrationStorageCommentRow>();
+    let eventsById = new Map<string, ReviewCommentMigrationStorageEventRow>();
     return {
         async readInventory(accountId) {
             const commentRows = await tx.$queryRaw<ReviewCommentMigrationStorageCommentRow[]>(Prisma.sql`
@@ -570,11 +528,14 @@ export function createReviewCommentAccountEncryptionMigrationPersistenceInTx(
                     AND comment_id IN (SELECT id FROM review_comments WHERE review_id IS NULL)
                 ORDER BY comment_id ASC, server_revision ASC, event_id ASC
             `);
-            return buildReviewCommentAccountEncryptionMigrationInventory({
+            const inventory = buildReviewCommentAccountEncryptionMigrationInventory({
                 accountId,
                 commentRows,
                 eventRows,
             });
+            commentsById = new Map(commentRows.map(row => [row.id, row]));
+            eventsById = new Map(eventRows.map(row => [row.event_id, row]));
+            return inventory;
         },
         async readPublicationCorrelationCount(accountId) {
             // Every retained row counts: settlement is recorded inside `target_json`
@@ -587,65 +548,57 @@ export function createReviewCommentAccountEncryptionMigrationPersistenceInTx(
             `);
             return toNumber(rows[0]?.count ?? 0);
         },
-        async rewriteCommentSensitiveEnvelope(params) {
-            const row = await readCommentRow(tx, params.accountId, params.commentId);
-            if (
-                !row
-                || toNumber(row.server_revision) !== params.expectedServerRevision
-                || toNumber(row.body_version) !== params.expectedBodyVersion
-            ) {
-                throw new Error("review_comment_migration_inventory_mismatch");
-            }
-            assertExactEnvelope(
-                readReviewCommentMigrationSourceFromStorageRow(row),
-                params.expectedSensitiveSource,
-            );
-            const values = buildReviewCommentCanonicalStorageValues({
-                row,
-                targetSensitiveEnvelope: params.targetSensitiveEnvelope,
+        async rewriteSensitiveEnvelopes(params) {
+            const comments = params.items.map(item => {
+                const row = commentsById.get(item.commentId)!;
+                return { item, row, values: buildReviewCommentCanonicalStorageValues({
+                    row, targetSensitiveEnvelope: item.targetSensitiveEnvelope,
+                }) };
             });
-            const affected = await tx.$executeRaw(Prisma.sql`
-                UPDATE review_comments
-                SET anchor_json = ${values.anchorJson},
-                    snapshot_envelope_json = ${values.snapshotEnvelopeJson},
-                    body_envelope_json = ${values.bodyEnvelopeJson},
-                    edits_json = ${values.editsJson},
-                    evidence_json = ${values.evidenceJson},
-                    transitions_json = ${values.transitionsJson},
-                    fingerprint_json = ${values.fingerprintJson},
-                    linked_refs_json = ${values.linkedRefsJson},
-                    suggested_fix_json = ${values.suggestedFixJson},
-                    metadata_json = ${values.metadataJson},
-                    tombstone_json = ${values.tombstoneJson}
-                WHERE account_id = ${params.accountId}
-                    AND id = ${params.commentId}
-                    AND server_revision = ${params.expectedServerRevision}
-                    AND body_version = ${params.expectedBodyVersion}
-                    AND snapshot_envelope_json = ${row.snapshot_envelope_json}
-                    AND body_envelope_json = ${row.body_envelope_json}
-            `);
-            if (affected !== 1) {
-                throw new Error("review_comment_migration_inventory_mismatch");
+            // Six CASE columns use two binds per row; the CAS uses five.
+            // The Account scope and canonical layout marker are fixed binds.
+            for (const chunk of portableQueryChunks({ values: comments, bindingsPerValue: 17, fixedBindings: 2 })) {
+                const columns = [
+                    ["anchor_json", "anchorJson"],
+                    ["body_envelope_json", "bodyEnvelopeJson"],
+                    ["edits_json", "editsJson"],
+                    ["transitions_json", "transitionsJson"],
+                    ["fingerprint_json", "fingerprintJson"],
+                    ["tombstone_json", "tombstoneJson"],
+                ] as const;
+                const assignments = columns.map(([column, key]) => Prisma.sql`
+                    ${Prisma.raw(column)} = CASE id ${Prisma.join(chunk.map(({ item, values }) =>
+                        Prisma.sql`WHEN ${item.commentId} THEN ${values[key]}`), " ")} END`);
+                const affected = await tx.$executeRaw(Prisma.sql`
+                    UPDATE review_comments
+                    SET ${Prisma.join(assignments)},
+                        snapshot_envelope_json = ${REVIEW_COMMENT_CANONICAL_SENSITIVE_LAYOUT_MARKER_JSON},
+                        evidence_json = NULL, linked_refs_json = NULL,
+                        suggested_fix_json = NULL, metadata_json = NULL
+                    WHERE account_id = ${params.accountId} AND review_id IS NULL
+                        AND (${Prisma.join(chunk.map(({ item, row }) => Prisma.sql`
+                            (id = ${item.commentId} AND server_revision = ${item.expectedServerRevision}
+                                AND body_version = ${item.expectedBodyVersion}
+                                AND snapshot_envelope_json = ${row.snapshot_envelope_json}
+                                AND body_envelope_json = ${row.body_envelope_json})`), " OR ")})
+                `);
+                if (affected !== chunk.length) throw new Error("review_comment_migration_inventory_mismatch");
             }
-        },
-        async rewriteEventSensitiveEnvelope(params) {
-            const row = await readEventRow(tx, params.accountId, params.commentId, params.eventId);
-            if (!row) {
-                throw new Error("review_comment_migration_inventory_mismatch");
-            }
-            const current = buildReviewCommentStoredEventFromStorageRow(row);
-            assertExactEnvelope(current.sensitiveEnvelope, params.expectedSensitiveEnvelope);
-            const target = assertTargetEventBinding(current.event, params.targetSensitiveEnvelope);
-            const affected = await tx.$executeRaw(Prisma.sql`
-                UPDATE review_comment_events
-                SET event_envelope_json = ${JSON.stringify(target)}
-                WHERE account_id = ${params.accountId}
-                    AND comment_id = ${params.commentId}
-                    AND event_id = ${params.eventId}
-                    AND event_envelope_json = ${row.event_envelope_json}
-            `);
-            if (affected !== 1) {
-                throw new Error("review_comment_migration_inventory_mismatch");
+            const events = params.items.flatMap(item => item.events.map(event => ({
+                commentId: item.commentId, event, row: eventsById.get(event.eventId)!,
+            })));
+            // Event CASE uses two binds, and its original-byte CAS uses three.
+            for (const chunk of portableQueryChunks({ values: events, bindingsPerValue: 5, fixedBindings: 1 })) {
+                const affected = await tx.$executeRaw(Prisma.sql`
+                    UPDATE review_comment_events
+                    SET event_envelope_json = CASE event_id ${Prisma.join(chunk.map(({ event }) =>
+                        Prisma.sql`WHEN ${event.eventId} THEN ${JSON.stringify(event.targetSensitiveEnvelope)}`), " ")} END
+                    WHERE account_id = ${params.accountId}
+                        AND (${Prisma.join(chunk.map(({ commentId, event, row }) => Prisma.sql`
+                            (comment_id = ${commentId} AND event_id = ${event.eventId}
+                                AND event_envelope_json = ${row.event_envelope_json})`), " OR ")})
+                `);
+                if (affected !== chunk.length) throw new Error("review_comment_migration_inventory_mismatch");
             }
         },
     };

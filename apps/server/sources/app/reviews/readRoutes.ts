@@ -10,7 +10,6 @@ import { TeamErrorCodeV1Schema, TeamErrorV1Schema, teamErrorHttpStatusV1 } from 
 import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { inReadSnapshot } from '@/storage/inTx';
-import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { listReviewsInTx, readAdmittedReviewDetailInTx, readReviewHistoryInTx } from './reviewListService';
 import { resolveReviewAccessInTx } from './reviewAccess';
@@ -70,14 +69,14 @@ export function registerReviewReadRoutes(app: Fastify) {
         if (request.validationError) return reply.code(400).send({ error: 'review_invalid_request' });
         try {
             return reply.send(await inReadSnapshot(async tx => {
-                const access = await resolveReviewAccessInTx(tx, { actorAccountId: request.userId, reviewId: request.body.reviewId, includeDetail: true });
+                const access = await resolveReviewAccessInTx(tx, { actorAccountId: request.userId, reviewId: request.body.reviewId,
+                    includeDetail: true, includeContentArtifact: !!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1] });
                 if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
                 const review = await readAdmittedReviewDetailInTx(tx, access);
                 const human = await readAdmittedReviewHumanStateInTx(tx, { actorAccountId: request.userId, access,
                     facts: { currentRoundOrdinal: review.currentRoundOrdinal, pendingDecisionCount: review.counts.needsDecision } });
-                if (!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1]) return { review, human };
-                const content = await readArtifactForCallerInTx(tx, { actorAccountId: request.userId, artifactId: access.reviewId });
-                return { review, human, ...(content.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}) };
+                const content = access.content;
+                return { review, human, ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}) };
             }));
         } catch (error) { sendReadError(reply, error); return reply; }
     });

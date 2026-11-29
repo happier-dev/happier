@@ -161,21 +161,22 @@ function persistence(
     return {
         readInventory: vi.fn(async () => rows),
         readPublicationCorrelationCount: vi.fn(async () => publicationCorrelationCount),
-        rewriteCommentSensitiveEnvelope: vi.fn(async (params) => {
-            const row = rows.find((candidate) => candidate.commentId === params.commentId);
-            if (!row) throw new Error("missing");
-            (row as { sensitiveSource: ReviewCommentSensitiveMigrationSourceV1 }).sensitiveSource = {
-                v: 1,
-                layout: "canonical_v1",
-                envelope: params.targetSensitiveEnvelope,
-            };
-        }),
-        rewriteEventSensitiveEnvelope: vi.fn(async (params) => {
-            const row = rows.find((candidate) => candidate.commentId === params.commentId);
-            const eventRow = row?.events.find((candidate) => candidate.event.eventId === params.eventId);
-            if (!eventRow) throw new Error("missing");
-            (eventRow as { sensitiveEnvelope: BoundReviewCommentEventSensitiveEnvelopeV1 }).sensitiveEnvelope =
-                params.targetSensitiveEnvelope;
+        rewriteSensitiveEnvelopes: vi.fn(async (params) => {
+            for (const item of params.items) {
+                const row = rows.find((candidate) => candidate.commentId === item.commentId);
+                if (!row) throw new Error("missing");
+                (row as { sensitiveSource: ReviewCommentSensitiveMigrationSourceV1 }).sensitiveSource = {
+                    v: 1,
+                    layout: "canonical_v1",
+                    envelope: item.targetSensitiveEnvelope,
+                };
+                for (const event of item.events) {
+                    const eventRow = row.events.find((candidate) => candidate.event.eventId === event.eventId);
+                    if (!eventRow) throw new Error("missing");
+                    (eventRow as { sensitiveEnvelope: BoundReviewCommentEventSensitiveEnvelopeV1 }).sensitiveEnvelope =
+                        event.targetSensitiveEnvelope;
+                }
+            }
         }),
     };
 }
@@ -233,8 +234,6 @@ describe("Review Comment Account-encryption migration owner", () => {
             persistence: store,
         });
 
-        expect(store.rewriteCommentSensitiveEnvelope).toHaveBeenCalledTimes(2);
-        expect(store.rewriteEventSensitiveEnvelope).toHaveBeenCalledTimes(2);
         expect(postState).toEqual({
             comments: items.map((item) => ({
                 commentId: item.commentId,
@@ -270,8 +269,7 @@ describe("Review Comment Account-encryption migration owner", () => {
             persistence: store,
         })).rejects.toThrow("review_comment_migration_inventory_mismatch");
 
-        expect(store.rewriteCommentSensitiveEnvelope).not.toHaveBeenCalled();
-        expect(store.rewriteEventSensitiveEnvelope).not.toHaveBeenCalled();
+        expect(store.rewriteSensitiveEnvelopes).not.toHaveBeenCalled();
     });
 
     it("rejects stale, missing, duplicate, and transplanted event payloads before rewrite", async () => {
@@ -293,8 +291,7 @@ describe("Review Comment Account-encryption migration owner", () => {
             persistence: store,
         })).rejects.toThrow("review_comment_migration_event_binding_mismatch");
 
-        expect(store.rewriteCommentSensitiveEnvelope).not.toHaveBeenCalled();
-        expect(store.rewriteEventSensitiveEnvelope).not.toHaveBeenCalled();
+        expect(store.rewriteSensitiveEnvelopes).not.toHaveBeenCalled();
     });
 
     it.each(["source", "target"] as const)("rejects an invalid %s envelope independently before rewrite", async (invalid) => {
@@ -318,8 +315,7 @@ describe("Review Comment Account-encryption migration owner", () => {
             persistence: store,
         })).rejects.toThrow("review_comment_migration_envelope_mismatch");
 
-        expect(store.rewriteCommentSensitiveEnvelope).not.toHaveBeenCalled();
-        expect(store.rewriteEventSensitiveEnvelope).not.toHaveBeenCalled();
+        expect(store.rewriteSensitiveEnvelopes).not.toHaveBeenCalled();
     });
 
     it("matches exact post-state without performing a rewrite", async () => {
@@ -340,7 +336,7 @@ describe("Review Comment Account-encryption migration owner", () => {
             directive: { action: "migrate", items: [item] },
             persistence: store,
         })).resolves.toBe(true);
-        expect(store.rewriteCommentSensitiveEnvelope).not.toHaveBeenCalled();
+        expect(store.rewriteSensitiveEnvelopes).not.toHaveBeenCalled();
     });
 
     it("assert_empty counts the authoritative inventory", async () => {
@@ -383,8 +379,7 @@ describe("Review Comment Account-encryption migration owner", () => {
             persistence: store,
         })).rejects.toThrow("review_comment_migration_inventory_not_empty");
 
-        expect(store.rewriteCommentSensitiveEnvelope).not.toHaveBeenCalled();
-        expect(store.rewriteEventSensitiveEnvelope).not.toHaveBeenCalled();
+        expect(store.rewriteSensitiveEnvelopes).not.toHaveBeenCalled();
     });
 
     it("still matches an already applied post-state while publication correlation rows exist", async () => {

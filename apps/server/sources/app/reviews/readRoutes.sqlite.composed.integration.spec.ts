@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import * as privacyKit from 'privacy-kit';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -12,6 +14,7 @@ import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { registerReviewReadRoutes } from './readRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -667,12 +670,18 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(await executeFor(outsider.id)).toMatchObject({ ok: false, errorCode: 'review_not_found' });
     });
 
-    it('bundles the same opaque Review Artifact as the exact read only on demand', async () => {
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee' } });
-        const outsider = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+    it.each(['plain', 'e2ee'] as const)('bundles the same opaque Review Artifact as the exact read only on demand (%s)', async encryptionMode => {
+        const artifactReads: unknown[] = [];
+        onTestFinished(observePrismaRequests(db, { before: query => {
+            if (query.model === 'Artifact' && ['findUnique', 'findFirst', 'findMany'].includes(query.action)) artifactReads.push(query.args);
+        } }));
+        const owner = await db.account.create({ data: { encryptionMode } });
+        const outsider = await db.account.create({ data: { encryptionMode } });
         const reviewId = randomUUID();
         await db.artifact.create({ data: { id: reviewId, accountId: owner.id,
-            header: randomBytes(32), body: randomBytes(48), dataEncryptionKey: randomBytes(32),
+            header: encryptionMode === 'e2ee' ? randomBytes(32) : privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Review' })),
+            body: encryptionMode === 'e2ee' ? randomBytes(48) : privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'Review findings' })),
+            dataEncryptionKey: encryptionMode === 'e2ee' ? randomBytes(32) : privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
             reviewMetadata: { create: { subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
                 currentRoundOrdinal: 1, startedAt: new Date(1000), finishedAt: new Date(2000) } } } });
         const ownerToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -685,22 +694,29 @@ describe('Review read Actions through authenticated HTTP', () => {
         const exact = await app.inject({ method: 'GET', url: `/v1/artifacts/${reviewId}`,
             headers: { authorization: `Bearer ${ownerToken}` } });
         expect(exact.statusCode).toBe(200);
+        artifactReads.length = 0;
         const summary = await read(ownerToken);
         expect(summary.statusCode).toBe(200);
         expect(summary.json()).not.toHaveProperty('contentArtifact');
+        expect(artifactReads).toHaveLength(1);
+        expect(artifactReads[0]).not.toHaveProperty('select.body', true);
+        expect(artifactReads[0]).not.toHaveProperty('select.header', true);
+        artifactReads.length = 0;
         const bundled = await read(ownerToken, true);
         expect(bundled.statusCode).toBe(200);
         expect(bundled.json()).toEqual({ ...summary.json(), contentArtifact: exact.json() });
+        expect(artifactReads).toHaveLength(1);
         const denied = await read(outsiderToken, true);
         expect(denied.statusCode).toBe(404);
         expect(denied.json()).toEqual({ error: 'review_not_found' });
 
-        // A grant admits the summary, but there is no E2EE key envelope for this recipient.
+        // A grant admits the summary; only Plain content is readable without a recipient envelope.
         await db.artifactGrant.create({ data: { artifactId: reviewId, principalKind: 'account',
             accountId: outsider.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const locked = await read(outsiderToken, true);
         expect(locked.statusCode).toBe(200);
-        expect(locked.json()).not.toHaveProperty('contentArtifact');
+        if (encryptionMode === 'e2ee') expect(locked.json()).not.toHaveProperty('contentArtifact');
+        else expect(locked.json()).toHaveProperty('contentArtifact.access', 'view');
     });
 
     it('reads persisted findings beyond one page and only the current requested-person verdict', async () => {

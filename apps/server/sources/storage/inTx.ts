@@ -91,7 +91,8 @@ export type TransactionReplayReason = "session-account-audience-changed"
     | "directory-source-currentness-changed"
     | "usage-runtime-order-changed"
     | "public-profile-changed"
-    | "plugin-intent-changed";
+    | "plugin-intent-changed"
+    | "review-comment-create-identity-changed";
 
 /** Abort the current transaction when its fenced audience no longer matches its reads. */
 export class TransactionReplayRequiredError extends Error {

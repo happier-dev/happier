@@ -91,8 +91,10 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         }))), (left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id.localeCompare(left.id), parsed.limit + 1)
         .map(row => { const { artifactId: _artifactId, ...metadata } = row.reviewMetadata!; return { ...metadata, reviewId: row.id, createdAt: row.createdAt, updatedAt: row.updatedAt }; });
     const page = rows.slice(0, parsed.limit);
-    const byId = await readAdmittedReviewCountsInTx(tx, page.map(row => row.reviewId));
-    const capabilities = await resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: page.map(row => row.reviewId) });
+    const [byId, capabilities] = await Promise.all([
+        readAdmittedReviewCountsInTx(tx, page.map(row => row.reviewId)),
+        resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: page.map(row => row.reviewId) }),
+    ]);
     const needsYou = await readAdmittedReviewNeedsYouInTx(tx, { actorAccountId,
         reviews: page.flatMap(row => {
             const access = capabilities.get(row.reviewId);

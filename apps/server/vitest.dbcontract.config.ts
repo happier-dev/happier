@@ -22,6 +22,7 @@ export default defineConfig({
         sequence: { setupFiles: 'list' },
         include: [
             "sources/**/*.dbcontract.spec.ts",
+            "sources/app/reviews/readRoutes.sqlite.composed.integration.spec.ts",
             "sources/startServer.s3Availability.integration.spec.ts",
             "sources/app/api/routes/auth/authRoutes.accountSignIns.integration.spec.ts",
             "scripts/**/*.dbcontract.spec.ts",

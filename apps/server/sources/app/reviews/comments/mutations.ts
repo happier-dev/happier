@@ -148,7 +148,9 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
 
     function readCommit(currentPrincipal: ReviewCommentPrincipal, input: ReviewCommentCommitMutationRequestV1) {
         const request = ReviewCommentCommitMutationRequestV1Schema.parse(input);
-        const receipt = readReviewCommentPreparationReceipt(currentPrincipal.accountId, request.receipt);
+        const receipt = currentPrincipal.preparationReceipt?.receipt === request.receipt
+            ? currentPrincipal.preparationReceipt.value
+            : readReviewCommentPreparationReceipt(currentPrincipal.accountId, request.receipt);
         const principal = { ...currentPrincipal, reviewAccess: receipt.reviewAccess };
         if (receipt.accountId !== principal.accountId || stringifyReviewCommentPrincipalCanonicalJsonV1(receipt.actor) !== stringifyReviewCommentPrincipalCanonicalJsonV1(principal.actor)
             || receipt.mode !== principal.storageMode || receipt.contentPublicKeyFingerprint !== (principal.accountEncryptionCurrentness?.contentPublicKeyFingerprint ?? null)) throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Review Comment preparation is no longer current");

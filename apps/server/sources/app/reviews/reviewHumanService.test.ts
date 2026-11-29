@@ -1,8 +1,45 @@
 import { describe, expect, it } from 'vitest';
 import type { Tx } from '@/storage/inTx';
-import { readAdmittedReviewNeedsYouInTx } from './reviewHumanService';
+import { readAdmittedReviewNeedsYouInTx, submitAdmittedReviewVerdictInTx } from './reviewHumanService';
 
 describe('admitted Review attention inventory', () => {
+    it('starts independent verdict admission reads together and reuses the admitted round on replay', async () => {
+        const reads: string[] = [];
+        let finishMetadata!: () => void;
+        const metadataReady = new Promise<void>(resolve => { finishMetadata = resolve; });
+        const request = { reviewId: 'review', id: 'requested', roundOrdinal: 2,
+            principal: { kind: 'account', accountId: 'person' }, required: true, eligibleAccounts: [{ accountId: 'person' }] };
+        const verdict = { reviewId: 'review', accountId: 'person', roundOrdinal: 2, verdict: 'approve',
+            content: null, revision: 1, submittedAt: new Date(1) };
+        // Only persistent IO is replaced: the admission, replay and human projection stay real.
+        const tx = {
+            reviewMetadata: {
+                findUnique: async () => { reads.push('round'); await metadataReady; return { currentRoundOrdinal: 2 }; },
+                findMany: async () => { reads.push('round'); return [{ artifactId: 'review', currentRoundOrdinal: 2 }]; },
+            },
+            reviewRequestedReviewer: {
+                findFirst: async () => { reads.push('eligibility'); return { id: request.id }; },
+                findMany: async () => [request],
+            },
+            reviewVerdict: {
+                findUnique: async () => { reads.push('previous'); return verdict; },
+                findMany: async () => [verdict],
+            },
+            artifact: { findMany: async () => [{ id: 'review', kind: 'v1:other:review.v1', accountId: 'person',
+                account: { encryptionMode: 'plain' }, grants: [] }] },
+            $queryRaw: async () => [],
+        } as unknown as Tx;
+        const pending = submitAdmittedReviewVerdictInTx(tx, { actorAccountId: 'person',
+            access: { reviewId: 'review', ownerAccountId: 'person', level: 'owner', encryptionMode: 'plain' },
+            request: { reviewId: 'review', roundOrdinal: 2, verdict: 'approve' } });
+        await Promise.resolve();
+        const started = [...reads];
+        finishMetadata();
+        const result = await pending;
+        expect(result).toMatchObject({ reviewId: 'review', roundOrdinal: 2, verdicts: [{ revision: 1, verdict: 'approve' }] });
+        expect(started.sort()).toEqual(['eligibility', 'previous', 'round']);
+        expect(reads.filter(read => read === 'round')).toHaveLength(1);
+    });
     it('reads human facts as a batch and keeps renewed, submitted and unrequested Reviews separate', async () => {
         const reads: string[] = [];
         const metadata = ['renewed', 'submitted', 'findings'].map(artifactId => ({ artifactId, currentRoundOrdinal: 2 }));
