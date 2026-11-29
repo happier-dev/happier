@@ -35,9 +35,11 @@ import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 import { useSessionWorkflowContext, type SessionWorkflowContextRead } from './useSessionWorkflowContext';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { createSessionWorkflowSentenceIntent, type SessionWorkflowSentenceOptions, type WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
-import { useWorkflowActionCatalog } from '../presentation/useWorkflowActionCatalog';
+import { useProjectedWorkflowActionCatalog, useWorkflowActionCatalog, useWorkflowActionCatalogScope } from '../presentation/useWorkflowActionCatalog';
+import { useWorkflowCatalogProjection } from '../presentation/useWorkflowCatalogProjection';
 import { describeWorkflowOperationProblem } from '../presentation/workflowProblemPresentation';
-import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
+import { useProjectedWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
+import { WORKFLOW_LINK_CATALOG_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { buildActionWorkflowTriggerStartOptions, buildResourceWorkflowTriggerStartOptions, type ResourceWorkflowTriggerStartOption, type WorkflowLinkTriggerStartOption } from './workflowTriggerStarts';
 
 const NO_SHARED_AUDIENCE: readonly PrincipalRefV1[] = [];
@@ -223,9 +225,10 @@ export function useResourceAutomationsSection(props: ResourceSectionInput): Reso
         subject?.kind === 'machine' ? subject.machineId : null, props.machineId, project?.machineId, serverId]);
     const [linkOpen, setLinkOpen] = React.useState(false);
     const catalogDemanded = demanded && linkOpen && subject !== null && accountLifetime !== null;
-    const actionCatalog = useWorkflowActionCatalog(actionScope, 'automation', { enabled: catalogDemanded, accountLifetime });
-    const eventCatalog = useWorkflowTriggerEventOptions({ machineId: actionCatalog.machineId, serverId: serverId ?? null,
-        enabled: catalogDemanded, accountLifetime });
+    const catalogScope = useWorkflowActionCatalogScope(actionScope, { enabled: catalogDemanded, accountLifetime });
+    const catalog = useWorkflowCatalogProjection(catalogScope, WORKFLOW_LINK_CATALOG_SECTIONS);
+    const actionCatalog = useProjectedWorkflowActionCatalog(catalogScope, 'automation', catalog);
+    const eventCatalog = useProjectedWorkflowTriggerEventOptions(catalogScope, catalog);
     const eventsReady = eventCatalog.status === 'ready'
         || (eventCatalog.status === 'idle' && actionCatalog.machineId === null);
     const [catalogMachine] = useMachinePresenceSummaries(serverId,
@@ -242,7 +245,7 @@ export function useResourceAutomationsSection(props: ResourceSectionInput): Reso
     const retryWhen = useEventCallback(() => {
         if (whenStatus !== 'unavailable') return;
         if (actionCatalog.phase === 'error' || actionCatalog.phase === 'unsupported') actionCatalog.retry();
-        if (eventCatalog.status === 'unavailable') eventCatalog.retry();
+        else if (eventCatalog.status === 'unavailable') eventCatalog.retry();
     });
     // A native Source host remains the reader even while its roster is unavailable.
     const { link, audience } = useWorkflowLinkController({ subject, subjectName: props.subjectName,

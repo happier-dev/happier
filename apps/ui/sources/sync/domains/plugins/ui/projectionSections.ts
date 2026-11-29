@@ -89,6 +89,15 @@ export const PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS = [] as const satisfies 
 export const PLUGIN_SEARCH_SECTIONS = ['searchProviders'] as const;
 // Event authoring also presents setup Actions and their plugin UI/input facts.
 export const PLUGIN_EVENT_AUTOMATION_SECTIONS = [...PLUGIN_UI_SECTIONS, 'automationEligibleEvents'] as const;
+// Catalog labels may reference translation Resources. Before/after Actions also
+// resolve the declared subject kind for the operand picker.
+const WORKFLOW_CATALOG_PRESENTATION_SECTIONS = ['familiesById.pluginUi', 'resourcesById'] as const;
+export const WORKFLOW_STEP_ACTION_CATALOG_SECTIONS = ['actionsById', ...WORKFLOW_CATALOG_PRESENTATION_SECTIONS] as const;
+export const WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS = [...WORKFLOW_STEP_ACTION_CATALOG_SECTIONS, 'familiesById.subjectKinds'] as const;
+export const WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS = [...WORKFLOW_CATALOG_PRESENTATION_SECTIONS, 'automationEligibleEvents'] as const;
+export const WORKFLOW_LINK_CATALOG_SECTIONS = [...new Set([
+    ...WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS, ...WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS,
+])];
 // A composer host presents Agent/model chips, Composer controls, regions,
 // attachments, references and their Actions; unrelated catalogues load at their consumers.
 export const COMPOSER_HOST_PROJECTION_SECTIONS = sessionSlices(['agentsById', 'actionsById', 'resourcesById', 'familiesById.pluginUi',

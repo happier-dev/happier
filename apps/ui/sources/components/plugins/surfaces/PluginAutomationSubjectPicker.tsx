@@ -5,7 +5,6 @@ import { automationSubjectKeyV1, type AutomationSubjectV1 } from '@happier-dev/p
 import type { PluginUiAutomationPresentationScope } from './pluginUiPrivatePresentationHost';
 import { useAutomationSubjectPicker, type AutomationSubjectPickerInput } from '@/sync/domains/workflows/useAutomationSubjectPicker';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { pluginUiSections, PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -15,6 +14,7 @@ import { t } from '@/text';
 export type PluginAutomationSubjectPickerProps = AutomationSubjectPickerProps & PluginUiAutomationPresentationScope;
 
 const EMPTY_SUBJECT_KINDS = Object.freeze([]);
+const SUBJECT_KIND_PROJECTION_SECTIONS = ['familiesById.subjectKinds'] as const;
 
 /** The physical plugin host lends its Account and Action context to the shared picker. */
 export function PluginAutomationSubjectPicker(props: PluginAutomationSubjectPickerProps) {
@@ -34,7 +34,7 @@ export function PluginAutomationSubjectPicker(props: PluginAutomationSubjectPick
     const plugin = props.kind.kind === 'plugin';
     const demanded = open && props.disabled !== true && props.isCurrent() && props.accountLifetime !== null;
     const projection = useDaemonMergedProjectionInputs({ accountLifetime: props.accountLifetime, machineId, serverId,
-        sections: plugin ? pluginUiSections(props.kind.pluginId) : PLUGIN_UI_SECTIONS,
+        sections: SUBJECT_KIND_PROJECTION_SECTIONS,
         enabled: demanded && plugin, retainInputsAcrossScopeChange: false, refreshKey });
     const subjectKinds = React.useMemo(() => projection.phase === 'ready'
         ? Object.values(projection.inputs?.pluginUiProjection.subjectKindsById ?? {}) : EMPTY_SUBJECT_KINDS,

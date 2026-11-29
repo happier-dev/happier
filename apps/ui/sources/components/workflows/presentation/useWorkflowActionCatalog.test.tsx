@@ -34,7 +34,9 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
-const { PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+const { forgetDaemonProjectionSectionStore } = await import('@/sync/ops/machineProjectionSectionStore');
+const { WORKFLOW_STEP_ACTION_CATALOG_SECTIONS, WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS,
+    WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
 const { storage } = await import('@/sync/domains/state/storage');
 const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -60,7 +62,11 @@ const projection = {
     actionsById: { 'acme.deploy/ship': { id: 'ship', pluginId: 'acme.deploy', occurrenceId: 'occurrence-a', title: 'Ship it',
         scopes: ['global'], surfaces: ['agent'], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true } },
     agentsById: { 'acme.deploy/agent': { id: 'acme.deploy/agent', identity: { pluginId: 'acme.deploy', localId: 'agent' }, title: 'Agent' } },
-    familiesById: {},
+    familiesById: {
+        pluginBrowser: { family: 'pluginBrowser', entriesById: {} },
+        subjectKinds: { family: 'subjectKinds', entriesById: {} },
+        pluginUi: { family: 'pluginUi', entriesById: {} },
+    },
 };
 
 function releaseEventProjection(nativePresence = false, deploymentFailure = false) {
@@ -107,7 +113,7 @@ describe('useWorkflowActionCatalog', () => {
         manifestReads = 0;
         deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
             protocolVersion: 1, projection, projectionDigest: 'b'.repeat(64) }));
-        const sectionByIndexDigest = new Map(Object.entries(deferred.manifest.sections).map(([section, digest]) => [digest, section]));
+        let sectionByIndexDigest: Map<string, string>;
         network.setHttpResponder(async (input) => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -125,6 +131,7 @@ describe('useWorkflowActionCatalog', () => {
                 manifestReads += 1;
                 if (transportUnavailable) return { ok: false, error: 'Machine transport unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE };
                 await holdProjection?.();
+                sectionByIndexDigest = new Map(Object.entries(deferred.manifest.sections).map(([section, digest]) => [digest, section]));
                 return { ok: true, result: deferred.manifest };
             }
             for (const digest of [read.digest, ...read.includeDigests ?? []]) {
@@ -147,7 +154,7 @@ describe('useWorkflowActionCatalog', () => {
         resetScopedMachineTransportCacheForTests();
     });
 
-    it('offers the Machine\'s plugin Actions while hydrating only the plugin UI sections, not the whole catalogue', async () => {
+    it('offers the Machine\'s plugin Actions with only Workflow step catalog sections', async () => {
         const hook = await renderHook(() => useWorkflowActionCatalog({ kind: 'machine', machineId: 'machine-1', serverId }));
         try {
             const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -164,7 +171,7 @@ describe('useWorkflowActionCatalog', () => {
                     }),
                 ]));
             });
-            expect([...sectionsRead].sort()).toEqual([...demandedDaemonProjectionSections(deferred.manifest, PLUGIN_UI_SECTIONS)].sort());
+            expect([...sectionsRead].sort()).toEqual([...demandedDaemonProjectionSections(deferred.manifest, WORKFLOW_STEP_ACTION_CATALOG_SECTIONS)].sort());
             expect(sectionsRead.has('agentsById')).toBe(false);
         } finally { await hook.unmount(); }
     });
@@ -196,7 +203,7 @@ describe('useWorkflowActionCatalog', () => {
                 expect.objectContaining({ id: 'event:acme.deploy/released', setupRequired: true }),
             ]));
             const { readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
-            expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-1', serverId, sections: PLUGIN_UI_SECTIONS })
+            expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-1', serverId, sections: WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS })
                 ?.workflowActionCatalog.current?.readers).toBe(1);
             await hook.rerender(false);
             expect(hook.getCurrent().choices).toEqual([]);
@@ -353,8 +360,7 @@ describe('useWorkflowActionCatalog', () => {
         try {
             await vi.waitFor(() => expect(hook.getCurrent().status).not.toBe('loading'));
             const { readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
-            const { PLUGIN_EVENT_AUTOMATION_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
-            const entry = readCachedDaemonMergedProjectionCacheEntry({ machineId, serverId, sections: PLUGIN_EVENT_AUTOMATION_SECTIONS });
+            const entry = readCachedDaemonMergedProjectionCacheEntry({ machineId, serverId, sections: WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS });
             const parsed = WorkflowEventsListOutputV1Schema.safeParse({ machineId, events });
             expect(hook.getCurrent().status, JSON.stringify({
                 projection: entry?.kind,
@@ -428,13 +434,16 @@ describe('useWorkflowActionCatalog', () => {
         },
     );
 
-    it('keeps a closed resource Link from acquiring a Machine catalog', async () => {
+    it('reads one scoped Machine projection for resource Link choices and nothing while closed', async () => {
+        await forgetDaemonProjectionSectionStore({ serverId, accountId: 'account-a' });
+        deferred = releaseEventProjection();
         const { useResourceAutomationsSection } = await import('../triggers/useResourceAutomationsSection');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Expected the admitted physical Account');
-        const subject = { kind: 'machine' as const, serverId, machineId: 'machine-1' };
+        const subject = { kind: 'environment' as const, serverId, environmentId: 'production' };
+        storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsParse({}), 2);
         network.setHttpResponder(async input => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -442,7 +451,7 @@ describe('useWorkflowActionCatalog', () => {
             if (path === '/v3/automations/query') return Response.json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 });
             return null;
         });
-        const hook = await renderHook(() => useResourceAutomationsSection({ subject, accountLifetime }),
+        const hook = await renderHook(() => useResourceAutomationsSection({ subject, machineId: 'machine-1', accountLifetime }),
             { wrapper: ({ children }) => <PluginSurfaceFocusEligibilityProvider active>{children}</PluginSurfaceFocusEligibilityProvider> });
         try {
             const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -452,12 +461,38 @@ describe('useWorkflowActionCatalog', () => {
             expect(machineRequests()).toHaveLength(0);
             expect(hook.getCurrent().link.whenStatus).toBe('idle');
             await act(async () => hook.getCurrent().link.setOpen(true));
-            await vi.waitFor(() => expect(machineRequests()).toEqual(expect.arrayContaining([
-                expect.objectContaining({ method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE }),
-            ])), { timeout: 10_000 });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().link.whenStatus).toBe('ready'));
+            expect(hook.getCurrent().link.whenOptions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: 'action:before:deployments.deploy' }),
+                expect.objectContaining({ id: 'event:acme.deploy/released' }),
+            ]));
+            expect(manifestReads).toBe(1);
+            expect([...sectionsRead].sort()).toEqual([...demandedDaemonProjectionSections(deferred.manifest, [
+                'actionsById', 'familiesById.pluginUi', 'familiesById.subjectKinds', 'resourcesById', 'automationEligibleEvents',
+            ])].sort());
             await act(async () => hook.getCurrent().link.setOpen(false));
             expect(hook.getCurrent().link.whenStatus).toBe('idle');
         } finally { await hook.unmount(); }
+    });
+
+    it('reads one scoped Machine projection for the plugin Subject declaration', async () => {
+        await forgetDaemonProjectionSectionStore({ serverId, accountId: 'account-a' });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { PluginAutomationSubjectPicker } = await import('@/components/plugins/surfaces/PluginAutomationSubjectPicker');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the admitted physical Account');
+        const screen = await renderScreen(<PluginAutomationSubjectPicker value={null}
+            kind={{ kind: 'plugin', pluginId: 'acme.deploy', subjectKindId: 'undeclared' }}
+            target={{ kind: 'machine', machineId: 'machine-1' }} accountLifetime={accountLifetime}
+            isCurrent={accountLifetime.isCurrent} onChange={vi.fn()} />);
+        try {
+            expect(manifestReads).toBe(0);
+            await act(async () => screen.findByType(DropdownMenu).props.onOpenChange(true));
+            await vi.waitFor(() => expect(sectionsRead.has('familiesById.subjectKinds')).toBe(true));
+            expect(manifestReads).toBe(1);
+            expect([...sectionsRead].sort()).toEqual(['base', 'familiesById.subjectKinds', 'installedPackagesById']);
+        } finally { await screen.unmount(); }
     });
 
     it('recovers unreadable resource starts on retry while another reader retains the refused Account catalog', async () => {
@@ -574,7 +609,7 @@ describe('useWorkflowActionCatalog', () => {
         try {
             const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
             await waitForHomeGovernance(() => expect(hook.getCurrent().every(catalog => catalog.phase === 'ready')).toBe(true));
-            const entry = readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-1', serverId, sections: PLUGIN_UI_SECTIONS });
+            const entry = readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-1', serverId, sections: WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS });
             expect(entry?.workflowActionCatalog.current?.readers).toBe(3);
             const [steps, before, after] = hook.getCurrent();
             expect(steps.specs.some(spec => spec.id === 'wait')).toBe(true);
@@ -589,7 +624,7 @@ describe('useWorkflowActionCatalog', () => {
                 storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsParse({ actionsSettingsV1 }), 2);
             });
         } finally { await hook.unmount(); }
-        expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-1', serverId, sections: PLUGIN_UI_SECTIONS })?.workflowActionCatalog.current ?? null).toBeNull();
+        expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-1', serverId, sections: WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS })?.workflowActionCatalog.current ?? null).toBeNull();
         const reopened = await renderHook(() => useWorkflowActionCatalog({ kind: 'machine', machineId: 'machine-1', serverId }));
         try {
             await vi.waitFor(() => expect(reopened.getCurrent().phase).toBe('ready'));

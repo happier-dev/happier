@@ -1,51 +1,58 @@
 import * as React from 'react';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
-import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { listWorkflowStepActionSpecs, type WorkflowActionCatalogPurpose } from './workflowActionCatalog';
 import { getPreferredLanguage } from '@/text';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { WORKFLOW_STEP_ACTION_CATALOG_SECTIONS, WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import type { ActionDiscoveryDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { acquireDaemonMergedWorkflowActionCatalog, acquireWorkflowAccountActionCatalog, readCachedDaemonMergedProjectionCacheEntry, readObservedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { acquireDaemonMergedWorkflowActionCatalog, acquireWorkflowAccountActionCatalog } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useWorkflowCatalogProjection } from './useWorkflowCatalogProjection';
 
 const EMPTY_ACTIONS: readonly ActionDiscoveryDefinitionSummaryV1[] = Object.freeze([]);
 
-/** Borrows the selected machine's existing merged-projection lifecycle. A stale
- * or retired projection supplies no offered plugin Actions; authored ids remain in the draft. */
-export function useWorkflowActionCatalog(scope?: AuthoringComposerScope, purpose: WorkflowActionCatalogPurpose = 'workflowStep',
-    options: Readonly<{ enabled?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }> = {}) {
+type WorkflowActionCatalogOptions = Readonly<{ enabled?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>;
+
+export function useWorkflowActionCatalogScope(scope: AuthoringComposerScope | undefined, options: WorkflowActionCatalogOptions) {
     const enabled = options.enabled !== false && options.accountLifetime !== null;
     const sessionId = scope?.kind === 'session' ? scope.sessionId : null;
     const serverId = scope?.serverId ?? options.accountLifetime?.scope.serverId;
     const sessionMachineId = getStorage()(React.useCallback((state) => sessionId === null ? null
         : resolveMachineControlTargetForSessionFromState(state, serverId ? { sessionId, serverId } : sessionId)?.machineId ?? null, [sessionId, serverId]));
     const machineId = scope?.kind === 'machine' ? scope.machineId : sessionMachineId;
-    const [refreshKey, setRefreshKey] = React.useState(0);
-    // The step picker reads plugin Actions and their presentation: the plugin UI sections, never the whole catalogue.
-    const projection = useDaemonMergedProjectionInputs({ machineId, serverId, enabled, accountLifetime: options.accountLifetime,
-        retainInputsAcrossScopeChange: false, refreshKey, sections: PLUGIN_UI_SECTIONS });
-    const entry = React.useMemo(() => enabled && projection.phase === 'ready'
-        ? options.accountLifetime === undefined
-            ? readCachedDaemonMergedProjectionCacheEntry({ machineId, serverId, sections: PLUGIN_UI_SECTIONS })
-            : readObservedDaemonMergedProjectionCacheEntry({ machineId, serverId, accountLifetime: options.accountLifetime, sections: PLUGIN_UI_SECTIONS })
-        : null,
-    [enabled, machineId, serverId, options.accountLifetime, projection.phase, projection.inputs]);
+    return { machineId, sessionId, serverId, enabled, accountLifetime: options.accountLifetime };
+}
+
+/** A stale or retired projection supplies no offered Actions. Authored ids remain in the draft. */
+export function useWorkflowActionCatalog(scope?: AuthoringComposerScope, purpose: WorkflowActionCatalogPurpose = 'workflowStep',
+    options: WorkflowActionCatalogOptions = {}) {
+    const target = useWorkflowActionCatalogScope(scope, options);
+    const sections = purpose === 'workflowStep' ? WORKFLOW_STEP_ACTION_CATALOG_SECTIONS : WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS;
+    const catalog = useWorkflowCatalogProjection(target, sections);
+    return useProjectedWorkflowActionCatalog(target, purpose, catalog);
+}
+
+export function useProjectedWorkflowActionCatalog(
+    { machineId, sessionId, serverId, enabled, accountLifetime }: ReturnType<typeof useWorkflowActionCatalogScope>,
+    purpose: WorkflowActionCatalogPurpose,
+    { projection, entry, refreshKey, refresh }: ReturnType<typeof useWorkflowCatalogProjection>,
+) {
     const activeAccount = useActiveServerAccountScopeLifetime();
     const accountServerId = serverId ?? activeAccount?.scope.serverId;
     const { binding: accountBinding, resolution: accountResolution } = useServerCredentialAccountScopeBinding(
-        enabled && options.accountLifetime === undefined && !machineId ? accountServerId : null);
-    const account = options.accountLifetime !== undefined ? options.accountLifetime
+        enabled && accountLifetime === undefined && !machineId ? accountServerId : null);
+    const account = accountLifetime !== undefined ? accountLifetime
         : accountBinding ? readServerAccountScopeOwnerLifetime(accountBinding) : null;
     const target = !enabled ? null : machineId ? entry?.kind === 'ready' ? entry : null : account;
     const [discovery, setDiscovery] = React.useState<Readonly<{
         target: typeof target;
+        refreshKey: number;
         phase: 'ready' | 'error';
         specs: readonly ActionDiscoveryDefinitionSummaryV1[];
     }> | null>(null);
@@ -55,9 +62,9 @@ export function useWorkflowActionCatalog(scope?: AuthoringComposerScope, purpose
             : acquireWorkflowAccountActionCatalog(target);
         let mounted = true;
         void read.promise.then(specs => {
-            if (mounted) setDiscovery({ target, phase: 'ready', specs });
+            if (mounted) setDiscovery({ target, refreshKey, phase: 'ready', specs });
         }, () => {
-            if (mounted) setDiscovery({ target, phase: 'error', specs: EMPTY_ACTIONS });
+            if (mounted) setDiscovery({ target, refreshKey, phase: 'error', specs: EMPTY_ACTIONS });
         });
         return () => { mounted = false; read.release(); };
     }, [target, refreshKey]);
@@ -67,10 +74,9 @@ export function useWorkflowActionCatalog(scope?: AuthoringComposerScope, purpose
             retryServerCredentialAccountScope(accountServerId);
             return;
         }
-        setDiscovery(null);
-        setRefreshKey(value => value + 1);
+        refresh();
     });
-    const currentDiscovery = discovery?.target === target ? discovery : null;
+    const currentDiscovery = discovery?.target === target && discovery.refreshKey === refreshKey ? discovery : null;
     const offered = currentDiscovery?.phase === 'ready' ? currentDiscovery.specs : EMPTY_ACTIONS;
     // The merged-projection lifecycle already subscribes this leaf to language changes.
     const language = getPreferredLanguage();

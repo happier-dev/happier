@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 
-import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { acquireDaemonMergedWorkflowEventCatalog, readCachedDaemonMergedProjectionCacheEntry, readObservedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { acquireDaemonMergedWorkflowEventCatalog } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import type { WorkflowEventsListOutputV1 } from '@happier-dev/protocol/actions/specs/workflowEvents';
 import {
   readEligibleEventPluginName,
@@ -12,10 +11,9 @@ import { readMissingPluginEventCatalogFailure } from '@/components/automations/e
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { HappyError } from '@/utils/errors/errors';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { PLUGIN_EVENT_AUTOMATION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-
+import { useWorkflowCatalogProjection, type WorkflowCatalogScope } from '../presentation/useWorkflowCatalogProjection';
 import type { WorkflowTriggerEventOption } from './workflowTriggerStarts';
 
 type EventCatalogFailure = Readonly<{ code: string; reason: string; details?: unknown }>;
@@ -27,13 +25,14 @@ const NO_EVENTS: readonly WorkflowTriggerEventOption[] = Object.freeze([]);
  * through workflow.events.list, named as the Event editor names them. Read only
  * while `enabled`: a closed menu with no plugin trigger issues no Machine read.
  */
-export function useWorkflowTriggerEventOptions(
-  params: Readonly<{
-    machineId: string | null;
-    serverId: string | null;
-    enabled: boolean;
-    accountLifetime?: ServerAccountScopeLifetime | null;
-  }>,
+export function useWorkflowTriggerEventOptions(params: WorkflowCatalogScope) {
+  const catalog = useWorkflowCatalogProjection(params, WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS);
+  return useProjectedWorkflowTriggerEventOptions(params, catalog);
+}
+
+export function useProjectedWorkflowTriggerEventOptions(
+  params: Pick<WorkflowCatalogScope, 'machineId' | 'enabled'>,
+  { projection, entry: target, refreshKey, refresh }: ReturnType<typeof useWorkflowCatalogProjection>,
 ): Readonly<{
   status: 'idle' | 'loading' | 'ready' | 'unavailable';
   events: readonly WorkflowTriggerEventOption[];
@@ -43,25 +42,10 @@ export function useWorkflowTriggerEventOptions(
   }>;
   retry(): void;
 }> {
-  const [refreshKey, setRefreshKey] = React.useState(0);
-  const projection = useDaemonMergedProjectionInputs({
-    machineId: params.machineId,
-    accountLifetime: params.accountLifetime,
-    serverId: params.serverId,
-    enabled: params.enabled && params.machineId !== null,
-    refreshKey,
-    sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
-  });
   const ready = projection.phase === 'ready' ? projection.inputs : null;
-  const target = React.useMemo(() => params.enabled && projection.phase === 'ready'
-    ? params.accountLifetime === undefined
-      ? readCachedDaemonMergedProjectionCacheEntry({ machineId: params.machineId, serverId: params.serverId, sections: PLUGIN_EVENT_AUTOMATION_SECTIONS })
-      : readObservedDaemonMergedProjectionCacheEntry({ machineId: params.machineId, serverId: params.serverId, accountLifetime: params.accountLifetime,
-        sections: PLUGIN_EVENT_AUTOMATION_SECTIONS })
-    : null,
-  [params.enabled, params.machineId, params.serverId, params.accountLifetime, projection.phase, projection.inputs]);
   const [catalog, setCatalog] = React.useState<Readonly<{
     target: typeof target;
+    refreshKey: number;
     status: 'ready' | 'unavailable';
     events: WorkflowEventsListOutputV1['events'];
     failure?: EventCatalogFailure;
@@ -71,7 +55,7 @@ export function useWorkflowTriggerEventOptions(
     const read = acquireDaemonMergedWorkflowEventCatalog(target, params.machineId);
     let mounted = true;
     void read.promise.then(events => {
-      if (mounted) setCatalog({ target, status: 'ready', events });
+      if (mounted) setCatalog({ target, refreshKey, status: 'ready', events });
     }, (error: unknown) => {
       if (!mounted) return;
       const cause = error instanceof HappyError ? error.failureCause : undefined;
@@ -81,16 +65,15 @@ export function useWorkflowTriggerEventOptions(
         reason: (cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined) ?? cause?.errorCode ?? code,
         details: error instanceof HappyError ? error.details : undefined,
       } : undefined;
-      setCatalog({ target, status: 'unavailable', events: [], failure });
+      setCatalog({ target, refreshKey, status: 'unavailable', events: [], failure });
     });
     return () => { mounted = false; read.release(); };
   }, [target, params.machineId, refreshKey]);
   const retry = useEventCallback(() => {
     if (!params.enabled || params.machineId === null) return;
-    setCatalog(null);
-    setRefreshKey(value => value + 1);
+    refresh();
   });
-  const admitted = catalog?.target === target ? catalog : null;
+  const admitted = catalog?.target === target && catalog.refreshKey === refreshKey ? catalog : null;
   const localize = usePluginLocalizedTextResolver({
     projection: ready?.pluginUiProjection ?? null,
   });
