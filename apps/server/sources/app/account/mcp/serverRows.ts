@@ -12,8 +12,8 @@ import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/ac
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import type { Tx } from '@/storage/inTx';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInTx, type ReservedAccountScopedKvRowDomain,
-    type ReservedAccountScopedKvRowMutationInTxResult } from '@/app/kv/reservedAccountScopedKvRow';
+import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowInTx,
+    type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowMutationInTxResult } from '@/app/kv/reservedAccountScopedKvRow';
 
 export const mcpServerCatalogRowDomain: ReservedAccountScopedKvRowDomain<StoredMcpServerCatalogContentV1, McpServerCatalogContentV1> = {
     label: 'MCP server catalog',
@@ -36,6 +36,15 @@ export function markMcpServerCatalogRowChangedInTx(tx: Tx, input: Readonly<{ acc
 /** Stored contents remain intact until the authorized domain opener diagnoses every entry. */
 export async function readMcpServerCatalogRowInTx(tx: Tx, input: Readonly<{ accountId: string }>) {
     const result = await readReservedAccountScopedKvRowInTx(tx, { ...input,
+        physicalKey: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, domain: mcpServerCatalogRowDomain });
+    return result.status === 'present'
+        ? { status: 'present' as const, revision: result.revision, content: result.envelope }
+        : result;
+}
+
+/** Standalone singleton read captures Account mode and stored catalog in one snapshot. */
+export async function readMcpServerCatalogRowInSnapshot(tx: Tx, input: Readonly<{ accountId: string }>) {
+    const result = await readReservedAccountScopedKvRowInSnapshot(tx, { ...input,
         physicalKey: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, domain: mcpServerCatalogRowDomain });
     return result.status === 'present'
         ? { status: 'present' as const, revision: result.revision, content: result.envelope }

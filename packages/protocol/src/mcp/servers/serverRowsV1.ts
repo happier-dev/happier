@@ -54,10 +54,16 @@ export function projectStoredMcpServerCatalogV1(value: unknown,
     nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
   });
   const servers: McpServerCatalogEntryV1[] = [];
+  const serverOriginalIndices: number[] = [];
+  const droppedCandidates: Array<{ entry: McpServerCatalogEntryV1; index: number }> = [];
   for (const candidate of candidates) {
     if (idCounts.get(candidate.entry.id) !== 1 || nameCounts.get(candidate.entry.name) !== 1) {
       diagnostics.push({ path: `servers[${candidate.index}]`, reason: 'invalid-stored-content' });
-    } else servers.push(candidate.entry);
+      droppedCandidates.push(candidate);
+    } else {
+      servers.push(candidate.entry);
+      serverOriginalIndices.push(candidate.index);
+    }
   }
   const serverIds = new Set(servers.map(server => server.id));
   const parsedBindings = raw.bindings.map((binding, index) => ({ parsed: (authority === 'retained-source' ? retainedBinding : storedBinding).safeParse(binding), index }));
@@ -71,36 +77,55 @@ export function projectStoredMcpServerCatalogV1(value: unknown,
       diagnostics.push({ path: `bindings[${index}]`, reason: 'invalid-stored-content' });
     } else bindings.push(parsed.data);
   }
-  const normalizedBindings = [...new Set(bindings.map(rule => rule.serverId))].flatMap(serverId => normalizeReachRulesV1(bindings.filter(rule => rule.serverId === serverId)));
+  const bindingsByServer = new Map<string, Array<McpServerRuleV1 & { overrides?: import('./settingsV1.js').McpServerConfigOverrideFieldsV1 }>>();
+  for (const rule of bindings) {
+    let group = bindingsByServer.get(rule.serverId);
+    if (!group) { group = []; bindingsByServer.set(rule.serverId, group); }
+    group.push(rule);
+  }
+  const normalizedBindings = [...bindingsByServer.values()].flatMap(group => normalizeReachRulesV1(group));
   const pluginServers = raw.pluginServers === undefined ? null : storedPluginServers.safeParse(raw.pluginServers);
   if (pluginServers && !pluginServers.success) diagnostics.push({ path: 'pluginServers', reason: 'invalid-stored-content' });
   const catalog: McpServerCatalogV1 = { v: 1, ...(authority === 'retained-source'
     ? splitRetainedMcpServerConfigurationV1(servers, normalizedBindings) : { servers, bindings: normalizedBindings }),
     ...(pluginServers?.success ? { pluginServers: pluginServers.data } : {}),
   };
-  if (authority === 'active') for (const reference of listMcpServerCatalogSavedSecretRefsV1(catalog)) {
+  const catalogRefs = listMcpServerCatalogSavedSecretRefsV1(catalog);
+  if (authority === 'active') for (const reference of catalogRefs) {
     try {
       const referenceKind = parseSavedSecretRefV1(reference.secretId).kind;
       if (referenceKind === 'shared_resource' || referenceKind === 'personal') continue;
     } catch { /* A recognizable but invalid reference cannot authorize runtime or census. */ }
     diagnostics.push({ path: reference.path, reason: 'unclassified-reference' });
   }
-  const admittedPaths = new Set(listMcpServerCatalogSavedSecretRefsV1(catalog).map(ref => ref.path));
-  // Projection changes indices when malformed neighbors are removed. Recognize
-  // admitted references in their original positions before comparing carriers.
-  candidates.forEach(({ entry, index }) => {
-    for (const ref of listMcpServerCatalogSavedSecretRefsV1({ v: 1, servers: [entry], bindings: [] })) {
-      admittedPaths.add(ref.path.replace(/^servers\[0\]/u, `servers[${index}]`));
+  const admittedPaths = new Set<string>();
+  const indicesShifted = serverOriginalIndices.some((origIndex, pos) => origIndex !== pos);
+  for (const ref of catalogRefs) {
+    admittedPaths.add(ref.path);
+    if (indicesShifted) {
+      const match = /^servers\[(\d+)\]/u.exec(ref.path);
+      if (match) {
+        const origIndex = serverOriginalIndices[Number(match[1])];
+        if (origIndex !== undefined && origIndex !== Number(match[1])) {
+          admittedPaths.add(ref.path.replace(/^servers\[\d+\]/u, `servers[${origIndex}]`));
+        }
+      }
     }
-  });
-  parsedBindings.forEach(({ parsed, index }) => {
-    if (authority === 'retained-source' && parsed.success) {
-      for (const path of listSavedSecretReferenceCarrierPathsV1(parsed.data, { initialPath: `bindings[${index}]` })) admittedPaths.add(path);
+  }
+  // Projection changes indices when malformed/duplicate neighbors are removed.
+  // Recognize admitted references on dropped duplicate candidates in their original positions.
+  for (const { entry, index } of droppedCandidates) {
+    for (const ref of collectServerEntrySavedSecretRefsV1(entry, index)) {
+      admittedPaths.add(ref.path);
     }
-    if (parsed.success) for (const ref of listMcpServerCatalogSavedSecretRefsV1({ v: 1, servers: [], bindings: [parsed.data] })) {
-      admittedPaths.add(ref.path.replace(/^bindings\[0\]/u, `bindings[${index}]`));
-    }
-  });
+  }
+  if (authority === 'retained-source') {
+    parsedBindings.forEach(({ parsed, index }) => {
+      if (parsed.success) {
+        for (const path of listSavedSecretReferenceCarrierPathsV1(parsed.data, { initialPath: `bindings[${index}]` })) admittedPaths.add(path);
+      }
+    });
+  }
   // Tool names are arbitrary dictionary keys, not credential field names.
   // Only validated enum-valued override leaves get this classification;
   // unknown policy fields still go through the original carrier sweep.
@@ -213,8 +238,8 @@ export function sealMcpServerCatalogContentV1(input: Readonly<{
     material: input.material, payload: catalog, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 
-export function listMcpServerCatalogSavedSecretRefsV1(catalog: McpServerCatalogV1): readonly Readonly<{ path: string; secretId: string }>[] {
-  const refs: Array<{ path: string; secretId: string }> = [];
+function collectServerEntrySavedSecretRefsV1(entry: McpServerCatalogEntryV1, index: number,
+  refs: Array<{ path: string; secretId: string }> = []): Array<{ path: string; secretId: string }> {
   const visitRef = (value: ValueRefV1, path: string) => {
     for (const ref of listValueRefSavedSecretRefsV1(value)) refs.push({
       path: ref.path ? `${path}.${ref.path}` : path, secretId: ref.secretId,
@@ -225,14 +250,18 @@ export function listMcpServerCatalogSavedSecretRefsV1(catalog: McpServerCatalogV
       visitRef(value, appendSavedSecretReferencePathV1(path, key));
     }
   };
-  catalog.servers.forEach((entry, index) => {
-    visit(entry.env, `servers[${index}].env`); visit(entry.remote?.headers, `servers[${index}].remote.headers`);
-    if (entry.remote?.urlTemplate) visitRef(entry.remote.urlTemplate, `servers[${index}].remote.urlTemplate`);
-    entry.configOverrides?.forEach((override, overrideIndex) => {
-      visit(override.envPatch, `servers[${index}].configOverrides[${overrideIndex}].envPatch`);
-      visit(override.remote?.headersPatch, `servers[${index}].configOverrides[${overrideIndex}].remote.headersPatch`);
-    });
+  visit(entry.env, `servers[${index}].env`); visit(entry.remote?.headers, `servers[${index}].remote.headers`);
+  if (entry.remote?.urlTemplate) visitRef(entry.remote.urlTemplate, `servers[${index}].remote.urlTemplate`);
+  entry.configOverrides?.forEach((override, overrideIndex) => {
+    visit(override.envPatch, `servers[${index}].configOverrides[${overrideIndex}].envPatch`);
+    visit(override.remote?.headersPatch, `servers[${index}].configOverrides[${overrideIndex}].remote.headersPatch`);
   });
+  return refs;
+}
+
+export function listMcpServerCatalogSavedSecretRefsV1(catalog: McpServerCatalogV1): readonly Readonly<{ path: string; secretId: string }>[] {
+  const refs: Array<{ path: string; secretId: string }> = [];
+  catalog.servers.forEach((entry, index) => { collectServerEntrySavedSecretRefsV1(entry, index, refs); });
   return refs;
 }
 

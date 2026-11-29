@@ -1,5 +1,4 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure, type ActionExecuteResult } from '../../actions/actionExecutionResult.js';
 import { readRpcErrorCode } from '../../rpc/errors.js';
 import { readActionErrorCodeV1 } from '../../actions/actionErrorClassV1.js';
@@ -13,7 +12,7 @@ import { canonicalMcpOAuthResourceUrlV1 } from '../oauth/mcpOAuthResourceV1.js';
 import { MCP_OAUTH_CLIENT_METADATA_URL_V1, McpOAuthClientRegistrationV1Schema } from '../oauth/mcpOAuthClientIdentityV1.js';
 import { McpServerRuleV1Schema, McpServerCatalogEntryV1Schema, McpServerConfigOverrideV1Schema,
   McpServerToolPolicyV1Schema, McpServerToolSettingsPatchV1Schema, McpServerToolsSnapshotV1Schema, McpToolSettingV1Schema, McpToolSettingsV1Schema,
-  McpPluginItemMetadataV1Schema, type McpPluginItemMetadataV1, type McpServerCatalogEntryV1 } from './settingsV1.js';
+  type McpPluginItemMetadataV1, type McpServerCatalogEntryV1 } from './settingsV1.js';
 import { isMcpPluginItemIdV1, resolveMcpToolLoadingV1 } from './settingsV1.js';
 import { McpServerPluginSettingsV1Schema } from './settingsV1.js';
 import { ReachRulesChangeV1Schema, resolveCreateReachV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
@@ -31,7 +30,7 @@ import { mapMcpRegistryServerV1 } from './registry/mapMcpRegistryServerV1.js';
 import { encodeMcpServerInstallLinkV1, parseMcpServerImportV1 } from './import/parseMcpServerImportV1.js';
 import { McpImportPreviewV1Schema, McpImportCommitV1Schema, McpImportValuesV1Schema, McpImportValueChoiceV1Schema,
   prepareMcpServerImportV1, prepareDetectedMcpServerImportV1, materializeMcpServerImportV1 } from './import/mcpServerImportV1.js';
-import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '../../account/settings/personalSavedSecretActionsV1.js';
+import type { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '../../account/settings/personalSavedSecretActionsV1.js';
 import { applyMcpServerCatalogMutationV1, uniqueMcpServerNameV1 } from './serverCatalogV1.js';
 import { MCP_SERVER_CATALOG_SUGGESTIONS_V1 } from './catalogSuggestionsV1.js';
 export { MCP_SERVER_ACTION_IDS_V1, isMcpServerActionIdV1, type McpServerActionIdV1 } from './serverActionIdsV1.js';
@@ -44,9 +43,15 @@ export type McpServerActionRequestV1 = Readonly<{ actionId: McpServerActionIdV1 
 export type McpServerToolAgentFactV1 = Readonly<{ agentId: string }>
   & Pick<PluginAgentToolsCapabilityV2, 'mcpToolControl' | 'mcpToolLoading'>;
 
-const mcpServerListProjection = lazyZodSchema(() => z.object(McpServerListEntryV1Schema.shape));
-const mcpServerRuleProjection = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) =>
-  z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(McpServerRuleV1Schema));
+let mcpServerListKeys: readonly string[] | undefined;
+let mcpServerRuleKeys: readonly string[] | undefined;
+function pickAllowedKeys(source: Readonly<Record<string, unknown>>, keys: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (Object.hasOwn(source, key) && source[key] !== undefined) out[key] = source[key];
+  }
+  return out;
+}
 
 function projectMcpServerPromptDelivery(server: z.infer<typeof McpServerPluginSettingsV1Schema> | undefined) {
   const loading = resolveMcpToolLoadingV1(server?.tools);
@@ -180,17 +185,28 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
       return reach.rules.map(rule => ({ ...rule, serverId: entryId }));
     };
     const registryEntry = async (pointer: z.infer<typeof RegistryItemPointerV1Schema>, inputs?: Readonly<Record<string, z.infer<typeof ValueRefV1Schema>>>,
-      previous?: z.infer<typeof McpServerCatalogEntryV1Schema>, name?: string, oauth?: boolean) => {
+      previous?: z.infer<typeof McpServerCatalogEntryV1Schema>, name?: string, oauth?: boolean,
+      existingSnapshot?: Extract<McpServerCatalogSnapshotV1, { status: 'ready' }>) => {
       if (!ports.registryActionExecute) throw Object.assign(new Error('Registry Action unavailable'), { code: 'registry_unavailable' });
-      const sources = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(await ports.registryActionExecute({
-        actionId: 'registries.sources.list', input: { kind: 'mcpServer' }, context }));
+      const [sourcesSettled, itemSettled, snapshotSettled] = await Promise.all([
+        ports.registryActionExecute({ actionId: 'registries.sources.list', input: { kind: 'mcpServer' }, context })
+          .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })),
+        ports.registryActionExecute({ actionId: 'registries.items.read', input: { kind: 'mcpServer', ...pointer }, context })
+          .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })),
+        existingSnapshot
+          ? Promise.resolve({ ok: true as const, value: existingSnapshot })
+          : ports.readCatalog(context).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })),
+      ]);
+      if (!sourcesSettled.ok) throw sourcesSettled.error;
+      const sources = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(sourcesSettled.value);
       const source = sources.sources.find(source => source.id === pointer.sourceId && source.enabled);
       if (!source || 'packageContent' in source) throw Object.assign(new Error('Registry source unavailable'), { code: 'registry_unavailable' });
-      const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await ports.registryActionExecute({
-        actionId: 'registries.items.read', input: { kind: 'mcpServer', ...pointer }, context }));
+      if (!itemSettled.ok) throw itemSettled.error;
+      const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(itemSettled.value);
       if (item.payload.kind !== 'mcpServer' || item.summary.problem || item.summary.itemId !== pointer.itemId || item.summary.version !== pointer.version)
         throw Object.assign(new Error('Unsupported registry item'), { code: 'unsupported_entry' });
-      const snapshot = await ports.readCatalog(context);
+      if (!snapshotSettled.ok) throw snapshotSettled.error;
+      const snapshot = snapshotSettled.value;
       if (snapshot.status !== 'ready' || snapshot.authority !== 'active') throw Object.assign(new Error('Catalog unavailable'), { code: 'mcp_catalog_unavailable' });
       const ctx = ports.ruleWriteContext?.() ?? { nowMs: Date.now(), newId: () => globalThis.crypto.randomUUID() };
       const baseName = name ?? previous?.name ?? (item.payload.server.name.split('/').at(-1)!.toLowerCase().replace(/[^a-z0-9_-]/gu, '_') || 'server');
@@ -213,14 +229,18 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         ]);
         // Configuration stays private to the domain owner and explicit read.
         // Lists disclose metadata without guessing which literals are secrets.
+        // Allowlist-project here so the output schema parse at the end is the single parse.
+        const listKeys = (mcpServerListKeys ??= Object.keys(McpServerListEntryV1Schema.shape));
+        const ruleKeys = (mcpServerRuleKeys ??= Object.keys(McpServerRuleV1Schema.shape));
         result = snapshot.status === 'ready' || snapshot.status === 'partial'
           ? { ...snapshot, catalog: { v: snapshot.catalog.v,
-            servers: [...snapshot.catalog.servers.map(entry => mcpServerListProjection
-              .parse({ ...entry, ...projectMcpServerPromptDelivery(entry).delivery })),
-              ...(pluginItems ?? []).map(item => ({ ...McpPluginItemMetadataV1Schema.parse(item),
-                ...projectMcpServerPromptDelivery(snapshot.catalog.pluginServers?.[item.id]).delivery }))],
+            servers: [...snapshot.catalog.servers.map(entry => ({
+              ...pickAllowedKeys(entry, listKeys), ...projectMcpServerPromptDelivery(entry).delivery,
+            })),
+            ...(pluginItems ?? []).map(item => ({ ...item,
+              ...projectMcpServerPromptDelivery(snapshot.catalog.pluginServers?.[item.id]).delivery }))],
             ...(ports.readPluginItems ? { pluginItemsStatus: pluginItems === null ? 'unavailable' : 'ready' } : {}),
-            bindings: snapshot.catalog.bindings.map(entry => mcpServerRuleProjection.parse(entry)),
+            bindings: snapshot.catalog.bindings.map(entry => pickAllowedKeys(entry, ruleKeys)),
           } } : snapshot;
         break;
       }
@@ -362,7 +382,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
           if (snapshot.status !== 'ready' || snapshot.authority !== 'active') return projectMcpServerActionFailureV1({ code: 'mcp_catalog_unavailable' });
           const previous = snapshot.catalog.servers.find(server => server.id === request.serverId);
           if (!previous) return projectMcpServerActionFailureV1({ code: 'mcp_server_not_found' });
-          const mapped = await registryEntry(request.from.registry, request.inputs, previous);
+          const mapped = await registryEntry(request.from.registry, request.inputs, previous, undefined, undefined, snapshot);
           if (!mapped.ok) return { ok: false, errorCode: 'missing_values', error: 'missing_values', details: { missingValues: mapped.missingValues } };
           result = await ports.mutate({ kind: 'server-update', entry: mapped.entry }, request.expectedRevision, context); break;
         }
@@ -402,7 +422,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
             if (!ports.personalSavedSecretActionExecute) throw Object.assign(new Error('Saved Secret Action unavailable'), { code: 'secret_unavailable' });
             const response = await ports.personalSavedSecretActionExecute({ actionId: 'secrets.create', input: secret, context });
             if (response && typeof response === 'object' && 'ok' in response && response.ok === false) throw response;
-            return PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(response);
+            return response as z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create']>;
           } });
         if (!prepared.ok) return { ok: false, errorCode: prepared.code, error: prepared.code,
           details: { missingValues: prepared.missingValues, movedSecrets: prepared.movedSecrets } };
@@ -498,17 +518,33 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         let stage: McpSignInFailureStageV1 = 'catalog_read';
         try {
           const isPlugin = isMcpPluginItemIdV1(serverId);
-          const snapshot = isPlugin ? null : await ports.readCatalog(context);
-          if (snapshot && (snapshot.status !== 'ready' || snapshot.authority !== 'active')) {
-            return { ok: false, errorCode: 'mcp_catalog_unavailable', error: 'mcp_catalog_unavailable' };
+          let snapshot: McpServerCatalogSnapshotV1 | null = null;
+          let server: McpServerCatalogEntryV1 | undefined;
+          let machineId: string | null | undefined;
+          if (isPlugin) {
+            stage = 'machine_selection';
+            machineId = await ports.resolveAdministrationMachine?.(context);
+          } else {
+            const [snapshotSettled, machineSettled] = await Promise.all([
+              ports.readCatalog(context).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })),
+              ports.resolveAdministrationMachine
+                ? ports.resolveAdministrationMachine(context).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+                : Promise.resolve({ ok: true as const, value: undefined }),
+            ]);
+            if (!snapshotSettled.ok) throw snapshotSettled.error;
+            snapshot = snapshotSettled.value;
+            if (snapshot.status !== 'ready' || snapshot.authority !== 'active') {
+              return { ok: false, errorCode: 'mcp_catalog_unavailable', error: 'mcp_catalog_unavailable' };
+            }
+            server = snapshot.catalog.servers.find(entry => entry.id === serverId);
+            if (!server) return { ok: false, errorCode: 'mcp_server_not_found', error: 'mcp_server_not_found' };
+            if (!server.remote || server.transport === 'stdio') {
+              return { ok: false, errorCode: 'mcp_sign_in_not_supported', error: 'mcp_sign_in_not_supported' };
+            }
+            stage = 'machine_selection';
+            if (!machineSettled.ok) throw machineSettled.error;
+            machineId = machineSettled.value;
           }
-          const server = snapshot?.catalog.servers.find(entry => entry.id === serverId);
-          if (snapshot && !server) return { ok: false, errorCode: 'mcp_server_not_found', error: 'mcp_server_not_found' };
-          if (server && (!server.remote || server.transport === 'stdio')) {
-            return { ok: false, errorCode: 'mcp_sign_in_not_supported', error: 'mcp_sign_in_not_supported' };
-          }
-          stage = 'machine_selection';
-          const machineId = await ports.resolveAdministrationMachine?.(context);
           if (!machineId) return { ok: false, errorCode: 'no_machine_online', error: 'no_machine_online' };
           let resourceUrl = server?.remote?.url;
           if (isPlugin) {

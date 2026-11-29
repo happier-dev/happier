@@ -2,7 +2,8 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createMcpServerActionExecuteV1, projectMcpServerActionFailureV1,
     MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
-import { McpServerCatalogSnapshotV1Schema } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import { McpServerCatalogSnapshotV1Schema, type McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import type { McpPluginItemMetadataV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { DaemonMcpServersDetectResponse } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -48,32 +49,84 @@ export function createUiMcpServerActionExecuteV1(account: LazyActionAccountConte
                     ...(request.actionId === 'mcp.servers.signIn.start' ? { intent: 'retry' as const } : {}),
                 });
             };
+            let allPluginItems: Promise<readonly McpPluginItemMetadataV1[] | null> | undefined;
             const readPluginItems = async (selection?: Readonly<{ serverId: string; machineId?: string }>) => {
-                assertCurrent();
-                const machineId = selection?.machineId ?? await resolveAdministrationMachine();
-                if (!machineId) return null;
-                if (selection) {
-                    const mcpServer = parseMcpPluginItemIdV1(selection.serverId);
-                    if (!mcpServer) return [];
-                    const response = await machineRpcWithServerScope({
-                        machineId, serverId: account.serverId, accountId: account.accountId,
-                        authorization: context.rpcSessionAuthorization, signal: cancellation.signal,
-                        method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-                        payload: { machineId, selection: 'mcpServer', mcpServer },
-                    });
+                if (!selection) {
+                    allPluginItems ??= (async () => {
+                        assertCurrent();
+                        const machineId = await resolveAdministrationMachine();
+                        if (!machineId) return null;
+                        const { loadDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+                        // Only the MCP family (with the always-loaded packages) feeds the item metadata; the full
+                        // catalogue would hydrate every section of the Machine's projection for one list.
+                        const inputs = await loadDaemonMergedProjectionInputs({ machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
+                            signal: cancellation.signal, sections: ['familiesById.mcp'] });
+                        assertCurrent();
+                        if (!inputs?.pluginProjectionV2) return null;
+                        return readMcpPluginItemMetadataFromProjectionV1(inputs.pluginProjectionV2);
+                    })();
+                    const items = await allPluginItems;
                     assertCurrent();
-                    const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(response);
-                    if (!projection.success || !projection.data.projection.familiesById.mcp) return null;
-                    return readMcpPluginItemMetadataFromProjectionV1(projection.data.projection, selection.serverId);
+                    return items;
                 }
-                const { loadDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
-                // Only the MCP family (with the always-loaded packages) feeds the item metadata; the full
-                // catalogue would hydrate every section of the Machine's projection for one list.
-                const inputs = await loadDaemonMergedProjectionInputs({ machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
-                    signal: cancellation.signal, sections: ['familiesById.mcp'] });
                 assertCurrent();
-                if (!inputs?.pluginProjectionV2) return null;
-                return readMcpPluginItemMetadataFromProjectionV1(inputs.pluginProjectionV2);
+                const machineId = selection.machineId ?? await resolveAdministrationMachine();
+                if (!machineId) return null;
+                const mcpServer = parseMcpPluginItemIdV1(selection.serverId);
+                if (!mcpServer) return [];
+                const response = await machineRpcWithServerScope({
+                    machineId, serverId: account.serverId, accountId: account.accountId,
+                    authorization: context.rpcSessionAuthorization, signal: cancellation.signal,
+                    method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+                    payload: { machineId, selection: 'mcpServer', mcpServer },
+                });
+                assertCurrent();
+                const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(response);
+                if (!projection.success || !projection.data.projection.familiesById.mcp) return null;
+                return readMcpPluginItemMetadataFromProjectionV1(projection.data.projection, selection.serverId);
+            };
+            let admittedCatalog: Promise<McpServerCatalogSnapshotV1> | undefined;
+            const readCatalog = async (): Promise<McpServerCatalogSnapshotV1> => {
+                admittedCatalog ??= (async () => {
+                    if (request.actionId === 'mcp.servers.tools.list' || request.actionId === 'mcp.servers.list') {
+                        // Borrow only authority maintained by the existing observed catalog owner.
+                        // First demand after missing wakes synchronously withdraws retained freshness.
+                        const scope = account.accountLifetime.scope;
+                        releaseCatalog ??= observeMcpServerCatalog(scope);
+                        try {
+                            const { encryption } = await account.resolveAccountEncryption();
+                            const admitted = await resolveAccountStorageContextForDisclosure(account.credentials, { encryption, request: account.request });
+                            assertCurrent();
+                            let snapshot = getMcpServerCatalogSnapshot(scope);
+                            if ((snapshot.status !== 'ready' && snapshot.status !== 'partial') || snapshot.stale || !snapshot.value) {
+                                await refreshMcpServerCatalog(scope);
+                                const checked = await resolveAccountStorageContextForDisclosure(account.credentials, { encryption, request: account.request });
+                                assertCurrent();
+                                if (checked.mode !== admitted.mode) return { status: 'unavailable', reason: 'account-mode-mismatch' };
+                                snapshot = getMcpServerCatalogSnapshot(scope);
+                            }
+                            if ((snapshot.status !== 'ready' && snapshot.status !== 'partial') || snapshot.stale || !snapshot.value) {
+                                if (snapshot.status === 'loading') return { status: 'loading' };
+                                if (snapshot.status === 'unavailable') return McpServerCatalogSnapshotV1Schema.parse({
+                                    status: 'unavailable', reason: snapshot.reason ?? 'authority-not-confirmed',
+                                });
+                                return { status: 'unavailable', reason: 'authority-not-confirmed' };
+                            }
+                            // Lists retain incomplete/inactive neighbors; the Protocol tools consumer
+                            // still requires ready, active authority before disclosing tool settings.
+                            const opened = { catalog: snapshot.value, revision: snapshot.revision,
+                                authority: snapshot.authority, diagnostics: snapshot.diagnostics,
+                                ...(snapshot.cleanup ? { cleanup: snapshot.cleanup } : {}) };
+                            return snapshot.status === 'ready' ? { status: 'ready', ...opened } : { status: 'partial', ...opened };
+                        } catch (cause) { return classifyMcpServerCatalogReadFailure(cause, cancellation.signal); }
+                    }
+                    const snapshot = await readMcpServerCatalogInContext(account, cancellation.signal);
+                    assertCurrent();
+                    return snapshot;
+                })();
+                const snapshot = await admittedCatalog;
+                assertCurrent();
+                return snapshot;
             };
             return await createMcpServerActionExecuteV1({
                 resolveWebappUrl: () => { assertCurrent(); return resolveWebappUrlFromServerUrl(account.endpointUrl); },
@@ -117,51 +170,17 @@ export function createUiMcpServerActionExecuteV1(account: LazyActionAccountConte
                     assertCurrent();
                     return { machineId, agents };
                 },
-                readCatalog: async () => {
-                    if (request.actionId === 'mcp.servers.tools.list' || request.actionId === 'mcp.servers.list') {
-                        // Borrow only authority maintained by the existing observed catalog owner.
-                        // First demand after missing wakes synchronously withdraws retained freshness.
-                        const scope = account.accountLifetime.scope;
-                        releaseCatalog ??= observeMcpServerCatalog(scope);
-                        try {
-                            const { encryption } = await account.resolveAccountEncryption();
-                            const admitted = await resolveAccountStorageContextForDisclosure(account.credentials, { encryption, request: account.request });
-                            assertCurrent();
-                            let snapshot = getMcpServerCatalogSnapshot(scope);
-                            if ((snapshot.status !== 'ready' && snapshot.status !== 'partial') || snapshot.stale || !snapshot.value) {
-                                await refreshMcpServerCatalog(scope);
-                                const checked = await resolveAccountStorageContextForDisclosure(account.credentials, { encryption, request: account.request });
-                                assertCurrent();
-                                if (checked.mode !== admitted.mode) return { status: 'unavailable', reason: 'account-mode-mismatch' };
-                                snapshot = getMcpServerCatalogSnapshot(scope);
-                            }
-                            if ((snapshot.status !== 'ready' && snapshot.status !== 'partial') || snapshot.stale || !snapshot.value) {
-                                if (snapshot.status === 'loading') return { status: 'loading' };
-                                if (snapshot.status === 'unavailable') return McpServerCatalogSnapshotV1Schema.parse({
-                                    status: 'unavailable', reason: snapshot.reason ?? 'authority-not-confirmed',
-                                });
-                                return { status: 'unavailable', reason: 'authority-not-confirmed' };
-                            }
-                            // Lists retain incomplete/inactive neighbors; the Protocol tools consumer
-                            // still requires ready, active authority before disclosing tool settings.
-                            const opened = { catalog: snapshot.value, revision: snapshot.revision,
-                                authority: snapshot.authority, diagnostics: snapshot.diagnostics,
-                                ...(snapshot.cleanup ? { cleanup: snapshot.cleanup } : {}) };
-                            return snapshot.status === 'ready' ? { status: 'ready', ...opened } : { status: 'partial', ...opened };
-                        } catch (cause) { return classifyMcpServerCatalogReadFailure(cause, cancellation.signal); }
-                    }
-                    const snapshot = await readMcpServerCatalogInContext(account, cancellation.signal);
-                    assertCurrent();
-                    return snapshot;
-                },
+                readCatalog,
                 mutate: async (change, expectedRevision) => {
                     const pluginAdmissionNeeded = change.kind === 'plugin-defaults'
                         || change.kind === 'rules-change' && change.serverIds.some(id => id.startsWith('plugin:'))
                         || change.kind === 'tools-change' && change.serverId.startsWith('plugin:');
                     const plugins = pluginAdmissionNeeded ? await readPluginItems() : [];
                     if (plugins === null) throw Object.assign(new Error('Plugin MCP catalog is unavailable'), { code: 'mcp_catalog_unavailable' });
+                    const capturedSnapshot = admittedCatalog ? await admittedCatalog : undefined;
+                    assertCurrent();
                     return mutateMcpServerCatalogInContext(account,
-                        { change, expectedRevision, pluginItemIds: plugins.map(item => item.id) }, cancellation.signal);
+                        { change, expectedRevision, pluginItemIds: plugins.map(item => item.id), capturedSnapshot }, cancellation.signal);
                 },
                 machine: async ({ actionId, input, machineId }) => {
                     assertCurrent();

@@ -188,4 +188,38 @@ describe('MCP catalog Account row (SQLite)', () => {
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(accountBefore);
         expect(await db.accountSettingsSnapshot.count({ where: { accountId: account.id } })).toBe(0);
     });
+
+    it('serves GET /v1/account/entity-rows/mcp in one LEFT JOIN statement with no transaction frame (CM2-S2)', async () => {
+        const { registerMcpServerCatalogRoutes } = await import('./registerMcpServerCatalogRoutes');
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userKVStore.create({ data: { accountId: account.id, key: '@happier/account/mcp/v1/catalog', version: 2,
+            value: new TextEncoder().encode(JSON.stringify(catalog)) } });
+
+        const operations: string[] = [];
+        const instrumented = globalThis as { PRISMA_INSTRUMENTATION?: unknown };
+        const previous = instrumented.PRISMA_INSTRUMENTATION;
+        await withAuthenticatedTestApp(app => registerMcpServerCatalogRoutes(app as unknown as Fastify), async app => {
+            // Warm up SQLite's read-only connection (PRAGMA query_only) before counting per-request statements.
+            await app.inject({ method: 'GET', url: route, headers: { 'x-test-user-id': account.id } });
+            instrumented.PRISMA_INSTRUMENTATION = { helper: {
+                isEnabled: () => false,
+                getTraceParent: () => '00-10-10-00',
+                dispatchEngineSpans: () => undefined,
+                getActiveContext: () => undefined,
+                runInChildSpan: (options: { name?: string; attributes?: { name?: string } } | string, callback: () => unknown) => {
+                    if (typeof options === 'object' && options.name === 'operation') operations.push(options.attributes?.name ?? '?');
+                    return callback();
+                },
+            } };
+            try {
+                const response = await app.inject({ method: 'GET', url: route, headers: { 'x-test-user-id': account.id } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual({ status: 'present', revision: 2, content: catalog });
+            } finally {
+                instrumented.PRISMA_INSTRUMENTATION = previous;
+            }
+        });
+        // Single LEFT JOIN SELECT (queryRaw) and 0 BEGIN/ROLLBACK transaction frame statements (was 2 SELECTs + tx frame).
+        expect(operations).toEqual(['queryRaw']);
+    });
 });

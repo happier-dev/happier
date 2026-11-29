@@ -65,16 +65,32 @@ export function applyMcpServerCatalogMutationV1(catalog: McpServerCatalogV1, raw
     const serverIds = [...new Set(change.serverIds)];
     if (change.change.kind === 'replace' && serverIds.length !== 1) throw new Error('replace_needs_one_item');
     const ids = new Set(serverIds);
+    const existingServerIds = new Set(catalog.servers.map(server => server.id));
+    const bindingsByServer = new Map<string, McpServerCatalogV1['bindings'][number][]>();
+    const untouchedBindings: McpServerCatalogV1['bindings'][number][] = [];
+    for (const rule of catalog.bindings) {
+      const { serverId } = rule;
+      if (ids.has(serverId)) {
+        let list = bindingsByServer.get(serverId);
+        if (!list) { list = []; bindingsByServer.set(serverId, list); }
+        list.push(rule);
+      } else {
+        untouchedBindings.push(rule);
+      }
+    }
     const next = serverIds.flatMap(serverId => {
-      if (!catalog.servers.some(server => server.id === serverId) && !admittedPluginItem(serverId)) throw new Error(`Server not found: ${serverId}`);
-      return applyReachRulesChangeV1(catalog.bindings.filter(rule => rule.serverId === serverId), change.change, ctx).map(rule => ({ ...rule, serverId }));
+      if (!existingServerIds.has(serverId) && !admittedPluginItem(serverId)) throw new Error(`Server not found: ${serverId}`);
+      return applyReachRulesChangeV1(bindingsByServer.get(serverId) ?? [], change.change, ctx).map(rule => ({ ...rule, serverId }));
     });
-    return McpServerCatalogV1Schema.parse({ ...catalog, bindings: [...catalog.bindings.filter(rule => !ids.has(rule.serverId)), ...next] });
+    return McpServerCatalogV1Schema.parse({ ...catalog, bindings: [...untouchedBindings, ...next] });
   }
   if (change.kind === 'tools-snapshot') {
     const server = catalog.servers.find(entry => entry.id === change.serverId && !isMcpPluginItemIdV1(entry.id));
     if (!server && !admittedPluginItem(change.serverId)) throw new Error(`Server not found: ${change.serverId}`);
-    if (server) return applyMcpServerCatalogMutationV1(catalog, { kind: 'server-update', entry: { ...server, toolsSnapshot: change.snapshot } }, ctx);
+    if (server) return McpServerCatalogV1Schema.parse({ ...catalog,
+      servers: catalog.servers.map(entry => entry.id === server.id ? { ...entry, toolsSnapshot: change.snapshot,
+        updatedAt: Math.max(entry.updatedAt, ctx?.nowMs ?? 0, entry.updatedAt + 1) } : entry),
+    });
     return McpServerCatalogV1Schema.parse({ ...catalog, pluginServers: { ...catalog.pluginServers,
       [change.serverId]: { ...catalog.pluginServers?.[change.serverId], toolsSnapshot: change.snapshot },
     } });
@@ -127,16 +143,34 @@ export async function commitMcpServerCatalogMutationV1(input: Readonly<{
   writeCatalog(value: Readonly<{ catalog: McpServerCatalogV1; expectedRevision: number }>): Promise<McpServerCatalogRowMutationResponseV1>;
 }>): Promise<McpServerCatalogMutationResponseV1> {
   let catalog: McpServerCatalogV1;
-  let change: McpServerCatalogMutationV1;
   try {
-    change = McpServerCatalogMutationV1Schema.parse(input.change);
-    catalog = applyMcpServerCatalogMutationV1(input.catalog, change, input.ctx);
+    catalog = applyMcpServerCatalogMutationV1(input.catalog, input.change, input.ctx);
   } catch (error) {
     throw Object.assign(new Error('MCP catalog mutation is invalid'), { code: 'invalid-mutation', cause: error });
   }
-  const rulesFor = (value: McpServerCatalogV1, serverId: string) => value.bindings.filter(rule => rule.serverId === serverId).map(({ serverId: _serverId, ...rule }) => rule);
-  const items = change.kind === 'rules-change' ? [...new Set(change.serverIds)].map(serverId => ({ serverId,
-    rules: rulesFor(catalog, serverId), previous: rulesFor(input.catalog, serverId) })) : undefined;
+  const items = input.change.kind === 'rules-change' ? (() => {
+    const serverIds = [...new Set(input.change.serverIds)];
+    const idSet = new Set(serverIds);
+    const nextByServer = new Map<string, Array<Omit<McpServerCatalogV1['bindings'][number], 'serverId'>>>();
+    const prevByServer = new Map<string, Array<Omit<McpServerCatalogV1['bindings'][number], 'serverId'>>>();
+    for (const { serverId, ...rule } of catalog.bindings) {
+      if (!idSet.has(serverId)) continue;
+      let list = nextByServer.get(serverId);
+      if (!list) { list = []; nextByServer.set(serverId, list); }
+      list.push(rule);
+    }
+    for (const { serverId, ...rule } of input.catalog.bindings) {
+      if (!idSet.has(serverId)) continue;
+      let list = prevByServer.get(serverId);
+      if (!list) { list = []; prevByServer.set(serverId, list); }
+      list.push(rule);
+    }
+    return serverIds.map(serverId => ({
+      serverId,
+      rules: nextByServer.get(serverId) ?? [],
+      previous: prevByServer.get(serverId) ?? [],
+    }));
+  })() : undefined;
   const result = await input.writeCatalog({ catalog, expectedRevision: input.revision });
   return result.status === 'updated' && items ? { ...result, items } : result;
 }

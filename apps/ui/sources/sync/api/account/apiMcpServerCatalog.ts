@@ -3,7 +3,6 @@ import {
     McpServerCatalogRowReadResponseV1Schema,
     McpServerCatalogRowMutationV1Schema,
     McpServerCatalogRowMutationResponseV1Schema,
-    McpServerCatalogV1Schema,
     sealMcpServerCatalogContentV1,
     listMcpServerCatalogSavedSecretRefsV1,
     type McpServerCatalogV1,
@@ -207,7 +206,7 @@ export function prepareMcpServerCatalogMutationInContext(context: McpServerCatal
     input: McpServerCatalogWriteInput, signal?: AbortSignal): Promise<McpServerCatalogRowMutationV1> {
     return admit(context, 'fresh-authority', async (mode, material) => {
         if (input.expectedMode !== undefined && input.expectedMode !== mode) throw new McpServerCatalogOperationError('account-mode-mismatch');
-        const catalog = McpServerCatalogV1Schema.parse(input.catalog);
+        const catalog = input.catalog;
         const proofs = await captureSavedSecretReferenceRevisionsInContext(context, {
             references: listMcpServerCatalogSavedSecretRefsV1(catalog).map(reference => reference.secretId),
             savedSecretRevisions: input.savedSecretRevisions, pendingResourceIds: input.pendingResourceIds, signal,
@@ -231,7 +230,7 @@ export async function writeMcpServerCatalogInContext(context: McpServerCatalogAc
     const parsed = McpServerCatalogRowMutationResponseV1Schema.safeParse(await response.json().catch(() => null));
     if (!parsed.success) throw new McpServerCatalogOperationError(response.ok ? 'outcome_unknown' : `mcp_catalog_http_${response.status}`);
     if (parsed.data.status === 'updated') {
-        try { applyAcknowledgedMcpServerCatalog(context.accountLifetime.scope, McpServerCatalogV1Schema.parse(input.catalog),
+        try { applyAcknowledgedMcpServerCatalog(context.accountLifetime.scope, input.catalog,
             parsed.data.revision, context.accountLifetime.isCurrent()); }
         catch { /* Display publication cannot retract the durable row receipt. */ }
     }
@@ -261,15 +260,23 @@ export function requireUpdatedMcpServerCatalogMutation(result: McpServerCatalogR
 }
 
 export async function mutateMcpServerCatalogInContext(context: McpServerCatalogAccountContext,
-    input: Readonly<{ expectedRevision: number | 'absent'; change: McpServerCatalogMutationV1; pluginItemIds?: readonly string[] }>,
+    input: Readonly<{ expectedRevision: number | 'absent'; change: McpServerCatalogMutationV1; pluginItemIds?: readonly string[];
+        capturedSnapshot?: McpServerCatalogSnapshotV1 }>,
     signal?: AbortSignal): Promise<McpServerCatalogMutationResponseV1> {
+    const captured = input.capturedSnapshot;
+    const canReuseCaptured = captured?.status === 'ready' && captured.authority === 'active'
+        && captured.revision !== 'absent' && captured.revision === input.expectedRevision;
     let snapshot: McpServerCatalogSnapshotV1;
-    try {
-        snapshot = await admit(context, 'identity', async (mode, material) => checkMcpServerCatalogAccountMode(context, mode,
-            await loadMcpServerCatalogV1({ mode, material, signal,
-                readRow: () => readMcpServerCatalogRowInContext(context, signal) })));
-    } catch (error) {
-        throw new McpServerCatalogOperationError(classifyMcpServerCatalogReadFailure(error, signal).reason, error);
+    if (canReuseCaptured) {
+        snapshot = captured;
+    } else {
+        try {
+            snapshot = await admit(context, 'identity', async (mode, material) => checkMcpServerCatalogAccountMode(context, mode,
+                await loadMcpServerCatalogV1({ mode, material, signal,
+                    readRow: () => readMcpServerCatalogRowInContext(context, signal) })));
+        } catch (error) {
+            throw new McpServerCatalogOperationError(classifyMcpServerCatalogReadFailure(error, signal).reason, error);
+        }
     }
     if (snapshot.status !== 'ready' || snapshot.authority !== 'active' || snapshot.revision === 'absent') {
         throw new McpServerCatalogOperationError(snapshot.status === 'unavailable' ? snapshot.reason : 'authority-not-confirmed');
