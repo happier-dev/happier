@@ -16,7 +16,9 @@ import { t } from '@/text';
 import type { WorkStatusInput } from './resolveWorkStatusTone';
 import { createCollectionSessionRequestIdentity } from '@/components/ui/lists/collection/collectionRequestRef';
 
-export type SessionWorkStatusFacts = Extract<WorkStatusInput, { kind: 'session' }>['facts'];
+export type SessionWorkStatusFacts = Extract<WorkStatusInput, { kind: 'session' }>['facts'] & Readonly<{
+    awareness: SessionStatus['awareness'];
+}>;
 
 type SessionReportCounts = Readonly<{ managedSessions?: SessionManagedSessionsV1 | null }>;
 

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { listPendingRequests } from '@happier-dev/session-core/pending';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
 import type { AgentState } from '@/api/types';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { BasePermissionHandler } from './BasePermissionHandler';
@@ -225,7 +226,7 @@ describe('needs-you at the registered question owner', () => {
         const session = new QuestionSession();
         new QuestionHandler(session as never);
         const inbox = () => listPendingRequests({
-            sessionId: session.sessionId, active: false, agentState: session.state,
+            sessionId: session.sessionId, active: false, agentState: AgentStateSchema.parse(session.state),
             permissionRelationship: 'owner', actionConfirmations: null, presentationCompletedRequests: null, projected: null,
         });
         for (const turnId of ['first-wait', 'second-wait']) {
