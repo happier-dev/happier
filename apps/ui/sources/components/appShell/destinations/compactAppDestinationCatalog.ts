@@ -1277,8 +1277,8 @@ function resolvePublishedOrStaticInstanceTitle(
     // rename their destination. Explicit entity routes have no static identity here.
     if (staticTitle && (ref.kind === 'settings'
         || (destination?.kind === 'builtin' && pathname === destination.routePath))) return staticTitle;
-    // Approval tabs reuse the open page's subject-aware base while their stored lifecycle
-    // owns the status suffix. A fallback publication never replaces the stored title.
+    // Approval tabs derive their subject and status from the known record; a saved
+    // subject stands in only until that record arrives.
     // The always-mounted strip takes no Machine subscription to resolve that subject.
     if (isApprovalInstanceRef(ref)) {
         if (storedTitle) return storedTitle;
@@ -1449,7 +1449,7 @@ function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeo
         const parsed = typeof artifact.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
         const title = resolveApprovalRequestTitle({ ...readApprovalArtifactTitleInput(artifact, parsed, artifact.sessions ?? []),
             publishedTitle: published?.ref === ref && published.source === 'page' ? published
-                : fallbackTitle ? { title: fallbackTitle, source: 'page' } : undefined }).title;
+                : undefined }).title;
         const status = ApprovalRequestV2StatusSchema.safeParse(readApprovalArtifactDisplayStatus(artifact));
         return status.success ? `${title} · ${formatApprovalStatusLabel(status.data)}` : title;
     }

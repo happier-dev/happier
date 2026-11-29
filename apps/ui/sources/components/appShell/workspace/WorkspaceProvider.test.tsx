@@ -1908,7 +1908,8 @@ describe('consumed workspace navigation owner', () => {
         expect(coldNav.state.groups[coldNav.state.focusedGroupId].activeTabId).not.toBe(tabId);
         expect(cold.root.findByType('DestinationTitles').props.titles.get(tabId)).toBe(pageTitle);
         await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('failed') } }));
-        expect(cold.root.findByType('DestinationTitles').props.titles.get(tabId)).toBe(`${pageTitle} · ${t('approvals.status.failed')}`);
+        expect(cold.root.findByType('DestinationTitles').props.titles.get(tabId)).toBe(`${request.summary} · ${t('approvals.status.failed')}`);
+        expect(parseWorkspaceLayout(workspaceLayoutsState.readStrict(key))?.fallbackTitlesByTabId[tabId]).toBe(pageTitle);
     });
 
     it.each([false, true])('settles a retained approval tab from the live request lifecycle without mounting its page (phone=%s)', async phone => {

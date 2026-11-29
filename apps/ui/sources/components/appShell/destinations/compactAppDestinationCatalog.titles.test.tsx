@@ -271,9 +271,32 @@ describe('Project destination instance titles', () => {
             header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request),
             headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 3,
         } } }));
-        expect(hook.getCurrent().get('restored')).toBe(`${entries[0].fallbackTitle} · ${t('approvals.status.executed')}`);
+        expect(hook.getCurrent().get('restored')).toBe(`${request.summary} · ${t('approvals.status.executed')}`);
         expect(readDestinationInstanceTitle(catalog, ref, { fallbackTitle: entries[0].fallbackTitle }))
-            .toBe(`${entries[0].fallbackTitle} · ${t('approvals.status.executed')}`);
+            .toBe(`${request.summary} · ${t('approvals.status.executed')}`);
+        await hook.unmount();
+    });
+
+    it('derives cold approval tab labels from known headers over saved or null titles and follows status changes without saving them', async () => {
+        const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,
+            actionArgs: { sessionId: 'A1', title: 'Release notes' }, summary: 'Rename session' };
+        const artifact: DecryptedArtifact = { id: 'cold-decision', isDecrypted: true, title: request.summary,
+            header: buildApprovalRequestArtifactHeaderV1(request),
+            headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 3 };
+        storage.getState().applyArtifacts([artifact], storage.getState().artifacts);
+        const ref = destination('/inbox/approvals/cold-decision');
+        const entries = [{ key: 'saved', ref, fallbackTitle: 'Previous subject' }, { key: 'synced', ref, fallbackTitle: null }];
+        const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
+        expect([...hook.getCurrent().values()]).toEqual(entries.map(() => `${request.summary} · ${t('approvals.status.executed')}`));
+        const unchanged = hook.getCurrent();
+        await act(async () => storage.setState({ isDataReady: true }));
+        expect(hook.getCurrent()).toBe(unchanged);
+        await act(async () => storage.getState().updateArtifact({ ...artifact,
+            header: buildApprovalRequestArtifactHeaderV1({ ...request, status: 'canceled' }), headerVersion: 2 }));
+        expect([...hook.getCurrent().values()]).toEqual(entries.map(() => `${request.summary} · ${t('approvals.status.canceled')}`));
+        expect(entries.map(entry => entry.fallbackTitle)).toEqual(['Previous subject', null]);
+        expect(storage.getState().artifacts[artifact.id].title).toBe(request.summary);
         await hook.unmount();
     });
 
