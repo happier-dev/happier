@@ -4734,9 +4734,10 @@ type VoiceActionExecutorBinding = Readonly<{
           ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
         } : {
           id: reqId,
-          approved,
+          ...(requestCreatedAt === undefined
+            ? (approved ? { approved: true as const } : { approved: false as const })
+            : { approved, requestCreatedAt }),
           ...(turnId ? { turnId } : {}),
-          ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }),
           ...(Object.keys(normalizedAnswers).length > 0 ? { answers: normalizedAnswers } : {}),
           ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}),
           ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
