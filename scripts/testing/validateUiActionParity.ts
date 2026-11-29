@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import type { ResolvedActionDefinition } from '../../apps/cli/src/plugins/projection/registry/types.ts';
 import { AGENT_ACTION_EXCLUSION_REASONS, listActionSpecs, listActionCliCommandDeclarations,
   listVoiceToolActionSpecs } from '../../packages/protocol/src/actions/actionSpecs.ts';
 import { listActionSpecsForCatalogSurface } from '../../packages/protocol/src/actions/actionCatalog.ts';
@@ -80,7 +81,7 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
     uiMachineActionIds: string[];
     hostMachineActionIds: string[];
     hostPorts: string[];
-    bundledPluginActions: { id: string; surfaces: Partial<Record<'ui' | 'agent' | 'mcp' | 'cli' | 'voice', boolean>> }[];
+    bundledPluginActions: { id: string; surfaces: ResolvedActionDefinition['surfaces'] }[];
   } = JSON.parse(line.slice('ACTION_DISPATCH_EVIDENCE '.length));
   const graph = { ...readActionDispatchGraph(root), hostPorts: evidence.hostPorts };
   const catalog = (surface: 'ui' | 'cli' | 'agent' | 'mcp') => new Set(listActionSpecsForCatalogSurface({ surface }).map(spec => spec.id));
