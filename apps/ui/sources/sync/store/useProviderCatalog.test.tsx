@@ -10,7 +10,7 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUT
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
-const { useProviderCatalog } = await import('./useProviderCatalog');
+const { useProviderCatalog, useProviderCatalogForServer, useProviderCatalogSelection } = await import('./useProviderCatalog');
 const { useProviderSettings } = await import('@/providers/hooks/useProviderSettings');
 const { refreshProviderCatalog } = await import('@/sync/engine/settings/providerCatalogEngine');
 const { beginProviderCatalogLoad, getProviderCatalogSnapshot } = await import('./settings/providerCatalogSnapshot');
@@ -18,6 +18,36 @@ const { beginProviderCatalogLoad, getProviderCatalogSnapshot } = await import('.
 afterEach(async () => { standardCleanup(); await account.reset(); });
 
 describe('Provider catalog observation', () => {
+    it('keeps exact-Home selection work equal to direct selection across unrelated parent renders', async () => {
+        const scope = await account.restore({ catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, machines: [] });
+        let revision = 1;
+        let requests = 0;
+        account.home.answer(scope.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { select: () => {
+            requests += 1;
+            return { body: { status: 'present', revision,
+                content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
+        } });
+        type Snapshot = ReturnType<typeof getProviderCatalogSnapshot>;
+        const direct = vi.fn((snapshot: Snapshot) => snapshot?.revision);
+        const addressed = vi.fn((snapshot: Snapshot) => snapshot?.revision);
+        const hook = await renderHook(() => [
+            useProviderCatalogSelection(direct, scope),
+            useProviderCatalogForServer(scope.serverId, addressed),
+        ]);
+        await vi.waitFor(() => expect(hook.getCurrent()).toEqual([1, 1]));
+        direct.mockClear();
+        addressed.mockClear();
+        await hook.rerender();
+        expect(direct.mock.calls.length).toBeGreaterThan(0);
+        expect(addressed.mock.calls.length).toBe(direct.mock.calls.length);
+        expect(requests).toBe(1);
+        revision += 1;
+        await act(async () => { await refreshProviderCatalog(scope); });
+        expect(hook.getCurrent()).toEqual([2, 2]);
+        expect(requests).toBe(2);
+        await hook.unmount();
+    });
+
     it('parks hidden catalog demand and renders, then rejoins the current canonical snapshot on reopen', async () => {
         const scope = await account.restore({ catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, machines: [] });
         let reads = 0;

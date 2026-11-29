@@ -37,7 +37,7 @@ export function useProviderCatalogForServer<T>(serverId?: string | null,
     select?: (snapshot: ProviderCatalogSnapshot | null) => T,
     options?: Readonly<{ enabled?: boolean }>): T | ProviderCatalogSnapshot | null {
     const active = useAccountSettingsScope();
-    return useProviderCatalogSelection<T | ProviderCatalogSnapshot | null>(snapshot => select ? select(snapshot) : snapshot,
+    return useProviderCatalogSelection<T | ProviderCatalogSnapshot | null>(select ?? readSnapshot,
         serverId === undefined ? active : serverId && active
             && areServerProfileIdentifiersEquivalent(serverId, active.serverId) ? active : null, options);
 }
