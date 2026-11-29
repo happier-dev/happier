@@ -4,6 +4,7 @@ import { decodeBase64 } from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createArtifact } from './artifactWriteService';
 import { acquireArtifactPublicationLocksInTx } from './artifactAccessService';
 
@@ -19,13 +20,25 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Artifact public
     });
     afterAll(async () => { await shutdownDbClient(); vi.unstubAllEnvs(); });
 
-    it('reads the private Artifact audience once and verifies the grant structure under the parent lock', async () => {
+    it.each(['private document', 'Team-shared Review'] as const)('reads the full %s audience once and checks the held cohort', async kind => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const artifactId = randomUUID();
+        const review = kind === 'Team-shared Review';
         expect(await createArtifact({ actorUserId: account.id, artifactId,
-            header: decodeBase64(encodePlainArtifactStoredContent({ title: 'Private publication' })),
+            header: decodeBase64(encodePlainArtifactStoredContent({ title: kind,
+                ...(review ? { v: 1, kind: REVIEW_ARTIFACT_KIND_V1, reviewId: artifactId } : {}) })),
             body: decodeBase64(encodePlainArtifactStoredContent({ body: 'Artifact content' })),
-            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) })).toMatchObject({ ok: true });
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            ...(review ? { reviewMetadata: { projectSourceId: null, workflowId: null, subjectKind: 'repository' as const,
+                sourceKind: 'direct' as const, state: 'running' as const, currentRoundOrdinal: 1, startedAt: 10, finishedAt: null } } : {}),
+        })).toMatchObject({ ok: true });
+        if (review) {
+            const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const team = await db.team.create({ data: { name: randomUUID() } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
+            await db.artifactGrant.create({ data: { principalKind: 'team', artifactId, teamId: team.id,
+                createdByAccountId: account.id, accessLevel: 'view' } });
+        }
 
         const reads: Array<{ loadsAudience: boolean; loadsAccountMode: boolean }> = [];
         await inTx(async tx => {

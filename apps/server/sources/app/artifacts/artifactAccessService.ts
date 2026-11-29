@@ -36,7 +36,7 @@ import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArt
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter,
-    matchesPrivateArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
+    matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { withArtifactSourceReadersInTx, readArtifactSourcePublicationReadersInTx } from './artifactSourceReaders';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1,
@@ -234,11 +234,11 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
         }
         return {
             accountIds: [...new Set([...audience, ...additionalAccountIds])],
-            privateAudience: options.additionalGrantPrincipal || options.publicationGrants?.principals.length
-                ? undefined : stored.privateAudience,
+            ordinaryAudience: options.additionalGrantPrincipal || options.publicationGrants?.principals.length
+                ? undefined : stored.ordinaryAudience,
         };
     };
-    const { accountIds, privateAudience } = await readAudience();
+    const { accountIds, ordinaryAudience } = await readAudience();
     await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
         includeSingleAccount: true,
         // Grant/envelope writers also hold the Artifact before terminal Account
@@ -255,11 +255,11 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
         await tx.$queryRawUnsafe('SELECT `id` FROM `Artifact` WHERE `id` = ? FOR UPDATE', artifactId);
     }
     const captured = new Set(accountIds);
-    const currentAudience = async () => privateAudience && await matchesPrivateArtifactAudienceInTx(tx, artifactId, privateAudience)
+    const currentAudience = async () => ordinaryAudience && await matchesCoveredArtifactAudienceInTx(tx, artifactId, ordinaryAudience, accountIds)
         ? accountIds : (await readAudience()).accountIds;
     // A grant can race the parent lock. Membership and Project Source custody
     // can also change while it is held, and this transaction can change kind or
-    // grants. Reuse the owner's audience only while the narrow predicate holds.
+    // grants. Reuse the captured fence only while the narrow predicate covers every recipient.
     if ((await currentAudience()).some(accountId => !captured.has(accountId))) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }

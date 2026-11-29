@@ -1,4 +1,5 @@
-import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
+import { projectResourceGrantRows, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
+import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { resourceGrantAccessSqlPredicate, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
@@ -17,26 +18,38 @@ function artifactAudienceFactsSelect(actorAccountId?: string) {
 }
 
 export type StoredArtifactAudienceFacts = Omit<StoredArtifactAccessFacts, 'account'> & Partial<Pick<StoredArtifactAccessFacts, 'account'>>;
-type PrivateArtifactAudience = Readonly<Pick<StoredArtifactAudienceFacts, 'accountId' | 'kind'>>;
+type OrdinaryArtifactAudience = Readonly<Pick<StoredArtifactAudienceFacts, 'accountId' | 'kind'>>;
 
 export async function readArtifactAudienceForPublicationInTx(tx: Tx, artifactId: string): Promise<Readonly<{
     accountIds: readonly string[];
     ownerAccountId?: string;
-    privateAudience?: PrivateArtifactAudience;
+    ordinaryAudience?: OrdinaryArtifactAudience;
 }>> {
     const row = await tx.artifact.findUnique({ where: { id: artifactId, ...artifactVisibleWhere }, select: artifactAudienceFactsSelect() });
     if (!row) return { accountIds: [] };
-    if (row.grants.length === 0 && !isProjectSourceContentStoredKind(row.kind)) {
-        return { accountIds: [row.accountId], ownerAccountId: row.accountId,
-            privateAudience: { accountId: row.accountId, kind: row.kind } };
+    if (!isProjectSourceContentStoredKind(row.kind)) {
+        return {
+            accountIds: row.grants.length === 0 ? [row.accountId]
+                : resolveResourceGrantAudienceFromFacts(artifactGrantFacts({ ...row, sourceReaderAccounts: [] })),
+            ownerAccountId: row.accountId,
+            ordinaryAudience: { accountId: row.accountId, kind: row.kind },
+        };
     }
     const [facts] = await withArtifactSourceReadersInTx(tx, [row]);
     return { accountIds: resolveResourceGrantAudienceFromFacts(artifactGrantFacts(facts!)), ownerAccountId: row.accountId };
 }
 
-export async function matchesPrivateArtifactAudienceInTx(tx: Tx, artifactId: string, audience: PrivateArtifactAudience): Promise<boolean> {
+/** Only a recipient outside the accounts already covered by the fence can require replay. */
+export async function matchesCoveredArtifactAudienceInTx(tx: Tx, artifactId: string,
+    audience: OrdinaryArtifactAudience, accountIds: readonly string[]): Promise<boolean> {
+    // The same list is bound in each grant arm. Use the ordinary audience
+    // reader when the exclusion cannot fit in a single portable statement.
+    if (portableQueryChunks({ values: accountIds, bindingsPerValue: 3,
+        fixedBindings: 12 + TEAM_PRINCIPAL_ROLES_V1.length }).length !== 1) return false;
+    const grants = resourceGrantArmWheres({ notIn: [...accountIds] });
     return await tx.artifact.findFirst({ where: { id: artifactId, ...artifactVisibleWhere, ...audience,
-        grants: { none: {} } }, select: { id: true } }) !== null;
+        grants: { none: { OR: [grants.account, grants.team, grants.group] } },
+    }, select: { id: true } }) !== null;
 }
 
 async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly string[], actorAccountId?: string) {

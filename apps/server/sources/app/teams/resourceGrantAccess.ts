@@ -182,10 +182,10 @@ export function resolveResourceGrantTeamIdsFromFacts(row: ResourceGrantAccessFac
  * The actor and lifecycle predicates must match the SAME membership row.
  * Resource adapters still own visibility and final private-content admission.
  */
-export function resourceGrantArmWheres(actorAccountId: string, sharedWithTeamId?: string) {
-    const member = { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId: actorAccountId };
+export function resourceGrantArmWheres<AccountId extends string | { notIn: string[] }>(accountId: AccountId, sharedWithTeamId?: string) {
+    const member = { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId };
     return {
-        account: { accountId: actorAccountId, account: { status: 'active' as const } },
+        account: { accountId, account: EFFECTIVE_TEAM_MEMBERSHIP_WHERE.account },
         team: { ...(sharedWithTeamId === undefined ? {} : { teamId: sharedWithTeamId }),
             team: { memberships: { some: { ...member, role: { in: [...TEAM_PRINCIPAL_ROLES_V1] } } } } },
         group: { teamGroup: { ...(sharedWithTeamId === undefined ? {} : { teamId: sharedWithTeamId }),
