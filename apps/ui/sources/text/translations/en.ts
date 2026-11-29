@@ -21407,7 +21407,7 @@ const enUsage = {
       runA11y: "Run length: how long each agent's closed turns took, with the median and 90th percentile",
       runEmptyTitle: "No closed turns in this period",
       runEmptyReason: "Turns appear here once they finish.",
-      runCaptionOpen: ({ count }: { count: string | number }) => `Each dot is an equal share of that agent's closed turns. Bold is the median, thin is the 90th percentile. Wall time from start to finish, permission waits included. ${count} still running, not counted.`,
+      runOpenTurns: ({ count }: { count: string | number }) => `${count} still running, not counted.`,
       closedTurns: "Closed turns",
       recordsA11y: "Personal records: the bests within the period shown",
       recordsCaption: "Bests within the period shown. Turns still running are not counted.",

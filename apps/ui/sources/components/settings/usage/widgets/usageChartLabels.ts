@@ -1,20 +1,21 @@
 import type {
-  PublicUsageOriginalLabels, UsageAtmosphereLabels, UsageCalendarLabels, UsageCrewLabels, UsageMachinesLabels, UsageMoonsLabels, UsageOrbitLabels,
-  UsagePortraitLabels, UsageProjectsLabels, UsageRingsLabels, UsageShippedLabels, UsageSkyLabels, UsageSurfaceLabels,
+  HappierPublicProfileUsageLabels, PublicUsageOriginalLabels, UsageAtmosphereLabels, UsageCalendarLabels, UsageConstellationLabels,
+  UsageCrewLabels, UsageDayLabels, UsageDaylightLabels, UsageMachinesLabels, UsageMoonsLabels, UsageOrbitLabels, UsagePortraitLabels,
+  UsageProjectsLabels, UsageRingsLabels, UsageRiverLabels, UsageRiverModel, UsageRunLengthLabels, UsageShippedLabels, UsageSkyLabels, UsageSurfaceLabels,
+  UsageWeekTideLabels,
 } from '@happier-dev/plugin-ui/presentation';
 import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { t } from '@/text';
+import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { usageChartClock, usageChartDateLabels, usageChartPercent, usageChartValuesLabels, usageChartWeekdays } from './usageChartHost';
-import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
 
 /** Original shared forms bind the same Usage wording to already admitted public facts. */
 export function usagePublicOriginalLabels(query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>, period: string): PublicUsageOriginalLabels {
   const dates = usageChartDateLabels(query);
-  const levels = [t('usage.board.charts.noActivity'), t('usage.board.charts.levelQuiet'), t('usage.board.charts.levelSteady'),
-    t('usage.board.charts.levelBusy'), t('usage.board.charts.levelBusiest')];
+  const levels = usageActivityLevelNames();
   return {
     metrics: {
       tokens: t('publicIdentity.publicData.fields.tokens'), activeDays: t('publicIdentity.publicData.fields.activeDays'),
@@ -150,6 +151,113 @@ export function usageAtmosphereLabels(query: Pick<UsageQuery, 'timeZoneOffsetMin
     caption: (peak) => peak === null ? t('usage.board.charts.atmosphereCaption') : t('usage.board.charts.atmosphereCaptionPeak', { count: peak }),
     values: { ...usageChartValuesLabels(), weekColumn: t('usage.board.charts.weekColumn'), peakColumn: t('usage.board.charts.peakColumn'),
       notRecorded: t('usage.board.charts.notRecorded') } };
+}
+
+function usageActivityLevelNames() {
+  return [t('usage.board.charts.levelNone'), t('usage.board.charts.levelQuiet'), t('usage.board.charts.levelSteady'),
+    t('usage.board.charts.levelBusy'), t('usage.board.charts.levelBusiest')];
+}
+
+export function usageWeekTideLabels(formatValue: (value: number) => string): UsageWeekTideLabels {
+  const weekdays = usageChartWeekdays();
+  return { weekdays, clock: usageChartClock,
+    peak: (weekday, hour, value) => t('usage.board.charts.tidePeak', { when: `${weekdays[weekday]} ${usageChartClock(hour)}`, value: formatValue(value) }),
+    values: { ...usageChartValuesLabels(), weekdayColumn: t('usage.board.charts.weekdayColumn'), formatValue, levelNames: usageActivityLevelNames() } };
+}
+
+export function usageDaylightLabels(metricName: string, formatValue: (value: number) => string, showPeak = true): UsageDaylightLabels {
+  const window = (from: number, to: number) => `${usageChartClock(from)}–${usageChartClock(to)}`;
+  return { clock: usageChartClock,
+    night: (from, to, share) => share === null ? t('usage.board.charts.nightWindow', { window: window(from, to) })
+      : t('usage.board.charts.nightWindowShare', { window: window(from, to), share: usageChartPercent(share) }),
+    caption: (peak, share) => !showPeak ? t('usage.board.charts.daylightCaptionNoPeak')
+      : peak === null ? (share === null ? t('usage.board.charts.daylightCaptionNoPeak') : t('usage.board.charts.daylightCaptionNightOnly', { share: usageChartPercent(share) }))
+      : share === null ? t('usage.board.charts.daylightCaption', { hour: usageChartClock(peak) })
+      : t('usage.board.charts.daylightCaptionNight', { hour: usageChartClock(peak), share: usageChartPercent(share) }),
+    values: { ...usageChartValuesLabels(), hourColumn: t('usage.board.charts.hourColumn'), valueColumn: metricName,
+      formatValue, levelNames: usageActivityLevelNames() } };
+}
+
+export function usageParallelLabels(): UsageDayLabels {
+  return { unknownAgent: usageAgentTitle(''), peakOnlyCaption: t('usage.board.charts.peakOnlyCaption'), clock: usageChartClock,
+    duration: formatUsageDuration, atOnce: t('usage.board.charts.atOnce'), turns: t('usage.board.charts.turns'), agentTime: t('usage.board.charts.agentTime'),
+    peak: (count, at) => t('usage.board.charts.peakAt', { count, time: usageChartClock(at) }), peakCount: (count) => t('usage.board.charts.atOnceCount', { count }),
+    peakLine: (at, byAgent) => `${usageChartClock(at)} · ${byAgent.map((entry) => `${entry.name} ${entry.count}`).join(', ')}`,
+    waiting: t('usage.board.charts.waitingForYou'), caption: { lanes: t('usage.board.charts.lanesCaption'), dial: t('usage.board.charts.dialCaption') },
+    values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'),
+      agentTimeColumn: t('usage.board.charts.agentTime'), spansColumn: t('usage.board.charts.spansColumn'),
+      formatSpan: (from, to) => `${usageChartClock(from)}–${usageChartClock(to)}` } };
+}
+
+export function usageRiverLabels(query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>, model: Pick<UsageRiverModel, 'width'>,
+  totals?: Pick<UsageRiverLabels['values'], 'totalColumn' | 'formatTotal'>): UsageRiverLabels {
+  const { short } = usageChartDateLabels(query);
+  const shareOnly = model.width === 'share';
+  return { week: short, inline: (name, share) => `${name} ${usageChartPercent(share)}`,
+    caption: shareOnly ? t('usage.board.charts.riverShareCaption') : t('usage.board.charts.riverCaption'), unknownAgent: usageAgentTitle(''),
+    partialWeek: (start, end) => t('usage.board.charts.partialWeek', { from: short(start), to: short(end) }),
+    values: { ...usageChartValuesLabels(), weekColumn: t('usage.board.charts.weekColumn'),
+      ...(!shareOnly ? totals : undefined), percent: usageChartPercent } };
+}
+
+export function usageConstellationLabels(nodesOnly: string): UsageConstellationLabels {
+  return { kinds: { session: t('usage.board.charts.edgeSession'), run: t('usage.board.charts.edgeRun'), native: t('usage.board.charts.edgeNative') },
+    arrowNote: t('usage.board.charts.edgeNote'), unknownStarts: (count) => t('usage.board.charts.unknownStarts', { count }),
+    nodesOnly, unknownAgent: usageAgentTitle(''),
+    values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), shareColumn: t('usage.board.charts.shareColumn'),
+      kindColumn: t('usage.board.charts.kindColumn'), countColumn: t('usage.board.charts.countColumn') } };
+}
+
+export function usageRunLengthLabels(caption: string): UsageRunLengthLabels {
+  return { duration: formatUsageDuration, unknownAgent: usageAgentTitle(''),
+    detail: (p90, samples) => t('usage.board.charts.runDetail', { p90: formatUsageDuration(p90), count: samples }),
+    ticks: { minute: t('usage.board.charts.tickMinute'), tenMinutes: t('usage.board.charts.tickTenMinutes'),
+      hour: t('usage.board.charts.tickHour'), fourHours: t('usage.board.charts.tickFourHours') },
+    caption,
+    values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), medianColumn: t('usage.board.charts.median'),
+      p90Column: t('usage.board.charts.p90'), samplesColumn: t('usage.board.charts.closedTurns'), formatCount: (count) => count.toLocaleString() } };
+}
+
+export function usageRecordsCaption(): string {
+  return t('usage.board.charts.recordsCaption');
+}
+
+/** A whole-profile host supplies every chart's labels. New shared label keys make this owner incomplete at compile time. */
+export function usagePublicChartLabels(query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>, period: string): Required<HappierPublicProfileUsageLabels> {
+  const original = usagePublicOriginalLabels(query, period);
+  const recordTitles = { activeDays: original.metrics.activeDays, currentStreakDays: original.metrics.currentStreakDays,
+    bestStreakDays: original.metrics.bestStreakDays, peakParallel: t('usage.board.charts.recordPeak'),
+    longestTurnMs: t('usage.board.charts.recordLongestTurn') };
+  return {
+    chartLabel: widgetId => t(`usage.widgets.${widgetId}`), unavailable: t('publicIdentity.page.blockUnavailable'),
+    original,
+    sky: usageSkyLabels({ query, metricName: original.activityLevel, formatValue: original.level, colourBy: 'intensity' }),
+    weekTide: usageWeekTideLabels(original.level),
+    daylight: usageDaylightLabels(original.activityLevel, original.level, false),
+    parallel: usageParallelLabels(),
+    crew: usageCrewLabels(null),
+    orbit: usageOrbitLabels(),
+    river: model => usageRiverLabels(query, model),
+    shipped: usageShippedLabels(query, 'accent'),
+    constellation: usageConstellationLabels(original.agentMix),
+    planet: usagePlanetLabels(),
+    runLength: usageRunLengthLabels(t('usage.board.charts.runCaption')),
+    galaxy: { label: t('usage.board.charts.inputGalaxy'), caption: t('usage.board.charts.galaxyCaption') },
+    calendar: { ...usageSurfaceLabels(query), noRuns: usageRingsLabels(query).noRuns },
+    moons: usageMoonsLabels(),
+    machines: usageMachinesLabels(),
+    projects: usageProjectsLabels(),
+    atmosphere: usageAtmosphereLabels(query),
+    records: {
+      format: (kind, value) => ({
+        title: recordTitles[kind],
+        value: kind === 'longestTurnMs' ? formatUsageDuration(value) : kind === 'peakParallel' ? t('usage.board.charts.atOnceCount', { count: value })
+          : t('usage.board.charts.daysCount', { count: value }),
+        detail: period,
+      }),
+      caption: usageRecordsCaption(),
+    },
+  };
 }
 
 /**

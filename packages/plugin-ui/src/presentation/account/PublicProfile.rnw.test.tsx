@@ -210,7 +210,7 @@ describe('HappierPublicProfile', () => {
       const table = mounted.container.querySelector('[data-testid="unknown-river-values"]');
       expect(table).not.toBeNull();
       expect(table!.textContent).toContain('2026-10-26');
-      expect(table!.textContent).toContain('Unreported');
+      expect(table!.textContent).not.toContain('Total');
       expect(table!.textContent).not.toContain('Agent');
       expect(mounted.container.textContent).not.toContain('Invented Agent');
     } finally { mounted.unmount(); }

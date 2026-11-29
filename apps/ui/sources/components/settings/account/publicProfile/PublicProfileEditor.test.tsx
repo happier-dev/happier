@@ -1,10 +1,18 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+  PUBLIC_PROFILE_FIELDS_V1,
   PublicProfileSnapshotV1Schema,
 } from '@happier-dev/protocol/account/publicProfile';
 import { projectPublicProfile } from '@happier-dev/protocol/account/projectPublicProfile';
+import {
+  BuiltinUsagePublicPresentationV1Schema,
+  USAGE_BUILTIN_WIDGET_IDS_V1,
+  readBuiltinUsagePublicPresentationDescriptorV1,
+  readBuiltinWidgetDescriptorV1,
+} from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 import {
   DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
   PublicProfileLayoutV1Schema,
@@ -135,6 +143,82 @@ function editor(overrides: Partial<PublicProfileEditorProps> = {}) {
 }
 
 describe('PublicProfileEditor', () => {
+  it('renders every admitted Usage presentation in the visitor preview when it has public facts', async () => {
+    const { usePublicProfileUsageHost } = await import('./publicProfilePresentation');
+    const startMs = Date.UTC(2026, 8, 7);
+    const weekMs = 7 * 86_400_000;
+    const agentMix = [
+      { agentId: 'claude', share: 0.6, coverage },
+      { agentId: 'codex', share: 0.4, coverage },
+    ];
+    const chartSnapshot = PublicProfileSnapshotV1Schema.parse({
+      ...snapshot,
+      period: { startMs, endMs: startMs + 3 * weekMs, timeZoneOffsetMinutes: 0 },
+      facts: {
+        tokens: 42, activeDays: 3, agentTimeMs: 180_000, mergedPrs: 2, currentStreakDays: 2, bestStreakDays: 2, peakParallel: 2,
+        calendar: [{ date: '2026-09-07', level: 4 }, { date: '2026-09-08', level: 3 }, { date: '2026-09-09', level: 0 }],
+        punch: [{ weekday: 1, hour: 10, level: 4 }, { weekday: 2, hour: 20, level: 3 }],
+        agentMix,
+        sourceSplit: [{ execution: 'happier', share: 1 }],
+        highlights: [{ kind: 'active_days', count: 3 }],
+        footprint: { status: 'insufficient_basis', reason: 'no_applicable_versioned_method' },
+        weeklyAgentMix: Array.from({ length: 3 }, (_, week) => ({
+          startMs: startMs + week * weekMs, endMs: startMs + (week + 1) * weekMs, mix: agentMix,
+        })),
+        weeklyPeakParallel: [{ startMs, endMs: startMs + weekMs, peak: 2, coverage }],
+        sessionDurations: [{ agentId: 'codex', durationMs: 180_000 }],
+        machineKinds: [{ kind: 'desktop', count: 1, agentTimeShare: 1, coverage }],
+      },
+    });
+    const chartItems = USAGE_BUILTIN_WIDGET_IDS_V1.flatMap(widgetId => {
+      const descriptor = readBuiltinUsagePublicPresentationDescriptorV1(widgetId);
+      if (!descriptor) return [];
+      const size = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: widgetId })!.sizeDeclaration.defaultSize;
+      const style = descriptor.inputSchema.properties?.style;
+      return (style?.enum ?? [style?.const]).map(value => {
+        const inputs = value === undefined ? {} : { style: value };
+        const id = value === undefined ? widgetId : `${widgetId}-${value}`;
+        return { kind: 'widget', id, size, frameStyle: 'card', title: id,
+          presentation: BuiltinUsagePublicPresentationV1Schema.parse({ kind: 'usage', widgetId, inputs }) };
+      });
+    });
+    const visitorView = projectPublicProfile({
+      context, snapshot: chartSnapshot,
+      metadata: { projects: [{ label: 'Public project', url: 'https://example.com/project' }] },
+      layout: PublicProfileLayoutV1Schema.parse({ v: 1, items: chartItems }),
+      appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
+      policy: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+        fields: Object.fromEntries(PUBLIC_PROFILE_FIELDS_V1.map(field => [field, true])) },
+    });
+    expect(visitorView?.layout.items.map(item => item.id)).toEqual(chartItems.map(item => item.id));
+    function Preview() {
+      const usage = usePublicProfileUsageHost('guest-preview', chartSnapshot.period);
+      return editor({ mode: 'preview', visitorView, usage });
+    }
+    const screen = await renderScreen(<Preview />);
+    const unavailable = chartItems.filter(item => screen.findByTestId(`public-profile-usage-${item.id}-unavailable`));
+    expect(unavailable.map(item => item.id)).toEqual([]);
+    for (const item of chartItems) {
+      expect(screen.findByTestId(`public-profile-usage-${item.id}`), item.id).not.toBeNull();
+    }
+    const river = 'public-profile-usage-usage_flow-agentRiver';
+    await screen.pressByTestIdAsync(`${river}-values-toggle`);
+    const values = screen.findByTestId(`${river}-values`);
+    const riverText = values?.findAll(node => node.children.some(child => typeof child === 'string'))
+      .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
+    expect.soft(riverText).toContain('60%');
+    expect.soft(riverText).not.toContain(t('usage.board.charts.countColumn'));
+    expect.soft(riverText).not.toContain(t('usage.board.charts.metric_tokens'));
+    expect.soft(screen.getTextContent()).toContain('Equal widths do not imply weekly totals.');
+
+    const galaxy = 'public-profile-usage-usage_run_length-galaxy';
+    await act(async () => {
+      screen.findHostByTestId(galaxy)?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });
+    });
+    expect(screen.findByTestId(`${galaxy}-spiral`)).toBeTruthy();
+    await screen.unmount();
+  });
+
   it('shows the owner-reported private-project omission in Edit and Preview', async () => {
     for (const mode of ['edit', 'preview'] as const) {
       const screen = await renderScreen(editor({ mode, omittedPrivateProjectCount: 2 }));

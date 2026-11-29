@@ -287,13 +287,15 @@ export type UsageRiverModel = Readonly<{
 export type UsageRiverLabels = Readonly<{ week: (start: string) => string; inline: (name: string, share: number) => string; caption: string; unknownAgent: string;
   /** A week the period clips, named by the days it covers ("13–15 Jul · part week"); its shares are of those days only. */
   partialWeek: (start: string, end: string) => string;
-  values: UsageChartValuesLabels & Readonly<{ weekColumn: string; totalColumn: string; formatTotal: (total: number) => string; percent: (share: number) => string }> }>;
+  values: UsageChartValuesLabels & Readonly<{ weekColumn: string; totalColumn?: string; formatTotal?: (total: number) => string; percent: (share: number) => string }> }>;
 
 export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRiverModel; labels: UsageRiverLabels }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
   const unknown = formatHappierDataValue(null, undefined, props.labels.values.unknownLabel);
   const svgText = useUsageChartSvgText(props.theme);
   const { weeks, coverage } = props.model;
+  const { totalColumn, formatTotal } = props.labels.values;
+  const showTotals = props.model.width === 'amount' && totalColumn !== undefined && formatTotal !== undefined;
   const shareOf = (week: UsageRiverModel['weeks'][number], id: string | null) => week.shares === null
     ? null : week.shares.find(entry => entry.agentId === id)?.share ?? (coverage ? null : 0);
   const qualify = (value: string) => coverage ? `${value} · ${coverage.short}` : value;
@@ -303,7 +305,8 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
   const members: (string | null)[] = [...props.agents.map((agent) => agent.id), ...(weeks.some((week) => (shareOf(week, null) ?? 0) > 0) ? [null] : [])];
   const order = members.filter((id) => weeks.some((week) => (shareOf(week, id) ?? 0) > 0))
     .sort((a, b) => weeks.reduce((sum, week) => sum + (shareOf(week, a) ?? 0) * weight(week), 0) - weeks.reduce((sum, week) => sum + (shareOf(week, b) ?? 0) * weight(week), 0));
-  const rows = weeks.map((week) => [week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start), week.total === null ? unknown : formatHappierDataValueWithPrecision(formatHappierDataValue(week.total), props.labels.values.formatTotal(week.total)),
+  const rows = weeks.map((week) => [week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start), ...(showTotals ? [week.total === null ? unknown
+      : formatHappierDataValueWithPrecision(formatHappierDataValue(week.total), formatTotal(week.total))] : []),
     ...order.slice().reverse().map((id) => {
       const share = shareOf(week, id);
       return share === null ? unknown : qualify(formatHappierDataValueWithPrecision(exactPercent(share), props.labels.values.percent(share)));
@@ -374,7 +377,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
           return <ChartPathMark key={`${band.id}-${index}`} testID={`${props.testID}.week.${index}.${band.id}`} d={band.d} strokeWidth={0} hitMode="fill"
             datum={{ keyboard: false, label: `${props.label} · ${fullName(props.agents, band.id, props.labels.unknownAgent)} · ${week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start)}`,
               value: share === null ? unknown : qualify(exactPercent(share)),
-              subtitle: [week.total === null ? null : `${props.labels.values.totalColumn}: ${formatHappierDataValue(week.total)} · ${props.labels.values.formatTotal(week.total)}`, coverage?.long]
+              subtitle: [showTotals && week.total !== null ? `${totalColumn}: ${formatHappierDataValue(week.total)} · ${formatTotal(week.total)}` : null, coverage?.long]
                 .filter(Boolean).join(' · ') || undefined, color: colour(band.id) }}
             bounds={{ x: left, y: 0, width: right - left, height }}
             focusBounds={{ x: left, y: mid - band.high[index]!, width: right - left, height: band.high[index]! - band.low[index]! }} />;
@@ -383,7 +386,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
     </ChartDrawing>
     <UsageChartCaption theme={props.theme}>{[props.labels.caption, coverage?.long].filter(Boolean).join(' · ')}</UsageChartCaption>
     <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
-      table={{ columns: [{ label: props.labels.values.weekColumn }, { label: props.labels.values.totalColumn },
+      table={{ columns: [{ label: props.labels.values.weekColumn }, ...(showTotals ? [{ label: totalColumn }] : []),
         ...order.slice().reverse().map((id) => ({ label: shortName(props.agents, id, props.labels.unknownAgent), priority: 'secondary' as const }))], rows }} />
   </UsageChartColumn>;
 }

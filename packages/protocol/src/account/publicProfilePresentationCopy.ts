@@ -139,6 +139,8 @@ export const PUBLIC_USAGE_CHART_COPY_EN = {
   tickTenMinutes: "10 min",
   tickHour: "1 h",
   tickFourHours: "4 h",
+  riverShareCaption: "Each week's shared agent mix. Equal widths do not imply weekly totals.",
+  galaxyCaption: 'Each star is a closed turn. Longer turns make larger stars. Colour identifies the agent.',
   runCaption: "Each dot is an equal share of that agent's closed turns. Bold is the median, thin is the 90th percentile. Wall time from start to finish, permission waits included.",
   median: "Median",
   p90: "90th percentile",

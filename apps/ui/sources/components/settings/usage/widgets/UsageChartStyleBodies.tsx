@@ -9,7 +9,10 @@ import { readUsageAgentAccountingCalendar } from '@happier-dev/protocol/usage/re
 import { t } from '@/text';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { usageCrewLabels, usageOrbitLabels, usagePlanetLabels, usageShippedLabels, usageSkyLabels } from './usageChartLabels';
+import {
+  usageConstellationLabels, usageCrewLabels, usageDaylightLabels, usageOrbitLabels, usageParallelLabels, usagePlanetLabels,
+  usageRecordsCaption, usageRiverLabels, usageRunLengthLabels, usageShippedLabels, usageSkyLabels, usageWeekTideLabels,
+} from './usageChartLabels';
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
 import {
   UsageBodyInsufficient, UsageBodyNothingYet, UsageBodyPageLine, UsageBodyReadFailed, UsageBodyReading, UsageCoverageLine, isUsageReadFailed, isUsageReadOutstanding, usageAdmittedAccountingCoverage, usagePeriodPhrase, type UsageBodyProps,
@@ -30,9 +33,6 @@ import { readUsageWorkOutcomesEvidence } from './usageWorkPresentation';
 import { UsageWorkPendingNotice, UsageWorkReading, usageWorkLinksNotice, usageWorkPageReadLabel } from './UsageWorkParts';
 
 export type UsageChartStyleBodyProps = UsageBodyProps;
-
-const LEVEL_NAMES = () => [t('usage.board.charts.levelNone'), t('usage.board.charts.levelQuiet'), t('usage.board.charts.levelSteady'),
-  t('usage.board.charts.levelBusy'), t('usage.board.charts.levelBusiest')];
 
 /**
  * Reading, then "needs data" with its reason; one cause, one line — over the chart's empty frame when it has one.
@@ -135,11 +135,9 @@ export function UsageWeekTideStyleBody(props: UsageChartStyleBodyProps) {
     ghost={calendar ? ghost('tide', props.testID, { rows: usageChartWeekdays() }) : undefined} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts) }) : t('usage.board.charts.needsDataTitle')}
     reason={!calendar ? t('usage.board.charts.needsCalendarReason') : isMeasureUnrecorded(calendar.coverage, metric)
       ? t('usage.board.charts.metricNotRecordedHint') : t('usage.board.charts.metricNotByHourReason', { metric: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts) })} />;
-  const weekdays = usageChartWeekdays();
   return <View style={{ gap: 12 }} testID={`${props.testID}.tide`}>
     <UsageWeekTide theme={host.theme} paint={host.paint} model={model} label={t('usage.board.charts.tideA11y', { metric: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts) })} testID={`${props.testID}.tideChart`}
-      labels={{ weekdays, clock: usageChartClock, peak: (weekday, hour, value) => t('usage.board.charts.tidePeak', { when: `${weekdays[weekday]} ${usageChartClock(hour)}`, value: formatUsageChartMetric(metric, value) }),
-        values: { ...usageChartValuesLabels(), weekdayColumn: t('usage.board.charts.weekdayColumn'), formatValue: (value) => formatUsageChartMetric(metric, value), levelNames: LEVEL_NAMES() } }} />
+      labels={usageWeekTideLabels(value => formatUsageChartMetric(metric, value))} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -155,14 +153,10 @@ export function UsageDaylightStyleBody(props: UsageChartStyleBodyProps) {
     ghost={calendar ? ghost('daylight', props.testID) : undefined} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts) }) : t('usage.board.charts.needsDataTitle')}
     reason={!calendar ? t('usage.board.charts.needsCalendarReason') : isMeasureUnrecorded(calendar.coverage, metric)
       ? t('usage.board.charts.metricNotRecordedHint') : t('usage.board.charts.metricNotByHourReason', { metric: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts) })} />;
-  const window = (from: number, to: number) => `${usageChartClock(from)}–${usageChartClock(to)}`;
   return <View style={{ gap: 12 }} testID={`${props.testID}.daylight`}>
     <UsageDaylight theme={host.theme} paint={host.paint} model={model} label={t('usage.board.charts.daylightA11y', { metric: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts) })} testID={`${props.testID}.daylightChart`}
-      labels={{ clock: usageChartClock,
-        night: (from, to, share) => share === null ? t('usage.board.charts.nightWindow', { window: window(from, to) }) : t('usage.board.charts.nightWindowShare', { window: window(from, to), share: usageChartPercent(share) }),
-        caption: (peak, share) => peak === null ? (share === null ? t('usage.board.charts.daylightCaptionNoPeak') : t('usage.board.charts.daylightCaptionNightOnly', { share: usageChartPercent(share) }))
-          : share === null ? t('usage.board.charts.daylightCaption', { hour: usageChartClock(peak) }) : t('usage.board.charts.daylightCaptionNight', { hour: usageChartClock(peak), share: usageChartPercent(share) }),
-        values: { ...usageChartValuesLabels(), hourColumn: t('usage.board.charts.hourColumn'), valueColumn: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts), formatValue: (value) => formatUsageChartMetric(metric, value), levelNames: LEVEL_NAMES() } }} />
+      labels={usageDaylightLabels(usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts),
+        value => formatUsageChartMetric(metric, value))} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -183,12 +177,7 @@ export function UsageDayStyleBody(props: UsageChartStyleBodyProps & Readonly<{ s
   return <View style={{ gap: 12 }} testID={`${props.testID}.day`}>
     <UsageDayInAgents theme={host.theme} paint={host.paint} agents={agents} model={model} style={props.style} testID={`${props.testID}.dayChart`}
       label={t('usage.board.charts.dayA11y', { day: dates.day(model.date), count: model.peak.count })}
-      labels={{ unknownAgent: usageAgentTitle(''), peakOnlyCaption: t('usage.board.charts.peakOnlyCaption'), clock: usageChartClock, duration: formatUsageDuration, atOnce: t('usage.board.charts.atOnce'), turns: t('usage.board.charts.turns'), agentTime: t('usage.board.charts.agentTime'),
-        peak: (count, at) => t('usage.board.charts.peakAt', { count, time: usageChartClock(at) }), peakCount: (count) => t('usage.board.charts.atOnceCount', { count }),
-        peakLine: (at, byAgent) => `${usageChartClock(at)} · ${byAgent.map((entry) => `${entry.name} ${entry.count}`).join(', ')}`,
-        waiting: t('usage.board.charts.waitingForYou'), caption: { lanes: t('usage.board.charts.lanesCaption'), dial: t('usage.board.charts.dialCaption') },
-        values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), agentTimeColumn: t('usage.board.charts.agentTime'), spansColumn: t('usage.board.charts.spansColumn'),
-          formatSpan: (from, to) => `${usageChartClock(from)}–${usageChartClock(to)}` } }} />
+      labels={usageParallelLabels()} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -296,14 +285,13 @@ export function UsageRiverStyleBody(props: UsageChartStyleBodyProps) {
   if (!model || !usageRiverHasShape(model)) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.riverEmptyTitle')} reason={t('usage.board.charts.riverEmptyReason')} />;
   // Weeks were read but no agent holds a share of any: the chart has nothing to draw, so it says so like its siblings.
   if (!model.weeks.some(week => (week.shares?.length ?? 0) > 0)) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
-  const dates = usageChartDateLabels(props.query);
   return <View style={{ gap: 12 }} testID={`${props.testID}.river`}>
     <UsageAgentRiver theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.riverChart`}
       label={t('usage.board.charts.riverA11y', { metric: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts) })}
-      labels={{ week: dates.short, inline: (name, share) => `${name} ${usageChartPercent(share)}`, caption: t('usage.board.charts.riverCaption'), unknownAgent: usageAgentTitle(''),
-        partialWeek: (start, end) => t('usage.board.charts.partialWeek', { from: dates.short(start), to: dates.short(end) }),
-        values: { ...usageChartValuesLabels(), weekColumn: t('usage.board.charts.weekColumn'), totalColumn: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts),
-          formatTotal: (total) => formatUsageChartMetric(metric, total), percent: usageChartPercent } }} />
+      labels={usageRiverLabels(props.query, model, {
+        totalColumn: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts),
+        formatTotal: value => formatUsageChartMetric(metric, value),
+      })} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -354,12 +342,8 @@ export function UsageConstellationBody(props: UsageChartStyleBodyProps) {
   return <View style={{ gap: 12 }} testID={`${props.testID}.constellation`}>
     <UsageConstellation theme={host.theme} paint={host.paint} agents={agents} model={model} renderPlanet={host.renderPlanet} testID={`${props.testID}.constellationChart`}
       label={t('usage.board.charts.constellationA11y')}
-      labels={{ kinds: { session: t('usage.board.charts.edgeSession'), run: t('usage.board.charts.edgeRun'), native: t('usage.board.charts.edgeNative') },
-        arrowNote: t('usage.board.charts.edgeNote'), unknownStarts: (count) => t('usage.board.charts.unknownStarts', { count }),
-        nodesOnly: props.slice.howYouWork?.collaboration ? t('usage.board.charts.nodesOnly') : t('usage.board.charts.collaborationNotRecorded'),
-        unknownAgent: usageAgentTitle(''),
-        values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), shareColumn: t('usage.board.charts.shareColumn'),
-          kindColumn: t('usage.board.charts.kindColumn'), countColumn: t('usage.board.charts.countColumn') } }} />
+      labels={usageConstellationLabels(props.slice.howYouWork?.collaboration
+        ? t('usage.board.charts.nodesOnly') : t('usage.board.charts.collaborationNotRecorded'))} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -405,20 +389,24 @@ export function UsageSteeringStyleBody(props: UsageChartStyleBodyProps) {
 
 export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  useWidgetFrameBodyCaption(t('usage.board.charts.runSubtitle'));
+  const galaxy = props.presentation?.style === 'galaxy';
+  useStyleCaption(galaxy ? t('usage.board.charts.inputGalaxy') : t('usage.board.charts.runSubtitle'));
   const model = React.useMemo(() => projectUsageRunLengthModel(props.slice), [props.slice]);
   const agents = React.useMemo(() => (model?.rows ?? []).flatMap((row) => row.agentId ? [host.agent(row.agentId)] : []), [model, host.agent]);
   const ghost = useChartGhost(props.serverId);
+  const openCount = props.slice.howYouWork?.runLengths?.openCount ?? 0;
+  const openTurns = openCount > 0 ? t('usage.board.charts.runOpenTurns', { count: openCount }) : null;
+  if ((!model || model.rows.length === 0) && openTurns) return <View style={{ gap: 12 }}>
+    <UsageBodyInsufficient testID={`${props.testID}.needsData`} title={t('usage.board.charts.runEmptyTitle')} reason={openTurns} />
+    <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
+  </View>;
   if (!model || model.rows.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.runEmptyTitle')} reason={t('usage.board.charts.runEmptyReason')}
     ghost={props.slice.howYouWork ? ghost('runs', props.testID, { ticks: [t('usage.board.charts.tickMinute'), t('usage.board.charts.tickTenMinutes'), t('usage.board.charts.tickHour'), t('usage.board.charts.tickFourHours')] }) : undefined} />;
+  const geometryCaption = t(galaxy ? 'usage.board.charts.galaxyCaption' : 'usage.board.charts.runCaption');
   return <View style={{ gap: 12 }} testID={`${props.testID}.runLength`}>
-    <UsageRunLength theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.runLengthChart`} label={t('usage.board.charts.runA11y')}
-      labels={{ duration: formatUsageDuration, unknownAgent: usageAgentTitle(''),
-        detail: (p90, samples) => t('usage.board.charts.runDetail', { p90: formatUsageDuration(p90), count: samples }),
-        ticks: { minute: t('usage.board.charts.tickMinute'), tenMinutes: t('usage.board.charts.tickTenMinutes'), hour: t('usage.board.charts.tickHour'), fourHours: t('usage.board.charts.tickFourHours') },
-        caption: model.openCount > 0 ? t('usage.board.charts.runCaptionOpen', { count: model.openCount }) : t('usage.board.charts.runCaption'),
-        values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), medianColumn: t('usage.board.charts.median'), p90Column: t('usage.board.charts.p90'),
-          samplesColumn: t('usage.board.charts.closedTurns'), formatCount: (count) => count.toLocaleString() } }} />
+    <UsageRunLength theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.runLengthChart`} label={t(galaxy ? 'usage.board.charts.inputGalaxy' : 'usage.board.charts.runA11y')}
+      style={galaxy ? 'galaxy' : 'runLength'} renderPlanet={host.renderPlanet}
+      labels={usageRunLengthLabels(openTurns ? `${openTurns} ${geometryCaption}` : geometryCaption)} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -447,7 +435,7 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   ].filter((record): record is NonNullable<typeof record> => record !== null);
   if (records.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.records`}>
-    <UsagePersonalRecords theme={host.theme} paint={host.paint} model={records} label={t('usage.board.charts.recordsA11y')} caption={t('usage.board.charts.recordsCaption')} testID={`${props.testID}.recordsList`} />
+    <UsagePersonalRecords theme={host.theme} paint={host.paint} model={records} label={t('usage.board.charts.recordsA11y')} caption={usageRecordsCaption()} testID={`${props.testID}.recordsList`} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }

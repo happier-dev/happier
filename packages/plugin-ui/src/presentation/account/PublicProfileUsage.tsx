@@ -11,7 +11,7 @@ import { UsageDayInAgents, type UsageDayLabels } from '../usage/charts/UsageDayI
 import { UsageDaylight, UsageWeekTide, type UsageDaylightLabels, type UsageWeekTideLabels } from '../usage/charts/UsageRhythmEncodings.js';
 import {
   UsageAgentRiver, UsageConstellation, UsageCrew, UsageOrbit, UsageShipped,
-  type UsageConstellationLabels, type UsageCrewLabels, type UsageOrbitLabels, type UsageRiverLabels, type UsageShippedLabels,
+  type UsageConstellationLabels, type UsageCrewLabels, type UsageOrbitLabels, type UsageRiverLabels, type UsageRiverModel, type UsageShippedLabels,
 } from '../usage/charts/UsageAgentsCharts.js';
 import { UsagePersonalRecords, UsagePlanetPortrait, UsageRunLength, type UsagePortraitLabels, type UsageRecordsModel, type UsageRunLengthLabels } from '../usage/charts/UsageWorkCharts.js';
 import {
@@ -37,11 +37,12 @@ export type HappierPublicProfileUsageLabels = Readonly<{
   daylight?: UsageDaylightLabels;
   orbit?: UsageOrbitLabels;
   crew?: UsageCrewLabels;
-  river?: UsageRiverLabels;
+  river?: UsageRiverLabels | ((model: UsageRiverModel) => UsageRiverLabels);
   shipped?: UsageShippedLabels;
   constellation?: UsageConstellationLabels;
   planet?: UsagePortraitLabels;
   runLength?: UsageRunLengthLabels;
+  galaxy?: Readonly<{ label: string; caption: string }>;
   /** The calendar Styles (Ninety planets, Streak thread, Weeks, Around the period, Days on the surface, Rings). */
   calendar?: UsageCalendarLabels & Readonly<{ lit: (active: number, days: number) => string; noRuns: string }>;
   moons?: UsageMoonsLabels;
@@ -137,7 +138,7 @@ export function PublicProfileUsageBody({ presentation, models, records, host, wi
         agents={agents(models.agentShares.map(row => row.agentId))} renderPlanet={host.renderPlanet} />;
       break;
     case 'usage_flow':
-      if (models.river && labels.river) return <UsageAgentRiver {...base} model={models.river} labels={labels.river}
+      if (models.river && labels.river) return <UsageAgentRiver {...base} model={models.river} labels={typeof labels.river === 'function' ? labels.river(models.river) : labels.river}
         agents={agents(models.river.weeks.flatMap(week => (week.shares ?? []).map(row => row.agentId)))} />;
       break;
     case 'usage_outcomes':
@@ -160,10 +161,16 @@ export function PublicProfileUsageBody({ presentation, models, records, host, wi
     case 'usage_atmosphere':
       if (models.atmosphere && labels.atmosphere) return <UsageAtmosphere {...base} model={models.atmosphere} labels={labels.atmosphere} renderPlanet={host.renderPlanet} />;
       break;
-    case 'usage_run_length':
-      if (models.runLength && labels.runLength) return <UsageRunLength {...base} model={models.runLength} labels={labels.runLength}
-        agents={agents(models.runLength.rows.flatMap(row => row.agentId === null ? [] : [row.agentId]))} />;
+    case 'usage_run_length': {
+      const galaxy = presentation.inputs.style === 'galaxy';
+      const model = galaxy ? models.galaxy : models.runLength;
+      if (model && labels.runLength) return <UsageRunLength {...base}
+        label={galaxy ? labels.galaxy?.label ?? base.label : base.label}
+        model={model} labels={galaxy && labels.galaxy ? { ...labels.runLength, caption: labels.galaxy.caption } : labels.runLength}
+        style={galaxy ? 'galaxy' : 'runLength'} renderPlanet={host.renderPlanet}
+        agents={agents(model.rows.map(row => row.agentId))} />;
       break;
+    }
   }
   return <HappierText variant="body" tone="secondary" testID={`${testID}-unavailable`}>{labels.unavailable}</HappierText>;
 }

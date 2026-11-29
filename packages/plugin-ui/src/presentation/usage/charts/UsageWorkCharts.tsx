@@ -230,13 +230,55 @@ const RUN_COLUMN_PX = 4.2;
 /** A row shows its distribution as this many equal-share dots (the lab's 1 in 40); fewer turns show one dot each. */
 const RUN_DOTS_PER_ROW = 40;
 
-export function UsageRunLength(props: UsageChartBaseProps & Readonly<{ agents: readonly UsageChartAgent[]; model: UsageRunLengthModel; labels: UsageRunLengthLabels }>) {
+type UsageRunLengthProps = UsageChartBaseProps & Readonly<{
+  agents: readonly UsageChartAgent[];
+  model: UsageRunLengthModel;
+  labels: UsageRunLengthLabels;
+  style?: 'runLength' | 'galaxy';
+  renderPlanet?: UsagePlanetSlot;
+}>;
+
+function UsageRunGalaxyDrawing({ width, height, rows, color, label, testID, renderPlanet }: Readonly<{
+  width: number; height: number; rows: UsageRunLengthModel['rows'];
+  color: (agentId: string | null) => string; label: string; testID?: string; renderPlanet?: UsagePlanetSlot;
+}>) {
+  // Order by the admitted durations, never by the underlying turn chronology.
+  const observations = rows.flatMap(row => row.durationsMs.map(ms => ({ ms, agentId: row.agentId })))
+    .sort((a, b) => a.ms - b.ms || (a.agentId ?? '').localeCompare(b.agentId ?? ''));
+  const paths = new Map<string | null, string[]>();
+  const cx = width / 2;
+  const cy = height / 2;
+  const reach = Math.min(cx, cy / 0.58) - 7;
+  const maximum = Math.log1p(observations.at(-1)?.ms ?? 0) || 1;
+  observations.forEach(({ ms, agentId }, index) => {
+    const progress = index / observations.length;
+    const angle = progress * 3.2 * Math.PI + (index % 2) * Math.PI;
+    const orbit = 17 + progress * Math.max(0, reach - 17);
+    const x = r1(cx + orbit * Math.cos(angle));
+    const y = r1(cy + 0.58 * orbit * Math.sin(angle));
+    const radius = r1(0.8 + (Math.log1p(ms) / maximum) * 3.2);
+    const marks = paths.get(agentId) ?? [];
+    marks.push(`M${r1(x - radius)},${y}a${radius},${radius} 0 1 0 ${2 * radius},0a${radius},${radius} 0 1 0 ${-2 * radius},0Z`);
+    paths.set(agentId, marks);
+  });
+  return <View testID={testID} style={{ width, height }}>
+    <Svg width={width} height={height} accessibilityLabel={label}>
+      {[...paths].map(([id, marks]) => <Path key={id ?? 'unknown'} d={marks.join('')} fill={color(id)} fillOpacity={0.82} />)}
+    </Svg>
+    {renderPlanet ? <View pointerEvents="none" style={{ position: 'absolute', left: cx - 18, top: cy - 18 }}>
+      {renderPlanet({ size: 36, radius: 11, halo: 0.8, tail: 0, rise: 1, rotate: 0, style: 'rich' })}
+    </View> : null}
+  </View>;
+}
+
+export function UsageRunLength(props: UsageRunLengthProps) {
   const [width, onLayout] = useUsageChartWidth(props.width);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
   const rows = props.model.rows;
   const rowHeight = 34;
-  const height = rows.length * rowHeight + 24;
+  const galaxy = props.style === 'galaxy';
+  const height = galaxy ? 184 : rows.length * rowHeight + 24;
   const name = (id: string | null) => agentOf(props.agents, id)?.shortName ?? agentOf(props.agents, id)?.name ?? (id ?? props.labels.unknownAgent);
   // Names keep a left column and median, p90 and count a right one at every width (the lab's anatomy); a narrow card
   // trims both columns to what its own labels need, so the distribution never sits under text.
@@ -253,7 +295,9 @@ export function UsageRunLength(props: UsageChartBaseProps & Readonly<{ agents: r
     props.labels.values.formatCount(row.samples), row.durationsMs.join(', ')] as const);
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
     <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
-      {width !== null ? (() => {
+      {width === null ? null : galaxy ? <UsageRunGalaxyDrawing width={width} height={height} rows={rows}
+        color={colour} label={props.label} testID={props.testID ? `${props.testID}-spiral` : undefined} renderPlanet={props.renderPlanet} />
+        : (() => {
         const plot = width - label - right;
         const lo = Math.log(RUN_MIN_MS), hi = Math.log(RUN_MAX_MS);
         const x = (ms: number) => label + ((Math.log(Math.max(RUN_MIN_MS, Math.min(RUN_MAX_MS, ms))) - lo) / (hi - lo)) * plot;
@@ -314,7 +358,7 @@ export function UsageRunLength(props: UsageChartBaseProps & Readonly<{ agents: r
             </G>;
           })}
         </Svg>{targets}</>;
-      })() : null}
+      })()}
     </ChartDrawing>
     <UsageChartCaption theme={props.theme}>{props.labels.caption}</UsageChartCaption>
     <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}

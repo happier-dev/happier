@@ -37,7 +37,10 @@ describe('anonymous Usage chart labels', () => {
         const labels = publicProfileUsageLabels(view);
         expect(labels.weekTide?.peak(0, 23, 4)).toContain(labels.weekTide?.values.levelNames[4]);
         expect(labels.sky?.day('2026-01-02')).toBe('Fri, Jan 2');
-        expect(labels.river?.values.formatTotal(1234)).toBe('—');
+        const river = typeof labels.river === 'function' ? labels.river({ width: 'share', weeks: [] }) : labels.river;
+        expect(river?.values.percent(0.6)).toBe('60%');
+        expect(river?.values.totalColumn).toBeUndefined();
+        expect(river?.values.formatTotal).toBeUndefined();
     });
 
     it('distinguishes unknown shares from measured zero, with measured durations and explicit English grouping', () => {

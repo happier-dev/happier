@@ -12,7 +12,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveUsagePageAggregation, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { UsageWorkEvidence } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { installBrowserClipboardBoundary, standardCleanup } from '@/dev/testkit';
+import { installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { useOptionalCurrentUiContextReader, type CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -244,5 +244,38 @@ describe('Recap table/text controls through the admitted export Action', () => {
     expect(downloads[0]).toBe(expected.fileName);
     expect(home!.requests.filter(request => request.path === '/v2/usage/query').map(request => request.body))
       .toContainEqual(usageQueryToAnalyticsRequest(shownQuery));
+  });
+});
+
+describe('private Galaxy', () => {
+  async function mountGalaxy(withClosedTurn: boolean) {
+    const { UsageRunLengthBody } = await import('./UsageChartStyleBodies');
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 86_400_000 }, includeSessionEvidence: true });
+    const slice = resolveUsagePageAggregation({ queries: [query], howYouWork: [{ query, detail: {
+      status: 'available',
+      closedTurns: [
+        { workId: 'open', agentId: 'codex', status: 'in_progress', startMs: 240_000, endMs: null },
+        ...(withClosedTurn ? [{ workId: 'closed', agentId: 'codex', status: 'completed' as const, startMs: 60_000, endMs: 180_000 }] : []),
+      ],
+    } }] }, bundledUsageModelPriceCatalog).results[0]!;
+    return renderScreen(<UsageRunLengthBody id="usage_run_length" serverId="server" testID="galaxy" query={query}
+      slice={slice} model={{ refresh: async () => {} }} presentation={{ style: 'galaxy' }} />);
+  }
+
+  it('shows the private Galaxy spiral and gives the open-turn notice before the drawing caption', async () => {
+    const screen = await mountGalaxy(true);
+    const chart = screen.findHostByTestId('galaxy.runLengthChart');
+    expect(chart).toBeTruthy();
+    await act(async () => chart!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } }));
+    expect(screen.findByTestId('galaxy.runLengthChart-spiral')).toBeTruthy();
+    const text = screen.getTextContent();
+    expect(text.match(/1 still running, not counted\./g)).toHaveLength(1);
+    expect(text.indexOf('1 still running, not counted.')).toBeLessThan(text.indexOf('Each star is a closed turn.'));
+  });
+
+  it('reports an open turn when there are no closed turns to draw', async () => {
+    const screen = await mountGalaxy(false);
+    expect(screen.findByTestId('galaxy.runLengthChart')).toBeNull();
+    expect(screen.getTextContent()).toContain('1 still running, not counted.');
   });
 });

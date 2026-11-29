@@ -1267,6 +1267,16 @@ describe('i18n integrity', () => {
             expect(registry.view.purpose({ kind: 'theme' }), code).not.toContain('undefined');
         }
     });
+    it('localizes the share-only River and Galaxy geometry captions in every supported locale', () => {
+        const english = en.usage.board.charts;
+        for (const [code, root] of Object.entries({ ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+            for (const key of ['riverShareCaption', 'galaxyCaption'] as const) {
+                const caption = root.usage.board.charts[key];
+                expect.soft(caption, `${code}: ${key}`).toBeTypeOf('string');
+                expect.soft(caption, `${code}: ${key}`).not.toBe(english[key]);
+            }
+        }
+    });
     it('provides the desktop window Action family label in every supported locale', () => {
         const english = readTranslationLeaf(en, 'actionFamilies.desktop_windows');
         expect(typeof english).toBe('string');

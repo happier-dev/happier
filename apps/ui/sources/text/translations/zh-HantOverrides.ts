@@ -14015,6 +14015,9 @@ settingsSession: {
         board: { charts: {
             ...usageChartInputTranslations['zh-Hant'],
             ...usageChartPlanetFamilyTranslations['zh-Hant'],
+            riverShareCaption: "每週分享的代理程式組成比例。寬度相同不代表每週總量相同。",
+            galaxyCaption: "每顆星代表一個已完成的回合。回合越長，星星就越大。顏色表示對應的代理程式。",
+            runOpenTurns: ({ count }: { count: string | number }) => `還有 ${count} 個仍在執行，未計入。`,
             shippedA11y: ({ count }: { count: string | number }) => `已交付：依合併週統計，共有 ${count} 個與代理程式工作連結的已合併 PR`,
             shippedCount: ({ count }: { count: string | number }) => `與代理程式工作連結的 ${count} 個已合併 PR`,
             shippedEmptyTitle: "這段期間未連結到已合併的 PR",

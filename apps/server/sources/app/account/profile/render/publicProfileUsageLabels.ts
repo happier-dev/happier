@@ -102,9 +102,9 @@ export function publicProfileUsageLabels(view: PublicProfileViewV1): HappierPubl
         crew: { percent: formatUsageSharePercent, days, unknownAgent: charts.unknownAgent },
         river: {
             week: shortDate, inline: (name, share) => `${name} ${formatUsageSharePercent(share)}`,
-            caption: "Each week's shared agent mix. Equal widths do not imply weekly totals.", unknownAgent: charts.unknownAgent,
+            caption: charts.riverShareCaption, unknownAgent: charts.unknownAgent,
             partialWeek: (start, end) => planet.partialWeek({ from: shortDate(start), to: shortDate(end) }),
-            values: { ...values, weekColumn: planet.weekColumn, totalColumn: 'Total not shared', formatTotal: () => '—', percent: formatUsageSharePercent },
+            values: { ...values, weekColumn: planet.weekColumn, percent: formatUsageSharePercent },
         },
         shipped: { week: shortDate, noDate: charts.noDate, countLine: total => charts.shippedCount({ count: count(total) }),
             mixed: charts.mixed, noMergeDate: charts.noMergeDate, colourBy: 'accent',
@@ -151,6 +151,7 @@ export function publicProfileUsageLabels(view: PublicProfileViewV1): HappierPubl
             caption: peak => peak === null ? planet.atmosphereCaption : planet.atmosphereCaptionPeak({ count: count(peak) }),
             values: { ...values, weekColumn: planet.weekColumn, peakColumn: planet.peakColumn, notRecorded: charts.notRecorded },
         },
+        galaxy: { label: 'Galaxy of sessions', caption: charts.galaxyCaption },
         runLength: {
             duration, unknownAgent: charts.unknownAgent, detail: (p90, samples) => charts.runDetail({ p90: duration(p90), count: count(samples) }),
             ticks: { minute: charts.tickMinute, tenMinutes: charts.tickTenMinutes, hour: charts.tickHour, fourHours: charts.tickFourHours },
