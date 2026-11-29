@@ -226,7 +226,7 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
       [key, optionsWithoutSignal(options) as JsonValue],
       options,
     ),
-    list: async ({ fresh, ...options } = {}) => await requestData(
+    list: async ({ fresh, ...options }: Parameters<PluginUiDataClient['accountKv']['list']>[0] = {}) => await requestData(
       'accountKv.list', [optionsWithoutSignal(options) as JsonValue], { ...options, fresh },
     ),
     transaction: async (operation, options) => {
