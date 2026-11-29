@@ -243,6 +243,130 @@ describe('sendSessionMessage', () => {
         };
     }
 
+    describe('native terminal handoff', () => {
+        const sessionId = 'cmx1c6x9x04zupu070msxvc4p';
+        const localId = 'local-user';
+        const observedLocalId = 'provider-user-prompt:sent';
+
+        function row(seq: number, localId: string | null, value: unknown) {
+            return { id: `msg-${seq}`, seq, localId, createdAt: seq * 10, updatedAt: seq * 10, content: { t: 'plain', v: value } };
+        }
+
+        function observed(seq: number, localId: string, text: string) {
+            return row(seq, localId, { role: 'user', content: { type: 'text', text }, meta: { providerObservedUserPrompt: true } });
+        }
+
+        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void } = {}) {
+            const exactRow = row(16, localId, { role: 'user' });
+            const rows = [
+                observed(10, 'stale', 'hello\nworld'),
+                observed(11, 'terminal', 'different prompt'),
+                row(12, null, rawLifecycle('task_complete')),
+                row(13, 'unmarked', { role: 'user', content: { type: 'text', text: 'hello\nworld' } }),
+                ...(options.noMatch ? [] : [observed(14, observedLocalId, 'hello\nworld')]),
+                row(15, null, { ...rawAcpMessage('reply'), meta: { happierStreamSegmentV1: { v: 1, segmentId: 'stream' } } }),
+                ...(options.commitRace ? [exactRow] : []),
+                ...(options.noCompletion ? [] : [row(17, null, rawLifecycle('task_complete'))]),
+            ];
+            const fetchEncryptedTranscriptPageAfterSeq = vi.fn(async ({ afterSeq, limit }: { afterSeq: number; limit: number }) => {
+                if (afterSeq === 13 && limit === 100) options.onCompletionRead?.();
+                return rows.filter((row) => row.seq > afterSeq);
+            });
+            const readPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => options.pending ? { status: 'queued' } : null);
+            const waitForTranscriptEncryptedMessageByLocalId = vi.fn(async () => null);
+            const findTranscriptEncryptedMessageByLocalIdV2 = vi.fn(async () => options.commitRace
+                ? { type: 'found', message: exactRow }
+                : { type: 'not_found' });
+            const waitForIdleViaSocket = vi.fn(async () => ({ idle: true, observedAt: 180 }));
+            const fetchSessionById = vi.fn(async () => ({
+                id: sessionId, active: true, encryptionMode: 'plain', metadata: '{}', agentState: null,
+                latestTurnStatus: 'failed', latestTurnStatusObservedAt: 120,
+                seq: options.unknownSeq ? undefined : 10,
+            }));
+            vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({ fetchEncryptedTranscriptPageAfterSeq }));
+            vi.doMock('@/api/session/transcriptMessageLookup', () => ({
+                waitForTranscriptEncryptedMessageByLocalId,
+                findTranscriptEncryptedMessageByLocalIdV2,
+            }));
+            vi.doMock('@/api/session/pendingQueueV2Transport', () => ({
+                enqueuePendingQueueV2MessageViaHttp: vi.fn(async () => undefined),
+                readPendingQueueV2DeliveryByLocalIdFromServer,
+            }));
+            vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionById }));
+            vi.doMock('@/session/transport/socket/sessionSocketAgentState', () => ({ waitForIdleViaSocket }));
+            vi.doUnmock('./resolveSessionTransportContext');
+
+            const { sendSessionMessage } = await import('./sendSessionMessage');
+            const machineKey = new Uint8Array(32).fill(1);
+            const result = await sendSessionMessage({
+                credentials: { token: 'token', encryption: { type: 'dataKey', publicKey: machineKey, machineKey } },
+                idOrPrefix: sessionId,
+                message: ' hello\r\nworld ',
+                wait: true,
+                timeoutMs: options.pending || options.noMatch || options.unknownSeq || options.noCompletion ? 80 : 1_000,
+                localId,
+            });
+            return { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, findTranscriptEncryptedMessageByLocalIdV2, waitForIdleViaSocket };
+        }
+
+        it('waits for the matching observed user turn after a handoff', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq, waitForIdleViaSocket } = await send();
+            expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenNthCalledWith(1, expect.objectContaining({ afterSeq: 10 }));
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 13, limit: 20 }));
+            expect(waitForIdleViaSocket).toHaveBeenCalledOnce();
+        });
+
+        it('accepts handoff completion proof when the final transcript read crosses the deadline', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                const { result } = await send({ onCompletionRead: () => vi.setSystemTime(Date.now() + 1_001) });
+                expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('never scans for an observed row while the sent localId is pending', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq, findTranscriptEncryptedMessageByLocalIdV2 } = await send({ pending: true });
+            expect(result).toEqual({ ok: false, code: 'timeout' });
+            expect(fetchEncryptedTranscriptPageAfterSeq).not.toHaveBeenCalled();
+            expect(findTranscriptEncryptedMessageByLocalIdV2).not.toHaveBeenCalled();
+        });
+
+        it('uses the exact materialized row when settlement happens between reads', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, findTranscriptEncryptedMessageByLocalIdV2 } = await send({ commitRace: true });
+            expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            expect(findTranscriptEncryptedMessageByLocalIdV2).toHaveBeenCalledOnce();
+            expect(readPendingQueueV2DeliveryByLocalIdFromServer.mock.invocationCallOrder[0]).toBeLessThan(findTranscriptEncryptedMessageByLocalIdV2.mock.invocationCallOrder[0]!);
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenNthCalledWith(1, expect.objectContaining({ afterSeq: 0, limit: 51 }));
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 15, limit: 20 }));
+        });
+
+        it('times out when a proven handoff has no matching observed row', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, findTranscriptEncryptedMessageByLocalIdV2, waitForIdleViaSocket } = await send({ noMatch: true });
+            expect(result).toEqual({ ok: false, code: 'timeout' });
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 10 }));
+            expect(readPendingQueueV2DeliveryByLocalIdFromServer).toHaveBeenCalledOnce();
+            expect(findTranscriptEncryptedMessageByLocalIdV2).toHaveBeenCalledOnce();
+            expect(waitForIdleViaSocket).not.toHaveBeenCalled();
+        });
+
+        it('requires completion proof after the bound row even when the session is idle', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq, waitForIdleViaSocket } = await send({ noCompletion: true });
+            expect(result).toEqual({ ok: false, code: 'timeout' });
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 13, limit: 20 }));
+            expect(waitForIdleViaSocket).toHaveBeenCalledOnce();
+        });
+
+        it('never binds when the pre-admission sequence is unknown', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq, waitForIdleViaSocket } = await send({ unknownSeq: true });
+            expect(result).toEqual({ ok: false, code: 'timeout' });
+            expect(fetchEncryptedTranscriptPageAfterSeq).not.toHaveBeenCalled();
+            expect(waitForIdleViaSocket).not.toHaveBeenCalled();
+        });
+    });
+
     it('uses transcript scan after materialized send when refreshed projection is idle', async () => {
         const userMessageRow = {
             id: 'msg-user',
@@ -426,9 +550,8 @@ describe('sendSessionMessage', () => {
         const fetchEncryptedTranscriptPageAfterSeq = vi.fn(async () => []);
         const fetchEncryptedTranscriptPageLatest = vi.fn(async () => []);
         const waitForTranscriptEncryptedMessageByLocalId = vi.fn(async (_params: Readonly<{ maxWaitMs: number }>) => null);
-        const readBlockedPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => ({
-            localId: 'local-user',
-            reason: 'runtime_disposed_before_delivery' as const,
+        const readPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => ({
+            status: 'blocked', reason: 'runtime_disposed_before_delivery',
         }));
         const fetchSessionById = vi.fn(async () => ({
             id: 'sess-1',
@@ -457,7 +580,7 @@ describe('sendSessionMessage', () => {
                 localId: null,
                 didWrite: false,
             })),
-            readBlockedPendingQueueV2DeliveryByLocalIdFromServer,
+            readPendingQueueV2DeliveryByLocalIdFromServer,
         }));
         vi.doMock('@/session/transport/http/sessionsHttp', () => ({
             fetchSessionById,
@@ -511,7 +634,7 @@ describe('sendSessionMessage', () => {
             maxWaitMs: expect.any(Number),
         }));
         expect(waitForTranscriptEncryptedMessageByLocalId.mock.calls[0]?.[0]?.maxWaitMs).toBeLessThanOrEqual(250);
-        expect(readBlockedPendingQueueV2DeliveryByLocalIdFromServer).toHaveBeenCalledWith(expect.objectContaining({
+        expect(readPendingQueueV2DeliveryByLocalIdFromServer).toHaveBeenCalledWith(expect.objectContaining({
             token: 'token',
             sessionId: 'sess-1',
             localId: 'local-user',
@@ -522,7 +645,7 @@ describe('sendSessionMessage', () => {
 
     it('keeps an unavailable pending projection distinct from an authoritative missing prompt', async () => {
         const waitForTranscriptEncryptedMessageByLocalId = vi.fn(async () => null);
-        const readBlockedPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => {
+        const readPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => {
             throw new Error('Invalid pending queue delivery status projection');
         });
 
@@ -540,7 +663,7 @@ describe('sendSessionMessage', () => {
                 localId: null,
                 didWrite: false,
             })),
-            readBlockedPendingQueueV2DeliveryByLocalIdFromServer,
+            readPendingQueueV2DeliveryByLocalIdFromServer,
         }));
         vi.doMock('@/session/transport/http/sessionsHttp', () => ({
             fetchSessionById: vi.fn(async () => null),
@@ -586,7 +709,7 @@ describe('sendSessionMessage', () => {
             ok: false,
             code: 'wait_failed',
         });
-        expect(readBlockedPendingQueueV2DeliveryByLocalIdFromServer).toHaveBeenCalled();
+        expect(readPendingQueueV2DeliveryByLocalIdFromServer).toHaveBeenCalled();
     });
 
     it('does not report waited success when socket idle only observed a bare ready event after the current user turn', async () => {

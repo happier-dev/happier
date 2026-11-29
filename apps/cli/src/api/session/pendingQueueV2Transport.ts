@@ -207,11 +207,6 @@ export function isAcceptedPendingQueueV2DeliveryNotFound(error: unknown): boolea
     return error instanceof PendingQueueAcceptedSettlementError && error.settlementError === 'not-found';
 }
 
-export type PendingQueueBlockedDelivery = Readonly<{
-    localId: string;
-    reason: PendingQueueDeliveryBlockedReason;
-}>;
-
 function buildSessionRunnerHttpHeaders(token: string, contentType?: 'application/json') {
     return {
         Authorization: `Bearer ${token}`,
@@ -783,17 +778,14 @@ export async function listPendingQueueV2ProviderDeliveryLocalIdsFromServer(param
         .map((entry) => entry.localId);
 }
 
-export async function readBlockedPendingQueueV2DeliveryByLocalIdFromServer(params: {
+export async function readPendingQueueV2DeliveryByLocalIdFromServer(params: {
     token: string;
     sessionId: string;
     localId: string;
-}): Promise<PendingQueueBlockedDelivery | null> {
+}): Promise<PendingDeliveryStatusV1 | null> {
     const localId = requirePendingLocalId(params.localId);
     const pending = await fetchPendingQueueV2Projection(params);
-    const entry = pending.find((candidate) => candidate.localId === localId);
-    return entry?.deliveryStatus.status === 'blocked'
-        ? { localId, reason: entry.deliveryStatus.reason }
-        : null;
+    return pending.find((entry) => entry.localId === localId)?.deliveryStatus ?? null;
 }
 
 export async function discardPendingQueueV2Messages(params: {

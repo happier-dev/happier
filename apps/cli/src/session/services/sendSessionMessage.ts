@@ -15,12 +15,14 @@ import {
 } from '@happier-dev/protocol';
 
 import { fetchEncryptedTranscriptPageAfterSeq } from '@/api/session/fetchEncryptedTranscriptWindow';
+import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 import {
   type PendingQueueDeliveryBlockedReason,
-  readBlockedPendingQueueV2DeliveryByLocalIdFromServer,
+  readPendingQueueV2DeliveryByLocalIdFromServer,
 } from '@/api/session/pendingQueueV2Transport';
 import { admitSessionUserMessageToPendingQueue } from './admitSessionUserMessage';
 import {
+  findTranscriptEncryptedMessageByLocalIdV2,
   waitForTranscriptEncryptedMessageByLocalId,
   type TranscriptMessageLookupResult,
 } from '@/api/session/transcriptMessageLookup';
@@ -32,6 +34,8 @@ import {
   type SessionTurnActivity,
 } from '@/session/query/detectSessionTurnInFlight';
 import { commitSessionStoredMessage, fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+import { PROVIDER_OBSERVED_USER_PROMPT_META_KEY } from '@/session/shared/providerObservedUserPrompt';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { waitForIdleViaSocket } from '@/session/transport/socket/sessionSocketAgentState';
 import {
@@ -259,8 +263,10 @@ type AssistantTurnOutcome =
   | Readonly<{ kind: 'completed' }>
   | Readonly<{ kind: 'failed'; message: string }>;
 
+type CurrentUserTurn = Pick<TranscriptMessageLookupResult, 'seq' | 'createdAt'> & { localId: string };
+
 type CurrentPromptDeliveryOutcome =
-  | Readonly<{ kind: 'materialized'; message: TranscriptMessageLookupResult }>
+  | Readonly<{ kind: 'delivered'; message: CurrentUserTurn }>
   | Readonly<{ kind: 'blocked'; reason: PendingQueueDeliveryBlockedReason }>
   | Readonly<{ kind: 'unavailable' }>
   | Readonly<{ kind: 'missing' }>;
@@ -271,24 +277,67 @@ function formatBlockedPromptDeliveryFailure(reason: PendingQueueDeliveryBlockedR
   return `Current turn failed: pending delivery blocked (${reason})`;
 }
 
-async function readBlockedPromptDeliveryReason(params: Readonly<{
+async function readCurrentPromptPendingProjection(params: Readonly<{
   token: string;
   sessionId: string;
   localId: string;
 }>): Promise<
-  | Readonly<{ kind: 'available'; reason: PendingQueueDeliveryBlockedReason | null }>
+  | Readonly<{ kind: 'available'; status: Awaited<ReturnType<typeof readPendingQueueV2DeliveryByLocalIdFromServer>> }>
   | Readonly<{ kind: 'unavailable' }>
 > {
   try {
-    const blocked = await readBlockedPendingQueueV2DeliveryByLocalIdFromServer({
-      token: params.token,
-      sessionId: params.sessionId,
-      localId: params.localId,
-    });
-    return { kind: 'available', reason: blocked?.reason ?? null };
+    return { kind: 'available', status: await readPendingQueueV2DeliveryByLocalIdFromServer(params) };
   } catch {
     return { kind: 'unavailable' };
   }
+}
+
+function normalizePromptText(text: string): string {
+  return text.replace(/\r\n/g, '\n').trim();
+}
+
+async function waitForObservedUserTurn(params: Readonly<{
+  token: string;
+  sessionId: string;
+  ctx: SessionEncryptionContext;
+  afterSeq: number;
+  text: string;
+  deadlineMs: number;
+}>): Promise<CurrentUserTurn | null> {
+  let afterSeq = params.afterSeq;
+  const limit = 100;
+  // Prompt templates and input transforms can rewrite provider text. Without an exact normalized match we time out.
+  const expectedText = normalizePromptText(params.text);
+  while (Date.now() < params.deadlineMs) {
+    const rows = await fetchEncryptedTranscriptPageAfterSeq({
+      token: params.token,
+      sessionId: params.sessionId,
+      afterSeq,
+      limit,
+      deadlineAtMs: params.deadlineMs,
+    }).catch((error: unknown) => {
+      if (readAuthenticationStatus(error) !== null) throw error;
+      return [];
+    });
+    if (Date.now() >= params.deadlineMs) break;
+    const previousAfterSeq = afterSeq;
+    for (const row of [...rows].sort((a, b) => a.seq - b.seq)) {
+      if (row.seq <= afterSeq) continue;
+      afterSeq = row.seq;
+      if (!row.localId) continue;
+      const value = asRecord(decryptTranscriptRowContent({ content: row.content, ctx: params.ctx }));
+      if (value?.role !== 'user' || asRecord(value.meta)?.[PROVIDER_OBSERVED_USER_PROMPT_META_KEY] !== true) continue;
+      const content = asRecord(value.content);
+      if (content?.type === 'text' && typeof content.text === 'string' && normalizePromptText(content.text) === expectedText) {
+        return { localId: row.localId, seq: row.seq, createdAt: row.createdAt };
+      }
+    }
+    const remainingMs = params.deadlineMs - Date.now();
+    if (remainingMs > 0 && (rows.length < limit || afterSeq === previousAfterSeq)) {
+      await sleep(Math.min(CURRENT_PROMPT_DELIVERY_POLL_MS, remainingMs));
+    }
+  }
+  return null;
 }
 
 async function waitForCurrentPromptDelivery(params: Readonly<{
@@ -296,6 +345,9 @@ async function waitForCurrentPromptDelivery(params: Readonly<{
   sessionId: string;
   localId: string;
   maxWaitMs: number;
+  preAdmissionSeq: number | null;
+  text: string;
+  ctx: SessionEncryptionContext;
 }>): Promise<CurrentPromptDeliveryOutcome> {
   const deadlineMs = Date.now() + Math.max(1, Math.trunc(params.maxWaitMs));
 
@@ -308,21 +360,42 @@ async function waitForCurrentPromptDelivery(params: Readonly<{
       maxWaitMs: Math.max(1, Math.min(CURRENT_PROMPT_DELIVERY_POLL_MS, remainingMs)),
     });
     if (materialized) {
-      return { kind: 'materialized', message: materialized };
+      return { kind: 'delivered', message: { ...materialized, localId: params.localId } };
     }
 
-    const blockedProjection = await readBlockedPromptDeliveryReason(params);
-    if (blockedProjection.kind === 'available' && blockedProjection.reason) {
-      return { kind: 'blocked', reason: blockedProjection.reason };
+    const pending = await readCurrentPromptPendingProjection(params);
+    if (pending.kind === 'unavailable') continue;
+    if (pending.status?.status === 'blocked') return { kind: 'blocked', reason: pending.status.reason };
+    if (pending.status !== null || params.preAdmissionSeq === null || Date.now() >= deadlineMs) continue;
+
+    // Ordinary settlement writes the transcript row atomically with retiring Pending.
+    // An exact miss is proof of handoff only after the Pending projection reports absence.
+    const exact = await findTranscriptEncryptedMessageByLocalIdV2({
+      token: params.token,
+      sessionId: params.sessionId,
+      localId: params.localId,
+      serverUrl: resolveServerHttpBaseUrl(),
+      timeoutMs: Math.max(1, Math.min(CURRENT_PROMPT_DELIVERY_POLL_MS, deadlineMs - Date.now())),
+    });
+    if (exact.type === 'found') {
+      return { kind: 'delivered', message: { ...exact.message, localId: params.localId } };
     }
+    if (exact.type === 'auth_failed') throw exact.error;
+    if (exact.type === 'not_found') {
+      const observed = await waitForObservedUserTurn({ ...params, afterSeq: params.preAdmissionSeq, deadlineMs });
+      return observed ? { kind: 'delivered', message: observed } : { kind: 'missing' };
+    }
+    // On older servers the lookup may return immediately because the route is unsupported.
+    const retryMs = deadlineMs - Date.now();
+    if (retryMs > 0) await sleep(Math.min(CURRENT_PROMPT_DELIVERY_POLL_MS, retryMs));
   }
 
-  const blockedProjection = await readBlockedPromptDeliveryReason(params);
-  if (blockedProjection.kind === 'unavailable') {
+  const pending = await readCurrentPromptPendingProjection(params);
+  if (pending.kind === 'unavailable') {
     return { kind: 'unavailable' };
   }
-  if (blockedProjection.reason) {
-    return { kind: 'blocked', reason: blockedProjection.reason };
+  if (pending.status?.status === 'blocked') {
+    return { kind: 'blocked', reason: pending.status.reason };
   }
   return { kind: 'missing' };
 }
@@ -491,6 +564,7 @@ export async function sendSessionMessage(params: Readonly<{
   if (params.canAdmit && !(await params.canAdmit({ rawSession: sessionTarget.rawSession, metadata: asRecord(decryptedMetadata) }))) {
     return { ok: true, sessionId, localId, waited: false, suppressed: true };
   }
+  const preAdmissionSeq = readNonnegativeInteger(sessionTarget.rawSession.seq);
   const admission = await admitSessionUserMessageToPendingQueue({
     credentials: params.credentials,
     sessionId,
@@ -590,6 +664,9 @@ export async function sendSessionMessage(params: Readonly<{
       sessionId: sessionId,
       localId,
       maxWaitMs: Math.max(1, deadlineMs - Date.now()),
+      preAdmissionSeq,
+      text: params.message,
+      ctx: sessionTarget.ctx,
     });
     if (promptDelivery.kind === 'blocked') {
       return {
@@ -604,7 +681,7 @@ export async function sendSessionMessage(params: Readonly<{
         code: 'wait_failed',
       };
     }
-    if (promptDelivery.kind !== 'materialized') {
+    if (promptDelivery.kind === 'missing') {
       return {
         ok: false,
         code: 'timeout',
@@ -627,7 +704,7 @@ export async function sendSessionMessage(params: Readonly<{
     currentTurnAfterSeqExclusive = await resolveCurrentTurnAfterSeqExclusive({
       token: params.credentials.token,
       sessionId: sessionId,
-      localId,
+      localId: materialized.localId,
       materializedSeq: materialized.seq,
       ctx: sessionTarget.ctx,
     });
@@ -697,7 +774,7 @@ export async function sendSessionMessage(params: Readonly<{
     const assistantTurnOutcomeParams = {
       token: params.credentials.token,
       sessionId: sessionId,
-      localId,
+      localId: materialized.localId,
       materializedSeq: materialized.seq,
       ctx: sessionTarget.ctx,
     };

@@ -86,6 +86,7 @@ import {
 import type {
   SessionProviderInputConsumer,
 } from '@/agent/runtime/sessionInput/types';
+import { PROVIDER_OBSERVED_USER_PROMPT_META_KEY } from '@/session/shared/providerObservedUserPrompt';
 import { resolveSessionMediaDedupeKey } from '@/session/sessionMedia/sessionMediaDedupeKey';
 import type { SessionMediaPersistResult } from '@/session/sessionMedia/createAgentSessionMediaPersister';
 import { boundSessionMediaEnvelopeEntries } from '@/session/sessionMedia/boundSessionMediaEnvelopeEntries';
@@ -1808,7 +1809,7 @@ export function createAcpRuntime(params: {
             // the localId captured by this single enqueue, so delivery stays idempotent.
             return params.session.sendUserTextMessageCommitted(msg.text, {
               localId: `provider-user-prompt:${randomUUID()}`,
-              meta: { providerObservedUserPrompt: true, provider: params.provider },
+              meta: { [PROVIDER_OBSERVED_USER_PROMPT_META_KEY]: true, provider: params.provider },
               provenance: observedTranscriptProvenance,
             }).catch((error) => {
               if (!turn.turnAborted) {
