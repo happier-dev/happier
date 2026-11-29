@@ -1,13 +1,18 @@
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
-import { mutatePluginDeclarativeSettings, readPluginDeclarativeSettingsInTx } from "./pluginDeclarativeSettingsStorage";
+import { mutatePluginDeclarativeSettings, readPluginDeclarativeSettings, readPluginDeclarativeSettingsInTx } from "./pluginDeclarativeSettingsStorage";
 
 import { createPrismaTransactionBoundary } from "../api/testkit/txHarness";
 
 const transaction = vi.hoisted(() => vi.fn());
+const dbQueryRaw = vi.hoisted(() => vi.fn());
 
-vi.mock("@/storage/db", () => ({ db: { $transaction: transaction } }));
+vi.mock("@/storage/db", () => ({ db: { $transaction: transaction, $queryRaw: dbQueryRaw } }));
+vi.mock(import("@/storage/prisma"), async importOriginal => {
+    const prisma = await importOriginal();
+    return { ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime };
+});
 
 type StoredRow = Readonly<{
     key: string;
@@ -56,9 +61,21 @@ function createTx(options: Readonly<{
             contentPublicKey: null,
             contentPublicKeySig: null,
         };
+    const queryRawImpl = async ({ values: [key, accountId] }: { values: [string, string] }) => {
+        if (accountId !== "account-1") return [];
+        const row = rows.get(key);
+        return [{
+            ...account,
+            version: row?.version ?? null,
+            value: row?.value ?? null,
+            createdAt: row ? new Date(0) : null,
+        }];
+    };
+    dbQueryRaw.mockImplementation(queryRawImpl);
     const tx = {
         __afterTxCallbacks: [],
         $executeRawUnsafe: vi.fn(async () => 1),
+        $queryRaw: vi.fn(queryRawImpl),
         $queryRawUnsafe: vi.fn(async () => [{ id: "account-1" }]),
         account: {
             findUnique: vi.fn(async () => account),
@@ -402,5 +419,30 @@ describe("plugin declarative settings storage", () => {
             expectedRevision: "absent",
             envelope: { t: "plain", v: { v: 1, values: { theme: "light" } } },
         })).resolves.toEqual({ status: "conflict", revision: 2 });
+    });
+
+    it("reads declarative settings in one snapshot statement without opening a transaction or separate account/kv reads", async () => {
+        process.env.HAPPIER_DB_PROVIDER = "postgres";
+        const { buildPluginDeclarativeSettingsPhysicalKey } = await import("./accountScopedKv");
+        const envelope = { t: "plain", v: { v: 1, values: { theme: "dark" } } } as const;
+        const { tx } = createTx({
+            row: {
+                key: buildPluginDeclarativeSettingsPhysicalKey("example.tasks"),
+                value: encodeEnvelope(envelope),
+                version: 3,
+            },
+        });
+        transaction.mockClear();
+        dbQueryRaw.mockClear();
+
+        await expect(readPluginDeclarativeSettings({
+            accountId: "account-1",
+            pluginId: "example.tasks",
+        })).resolves.toEqual({ status: "present", revision: 3, envelope });
+
+        expect(transaction).toHaveBeenCalledTimes(0);
+        expect(dbQueryRaw).toHaveBeenCalledTimes(1);
+        expect(tx.account.findUnique).toHaveBeenCalledTimes(0);
+        expect(tx.userKVStore.findUnique).toHaveBeenCalledTimes(0);
     });
 });

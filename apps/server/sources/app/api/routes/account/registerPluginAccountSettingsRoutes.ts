@@ -1,14 +1,13 @@
-import { PluginAccountSettingsContentV1Schema, PluginAccountSettingsMutationRequestV1Schema, PluginAccountSettingsMutationResponseV1Schema, PluginAccountSettingsReadResponseV1Schema, PluginAccountSettingsStorageUnavailableV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
+import { PluginAccountSettingsMutationRequestV1Schema, PluginAccountSettingsMutationResponseV1Schema, PluginAccountSettingsReadResponseV1Schema, PluginAccountSettingsStorageUnavailableV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { z } from "zod/mini";
 
 import {
     mutatePluginDeclarativeSettings,
-    readPluginDeclarativeSettingsInTx,
+    readPluginDeclarativeSettings,
 } from "@/app/kv/pluginDeclarativeSettingsStorage";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { asServerProtocolZod } from "@/app/api/utils/protocolComposableZodAdapter";
-import { inReadSnapshot } from "@/storage/inTx";
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 
 import { type Fastify } from "../../types";
@@ -29,16 +28,13 @@ function unavailable() {
     return { error: "plugin_account_settings_storage_unavailable" as const };
 }
 
-function readResponseForStorageResult(result: Awaited<ReturnType<typeof readPluginDeclarativeSettingsInTx>>) {
-    if (result.status === "absent") return result;
-    if (result.status === "deleted") return result;
+function readResponseForStorageResult(result: Awaited<ReturnType<typeof readPluginDeclarativeSettings>>) {
+    if (result.status === "absent" || result.status === "deleted") return result;
     if (result.status !== "present") return null;
-    const content = PluginAccountSettingsContentV1Schema.safeParse(result.envelope);
-    if (!content.success) return null;
     return {
         status: "present" as const,
         revision: result.revision,
-        content: content.data,
+        content: result.envelope,
     };
 }
 
@@ -64,10 +60,10 @@ export function registerPluginAccountSettingsRoutes(app: Fastify): void {
         },
     }, async (request, reply) => {
         try {
-            const result = await inReadSnapshot(async (tx) => await readPluginDeclarativeSettingsInTx(tx, {
+            const result = await readPluginDeclarativeSettings({
                 accountId: request.userId,
                 pluginId: request.params.pluginId,
-            }));
+            });
             const response = readResponseForStorageResult(result);
             if (response === null) {
                 return reply.code(503).send(unavailable());
