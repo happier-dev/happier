@@ -130,6 +130,7 @@ const currentEventAdmissionTriggerSelect = {
     revision: true,
     createdAt: true,
     kind: true,
+    scheduleKind: true,
     eventPluginId: true,
     eventLocalId: true,
     sourceSelectorId: true,
@@ -142,7 +143,7 @@ const currentEventAdmissionTriggerSelect = {
     watcherPluginId: true,
     watcherMaterializationId: true,
     definitionEnvelope: true,
-    automation: { select: { id: true, enabled: true, deletedAt: true } },
+    automation: { select: { id: true, enabled: true, deletedAt: true, scopeSessionId: true } },
 } satisfies Prisma.AutomationTriggerSelect;
 
 type CurrentEventAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
@@ -757,9 +758,27 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         }
 
         const now = new Date();
+        const preloadedTriggers = new Map(
+            candidates.flatMap((candidate) => {
+                const trigger = currentTriggers.get(candidate.triggerId);
+                if (!trigger) return [];
+                return [[trigger.id, {
+                    id: trigger.id,
+                    automationId: trigger.automationId,
+                    enabled: trigger.enabled,
+                    revision: trigger.revision,
+                    kind: trigger.kind,
+                    scheduleKind: trigger.scheduleKind,
+                    scopeSessionId: trigger.automation.scopeSessionId,
+                }] as const];
+            }),
+        );
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
+            preloadedTriggers,
+            knownAbsentOccurrences: true,
+            publicationLocksHeld: true,
             admissions: candidates.map((candidate) => ({
                 automationId: candidate.automationId,
                 now,
@@ -1216,9 +1235,27 @@ export async function admitAutomationEventV1(params: Readonly<{
 
         const groupsByKey = new Map(groups.map((group) => [group.key, group]));
         const now = new Date();
+        const preloadedTriggers = new Map(
+            candidates.flatMap((candidate) => {
+                const trigger = currentTriggers.get(candidate.triggerId);
+                if (!trigger) return [];
+                return [[trigger.id, {
+                    id: trigger.id,
+                    automationId: trigger.automationId,
+                    enabled: trigger.enabled,
+                    revision: trigger.revision,
+                    kind: trigger.kind,
+                    scheduleKind: trigger.scheduleKind,
+                    scopeSessionId: trigger.automation.scopeSessionId,
+                }] as const];
+            }),
+        );
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
+            preloadedTriggers,
+            knownAbsentOccurrences: true,
+            publicationLocksHeld: true,
             admissions: candidates.map((candidate) => ({
                 automationId: candidate.automationId,
                 now,

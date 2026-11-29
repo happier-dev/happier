@@ -7,7 +7,9 @@ import { matchesAutomationSessionLifecycleFilter, snapshotAutomationSessionLifec
 import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import { log } from '@/utils/logging/log';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 
@@ -19,8 +21,7 @@ import {
 } from "./automationRunAdmissionService";
 import { decodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
-import { lockScopedAutomationTriggerInTx } from "./automationScopedTrigger";
-import { readAutomationLifecycleOriginRunIdTx, readAutomationOriginTriggerIdsTx } from "./automationTriggerCauseChain";
+import { readAutomationLifecycleOriginRunIdTx, readAutomationRunCauseChainTx } from "./automationTriggerCauseChain";
 
 export type SessionLifecycleAdmissionResult = Readonly<{
     triggerId: string;
@@ -110,6 +111,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
         ? { ...params.occurrence, facts: { ...params.occurrence.facts, launchProfileId } }
         : params.occurrence);
     return timeWebLatencyPhase(`automation.sessionLifecycle.admit.${occurrence.event}`, async () => {
+        let resolvedOriginRunId: string | null | undefined;
         if (occurrence.event === "parentTurnStarted" || occurrence.event === "parentTurnCompleted" || occurrence.event === "parentTurnFailed"
             || occurrence.event === "parentTurnCancelled") {
             const turn = await params.tx.sessionTurn.findUnique({
@@ -117,6 +119,8 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                 select: { initiator: true },
             });
             if (turn?.initiator !== "user" && turn?.initiator !== "agent_session") return [];
+            // A user or agent_session turn is never workflow-originated, so we already proved originRunId === null.
+            resolvedOriginRunId = null;
         }
         if (occurrence.event === "userActionRequired") {
             // A pending main-turn request can only be awaiting the user while its
@@ -131,9 +135,12 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                         turnId: occurrence.sourceTurnId,
                     },
                 },
-                select: { status: true },
+                select: { status: true, initiator: true, workDepth: true, workflowInvocationJson: true },
             });
             if (sourceTurn?.status !== "in_progress") return [];
+            resolvedOriginRunId = sourceTurn.initiator === "workflow"
+                ? parseStoredSessionTurnFacts(sourceTurn).workflowInvocation?.runId ?? null
+                : null;
             const sourceSession = await params.tx.session.findUnique({
                 where: { id: occurrence.sourceSessionId },
                 select: { latestTurnId: true },
@@ -165,6 +172,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                         }
                         await admitSessionLifecycleCandidatesTx({
                             ...params, tx, accountId, occurrence,
+                            resolvedOriginRunId,
                             rows: accountRows,
                         });
                     });
@@ -172,8 +180,67 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                     'Session lifecycle recipient admission failed after source commit', error));
             });
         }
-        return admitSessionLifecycleCandidatesTx({ ...params, occurrence, rows: ownRows });
+        return admitSessionLifecycleCandidatesTx({ ...params, occurrence, resolvedOriginRunId, rows: ownRows });
     });
+}
+
+type LockedScopedTriggerState = Readonly<{
+    revision: number;
+    remainingOccurrences: number | null;
+}>;
+
+/**
+ * Lock all candidate scoped triggers in sorted ID order in one batched operation
+ * (1 SQL query on PostgreSQL via FOR NO KEY UPDATE, or 1 batched updateMany + findMany
+ * on SQLite/MySQL) instead of 2 serial queries per trigger.
+ */
+async function lockScopedAutomationTriggersBatchInTx(
+    tx: Tx,
+    accountId: string,
+    triggerIds: readonly string[],
+): Promise<ReadonlyMap<string, LockedScopedTriggerState>> {
+    const sortedIds = [...new Set(triggerIds)].sort();
+    const lockedById = new Map<string, LockedScopedTriggerState>();
+    if (sortedIds.length === 0) return lockedById;
+
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    if (provider === "postgres" && typeof tx.$queryRawUnsafe === "function") {
+        const rows = await tx.$queryRawUnsafe<Array<{
+            id: string;
+            revision: number;
+            remainingOccurrences: number | null;
+        }>>(
+            'SELECT t."id", t."revision", t."remainingOccurrences" FROM "AutomationTrigger" t INNER JOIN "Automation" a ON a."id" = t."automationId" WHERE t."id" = ANY($1::text[]) AND a."accountId" = $2 AND a."scopeSessionId" IS NOT NULL ORDER BY t."id" FOR NO KEY UPDATE OF t',
+            sortedIds,
+            accountId,
+        );
+        for (const row of rows) {
+            lockedById.set(row.id, {
+                revision: row.revision,
+                remainingOccurrences: row.remainingOccurrences,
+            });
+        }
+        return lockedById;
+    }
+
+    for (const chunk of automationPortableQueryChunks({ values: sortedIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const locked = await tx.automationTrigger.updateMany({
+            where: { id: { in: [...chunk] }, automation: { accountId, scopeSessionId: { not: null } } },
+            data: { revision: { increment: 0 } },
+        });
+        if (locked.count === 0) continue;
+        const rows = await tx.automationTrigger.findMany({
+            where: { id: { in: [...chunk] }, automation: { accountId, scopeSessionId: { not: null } } },
+            select: { id: true, revision: true, remainingOccurrences: true },
+        });
+        for (const row of rows) {
+            lockedById.set(row.id, {
+                revision: row.revision,
+                remainingOccurrences: row.remainingOccurrences,
+            });
+        }
+    }
+    return lockedById;
 }
 
 async function admitSessionLifecycleCandidatesTx(params: Readonly<{
@@ -181,13 +248,28 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     accountId: string;
     occurrence: SessionLifecycleOccurrence;
     sourceTurnFacts?: SessionTurnFactsV1;
+    resolvedOriginRunId?: string | null;
     rows: readonly SessionLifecycleCandidateRow[];
 }>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const { occurrence, rows } = params;
 
-    const originRunId = rows.length > 0 ? await readAutomationLifecycleOriginRunIdTx(params.tx, occurrence) : null;
-    const originTriggerIds = rows.length > 0
-        ? await readAutomationOriginTriggerIdsTx(params.tx, occurrence, originRunId ?? undefined) : new Set<string>();
+    const originRunId = rows.length === 0
+        ? null
+        : params.resolvedOriginRunId !== undefined
+            ? params.resolvedOriginRunId
+            : await readAutomationLifecycleOriginRunIdTx(params.tx, occurrence);
+    const originTriggerIds = originRunId !== null
+        ? (await readAutomationRunCauseChainTx(params.tx, originRunId)).triggerIds
+        : new Set<string>();
+    const lockedScopedById = await lockScopedAutomationTriggersBatchInTx(
+        params.tx,
+        params.accountId,
+        rows.flatMap((listedRow) => (
+            !originTriggerIds.has(listedRow.id) && listedRow.automation.scopeSessionId !== null
+                ? [listedRow.id]
+                : []
+        )),
+    );
     const candidates: Array<{
         row: typeof rows[number];
         cause: ReturnType<typeof buildLifecycleCause>;
@@ -201,7 +283,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     for (const listedRow of rows) {
         if (originTriggerIds.has(listedRow.id)) continue;
         const scoped = listedRow.automation.scopeSessionId !== null
-            ? await lockScopedAutomationTriggerInTx(params.tx, params.accountId, listedRow.id) : null;
+            ? (lockedScopedById.get(listedRow.id) ?? null) : null;
         const row = scoped ? { ...listedRow, ...scoped } : listedRow;
         const stored = decodeAutomationSessionLifecycleConfiguration(row);
         const definition = stored.definition;
@@ -256,21 +338,24 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         candidates.push({ row, cause, reserved: bounded });
     }
     if (exhausted.length > 0) {
-        const existingPages = await Promise.all(automationPortableQueryChunks({
+        const existingKeys = new Set<string>();
+        for (const page of automationPortableQueryChunks({
             values: exhausted,
             bindingsPerValue: 2,
-        }).map((page) => params.tx.automationRun.findMany({
-            where: {
-                OR: page.map(({ row, cause }) => ({
-                    triggerId: row.id,
-                    occurrenceKey: cause.occurrenceKey,
-                })),
-            },
-            select: { triggerId: true, occurrenceKey: true },
-        })));
-        const existingKeys = new Set(existingPages.flat().map((run) => (
-            JSON.stringify([run.triggerId, run.occurrenceKey])
-        )));
+        })) {
+            const existingPage = await params.tx.automationRun.findMany({
+                where: {
+                    OR: page.map(({ row, cause }) => ({
+                        triggerId: row.id,
+                        occurrenceKey: cause.occurrenceKey,
+                    })),
+                },
+                select: { triggerId: true, occurrenceKey: true },
+            });
+            for (const run of existingPage) {
+                existingKeys.add(JSON.stringify([run.triggerId, run.occurrenceKey]));
+            }
+        }
         for (const candidate of exhausted) {
             if (existingKeys.has(JSON.stringify([candidate.row.id, candidate.cause.occurrenceKey]))) {
                 candidates.push({ ...candidate, reserved: false });
@@ -296,6 +381,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     const results = await admitAutomationRunsTx({
         tx: params.tx,
         accountId: params.accountId,
+        alreadyLockedScopedTriggerIds: new Set(lockedScopedById.keys()),
         admissions,
     });
 

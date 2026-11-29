@@ -1,4 +1,4 @@
-import { type Tx } from "@/storage/inTx";
+import { getTransactionContext, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -6,6 +6,101 @@ import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAcco
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { getWorkflowPublicationAudienceInTx, type WorkflowPublicationScope } from "./workflowPublicationAudience";
 import { acquireDiscussionMutationAccountsInTx } from '@/app/discussions/access';
+
+interface AcquiredWorkflowPublicationLocks {
+    intents: Set<AccountAdmissionIntent>;
+    accountIds: Set<string>;
+    sessionIds: Set<string>;
+    runIds: Set<string>;
+    discussionIds: Set<string>;
+    automationIds: Set<string>;
+    triggerIds: Set<string>;
+    machineTargets: Set<string>;
+    runWhereKeys: Set<string>;
+}
+
+/**
+ * Tracks publication lock scopes already acquired within a single transaction attempt.
+ * Keyed by the per-attempt TransactionContext (falling back to the raw tx object when
+ * called outside `inTx`) so transaction retries always start with a fresh lock set.
+ */
+const acquiredLocksByTx = new WeakMap<object, AcquiredWorkflowPublicationLocks>();
+
+function getOrCreateAcquiredLocks(tx: Tx): AcquiredWorkflowPublicationLocks {
+    const key = getTransactionContext(tx, { optional: true }) ?? tx;
+    let state = acquiredLocksByTx.get(key);
+    if (!state) {
+        state = {
+            intents: new Set(),
+            accountIds: new Set(),
+            sessionIds: new Set(),
+            runIds: new Set(),
+            discussionIds: new Set(),
+            automationIds: new Set(),
+            triggerIds: new Set(),
+            machineTargets: new Set(),
+            runWhereKeys: new Set(),
+        };
+        acquiredLocksByTx.set(key, state);
+    }
+    return state;
+}
+
+function stableRunWhereKey(runWhere: NonNullable<WorkflowPublicationScope["runWhere"]>): string | null {
+    try {
+        return JSON.stringify(runWhere);
+    } catch {
+        return null;
+    }
+}
+
+function machineTargetKey(accountId: string, machineId: string): string {
+    return `${accountId}\u0000${machineId}`;
+}
+
+function isScopeAlreadyCovered(
+    state: AcquiredWorkflowPublicationLocks,
+    scope: WorkflowPublicationScope,
+    intent: AccountAdmissionIntent,
+): boolean {
+    if (!state.intents.has(intent)) return false;
+    if (
+        scope.automationWhere !== undefined
+        || scope.sourceTriggerWhere !== undefined
+        || scope.automationDefinitionWrite !== undefined
+        || scope.admission !== undefined
+    ) {
+        return false;
+    }
+    if (scope.discussionId !== undefined && !state.discussionIds.has(scope.discussionId)) return false;
+    if (!state.accountIds.has(scope.accountId)) return false;
+    for (const id of scope.additionalAccountIds ?? []) {
+        if (!state.accountIds.has(id)) return false;
+    }
+    for (const id of scope.runIds ?? []) {
+        if (!state.runIds.has(id)) return false;
+    }
+    for (const id of scope.sessionIds ?? []) {
+        if (!state.sessionIds.has(id)) return false;
+    }
+    for (const id of scope.automationIds ?? []) {
+        if (!state.automationIds.has(id)) return false;
+    }
+    for (const id of scope.triggerIds ?? []) {
+        if (!state.triggerIds.has(id)) return false;
+    }
+    for (const machineId of scope.machineIds ?? []) {
+        if (!state.machineTargets.has(machineTargetKey(scope.accountId, machineId))) return false;
+    }
+    for (const target of scope.machineTargets ?? []) {
+        if (!state.machineTargets.has(machineTargetKey(target.accountId, target.machineId))) return false;
+    }
+    if (scope.runWhere !== undefined) {
+        const key = stableRunWhereKey(scope.runWhere);
+        if (key === null || !state.runWhereKeys.has(key)) return false;
+    }
+    return true;
+}
 
 async function lockWorkflowRunRowsInTx(tx: Tx, runIds: readonly string[], dialect: ReturnType<typeof resolveDbSqlDialect>): Promise<void> {
     if (runIds.length === 0) return;
@@ -47,11 +142,38 @@ export async function acquireWorkflowPublicationLocksInTx(
         if (scope.discussionId) await acquireDiscussionMutationAccountsInTx(tx, { discussionId: scope.discussionId, actorAccountId: scope.accountId });
         return;
     }
+    const intent: AccountAdmissionIntent = options?.intent ?? "content";
+    const state = getOrCreateAcquiredLocks(tx);
+    if (isScopeAlreadyCovered(state, scope, intent)) return;
+
     const captured = await getWorkflowPublicationAudienceInTx(tx, scope);
     if (scope.discussionId) await acquireDiscussionMutationAccountsInTx(tx, {
         discussionId: scope.discussionId, actorAccountId: scope.accountId,
         additionalAccountIds: captured.accountIds, additionalSessionIds: captured.sessionIds,
     });
-    await acquireSessionAccountCursorLocksInTx(tx, captured.sessionIds, captured.accountIds, options);
-    await lockWorkflowRunRowsInTx(tx, captured.runIds, resolveDbSqlDialect(provider));
+    const needsCursorLocks = !state.intents.has(intent)
+        || captured.accountIds.some((id) => !state.accountIds.has(id))
+        || captured.sessionIds.some((id) => !state.sessionIds.has(id));
+    if (needsCursorLocks) {
+        await acquireSessionAccountCursorLocksInTx(tx, captured.sessionIds, captured.accountIds, options);
+    }
+    const uncoveredRunIds = captured.runIds.filter((id) => !state.runIds.has(id));
+    if (uncoveredRunIds.length > 0) {
+        await lockWorkflowRunRowsInTx(tx, uncoveredRunIds, resolveDbSqlDialect(provider));
+    }
+
+    state.intents.add(intent);
+    state.accountIds.add(scope.accountId);
+    for (const id of captured.accountIds) state.accountIds.add(id);
+    for (const id of captured.sessionIds) state.sessionIds.add(id);
+    for (const id of captured.runIds) state.runIds.add(id);
+    if (scope.discussionId !== undefined) state.discussionIds.add(scope.discussionId);
+    for (const id of scope.automationIds ?? []) state.automationIds.add(id);
+    for (const id of scope.triggerIds ?? []) state.triggerIds.add(id);
+    for (const machineId of scope.machineIds ?? []) state.machineTargets.add(machineTargetKey(scope.accountId, machineId));
+    for (const target of scope.machineTargets ?? []) state.machineTargets.add(machineTargetKey(target.accountId, target.machineId));
+    if (scope.runWhere !== undefined) {
+        const key = stableRunWhereKey(scope.runWhere);
+        if (key !== null) state.runWhereKeys.add(key);
+    }
 }
