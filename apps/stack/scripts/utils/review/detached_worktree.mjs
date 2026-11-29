@@ -1,5 +1,6 @@
 import { join } from 'node:path';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync } from 'node:fs';
+import { clearDisposableReviewRetirement, reclaimScratchBeforeAllocation, retireDisposableReviewWorktree } from '../dev_targets/registered_scratch.mjs';
 import { ensureDir } from '../fs/ops.mjs';
 import { runCapture } from '../proc/proc.mjs';
 
@@ -39,6 +40,7 @@ export async function withDetachedWorktree({ repoDir, headCommit, label, env, no
 
   const worktreesRoot = parentDir ?? join(root, '.project', 'review-worktrees');
   await ensureDir(worktreesRoot);
+  await reclaimScratchBeforeAllocation(worktreesRoot, { worktreeRepo: root });
   const dir = computeDetachedWorktreeDir({ repoRootDir: root, worktreesRoot, label, headCommit, nonce });
 
   // Extremely defensive: should not happen with nonced dirs, but avoid surprising errors.
@@ -46,15 +48,25 @@ export async function withDetachedWorktree({ repoDir, headCommit, label, env, no
     throw new Error(`[review] detached worktree dir already exists: ${dir}`);
   }
 
+  await runCapture('git', ['worktree', 'add', '--detach', dir, headCommit], { cwd: repoDir, env });
+  let revision;
   try {
-    await runCapture('git', ['worktree', 'add', '--detach', dir, headCommit], { cwd: repoDir, env });
+    if (process.platform === 'linux') {
+      chmodSync(dir, 0o700);
+      revision = (await runCapture('git', ['rev-parse', 'HEAD'], { cwd: dir, env })).trim();
+    }
     return await fn(dir);
   } finally {
+    if (revision) {
+      try { retireDisposableReviewWorktree(root, dir, revision); }
+      catch (error) { console.error(`[review] could not record worktree retirement for ${dir}: ${error.message}`); }
+    }
     try {
       await runCapture('git', ['worktree', 'remove', '--force', dir], { cwd: repoDir, env });
+      if (revision) clearDisposableReviewRetirement(dir);
       await runCapture('git', ['worktree', 'prune'], { cwd: repoDir, env });
-    } catch {
-      // best-effort cleanup; leave an orphaned worktree if needed
+    } catch (error) {
+      console.error(`[review] worktree teardown incomplete for ${dir}: ${error.message}`);
     }
   }
 }

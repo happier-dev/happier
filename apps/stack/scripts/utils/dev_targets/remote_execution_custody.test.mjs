@@ -366,6 +366,10 @@ exec /bin/ps "$@"
   });
   assert.ok(running(held.pid), 'the detached holder remains live');
   await access(held.directory);
+  const [format, bootId, pid, start, group] = (await readFile(join(held.directory, '.happier-test-temp-owner'), 'utf8')).trim().split('\n');
+  assert.equal(format, 'happier-test-temp-v1');
+  assert.equal(bootId, (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim());
+  for (const field of [pid, start, group]) assert.match(field, /^[1-9][0-9]*$/u);
 });
 
 test('explicit maintenance reclaims marked dead temp owners while retaining live groups, reused PIDs and unmarked neighbors', { skip: process.platform !== 'linux' }, async t => {

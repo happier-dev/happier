@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { lstat, unlink } from 'node:fs/promises';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { lstat, rm, unlink } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { readProcessInstanceFingerprintSync } from './processInstance.mjs';
+import { writeExclusiveSecureFileSync } from './secureFileSync.mjs';
 
 export function validateHappierTempDirPurpose(purpose) {
   if (!purpose || purpose === '.' || purpose === '..' || /[/\\\0]/u.test(purpose)) throw new Error('Invalid temporary directory purpose');
@@ -33,6 +34,50 @@ export function isHappierTempRootForUid(directory, ownerUid) {
 }
 
 export function getHappierTempDirOwnerPath(directory) { return `${directory}.owner.json`; }
+
+export function removeHappierTempDir(directory) {
+  rmSync(directory, { recursive: true, force: true });
+  rmSync(getHappierTempDirOwnerPath(directory), { force: true });
+}
+
+export async function removeHappierTempDirAsync(directory) {
+  await rm(directory, { recursive: true, force: true });
+  await rm(getHappierTempDirOwnerPath(directory), { force: true });
+}
+
+export function createHappierTempDir({ purpose, root }, { platform = process.platform, windowsAcl } = {}) {
+  validateHappierTempDirPurpose(purpose);
+  if (platform === 'win32' && !windowsAcl) throw new Error('Happier temporary root requires Windows ACL protection');
+  let parent = getHappierTempRoot(root);
+  const createdParent = mkdirSync(parent, { recursive: true, mode: 0o700 }) !== undefined;
+  // A caller-supplied parent may only become resolvable after recursive mkdir.
+  parent = getHappierTempRoot(root);
+  try {
+    const info = lstatSync(parent);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Happier temporary root must be a directory');
+    if (windowsAcl) {
+      if (createdParent) windowsAcl.applyAndVerify({ path: parent, kind: 'directory' });
+      else windowsAcl.verify({ path: parent, kind: 'directory' });
+    } else {
+      if (info.uid !== userInfo().uid) throw new Error('Happier temporary root belongs to another user');
+      chmodSync(parent, 0o700);
+    }
+  } catch (error) {
+    if (createdParent) rmSync(parent, { recursive: true, force: true });
+    throw error;
+  }
+  const directory = mkdtempSync(join(parent, `${purpose}-`));
+  try {
+    if (windowsAcl) windowsAcl.applyAndVerify({ path: directory, kind: 'directory' });
+    else chmodSync(directory, 0o700);
+    const owner = { v: 1, purpose, pid: process.pid, processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid) };
+    writeExclusiveSecureFileSync(getHappierTempDirOwnerPath(directory), JSON.stringify(owner), windowsAcl);
+    return directory;
+  } catch (error) {
+    removeHappierTempDir(directory);
+    throw error;
+  }
+}
 
 export function readHappierTempDirOwner(directory) {
   try {

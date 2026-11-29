@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
+import { removeHappierTempDirAsync } from '../../packages/cli-common/tempDirOwnership.mjs';
+import { commitGateScratchRoot } from '../workspaces/commitGateScratch.mjs';
 import { syncPublishedIndex } from '../workspaces/commitSharedIndex.mjs';
 
 function gitAt(cwd, env) {
@@ -100,7 +102,7 @@ function reconcileCheckout(cwd, env, commit) {
 export async function commitFromPrivateIndex({
   cwd = process.cwd(), paths = [], messageFile, patchFile, syncCommit, laneBase = process.env.P03_CP_PACKET_BASE,
 }) {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-commit-'));
+  const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
   const git = (...args) => gitAt(cwd, env)(...args).trim();
   try {
@@ -174,7 +176,7 @@ export async function commitFromPrivateIndex({
     console.error(kickRollingHeadTypecheck({ repo: cwd }));
     return commit;
   } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
+    await removeHappierTempDirAsync(temp);
   }
 }
 

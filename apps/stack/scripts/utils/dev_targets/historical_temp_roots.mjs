@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { isHappierTempRootForUid, readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
+import { getHappierTempRootForUid, isHappierTempRootForUid, readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
 
 // Approved historical sweep: legitimate builds run <=3h and watchers <=2h.
@@ -11,8 +11,9 @@ const historicalAgeMs = 24 * 60 * 60 * 1000;
 const knownRoot = /^(?:happier-|hstack-|docs-check-|yarn--)/;
 const identity = info => `${info.dev}:${info.ino}`;
 
-function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid()) {
+function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(), device) {
   const info = lstatSync(path);
+  if (device !== undefined && device !== info.dev) throw new Error('temporary root spans filesystems');
   let newestMtimeMs = info.mtimeMs;
   const key = identity(info);
   let bytes = countedInodes.has(key) ? 0 : info.blocks * 512;
@@ -25,7 +26,7 @@ function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(
       ownedRootActive = !owner || readHappierTempDirOwnerLiveness(owner) !== 'gone';
     }
     for (const name of readdirSync(path)) {
-      const child = inspectTree(join(path, name), countedInodes, ownerUid);
+      const child = inspectTree(join(path, name), countedInodes, ownerUid, device);
       newestMtimeMs = Math.max(newestMtimeMs, child.newestMtimeMs);
       bytes += child.bytes;
       for (const key of child.identities) identities.add(key);
@@ -73,7 +74,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       // without keeping descriptors open. Observe explicit non-secret paths,
       // never emit their environment or inventory contents.
       for (const binding of readFileSync(join(processRoot, 'environ'), 'utf8').split('\0')) {
-        for (const name of ['TMPDIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY']) {
+        for (const name of ['TMPDIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY', 'HAPPIER_QA_BROWSER_PROFILE']) {
           if (binding.startsWith(`${name}=/`)) addBinding(binding.slice(name.length + 1));
         }
         if (binding.startsWith('HAPPIER_TEST_TEMP_ROOTS=')) {
@@ -149,34 +150,40 @@ export function isHistoricalTempPathReferenced(path, references) {
 }
 
 export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
-  candidateNames, ownerUid = process.getuid(), minimumAgeMs = historicalAgeMs, dryRun = false, retainCandidate, processIds,
+  candidateNames, ownerUid = process.getuid(), minimumAgeMs = historicalAgeMs, dryRun = false, retainCandidate, processIds, singleDevice = false,
+  registeredDirectories, removeCandidate = directory => removeOwnedDirectorySync(directory, { force: false }),
 } = {}) {
   const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null,
-    reclaimableBytes: 0, reclaimableRoots: 0, reclaimedNames: [] };
+    reclaimableBytes: 0, reclaimableRoots: 0, reclaimedNames: [], reclaimedDirectories: [] };
   const parent = realpathSync(tempParent);
+  const device = singleDevice ? lstatSync(parent).dev : undefined;
   const cutoff = minimumAgeMs === null ? Infinity : Date.now() - minimumAgeMs;
   const candidates = [];
   const isChildName = name => typeof name === 'string' && name && name !== '.' && name !== '..' && !/[\\/\0]/.test(name);
-  const names = candidateNames ?? readdirSync(parent).filter(name => {
+  const names = candidateNames ?? (registeredDirectories ? [] : readdirSync(parent).filter(name => {
     if (!knownRoot.test(name)) return false;
     if (isChildName(name)) return true;
     result.retainedRoots++;
     return false;
-  });
+  }));
   // Lifecycle owners may nominate exact regenerable staging children. Never
   // let a nominated name escape its owning parent or become a broad root.
   if (names.some(name => !isChildName(name))) {
     throw new Error('historical cleanup candidate must be a direct child name');
   }
-  for (const name of names) {
-    const directory = join(parent, name);
+  const directories = registeredDirectories ?? names.map(name => join(parent, name));
+  const namespace = registeredDirectories && getHappierTempRootForUid(parent, ownerUid);
+  for (const directory of directories) {
+    if (!isChildName(basename(directory)) || ![parent, namespace].includes(dirname(directory))) {
+      throw new Error('historical cleanup candidate must be a child of its owning parent or scratch namespace');
+    }
     try {
       // A shared SDK namespace is never a historical job root. Its creators'
       // markers own lifetime, including live JS-only publication references.
       if (isHappierTempRootForUid(directory, ownerUid)) { result.retainedRoots++; continue; }
       const info = lstatSync(directory);
       if (!info.isDirectory() || info.uid !== ownerUid || info.mtimeMs >= cutoff) continue;
-      const tree = inspectTree(directory, new Set(), ownerUid);
+      const tree = inspectTree(directory, new Set(), ownerUid, device);
       if (tree.ownedRootActive) { result.retainedRoots++; continue; }
       if (tree.newestMtimeMs < cutoff) candidates.push({ directory, tree });
     } catch (error) {
@@ -200,7 +207,7 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
       if (hasUser(directory, tree, references)) { result.retainedRoots++; continue; }
       // Qualify every tree before the final shared process census, so none
       // of the potentially expensive tree walks delay the deletion pass.
-      const current = inspectTree(directory, new Set(), ownerUid);
+      const current = inspectTree(directory, new Set(), ownerUid, device);
       if (identity(current.info) !== identity(tree.info) || current.info.uid !== ownerUid
         || current.newestMtimeMs >= cutoff || current.ownedRootActive) {
         result.retainedRoots++;
@@ -241,8 +248,9 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
       result.reclaimableRoots++;
       result.reclaimableBytes += current.bytes;
       if (dryRun) continue;
-      removeOwnedDirectorySync(directory, { force: false });
+      removeCandidate(directory);
       result.reclaimedRoots++;
+      result.reclaimedDirectories.push(directory);
       result.reclaimedNames.push(basename(directory));
       result.reclaimedBytes += current.bytes;
       console.error(`[preferred-execution] reclaimed historical temporary root ${directory} (${current.bytes} allocated bytes)`);
@@ -263,6 +271,15 @@ function readProcessCensus() {
   });
   if (!processIds.length) throw new Error('process custody census unavailable');
   return processIds;
+}
+
+export function reapCompletedCommandTempRoot(directory) {
+  // Custody supplies the lifetime boundary. Build artifacts can preserve
+  // future timestamps, so only historical discovery applies an age cutoff.
+  if (!knownRoot.test(basename(directory))) throw new Error('Owned temporary root required');
+  return reapHistoricalTempRoots(dirname(directory), '/proc', {
+    candidateNames: [basename(directory)], minimumAgeMs: null, processIds: readProcessCensus(),
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -286,14 +303,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.error(`[preferred-execution] temporary custody observation unavailable: ${error.message}`);
       process.exitCode = 2;
     }
-  } else if (process.argv[2] === '--reap-command-temp-root') {
-    // Custody supplies the lifetime boundary. Build artifacts can preserve
-    // future timestamps, so only historical discovery applies an age cutoff.
-    const directory = process.argv[3];
-    if (process.argv.length !== 4 || !knownRoot.test(basename(directory))) throw new Error('Owned temporary root required');
-    reapHistoricalTempRoots(dirname(directory), '/proc', {
-      candidateNames: [basename(directory)], minimumAgeMs: null, processIds: readProcessCensus(),
-    });
   } else if (process.argv[2] === '--remove-owned-temp-root') {
     // Native custody already proved creator/group and inherited-binding
     // teardown. Keep that lifetime authority there; share only filesystem removal.

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +31,41 @@ function fixture(t) {
   write('message', 'fix: selected packet\n');
   return { cwd, git, write, messageFile: path.join(cwd, 'message') };
 }
+
+test('a pressured private-index replay never discovers global scratch custody', { skip: !hasFlock || process.platform !== 'linux' }, async t => {
+  const f = fixture(t);
+  const laneBase = f.git('rev-parse', 'HEAD').trim();
+  f.write('unrelated', 'new parent\n');
+  f.git('add', 'unrelated');
+  f.git('commit', '-qm', 'test: advance parent');
+  f.write('changed', 'selected\n');
+  const previous = process.env.P03_COMMIT_TREE_WORK_DIR;
+  process.env.P03_COMMIT_TREE_WORK_DIR = f.cwd;
+  const originalSpawn = childProcess.spawnSync;
+  let availableGiB = 44;
+  const sweeps = [];
+  t.mock.method(fs, 'statfsSync', () => ({ bsize: 1024, bavail: availableGiB * 1024 ** 2 }));
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (command === 'df') return { status: 0, stdout: `Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture ${64 * 1024 ** 2} 0 ${availableGiB * 1024 ** 2} 0% /\n` };
+    if (args?.includes('list-abandoned-test-temp-roots')) sweeps.push(availableGiB);
+    return originalSpawn(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    await commitFromPrivateIndex({ ...f, paths: ['changed'], laneBase });
+    assert.equal(f.git('show', 'HEAD:changed'), 'selected\n');
+    assert.equal(f.git('show', 'HEAD:unrelated'), 'new parent\n');
+    availableGiB = 29;
+    f.write('changed', 'rejected under the existing floor\n');
+    await assert.rejects(commitFromPrivateIndex({ ...f, paths: ['changed'] }), /COMMIT_GATE_DISK_LOW/);
+    assert.deepEqual(sweeps, []);
+  } finally {
+    if (previous === undefined) delete process.env.P03_COMMIT_TREE_WORK_DIR;
+    else process.env.P03_COMMIT_TREE_WORK_DIR = previous;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
 
 test('syncs additions, deletions and unusual filenames without changing other staging or disk', async (t) => {
   const f = fixture(t);

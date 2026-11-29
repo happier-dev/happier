@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGitIdentityEnv } from '../../testkit/core/env_scope.mjs';
 import { run, runCapture } from '../proc/proc.mjs';
+import { reclaimRegisteredScratch } from '../dev_targets/registered_scratch.mjs';
 import { withDetachedWorktree } from './detached_worktree.mjs';
 
 test('withDetachedWorktree can be called repeatedly without directory collisions', async () => {
@@ -33,6 +34,42 @@ test('withDetachedWorktree can be called repeatedly without directory collisions
 
     assert.equal(seen.length, 2);
     assert.notEqual(seen[0], seen[1]);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+
+test('pressure only removes worktrees expressly retired by their disposable producer', { skip: process.platform !== 'linux' }, async () => {
+  const repo = await mkdtemp(join(tmpdir(), 'happy-review-wt-'));
+  const env = buildGitIdentityEnv();
+  const git = (args, cwd = repo) => runCapture('git', args, { cwd, env });
+  try {
+    await git(['init', '-q']);
+    await git(['commit', '-q', '--allow-empty', '-m', 'base']);
+    const parent = join(repo, 'worktrees');
+    const procRoot = join(repo, 'proc');
+    await mkdir(parent);
+    await mkdir(procRoot);
+    const other = join(parent, 'unretired');
+    await git(['worktree', 'add', '--detach', other, 'HEAD']);
+    await chmod(other, 0o700);
+    const retired = await withDetachedWorktree({ repoDir: repo, headCommit: 'HEAD', worktreesRoot: parent, env }, async dir => {
+      // A refused teardown leaves the explicit retirement for a later producer.
+      await git(['worktree', 'lock', dir]);
+      return dir;
+    });
+    await git(['worktree', 'unlock', retired]);
+    const observe = () => ({ availableBytes: 44 * 1024 ** 3 });
+    const options = { procRoot, observe, worktreeRepo: repo };
+    await writeFile(join(retired, 'unsaved-evidence.txt'), 'keep');
+    await reclaimRegisteredScratch(parent, options);
+    await access(join(retired, 'unsaved-evidence.txt'));
+    await rm(join(retired, 'unsaved-evidence.txt'));
+    await reclaimRegisteredScratch(parent, options);
+    await assert.rejects(access(retired), { code: 'ENOENT' });
+    await access(other);
+    assert.equal((await git(['worktree', 'list', '--porcelain'])).includes(retired), false);
   } finally {
     await rm(repo, { recursive: true, force: true });
   }

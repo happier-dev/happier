@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, URL as NodeURL } from 'node:url';
+import { reclaimScratchBeforeAllocation } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { removeOwnedDirectorySync } from '../../../apps/stack/scripts/utils/fs/fs.mjs';
 
 const roots = new Set();
@@ -54,11 +55,10 @@ function ownerMarker() {
   if (process.platform !== 'linux') return owner;
   // The same kernel identity owner is used by native admission and custody;
   // test tooling must not introduce another /proc start-token parser.
-  const identity = spawnSync('/bin/bash', ['-c', '. "$1"; printf "%s\\n" "$(heavyweight_process_token "$2")"; ps -p "$2" -o pgid=', 'test-temp-owner', nativeIdentity, String(process.pid)], { encoding: 'utf8' });
-  const [token, group] = String(identity.stdout ?? '').trim().split(/\s+/);
-  if (identity.status !== 0 || !/^\d+$/.test(token ?? '') || !/^\d+$/.test(group ?? '') || Number(group) <= 1) return owner;
-  const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-  owner = `happier-test-temp-v1\n${bootId}\n${process.pid}\n${token}\n${group}\n`;
+  const identity = spawnSync('/bin/bash', ['-c',
+    '. "$1"; group=$(ps -p "$2" -o pgid=) || exit; read -r group <<< "$group"; print_native_temp_owner "$2" "$(heavyweight_process_token "$2")" "$group"',
+    'test-temp-owner', nativeIdentity, String(process.pid)], { encoding: 'utf8' });
+  if (identity.status === 0) owner = identity.stdout;
   return owner;
 }
 
@@ -84,6 +84,7 @@ function cleanupOnExit() {
 }
 
 export function createTestTempDirectory(prefix, parentDirectory = tmpdir()) {
+  if (!inheritedRoots.length) reclaimScratchBeforeAllocation(parentDirectory);
   const root = mkdtempSync(join(parentDirectory, prefix));
   const fixture = {
     root,

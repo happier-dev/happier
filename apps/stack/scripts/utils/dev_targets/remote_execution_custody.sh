@@ -311,6 +311,10 @@ reap_test_temp_roots() {
     printf '%s\n' "$snapshot" | awk -v group="${candidate_groups[$index]}" '$2 == group && $3 !~ /^Z/ {found=1} END {exit !found}' && continue
     undecided+=("$index")
   done
+  if [ "$mode" = list-abandoned-test-temp-roots ]; then
+    for index in "${undecided[@]}"; do printf '%s\0' "${candidates[$index]}"; done
+    return 0
+  fi
   [ "${#undecided[@]}" -gt 0 ] || return 0
   # One fresh observation of every remaining candidate, taken after discovery
   # and immediately before removal (a per-root census scales with the abandoned
@@ -332,7 +336,7 @@ if [ "$mode" = reap-temp-roots ]; then
   exec node "${BASH_SOURCE[0]%/*}/historical_temp_roots.mjs" "${TMPDIR:-/tmp}"
 fi
 
-if [ "$mode" = reap-test-temp-roots ]; then
+if [ "$mode" = reap-test-temp-roots ] || [ "$mode" = list-abandoned-test-temp-roots ]; then
   reap_test_temp_roots
   exit 0
 fi
@@ -425,7 +429,7 @@ cleanup() {
     snapshot=$(ps -eo pid=,pgid=,stat=,uid=) || return
     printf '%s\n' "$snapshot" | awk -v group="$command_temp_group" '$2 == group && $3 !~ /^Z/ {found=1} END {exit !found}' && return
     [ -d "$command_temp" ] && [ ! -L "$command_temp" ] && [ -O "$command_temp" ] || return
-    TMPDIR= HAPPIER_TEST_TEMP_ROOTS= node "${BASH_SOURCE[0]%/*}/historical_temp_roots.mjs" --reap-command-temp-root "$command_temp" <<< "$snapshot"
+    TMPDIR= HAPPIER_TEST_TEMP_ROOTS= node "${BASH_SOURCE[0]%/*}/registered_scratch.mjs" --retire-command-temp-root "$command_temp" <<< "$snapshot"
   fi
 }
 terminate_command() {
@@ -528,6 +532,14 @@ else
 fi
 remote_child_pid=$!
 command_temp_group=$remote_child_pid
+if [ -n "$command_temp" ]; then
+  if owner_record=$(print_native_temp_owner "$$" "$command_temp_token" "$command_temp_group"); then
+    (umask 077; set -C; printf '%s\n' "$owner_record" > "$command_temp/.happier-test-temp-owner") ||
+      printf '[preferred-execution] command temporary root registration failed: %s\n' "$command_temp" >&2
+  else
+    printf '[preferred-execution] command temporary root identity unavailable: %s\n' "$command_temp" >&2
+  fi
+fi
 if [ "$lifetime_stdin" = 1 ]; then
   (
     [ -z "$control_pipe" ] || exec 4>&-

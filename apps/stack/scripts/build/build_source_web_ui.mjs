@@ -1,5 +1,6 @@
 import { readGreenSourceRuntimeCandidateGroups, sourceRuntimeCaptureUnavailable } from './source_runtime_last_green.mjs';
 import { existsSync } from 'node:fs';
+import { allocateRegisteredScratch, reclaimScratchBeforeAllocation, removeRegisteredScratch } from '../utils/dev_targets/registered_scratch.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -566,7 +567,8 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
     baseDir, kind: 'source-web-export', projectDir: join(repoDir, 'apps/ui'),
     baseEnv: sourceWebExportEnv(env),
   });
-  const scratch = await mkdtemp(join(isolatedEnv.TMPDIR, 'export-'));
+  await reclaimScratchBeforeAllocation(isolatedEnv.TMPDIR);
+  const scratch = allocateRegisteredScratch('export-scratch', isolatedEnv.TMPDIR, 'export-');
   try {
     const exportEnv = applyExpoNodeHeapEnv({
       ...isolatedEnv, TMPDIR: scratch, TMP: scratch, TEMP: scratch, CI: '1', HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath,
@@ -592,7 +594,7 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
     console.log(`[source-ui] phase=web-export elapsedMs=${Math.round(performance.now() - exportStartedAt)}`);
     return { uiDir, entrypoint: 'index.html', runtimeMode: 'source' };
   } finally {
-    removeOwnedDirectorySync(scratch);
+    removeRegisteredScratch(scratch);
   }
 }
 

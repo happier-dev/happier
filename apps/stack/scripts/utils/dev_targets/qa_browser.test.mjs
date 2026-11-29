@@ -1419,7 +1419,13 @@ test('closing while awaiting fake audio cleans the owned profile without launchi
     await runQaBrowserWorker({ sessionName: 'cancel-audio', fakeAudio: 'file', input,
       writeReady: () => assert.fail('cancelled audio transfer cannot publish readiness'),
     }, { signalSource: new EventEmitter(), capture: async () => assert.fail('cancelled audio transfer cannot launch Chromium') });
-    assert.deepEqual(await readdir(root), []);
+    const contents = await readdir(root);
+    if (process.platform === 'linux') {
+      assert.equal(contents.length, 1);
+      assert.deepEqual(await readdir(join(root, contents[0])), []);
+    } else {
+      assert.deepEqual(contents, []);
+    }
   } finally {
     if (previousTmpdir === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = previousTmpdir;

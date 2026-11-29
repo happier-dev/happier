@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 // The exact-tree safety checks and ref lock shared by every commit writer.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clearsWorkingDependencyInputDrift, RELOAD_DEPENDENCY_INPUTS } from '../../apps/stack/scripts/runtime/launch/reloadDependencyInputs.mjs';
@@ -14,7 +12,9 @@ import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles } from './commitImportCycles.mjs';
 import { defaultCommitTreeLedger } from './commitTreeEntryLoads.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
-import { assertCommitGateDisk } from './commitGateScratch.mjs';
+import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
+import { removeHappierTempDirAsync } from '../../packages/cli-common/tempDirOwnership.mjs';
+import { assertCommitGateDisk, commitGateScratchRoot } from './commitGateScratch.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
 
@@ -46,11 +46,11 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
 }
 
 async function runFastCommitGate({ repo, base, tree, phase = 'commit', cacheDir = process.env.P03_GATE_CACHE }) {
-  const scratch = cacheDir ? undefined : await mkdtemp(join(tmpdir(), 'happier-commit-gate-'));
+  const scratch = cacheDir ? undefined : allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-gate-');
   try {
     return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase });
   } finally {
-    if (scratch) await rm(scratch, { recursive: true, force: true });
+    if (scratch) await removeHappierTempDirAsync(scratch);
   }
 }
 
@@ -125,9 +125,9 @@ function unnamedPostBaseRemovals(git, base, head, tree, message) {
 }
 
 /** Compose the frozen delta against a proposed parent in a private index. */
-async function composeReplayedPacket({ git, packet, head, scratchRoot = tmpdir() }) {
+async function composeReplayedPacket({ git, packet, head, scratchRoot = commitGateScratchRoot() }) {
   const parentTree = git(['rev-parse', `${head}^{tree}`]).trim();
-  const scratch = await mkdtemp(join(scratchRoot, 'replay-index-'));
+  const scratch = allocateRegisteredScratch('commit-scratch', scratchRoot, 'replay-index-');
   const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index'), GIT_LITERAL_PATHSPECS: '1' };
   const gitIndex = (args, options) => git(args, { ...options, env: options?.env ?? env });
   const writeTree = () => gitIndex(['write-tree']).trim();
@@ -157,7 +157,7 @@ async function composeReplayedPacket({ git, packet, head, scratchRoot = tmpdir()
   } catch (cause) {
     throw new CommitGateUnavailable('frozen packet no longer applies to HEAD; refresh the patch', cause.stderr?.toString().trim() || cause);
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    await removeHappierTempDirAsync(scratch);
   }
 }
 

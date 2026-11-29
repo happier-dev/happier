@@ -395,11 +395,13 @@ async function withEntryLoadScratch(env, cacheRoot, run) {
   const root = commitGateScratchRoot(env);
   assertCommitGateDisk(env, cacheRoot);
   await mkdir(root, { recursive: true });
-  const scratch = await mkdtemp(join(root, 'happier-entry-load-'));
+  const { allocateRegisteredScratch } = await import('../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs');
+  const { removeHappierTempDirAsync } = await import('../../packages/cli-common/tempDirOwnership.mjs');
+  const scratch = allocateRegisteredScratch('commit-scratch', root, 'happier-entry-load-');
   try {
     return await run({ ...env, P03_COMMIT_TREE_WORK_DIR: scratch });
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    await removeHappierTempDirAsync(scratch);
   }
 }
 

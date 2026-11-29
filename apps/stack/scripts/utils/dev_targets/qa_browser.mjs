@@ -1,6 +1,6 @@
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -14,6 +14,8 @@ import { classifyDevTargetSshDiagnostic, resolveDevTargetSshDiagnostic, runDevTa
 import { resolveRetryDelayMs } from './supervisor.mjs';
 import { buildRemoteQaBrowserStopCommand, buildSshForwardArgs, buildSshWorkerArgs, resolveRemoteStackStatePaths } from './remote_commands.mjs';
 import { loadControlledRuntimeConfig } from './service_placement.mjs';
+import { getHappierTempRoot } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
+import { allocateRegisteredScratch, reclaimScratchBeforeAllocation, removeRegisteredScratch } from './registered_scratch.mjs';
 import { requireSessionName, stopQaBrowsers } from './qa_browser_retirement.mjs';
 export { stopQaBrowsers } from './qa_browser_retirement.mjs';
 export { runQaBrowserSignin } from './qa_browser_signin.mjs';
@@ -82,7 +84,9 @@ async function readQaBrowserExecutable(profile, signal) {
 
 async function cleanupQaBrowserProfile({ session, profile, env = process.env }, { capture = runCaptureResult } = {}) {
   const profilePath = resolve(profile);
-  if (dirname(profilePath) !== resolve(tmpdir()) || !/^hstack-qa-browser-[a-zA-Z0-9]+$/.test(basename(profilePath))) {
+  const parent = dirname(profilePath);
+  const registered = parent === getHappierTempRoot();
+  if ((!registered && parent !== resolve(tmpdir())) || !/^hstack-qa-browser-[a-zA-Z0-9]+$/.test(basename(profilePath))) {
     throw new Error('[dev-targets] browser cleanup requires its named temporary QA profile');
   }
   if (session) {
@@ -92,7 +96,7 @@ async function cleanupQaBrowserProfile({ session, profile, env = process.env }, 
     });
     if (!result.ok) throw new Error(`[dev-targets] QA browser cleanup failed; profile retained at ${profilePath}: ${result.err || result.exitCode}`);
   }
-  await rm(profilePath, { recursive: true, force: true });
+  removeRegisteredScratch(profilePath);
 }
 
 
@@ -156,13 +160,15 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
 }, { capture = runCaptureResult, signalSource = process } = {}) {
   requireSessionName(sessionName);
   const localOrigin = workerLoopbackOrigin(workerLoopbackUrl ?? env.HAPPIER_STACK_QA_BROWSER_WORKER_LOOPBACK_URL);
-  const profile = await mkdtemp(join(tmpdir(), 'hstack-qa-browser-'));
+  await reclaimScratchBeforeAllocation(tmpdir());
+  const profile = allocateRegisteredScratch('hstack-qa-browser');
   // Keep the IPC identity bounded independently of the human-readable lane
   // name. agent-browser uses it in sun_path (103 usable bytes on macOS).
   // The per-worker nonce keeps concurrent acquisitions of one lane separate.
   const session = `hstack-${createHash('sha256').update(`${sessionName}-${randomUUID()}`).digest('hex').slice(0, 24)}`;
   const discoverySession = `hstack-discovery-${randomUUID()}`;
   const browserEnv = { ...env, AGENT_BROWSER_SESSION: session, AGENT_BROWSER_RESTORE_SAVE: 'never',
+    HAPPIER_QA_BROWSER_PROFILE: profile,
     // Chromium's singleton socket is rooted in TMPDIR, independently of its
     // profile. Remote command scratch paths can exceed AF_UNIX's path limit.
     // Keep the owned profile/custody in place and use POSIX's short temp root

@@ -1519,7 +1519,9 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
 async function withControllerDeclarationScratch(env, run) {
   const { assertCommitGateDisk, commitGateScratchRoot } = await import('./commitGateScratch.mjs');
   assertCommitGateDisk(env);
-  const scratch = mkdtempSync(join(commitGateScratchRoot(env), 'happier-controller-declarations-'));
+  const { allocateRegisteredScratch } = await import('../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs');
+  const { removeHappierTempDirAsync } = await import('../../packages/cli-common/tempDirOwnership.mjs');
+  const scratch = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(env), 'happier-controller-declarations-');
   const stop = new AbortController();
   const interrupt = signal => stop.abort(signal);
   const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'];
@@ -1529,7 +1531,7 @@ async function withControllerDeclarationScratch(env, run) {
     return { result, cancelled: stop.signal.aborted };
   } finally {
     try {
-      rmSync(scratch, { recursive: true, force: true });
+      await removeHappierTempDirAsync(scratch);
     } finally {
       for (const signal of signals) process.off(signal, interrupt);
     }
@@ -1929,10 +1931,18 @@ async function rolling(repo) {
   };
   const behind = () => scopes.filter(scope => recorded(scope) !== head());
   const payload = [process.execPath, ...process.execArgv, fileURLToPath(import.meta.url), '--compiler-admitted'];
+  let maintainedScratch = false;
   for (;;) {
     let stalledHead;
     try {
       stalledHead = await withWorkspaceBundleLock(async () => {
+        if (!maintainedScratch) {
+          // This is the rolling verifier's lock, independent of every commit writer and replay.
+          const { commitGateScratchRoot } = await import('./commitGateScratch.mjs');
+          const { reclaimScratchBeforeAllocation } = await import('../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs');
+          await reclaimScratchBeforeAllocation(commitGateScratchRoot());
+          maintainedScratch = true;
+        }
         const stalled = await runRollingVerdictRound({
           scopes, head, recorded, log: console.error, drainExact: () => drainCommitGateReports({ repo }),
           run: async (scope, before, current) => {

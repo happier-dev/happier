@@ -729,6 +729,8 @@
     "processInstance.mjs",
     "tempDirOwnership.d.mts",
     "tempDirOwnership.mjs",
+    "secureFileSync.d.mts",
+    "secureFileSync.mjs",
     "componentArtifactTarget.d.mts",
     "componentArtifactTarget.mjs",
     "windowsCommandInvocation.d.mts",

@@ -1,5 +1,14 @@
 # Shared native process identity for admission and remote custody. The kernel
 # start token guards PID reuse; '-' means no strong identity is available.
+print_native_temp_owner() {
+  local pid=$1 token=$2 group=$3 boot_id
+  case "$pid:$token:$group" in *[!0-9:]*|:*|*::*|*:) return 1 ;; esac
+  [ "$pid" -gt 1 ] && [ "$group" -gt 1 ] || return 1
+  IFS= read -r boot_id </proc/sys/kernel/random/boot_id || return 1
+  [ -n "$boot_id" ] || return 1
+  printf 'happier-test-temp-v1\n%s\n%s\n%s\n%s\n' "$boot_id" "$pid" "$token" "$group"
+}
+
 heavyweight_read_process_token() {
   heavyweight_token_pid=$1
   heavyweight_process_token_value=-
