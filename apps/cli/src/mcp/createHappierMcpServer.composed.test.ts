@@ -19,6 +19,10 @@ import { enableExternalActionHttpBody } from '../../../server/sources/app/api/ut
 import { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
+import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { MachineSecurityInspectInputV1Schema } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
+import { projectMachineSecurity } from '@/machines/security/projectMachineSecurity';
 import { createHappierMcpBridge } from '@/agent/runtime/createHappierMcpBridge';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createDaemonControlApp } from '@/daemon/controlServer';
@@ -1157,6 +1161,71 @@ describe('createHappierMcpServer real host admission', () => {
         }
       });
     } finally { await daemon.close(); }
+  });
+
+  it('reaches Machine Security admission through Session and standalone MCP', async () => {
+    const sessionId = 'c666666666666666666666669';
+    const grade = projectMachineSecurity({ machineId: 'worker', canManage: false, updates: { status: 'unsupported' } });
+    const denied = { ok: false as const, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
+    const authority = await createSessionDaemonAuthorityFixture({ sessionId, execute: async operation => {
+      expect(operation.actionId).toBe(MACHINE_SECURITY_INSPECT_ACTION_ID_V1);
+      if (MachineSecurityInspectInputV1Schema.parse(operation.input).machineId === 'worker') return { ok: true, result: grade };
+      return denied;
+    } });
+    const session = createHappierMcpServer(hostClient(sessionId, {
+      getCurrentSessionLocation: () => ({ machineId: 'worker', path: configuration.happyHomeDir }),
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'catalog-turn', inputId: 'catalog-input', userMessageSeq: 1, userMessageSeqs: [1],
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } }),
+    }));
+    const request = (machineId = 'worker') => ({ name: 'action_execute', arguments: {
+      actionId: MACHINE_SECURITY_INSPECT_ACTION_ID_V1, input: { machineId },
+    } });
+    try {
+      await withMcpClient(session, async client => {
+        const inspected = CallToolResultSchema.parse(await client.callTool(request()));
+        expect(inspected.isError).not.toBe(true);
+        const gradeContent = inspected.content.find(part => part.type === 'text');
+        expect(JSON.parse(gradeContent?.text ?? '{}')).toEqual(grade);
+        const reply = CallToolResultSchema.parse(await client.callTool(request('other-machine')));
+        expect(reply.isError).toBe(true);
+        const refusal = reply.content.find(part => part.type === 'text');
+        expect(JSON.parse(refusal?.text ?? '{}')).toMatchObject({ errorCode: denied.errorCode });
+      });
+    } finally { await authority.close(); }
+
+    const home = fastify();
+    const accountId = 'standalone-machine-security-account';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+    home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+    home.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+    const machineReads: { authorization: string | undefined; machineId: string }[] = [];
+    home.get<{ Params: { machineId: string } }>('/v1/machines/:machineId', async (request, reply) => {
+      machineReads.push({ authorization: request.headers.authorization, machineId: request.params.machineId });
+      return reply.code(404).send({ error: 'machine_not_found' });
+    });
+    const origin = getTestServerBinding().serverUrl;
+    const restore = installAxiosFastifyAdapter({ app: home, origin });
+    const standalone = runWithServerHttpBaseUrl(origin, () => createExternalMcpServer({
+      credentials: { token, encryption: null },
+      daemonControlTarget: null,
+    }));
+    const client = new Client({ name: 'standalone-machine-security', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await standalone.mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      const reply = CallToolResultSchema.parse(await client.callTool(request()));
+      expect(machineReads).toEqual([{ authorization: `Bearer ${token}`, machineId: 'worker' }]);
+      expect(reply.isError).toBe(true);
+      const content = reply.content.find(part => part.type === 'text');
+      expect(JSON.parse(content?.text ?? '{}')).toMatchObject({ failureCause: { httpStatus: 404 } });
+    } finally {
+      restore();
+      await client.close();
+      await standalone.mcp.close();
+      await home.close();
+    }
   });
 
   it.each([
