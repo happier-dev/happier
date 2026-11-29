@@ -624,6 +624,7 @@ describe('sync.sendMessage optimistic thinking', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(9));
         await encryption.initializeSessions(new Map([[sessionId, null]]));
 
+        const encryptRawRecord = vi.spyOn(encryption.getSessionEncryption(sessionId)!, 'encryptRawRecord');
         const sessionRpcSpy = vi.spyOn(apiSocket, 'sessionRPC').mockResolvedValue({ ok: true } as any);
         const emitWithAck = vi.fn(async () => ({
             ok: true,
@@ -660,6 +661,7 @@ describe('sync.sendMessage optimistic thinking', () => {
             { timeoutMs: 7_500 },
         );
         expect(emitWithAck).not.toHaveBeenCalled();
+        expect(encryptRawRecord).not.toHaveBeenCalled();
 
         const pending = storage.getState().sessionPending[sessionId]?.messages ?? [];
         expect(pending.map((message) => message.text)).toEqual(['steer this']);

@@ -4919,20 +4919,6 @@ class Sync {
                 message: { id: localId, localId, content },
             });
 
-            const messagePayload =
-                sessionEncryptionMode === 'plain'
-                    ? { t: 'plain' as const, v: content }
-                    : await (async () => {
-                        assertExactActiveTransport();
-                        const encryption = this.encryption?.getSessionEncryption(sessionId);
-                        if (!encryption) {
-                            throw new Error(`Session ${sessionId} encryption not found`);
-                        }
-                        const encrypted = await encryption.encryptRawRecord(content);
-                        assertExactActiveTransport();
-                        return encrypted;
-                    })();
-
             assertExactActiveTransport();
 
             // Track this outbound user message in the local pending queue until it is committed.
@@ -5088,6 +5074,22 @@ class Sync {
                         }
                         runtimeRpcFallbackRequiresEnsure = true;
                 }
+            }
+
+            let messagePayload: string | { t: 'plain'; v: typeof content };
+            try {
+                assertExactActiveTransport();
+                if (sessionEncryptionMode === 'plain') {
+                    messagePayload = { t: 'plain', v: content };
+                } else {
+                    const encryption = this.encryption?.getSessionEncryption(sessionId);
+                    if (!encryption) throw new Error(`Session ${sessionId} encryption not found`);
+                    messagePayload = await encryption.encryptRawRecord(content);
+                    assertExactActiveTransport();
+                }
+            } catch (error) {
+                removePendingMessageCreatedForSend();
+                throw error;
             }
 
             const payload = {
