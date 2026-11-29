@@ -2256,8 +2256,8 @@ export const pt: TranslationStructure = {
   inbox: {
     bulk: {
       selected: ({ count }: { count: number }) => `${count} selecionados`,
-      read: ({ count, skipped }: { count: number; skipped: number }) => `Marcar como lido (${count}; ${skipped} ignorados)`,
-      dismiss: ({ count, skipped }: { count: number; skipped: number }) => `Dispensar (${count}; ${skipped} ignorados)`,
+      read: 'Marcar como lido',
+      dismiss: 'Dispensar',
       confirmDismiss: ({ count }: { count: number }) => `Dispensar ${count} avisos selecionados? Os pedidos de aprovação não serão respondidos.`,
     },
         work: inboxWorkTranslations.pt,

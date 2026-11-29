@@ -1112,6 +1112,16 @@ it('selects exact Inbox identities and sends selected unread Sessions to the exi
     expect(screen.findByType(SelectionActionBar).props.visible).toBe(false);
 });
 
+it('offers only the verbs that apply to the selection, as plain words', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const model = createModel({ needsYou: false, readySessionIds: ['ready-a'] });
+    const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+    await screen.pressByTestIdAsync('inbox.select.session:server-a:ready-a');
+    const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
+    expect(screen.findByType(SelectionActionBar).props.actions.map((action: { id: string; label: string }) => [action.id, action.label]))
+        .toEqual([['read', 'inbox.bulk.read']]);
+});
+
 it('confirms bulk notice dismissal and leaves approval requests out of its targets', async () => {
     const { InboxContent } = await import('./InboxContent');
     const { Modal } = await import('@/modal');

@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { happierPageTextMetrics, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import { Platform, Pressable, View } from 'react-native';
-import { InboxSelectionRow, InboxSelectionBar, useInboxSelection } from './InboxSelection';
+import { InboxSelectionRow, InboxSelectionBar, InboxSelectionBarReserve, useInboxSelection } from './InboxSelection';
 import { InboxDismissRowMenu } from './InboxRowMenu';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -521,7 +521,6 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
 
     const before = (
         <>
-            <InboxSelectionBar store={selection} model={model} />
             {sourcesIncomplete ? (
                 viewHasRows ? (
                     <FreshnessSlot page={page}>
@@ -708,7 +707,10 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             ) : null}
         </>
     );
-    return { before, after, segments, renderSegment, focusedRouteKey, selection };
+    // The page pins its bar over the list's bottom (nothing moves when a row is picked); a host that owns the scroll
+    // (the popover) keeps it above the rows.
+    const selectionBar = (placement: 'inline' | 'pinned') => <InboxSelectionBar store={selection} model={model} placement={placement} />;
+    return { before, after, segments, renderSegment, focusedRouteKey, selection, selectionBar };
 }
 
 type InboxRowSegment = Readonly<{
@@ -771,6 +773,7 @@ export const InboxContent = React.memo(function InboxContent(props: InboxContent
     }, [parts.focusedRouteKey]);
     return (
         <View ref={contentRef} testID="inbox.content" style={styles.container}>
+            {parts.selectionBar('inline')}
             {parts.before}
             {parts.segments.map(parts.renderSegment)}
             {parts.after}
@@ -834,8 +837,8 @@ export const InboxContentList = React.memo(function InboxContentList(props: Inbo
         keyExtractor: segmentKey,
         renderItem,
         extraData: parts.renderSegment,
-        ListHeaderComponent: <>{props.header}{parts.before}</>,
-        ListFooterComponent: <View style={styles.listFooter}>{parts.after}</View>,
+        ListHeaderComponent: <>{props.header}{props.presentation === 'popover' ? parts.selectionBar('inline') : null}{parts.before}</>,
+        ListFooterComponent: <View style={styles.listFooter}>{parts.after}{props.presentation === 'popover' ? null : <InboxSelectionBarReserve store={parts.selection} />}</View>,
         estimatedItemSize: INBOX_SEGMENT_ROWS * 64,
         recycleItems: true,
     };
@@ -844,7 +847,10 @@ export const InboxContentList = React.memo(function InboxContentList(props: Inbo
             <VirtualizedList<InboxRowSegment> {...listProps} {...props.scrollProps} ref={listRef} onLoad={onPopoverLoad} />
         </PopoverScrollSourceProvider>;
     }
-    return <VirtualizedItemList<InboxRowSegment> {...listProps} ref={listRef} pageColumn={props.pageColumn} />;
+    return <View style={styles.page}>
+        <VirtualizedItemList<InboxRowSegment> {...listProps} ref={listRef} pageColumn={props.pageColumn} />
+        {parts.selectionBar('pinned')}
+    </View>;
 });
 
 const segmentKey = (segment: InboxRowSegment) => segment.key;
@@ -857,6 +863,9 @@ const styles = StyleSheet.create((theme) => ({
     },
     listFooter: {
         paddingBottom: theme.space.s16,
+    },
+    page: {
+        flex: 1,
     },
     emptyContainer: {
         flexGrow: 1,

@@ -2033,8 +2033,8 @@ export const zhHans: TranslationStructure = {
   inbox: {
     bulk: {
       selected: ({ count }: { count: number }) => `${count} 已选择`,
-      read: ({ count, skipped }: { count: number; skipped: number }) => `标为已读 (${count}; ${skipped} 已跳过)`,
-      dismiss: ({ count, skipped }: { count: number; skipped: number }) => `忽略 (${count}; ${skipped} 已跳过)`,
+      read: '标为已读',
+      dismiss: '忽略',
       confirmDismiss: ({ count }: { count: number }) => `忽略所选的 ${count} 条通知？不会回答审批请求。`,
     },
         work: inboxWorkTranslations.zhHans,

@@ -54,7 +54,7 @@ export const effectiveTranslationsEnglish = { "en": {
         "contentDescription": "Transcript, composer and working panes",
         "floatingDescription": "Menus, popovers, sheets and floating controls",
         "clear": "Clear",
-        "shortcutHint": ({ modifier }: { modifier: string }) => `${modifier}-click · ${modifier}⇧L to switch light and dark`
+        "shortcutHint": ({ modifier, shortcut }: { modifier: string; shortcut: string | null }) => shortcut ? `${modifier}-click · ${shortcut} to switch light and dark` : `${modifier}-click to switch light and dark`
     } } as const;
 
 

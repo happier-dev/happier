@@ -1829,8 +1829,8 @@ export const de: TranslationStructure = {
     inbox: {
     bulk: {
       selected: ({ count }: { count: number }) => `${count} ausgewählt`,
-      read: ({ count, skipped }: { count: number; skipped: number }) => `Als gelesen markieren (${count}; ${skipped} übersprungen)`,
-      dismiss: ({ count, skipped }: { count: number; skipped: number }) => `Ausblenden (${count}; ${skipped} übersprungen)`,
+      read: 'Als gelesen markieren',
+      dismiss: 'Ausblenden',
       confirmDismiss: ({ count }: { count: number }) => `${count} ausgewählte Hinweise ausblenden? Genehmigungsanfragen werden nicht beantwortet.`,
     },
         work: inboxWorkTranslations.de,

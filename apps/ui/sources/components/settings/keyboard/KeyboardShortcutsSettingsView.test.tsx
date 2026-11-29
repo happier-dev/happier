@@ -185,6 +185,8 @@ describe('KeyboardShortcutsSettingsView', () => {
         await screen.pressByTestIdAsync('settings-keyboard-shortcut-row-composer.focus');
         expect(screen.findByTestId('settings-keyboard-shortcut-set-composer.focus')).toBeTruthy();
         expect(screen.findByTestId('settings-keyboard-shortcut-reset-composer.focus')).toBeFalsy();
+        // An app default carries no source badge; only a changed or plugin key says where it comes from.
+        expect(screen.findByTestId('settings-keyboard-shortcut-source-composer.focus')).toBeFalsy();
     });
 
     it('updates account settings for switches, per-command disable, and reset', async () => {

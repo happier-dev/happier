@@ -1439,3 +1439,14 @@ describe('buildCommandPaletteCommands', () => {
     expect(cmds.some((command) => command.id === 'pet-refresh-codex')).toBe(false);
   });
 });
+
+it('drops the target line under the section that already names that target, and keeps it among other rows', async () => {
+  const { t } = await import('@/text');
+  const onTarget = t('commandPalette.onTarget', { target: 'Review notes' });
+  const cmds: Command[] = [{ id: 'rename', title: 'Rename session', subtitle: onTarget, contextCategory: 'Review notes',
+    category: 'Sessions', action: () => {} }];
+  const subtitles = (sections: ReturnType<typeof buildCommandPaletteSelectionListSections>) =>
+    sections.flatMap(section => section.kind === 'static' ? section.options.map(option => option.subtitle) : []);
+  expect(subtitles(buildCommandPaletteSelectionListSections(cmds))).toEqual([undefined]);
+  expect(subtitles(buildCommandPaletteSelectionListSections(cmds, undefined, 'rename'))).toEqual([onTarget]);
+});

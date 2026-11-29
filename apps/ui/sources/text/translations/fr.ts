@@ -2048,8 +2048,8 @@ export const fr: TranslationStructure = {
   inbox: {
     bulk: {
       selected: ({ count }: { count: number }) => `${count} sélectionnés`,
-      read: ({ count, skipped }: { count: number; skipped: number }) => `Marquer comme lu (${count}; ${skipped} ignorés)`,
-      dismiss: ({ count, skipped }: { count: number; skipped: number }) => `Ignorer (${count}; ${skipped} ignorés)`,
+      read: 'Marquer comme lu',
+      dismiss: 'Ignorer',
       confirmDismiss: ({ count }: { count: number }) => `Ignorer ${count} notifications sélectionnées ? Les demandes d’approbation ne seront pas traitées.`,
     },
         work: inboxWorkTranslations.fr,

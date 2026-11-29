@@ -243,7 +243,9 @@ const KeyboardShortcutCommandRow = React.memo(function KeyboardShortcutCommandRo
     const setting = props.setting;
     // Closed, the row says what the command does now: its keys, Off, or that it has none.
     const keys = !row.disabled && row.bindings.length > 0
-        ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s4 }}>{row.bindings.map((binding, index) => <KeyCombinationHint key={index} label={binding.label} testID={`settings-keyboard-shortcut-keys-${row.commandId}-${index}`} />)}</View>
+        // Alternatives stand apart (a word's space), keys of one combination together, so "Alt PageDown" and "Ctrl Tab"
+        // never read as one four-key chord.
+        ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s12, rowGap: theme.space.s4 }}>{row.bindings.map((binding, index) => <KeyCombinationHint key={index} label={binding.label} testID={`settings-keyboard-shortcut-keys-${row.commandId}-${index}`} />)}</View>
         : undefined;
     const summaryText = row.disabled
         ? t('settingsKeyboard.commandOff')
@@ -260,7 +262,8 @@ const KeyboardShortcutCommandRow = React.memo(function KeyboardShortcutCommandRo
                     {...headerProps}
                     testID={`settings-keyboard-shortcut-row-${row.commandId}`}
                     title={title}
-                    titleAccessory={<CollectionRowBadge testID={`settings-keyboard-shortcut-source-${row.commandId}`} label={t(row.source === 'custom' ? 'settingsKeyboard.sourceCustom' : row.source === 'plugin' ? 'settingsKeyboard.sourcePlugin' : 'settingsKeyboard.sourceDefault')} />}
+                    // The source speaks only where a key is not the app's own: a "Default" on every row says nothing.
+                    titleAccessory={row.source === 'default' ? undefined : <CollectionRowBadge testID={`settings-keyboard-shortcut-source-${row.commandId}`} label={t(row.source === 'custom' ? 'settingsKeyboard.sourceCustom' : 'settingsKeyboard.sourcePlugin')} />}
                     rightElement={keys}
                     detail={summaryText}
                     keepChevronWithRightElement

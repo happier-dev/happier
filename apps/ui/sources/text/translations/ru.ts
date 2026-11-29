@@ -2049,8 +2049,8 @@ export const ru: TranslationStructure = {
   inbox: {
     bulk: {
       selected: ({ count }: { count: number }) => `${count} выбрано`,
-      read: ({ count, skipped }: { count: number; skipped: number }) => `Отметить прочитанным (${count}; ${skipped} пропущено)`,
-      dismiss: ({ count, skipped }: { count: number; skipped: number }) => `Скрыть (${count}; ${skipped} пропущено)`,
+      read: 'Отметить прочитанным',
+      dismiss: 'Скрыть',
       confirmDismiss: ({ count }: { count: number }) => `Скрыть выбранные уведомления (${count})? Запросы на одобрение останутся без ответа.`,
     },
         work: inboxWorkTranslations.ru,

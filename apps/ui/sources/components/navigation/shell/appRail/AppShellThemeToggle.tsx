@@ -18,6 +18,7 @@ import { motionTokens } from '@/components/ui/motion';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useLocalSettingMutable } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { formatKeybindingInline, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { readHappierPointerModifiers, resolveHappierPointerPlatform } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -59,6 +60,8 @@ function ThemeToggleButton(props: Readonly<{
         <View ref={anchorRef} collapsable={false}>
             <IconButton
                 testID="app-shell-theme-toggle"
+                // Its key shows in the tooltip and while the modifier is held, like every other title-strip control.
+                shortcutCommandId="appearance.theme.toggle"
                 variant="plain"
                 size={props.buttonSize}
                 interactiveTargetGapPx={props.interactiveTargetGapPx}
@@ -108,6 +111,8 @@ function AppearancePopoverContent(props: Readonly<{ onClose: () => void; onHide:
     };
     const pointerPlatform = resolveHappierPointerPlatform(Platform.OS);
     const modifier = pointerPlatform === 'macos' || pointerPlatform === 'ios' ? '⌘' : 'Ctrl';
+    // The key as the person has it bound here (Safari's default differs), from the one label owner.
+    const shortcut = useKeyboardShortcutLabel('appearance.theme.toggle');
     return <View style={{ width: 320, maxWidth: '100%' }}>
         <SegmentedChoiceItem
             title={t('settingsAppearance.theme')}
@@ -123,7 +128,7 @@ function AppearancePopoverContent(props: Readonly<{ onClose: () => void; onHide:
         <GlassAppearanceControls presentation="compact" />
         <Item testID="appearance-more-settings" title={t('settingsAppearance.glassControls.moreSettings')} onPress={openAppearance} />
         <Item testID="app-shell-theme-menu-hide" title={t('settingsAppearance.themeToggle.hideFromToolbar')} onPress={() => { props.onClose(); props.onHide(); }} showChevron={false} />
-        <SectionContentRow showDivider={false}><Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('settingsAppearance.glassControls.shortcutHint', { modifier })}</Text></SectionContentRow>
+        <SectionContentRow showDivider={false}><Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('settingsAppearance.glassControls.shortcutHint', { modifier, shortcut: shortcut ? formatKeybindingInline(shortcut) : null })}</Text></SectionContentRow>
     </View>;
 }
 

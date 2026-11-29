@@ -2055,8 +2055,8 @@ export const ca: TranslationStructure = {
     inbox: {
     bulk: {
       selected: ({ count }: { count: number }) => `${count} seleccionats`,
-      read: ({ count, skipped }: { count: number; skipped: number }) => `Marca com a llegit (${count}; ${skipped} omesos)`,
-      dismiss: ({ count, skipped }: { count: number; skipped: number }) => `Descarta (${count}; ${skipped} omesos)`,
+      read: 'Marca com a llegit',
+      dismiss: 'Descarta',
       confirmDismiss: ({ count }: { count: number }) => `Vols descartar ${count} avisos seleccionats? No es respondran les sol·licituds d’aprovació.`,
     },
         work: inboxWorkTranslations.ca,

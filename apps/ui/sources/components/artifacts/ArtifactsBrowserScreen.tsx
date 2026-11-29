@@ -367,7 +367,11 @@ export function ArtifactsBrowser(props: Readonly<{
                 showLabel: t('panes.mainColumn.showPage', { title: t('artifacts.title') }),
                 identity: { name: t('artifacts.title') },
             }}
-            main={main}
+            // The bar acts on the listed artifacts, so it floats over their column, not across the open one beside it.
+            main={<View style={stylesheet.screen}>
+                {main}
+                <ArtifactBrowserSelection store={model.selectionStore!} artifacts={eligibleArtifacts} onDeleted={rowCommands.deleted} />
+            </View>}
             mainMinWidthPx={PAGE_MIN_WIDTH_PX}
             onCloseDetails={() => setOpenId(null)}
             details={paneOpen && openRow ? {
@@ -384,7 +388,6 @@ export function ArtifactsBrowser(props: Readonly<{
                 content: <ArtifactView key={openRow.id} artifactId={openRow.id} artifact={openRow} presentation="pane" onDeleted={() => setOpenId(null)} />,
             } : null}
         />
-        <ArtifactBrowserSelection store={model.selectionStore!} artifacts={eligibleArtifacts} onDeleted={rowCommands.deleted} />
         </View>
         </NavigationBackChromeProvider>
     );

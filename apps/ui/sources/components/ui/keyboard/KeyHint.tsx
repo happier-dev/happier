@@ -212,22 +212,35 @@ function HeldHintBadge(props: Readonly<{ label: string; testID?: string }>): Rea
 }
 
 /**
- * Close neighbours (a title strip's icon pair) would draw their badges over each other: a badge that
- * lands on one already shown moves along beside it, keeping the controls' order (a strip clips anything
- * below its edge). Runs once per badge as the hints appear, in document
- * order, against the badges placed before it; nothing is measured while hints are hidden.
+ * Close neighbours (a title strip's icon pair) would draw their badges over each other. A badge that lands on one
+ * already shown first moves to its own control's upper edge, so each key stays on its control (the stagger Office's
+ * KeyTips use); only when that edge is taken too, or the window ends there, does it move along beside the other,
+ * keeping the controls' order. Runs once per badge as the hints appear, in document order, against the badges placed
+ * before it; nothing is measured while hints are hidden.
  */
 function clearEarlierHeldHints(node: HTMLElement | null): void {
     if (!node || typeof document === 'undefined') return;
-    const placed = Array.from(document.querySelectorAll<HTMLElement>('[data-held-key-hint="placed"]'));
+    const placed = Array.from(document.querySelectorAll<HTMLElement>('[data-held-key-hint="placed"]')).map(other => other.getBoundingClientRect());
+    const hits = (rect: DOMRect) => placed.find(other => other.left < rect.right
+        && rect.left < other.right && other.top < rect.bottom && rect.top < other.bottom);
+    let hit = hits(node.getBoundingClientRect());
+    const control = node.parentElement?.parentElement?.getBoundingClientRect();
+    if (hit && control) {
+        // The control's upper edge, kept inside the window.
+        const rect = node.getBoundingClientRect();
+        const lift = Math.min(control.height, rect.top - HELD_HINT_STACK_GAP_PX);
+        if (lift >= control.height / 2) {
+            node.style.transform = `translateY(${-lift}px)`;
+            if (hits(node.getBoundingClientRect())) node.style.transform = '';
+            else hit = undefined;
+        }
+    }
     let shift = 0;
-    for (let rect = node.getBoundingClientRect(); ;) {
-        const hit = placed.map(other => other.getBoundingClientRect()).find(other => other.left < rect.right
-            && rect.left < other.right && other.top < rect.bottom && rect.top < other.bottom);
-        if (!hit) break;
+    for (let rect = node.getBoundingClientRect(); hit;) {
         shift += hit.right - rect.left + HELD_HINT_STACK_GAP_PX;
         node.style.transform = `translateX(${shift}px)`;
         rect = node.getBoundingClientRect();
+        hit = hits(rect);
     }
     node.dataset.heldKeyHint = 'placed';
 }

@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { createHappierListMultiSelectionStore, readHappierPointerModifiers, resolveHappierListMultiSelectionKeyboardIntent,
     resolveHappierListMultiSelectionPointerAction, resolveHappierPointerPlatform, parseHappierListMultiSelectionRowSnapshot, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
+import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
 import { Modal } from '@/modal';
@@ -77,7 +77,7 @@ export function InboxSelectionRow({ item, store, children }: React.PropsWithChil
     </View>;
 }
 
-export function InboxSelectionBar({ store, model }: { store: HappierListMultiSelectionStore; model: InboxModel }) {
+export function InboxSelectionBar({ store, model, placement }: { store: HappierListMultiSelectionStore; model: InboxModel; placement?: 'inline' | 'pinned' }) {
     const selectedKeys = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys, () => store.getSnapshot().selectedKeys);
     const count = selectedKeys.size;
     const [busy, setBusy] = React.useState(false);
@@ -99,14 +99,22 @@ export function InboxSelectionBar({ store, model }: { store: HappierListMultiSel
         } finally { setBusy(false); }
     };
     const readReason = targets.readTargets.map(target => model.readUnavailableReasonBySessionAddress.get(target.key)).find(Boolean);
-    return <SelectionActionBar testID="inbox.selection" visible={count > 0} label={label}
+    // Only what applies to the selection is offered, as a plain verb (as Discussions' bar does); a verb that applies
+    // to some of the rows runs on those.
+    return <SelectionActionBar testID="inbox.selection" placement={placement} visible={count > 0} label={label}
         dismiss={{ label: t('common.cancel'), onPress: store.exit }} actions={[
-            { id: 'read', testID: 'inbox.selection.read', label: t('inbox.bulk.read', { count: targets.readTargets.length, skipped: count - targets.readTargets.length }),
-                disabled: busy || targets.readTargets.length === 0 || Boolean(readReason), accessibilityLabel: readReason,
-                onPress: async () => { setBusy(true); try { await model.markRead(targets.readTargets); } finally { setBusy(false); } } },
-            { id: 'dismiss', testID: 'inbox.selection.dismiss', label: t('inbox.bulk.dismiss', { count: targets.notices.length, skipped: count - targets.notices.length }),
-                disabled: busy || targets.notices.length === 0, emphasis: 'destructive', onPress: dismiss },
+            ...(targets.readTargets.length > 0 ? [{ id: 'read', testID: 'inbox.selection.read', label: t('inbox.bulk.read'),
+                disabled: busy || Boolean(readReason), accessibilityLabel: readReason,
+                onPress: async () => { setBusy(true); try { await model.markRead(targets.readTargets); } finally { setBusy(false); } } }] : []),
+            ...(targets.notices.length > 0 ? [{ id: 'dismiss', testID: 'inbox.selection.dismiss', label: t('inbox.bulk.dismiss'),
+                disabled: busy, emphasis: 'destructive' as const, onPress: dismiss }] : []),
         ]} />;
+}
+
+/** What a page keeps clear under its last row while its pinned selection bar shows. */
+export function InboxSelectionBarReserve({ store }: { store: HappierListMultiSelectionStore }) {
+    const selecting = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys.size > 0, () => false);
+    return selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
 }
 const styles = StyleSheet.create(theme => ({
     row: { flexDirection: 'row', alignItems: 'center' },

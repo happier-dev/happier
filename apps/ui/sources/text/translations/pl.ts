@@ -2048,8 +2048,8 @@ export const pl: TranslationStructure = {
   inbox: {
     bulk: {
       selected: ({ count }: { count: number }) => `${count} wybrano`,
-      read: ({ count, skipped }: { count: number; skipped: number }) => `Oznacz jako przeczytane (${count}; ${skipped} pominięto)`,
-      dismiss: ({ count, skipped }: { count: number; skipped: number }) => `Odrzuć (${count}; ${skipped} pominięto)`,
+      read: 'Oznacz jako przeczytane',
+      dismiss: 'Odrzuć',
       confirmDismiss: ({ count }: { count: number }) => `Odrzucić wybrane powiadomienia (${count})? Prośby o zatwierdzenie nie zostaną rozpatrzone.`,
     },
         work: inboxWorkTranslations.pl,
