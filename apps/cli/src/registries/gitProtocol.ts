@@ -75,16 +75,22 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
         if (!result.success) throw new RegistryFetchErrorV1({ state: 'unreachable' });
         return result.stdout;
       }
-      // Even local sources use upload-pack so filtering does not copy every object by hardlink.
-      await command(cwd, ['clone', '--depth', '1', '--filter=blob:none', '--no-local', '--no-checkout', ...(branchOrTag ? ['--branch', branchOrTag] : []), '--', source.url, join(cwd, 'repo')]);
       const repoCwd = join(cwd, 'repo');
       const run: Repository['run'] = (args, options) => command(repoCwd, args, options);
+      if (qualifiedRef && !pin) {
+        await command(cwd, ['check-ref-format', qualifiedRef]);
+        await command(cwd, ['init', '--quiet', '--', repoCwd]);
+        await run(['remote', 'add', 'origin', '--', source.url]);
+        await run(['fetch', '--depth', '1', '--filter=blob:none', '--no-tags', '--', 'origin', qualifiedRef]);
+        const commit = (await run(['rev-parse', 'FETCH_HEAD^{commit}'])).trim();
+        return { commit, run };
+      }
+      // Even local sources use upload-pack so filtering does not copy every object by hardlink.
+      await command(cwd, ['clone', '--depth', '1', '--filter=blob:none', '--no-local', '--no-checkout', ...(branchOrTag ? ['--branch', branchOrTag] : []), '--', source.url, repoCwd]);
       const head = (await run(['rev-parse', 'HEAD'])).trim();
-      const target = pin ?? qualifiedRef;
       let commit = head;
-      if (target && target !== head) {
-        if (qualifiedRef && !pin) await run(['check-ref-format', qualifiedRef]);
-        await run(['fetch', '--depth', '1', '--filter=blob:none', '--', 'origin', target]);
+      if (pin && pin !== head) {
+        await run(['fetch', '--depth', '1', '--filter=blob:none', '--', 'origin', pin]);
         commit = (await run(['rev-parse', 'FETCH_HEAD^{commit}'])).trim();
       }
       return { commit, run };

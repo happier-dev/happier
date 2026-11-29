@@ -200,4 +200,42 @@ describe('Node Git registry transport',()=>{
       expect(downloaded.find(file=>file.path==='asset.bin')!.bytes).toEqual(binary);
     }finally{await rm(cwd,{recursive:true,force:true});}
   });
+  it('applies scoped HTTPS credentials and redirect refusal on direct qualified-ref fetch without cloning HEAD',async()=>{
+    const tls=await createEphemeralTlsServerFixture();
+    const options={key:await readFile(tls.privateKeyPath),cert:await readFile(tls.leafCertificatePath)};
+    const forwarded:unknown[]=[];const sourceHeaders:unknown[]=[];
+    const target=createServer(options,(req,res)=>{forwarded.push(req.headers['x-api-key']);res.writeHead(404);res.end();});
+    await new Promise<void>(resolve=>target.listen(0,'127.0.0.1',resolve));
+    const address=target.address();if(!address||typeof address==='string')throw new Error('HTTPS fixture port unavailable');
+    const sourceServer=createServer(options,(req,res)=>{sourceHeaders.push(req.headers['x-api-key']);res.writeHead(302,{Location:`https://127.0.0.1:${address.port}/other/info/refs?service=git-upload-pack`});res.end();});
+    await new Promise<void>(resolve=>sourceServer.listen(0,'127.0.0.1',resolve));
+    const realRun=scm.runScmCommand;
+    const gitCommands:string[]=[];
+    const observer=vi.spyOn(scm,'runScmCommand').mockImplementation(async input=>{
+      if(input.bin==='git')gitCommands.push(input.args.join(' '));
+      return realRun(input);
+    });
+    try{
+      const sourceAddress=sourceServer.address();if(!sourceAddress||typeof sourceAddress==='string')throw new Error('HTTPS fixture port unavailable');
+      const sourceUrl=`https://127.0.0.1:${sourceAddress.port}/repo`;
+      vi.stubEnv('GIT_SSL_CAINFO',undefined);
+      vi.stubEnv('GIT_CONFIG_COUNT','1');
+      vi.stubEnv('GIT_CONFIG_KEY_0',`http.https://127.0.0.1:${sourceAddress.port}/.sslCAInfo`);
+      vi.stubEnv('GIT_CONFIG_VALUE_0',tls.caCertificatePath);
+      const git=createRegistryGitProtocolV1({resolveToken:async()=> 'qualified-secret'});
+      const source:RegistrySourceV1={id:'qualified-https',title:'Qualified HTTPS',format:'git',url:sourceUrl,ref:'refs/tags/v1.0.0',kinds:['skill'],enabled:true,addedAt:0,
+        token:{secretRef:'happier:shared-secret:v1:qualified',header:{name:'X-Api-Key'}}};
+      const forbidden=async()=>{throw new Error('Git transport must not use registry HTTP');};
+      await expect(git.list({git,http:{getJson:forbidden,getText:forbidden,getBytes:forbidden}},{source,kind:'skill'})).rejects.toMatchObject({status:{state:'unreachable'}});
+      expect(sourceHeaders).toEqual(['qualified-secret']);
+      expect(forwarded).toEqual([]);
+      expect(gitCommands.some(cmd=>cmd.includes(' clone '))).toBe(false);
+      expect(gitCommands.some(cmd=>cmd.includes(' fetch ')&&cmd.includes('refs/tags/v1.0.0'))).toBe(true);
+    }finally{
+      observer.mockRestore();
+      await Promise.all([new Promise<void>(resolve=>sourceServer.close(()=>resolve())),new Promise<void>(resolve=>target.close(()=>resolve()))]);
+      vi.unstubAllEnvs();
+      await tls.cleanup();
+    }
+  });
 });
