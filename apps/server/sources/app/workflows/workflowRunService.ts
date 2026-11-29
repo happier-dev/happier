@@ -729,6 +729,7 @@ export async function admitWorkflowRun(params: AdmitWorkflowRunInput): Promise<{
 /** Adds the frozen Automation definition body to a parent created by canonical Automation admission. */
 export async function attachAutomationWorkflowBodyTx(tx: Tx, params: Readonly<{
     accountId: string; runId: string; automationId: string; definitionEnvelope: string;
+    custodyState?: "pending" | "settled";
 }>): Promise<WorkflowRunSummaryV1> {
     // Canonical Automation admission already acquired publication for the whole
     // batch before inserting this Run. Retain its Account content fence here.
@@ -747,7 +748,7 @@ export async function attachAutomationWorkflowBodyTx(tx: Tx, params: Readonly<{
         },
         data: {
             executionInputEnvelope: params.definitionEnvelope,
-            workflowCustodyState: "pending",
+            workflowCustodyState: params.custodyState ?? "pending",
         },
     });
     if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");

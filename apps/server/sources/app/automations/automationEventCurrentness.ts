@@ -122,6 +122,7 @@ export async function assertCurrentAutomationEventCallerMaterializationTx(params
     caller: Omit<AutomationEventCallerV1, 'sourceCustody'>;
 }>): Promise<Readonly<{
     version: string;
+    pluginMaterializationRevision: bigint | null;
     eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
 }>> {
     const materializationAccountId = params.caller.materializationAccountId ?? params.accountId;
@@ -138,6 +139,7 @@ export async function assertCurrentAutomationEventCallerMaterializationTx(params
     if (current.kind !== "current") fail("caller_materialization_not_current");
     return {
         version: current.materialization.version,
+        pluginMaterializationRevision: current.pluginMaterializationRevision,
         eventDeclarationRelease: {
             release: {
                 pluginId: current.materialization.pluginId,

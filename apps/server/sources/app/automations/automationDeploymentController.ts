@@ -20,23 +20,42 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
     await acquireWorkflowPublicationLocksInTx(tx, { accountId: actorAccountId,
         automationIds: rows.map(row => row.id),
         machineTargets: rows.map(row => ({ accountId: row.accountId, machineId: controllerMachineId })) });
+    let controllerMachinePromise: Promise<{ installationId: string | null } | null> | null = null;
+    let serverIdentityPromise: Promise<string | null> | null = null;
+    const claimableMaterializationsCache = new Map<
+        string,
+        Awaited<ReturnType<typeof resolveCurrentClaimablePluginMachineMaterializationsTx>>
+    >();
     for (const row of rows) {
         const existing = await loadAutomationTx(tx, { accountId: row.accountId, automationId: row.id, lockForMutation: true });
         if (!existing || existing.deploymentEnvironmentId !== environmentId) {
             throw new Error('Locked Environment Automation changed during controller CAS');
         }
         const watcherMachines = new Set<string>();
+        let nextTriggers = existing.triggers;
+        let nextAssignments = existing.assignments;
         if (parseAutomationObservationOnlyDefinitionV1(existing.templateCiphertext)) {
-            const machine = await tx.machine.findUnique({ where: { id: controllerMachineId }, select: { installationId: true } });
-            const serverId = await readCurrentServerIdentityId(process.env, tx);
+            controllerMachinePromise ??= tx.machine.findUnique({ where: { id: controllerMachineId }, select: { installationId: true } });
+            serverIdentityPromise ??= readCurrentServerIdentityId(process.env, tx);
+            const [machine, serverId] = await Promise.all([controllerMachinePromise, serverIdentityPromise]);
             let changed = false;
-            for (const trigger of existing.triggers) {
+            const updatedTriggers = [...existing.triggers];
+            for (const [index, trigger] of existing.triggers.entries()) {
                 if (trigger.kind !== 'pluginEvent' || trigger.observationTransport !== 'checkpointedPull' || !trigger.eventPluginId
                     || !isEnvironmentControllerBoundEvent(trigger)) continue;
-                const materializations = serverId && machine?.installationId
-                    ? await resolveCurrentClaimablePluginMachineMaterializationsTx({ tx, accountId: row.accountId,
-                        serverIdentityId: serverId, machineId: controllerMachineId,
-                        machineInstallationId: machine.installationId, pluginId: trigger.eventPluginId }) : [];
+                let materializations: Awaited<ReturnType<typeof resolveCurrentClaimablePluginMachineMaterializationsTx>> = [];
+                if (serverId && machine?.installationId) {
+                    const cacheKey = `${row.accountId}:${trigger.eventPluginId}`;
+                    const cached = claimableMaterializationsCache.get(cacheKey);
+                    if (cached !== undefined) {
+                        materializations = cached;
+                    } else {
+                        materializations = await resolveCurrentClaimablePluginMachineMaterializationsTx({ tx, accountId: row.accountId,
+                            serverIdentityId: serverId, machineId: controllerMachineId,
+                            machineInstallationId: machine.installationId, pluginId: trigger.eventPluginId });
+                        claimableMaterializationsCache.set(cacheKey, materializations);
+                    }
+                }
                 const current = materializations.length === 1 ? materializations[0] : undefined;
                 const watcher = { watcherMachineId: current ? controllerMachineId : null,
                     watcherMachineInstallationId: current ? machine?.installationId ?? null : null,
@@ -48,21 +67,29 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
                 if (trigger.watcherMachineId) watcherMachines.add(trigger.watcherMachineId);
                 watcherMachines.add(controllerMachineId);
                 await tx.automationTrigger.update({ where: { id: trigger.id }, data: { ...watcher, updatedAt: trigger.updatedAt } });
+                updatedTriggers[index] = { ...trigger, ...watcher };
                 changed = true;
             }
             if (!changed) continue;
+            nextTriggers = updatedTriggers;
             await ensureAutomationEventCatalogStateTx({ tx, accountId: row.accountId, projectionChanged: true });
         } else {
             if (existing.assignments.every(assignment => assignment.machineId === controllerMachineId)) continue;
             const assignments = existing.assignments.map(assignment => ({ ...assignment, machineId: controllerMachineId }));
-            await replaceAutomationAssignmentsTx({ tx, accountId: row.accountId, actorAccountId, authentication,
+            const replaced = await replaceAutomationAssignmentsTx({ tx, accountId: row.accountId, actorAccountId, authentication,
                 automationId: row.id, templateCiphertext: existing.templateCiphertext, assignments });
+            nextAssignments = replaced.assignments;
         }
+        const updatedAt = new Date();
         const changed = await tx.automation.updateMany({ where: { id: row.id, deploymentEnvironmentId: environmentId,
-            deletedAt: null, templateVersion: existing.templateVersion }, data: { updatedAt: new Date() } });
+            deletedAt: null, templateVersion: existing.templateVersion }, data: { updatedAt } });
         if (changed.count !== 1) throw new Error('Locked Environment Automation changed during assignment CAS');
-        const automation = await loadAutomationTx(tx, { accountId: row.accountId, automationId: row.id });
-        if (!automation) throw new Error('Environment Automation disappeared after assignment CAS');
+        const automation = {
+            ...existing,
+            triggers: nextTriggers,
+            assignments: nextAssignments,
+            updatedAt,
+        };
         const cursor = await markAutomationChangedTx(tx, { accountId: row.accountId, automationId: row.id,
             publication: { previous: existing, current: automation } });
         emitAutomationAssignmentMutationAfterTx({ tx, accountId: row.accountId, automation, cursor,
