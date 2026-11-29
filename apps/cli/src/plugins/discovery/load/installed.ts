@@ -53,31 +53,21 @@ export async function loadPluginsFromState(
   materializationIdsByPluginId: Readonly<Record<string, string>> = {},
   approvedAuthorityManifestsByPluginId: Readonly<Record<string, StoredApprovedPluginManifest>> = {},
 ): Promise<LoadInstalledPluginsResult> {
-  const loadedPlugins: LoadedPlugin[] = [];
-  const diagnosticsByPluginId: Record<string, readonly PluginCompatibilityDiagnostic[]> = {};
-
-  for (const [pluginId, record] of Object.entries(state.plugins)) {
-    if (!record.state.enabled) {
-      continue;
-    }
-
+  const enabled = Object.entries(state.plugins).filter(([, record]) => record.state.enabled);
+  const results = await Promise.all(enabled.map(async ([pluginId, record]) => {
     const resolvedSource = await resolveInstalledPluginSource({
       record,
       approvedAuthorityManifest: approvedAuthorityManifestsByPluginId[pluginId],
     });
     if (!resolvedSource.ok) {
-      diagnosticsByPluginId[pluginId] = resolvedSource.diagnostics;
-      continue;
+      return { pluginId, diagnostics: resolvedSource.diagnostics };
     }
 
     if (resolvedSource.manifest.id !== pluginId) {
-      diagnosticsByPluginId[pluginId] = [
-        {
-          code: 'plugin_manifest_semantic_invalid',
-          message: `Plugin state id '${pluginId}' does not match manifest id '${resolvedSource.manifest.id}'`,
-        },
-      ];
-      continue;
+      return { pluginId, diagnostics: [{
+        code: 'plugin_manifest_semantic_invalid' as const,
+        message: `Plugin state id '${pluginId}' does not match manifest id '${resolvedSource.manifest.id}'`,
+      }] };
     }
 
     const daemonEntryResolution = await resolvePluginDaemonEntryPath({
@@ -87,8 +77,7 @@ export async function loadPluginsFromState(
       resolveDevEntrypoint: shouldResolvePluginDevelopmentEntrypoint(record),
     });
     if (!daemonEntryResolution.ok) {
-      diagnosticsByPluginId[pluginId] = [daemonEntryResolution.diagnostic];
-      continue;
+      return { pluginId, diagnostics: [daemonEntryResolution.diagnostic] };
     }
     const generatedUiArtifactsManifest = await readGeneratedPluginUiArtifactsManifest(
       resolvedSource.pluginRootPath,
@@ -111,8 +100,14 @@ export async function loadPluginsFromState(
         resolvedSource,
       }),
     };
-    loadedPlugins.push(loadedPlugin);
-    diagnosticsByPluginId[pluginId] = resolvedSource.diagnostics ?? [];
+    return { pluginId, loadedPlugin, diagnostics: resolvedSource.diagnostics ?? [] };
+  }));
+
+  const loadedPlugins: LoadedPlugin[] = [];
+  const diagnosticsByPluginId: Record<string, readonly PluginCompatibilityDiagnostic[]> = {};
+  for (const result of results) {
+    if (result.loadedPlugin) loadedPlugins.push(result.loadedPlugin);
+    diagnosticsByPluginId[result.pluginId] = result.diagnostics;
   }
 
   return {

@@ -1,10 +1,11 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { loadInstalledPlugins } from './installed';
+import { loadInstalledPlugins, loadPluginsFromState } from './installed';
 import { createPluginStateStore } from '@/plugins/store/state.testkit';
 import type { PluginStateFileV1 } from '@/plugins/store/state';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
@@ -159,6 +160,47 @@ async function writeStandaloneManifest(manifestPath: string, pluginId: string): 
 }
 
 describe('loadInstalledPlugins', () => {
+  it('starts independent source reads in one wave and retains plugin order', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-installed-wave-'));
+    const pluginIds = ['acme.first', 'acme.second', 'acme.disabled'];
+    const roots = pluginIds.map(id => join(directory, id));
+    try {
+      await Promise.all(pluginIds.map((pluginId, index) => writePluginManifest(roots[index], pluginId)));
+      const plugins: PluginStateFileV1['plugins'] = Object.fromEntries(pluginIds.map((pluginId, index) => {
+        const root = roots[index];
+        return [pluginId, {
+          source: { kind: 'path', locator: root, trustPolicy: 'local_trusted', installPolicy: 'link',
+            resolvedPath: root, manifestPath: join(root, '.happier-plugin', 'plugin.json') },
+          compatibility: { status: 'unknown', diagnostics: [] },
+          install: { mode: 'link', manifestVersion: '1.0.0', installedPath: null },
+          state: { enabled: index < 2 },
+        }];
+      }));
+      const actualRealpath = fs.realpath;
+      const requested = new Set<string>();
+      const waveWidths: number[] = [];
+      const observe = vi.spyOn(fs, 'realpath').mockImplementation(async (...args) => {
+        const path = String(args[0]);
+        if (roots.includes(path) && !requested.has(path)) {
+          requested.add(path);
+          await Promise.resolve();
+          waveWidths.push(requested.size);
+        }
+        return actualRealpath(...args);
+      });
+      try {
+        const loaded = await loadPluginsFromState({ t: 'happier_plugin_state_v1', schemaVersion: 1, plugins });
+        expect(loaded.loadedPlugins.map(plugin => plugin.pluginId)).toEqual(pluginIds.slice(0, 2));
+        expect([...requested]).toEqual(roots.slice(0, 2));
+        expect(waveWidths).toEqual([2, 2]);
+      } finally {
+        observe.mockRestore();
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('loads only enabled compatible local-path plugins from the canonical state file', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-loader-'));
     const enabledPluginRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-enabled-'));
