@@ -103,6 +103,9 @@ export function createExecutionRunHeaderDemand(lifetime: ServerAccountScopeLifet
                         if (event.runId === null || event.runId === source.runId) refresh(created, lifetime);
                     });
                     const changes = subscribeHomeAccountChange(event => {
+                        const kinds = event.changeKinds;
+                        if (created.snapshot.run?.intent === 'side_question' && event.source !== 'connected'
+                            && kinds?.length && kinds.every(kind => kind === 'session')) return;
                         if (areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)
                             && (event.source === 'connected' || event.entityIds === undefined
                                 || 'sessionId' in source && event.entityIds.includes(source.sessionId))) refresh(created, lifetime);

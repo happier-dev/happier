@@ -1,5 +1,6 @@
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExecutionRunLaunchOriginSchema, type ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/index';
+import { isSideQuestionTranscriptCallId, SIDE_QUESTION_TRANSCRIPT_META_KEY, SideQuestionTranscriptRefV1Schema } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 
 import { resolveToolTranscriptSidechainId } from '@/components/tools/shell/views/resolveToolTranscriptSidechainId';
@@ -27,6 +28,9 @@ export type TranscriptExecutionRunState = {
     backendTarget?: BackendTargetRefV1 | null;
     backendId?: string | null;
     intent?: string | null;
+    promoted?: boolean;
+    askerAccountId?: string;
+    question?: string;
     permissionMode?: string | null;
     retentionPolicy?: string | null;
     runClass?: string | null;
@@ -73,6 +77,7 @@ export function readTranscriptExecutionRunToolFields(tool: ToolCall) {
         sidechainId: resolveToolTranscriptSidechainId({ tool, normalizedToolName: 'SubAgentRun' }),
         backendTarget: readBackendTargetRef(inputRecord.backendTarget) ?? readBackendTargetRef(resultRecord.backendTarget),
         backendId: readOptionalString(inputRecord, 'backendId') ?? readOptionalString(resultRecord, 'backendId'),
+        promoted: isPromotedTranscriptExecutionRun(tool),
         intent: readOptionalString(inputRecord, 'intent') ?? readOptionalString(resultRecord, 'intent'),
         permissionMode: readOptionalString(inputRecord, 'permissionMode') ?? readOptionalString(resultRecord, 'permissionMode'),
         retentionPolicy: readOptionalString(inputRecord, 'retentionPolicy') ?? readOptionalString(resultRecord, 'retentionPolicy'),
@@ -88,7 +93,35 @@ export function resolveTranscriptBackendLabel(state: TranscriptExecutionRunState
     return state.backendId ?? null;
 }
 
-export function deriveTranscriptExecutionRunStateIndex(messages: readonly Message[]): Readonly<{
+export function* readTranscriptSideQuestionRefs(sidechains?: ReadonlyMap<string, readonly Readonly<{ meta?: unknown }>[]>) {
+    for (const [sidechainId, rows] of sidechains ?? []) {
+        if (!isSideQuestionTranscriptCallId(sidechainId)) continue;
+        for (const row of rows) {
+            if (!row.meta || typeof row.meta !== 'object' || !(SIDE_QUESTION_TRANSCRIPT_META_KEY in row.meta)) continue;
+            const ref = SideQuestionTranscriptRefV1Schema.safeParse(row.meta[SIDE_QUESTION_TRANSCRIPT_META_KEY]);
+            if (!ref.success) continue;
+            yield { ...ref.data, sidechainId };
+            break;
+        }
+    }
+}
+
+/** A promotion is monotonic across transcript observations. */
+function isPromotedTranscriptExecutionRun(tool: ToolCall): boolean {
+    return tool.name === 'SubAgentRun' && (
+        (tool.input as { promoted?: unknown } | null)?.promoted === true
+        || (tool.result as { promoted?: unknown } | null)?.promoted === true
+    );
+}
+
+export function readPromotedTranscriptExecutionRunId(tool: ToolCall): string | null {
+    return isPromotedTranscriptExecutionRun(tool) ? readExecutionRunIdFromToolPayload(tool) : null;
+}
+
+export function deriveTranscriptExecutionRunStateIndex(
+    messages: readonly Message[],
+    sidechains?: ReadonlyMap<string, readonly Readonly<{ meta?: unknown }>[]>,
+): Readonly<{
     byRunId: Map<string, TranscriptExecutionRunState>;
     explicitlyStoppedRunIds: ReadonlySet<string>;
     orderedMessages: readonly Message[];
@@ -96,6 +129,10 @@ export function deriveTranscriptExecutionRunStateIndex(messages: readonly Messag
     const byRunId = new Map<string, TranscriptExecutionRunState>();
     const orderedMessages = sortTranscriptMessagesOldestFirst(messages);
     const explicitlyStoppedRunIds = deriveExplicitlyStoppedExecutionRunIds(messages);
+
+    for (const ref of readTranscriptSideQuestionRefs(sidechains)) {
+        byRunId.set(ref.runId, { ...ref, intent: 'side_question', status: 'unknown' });
+    }
 
     for (const message of orderedMessages) {
         if (!message || message.kind !== 'tool-call') continue;
@@ -126,12 +163,15 @@ export function deriveTranscriptExecutionRunStateIndex(messages: readonly Messag
                 ?? (backendId ? { kind: 'builtInAgent', agentId: backendId } : null),
             backendId,
             intent: fields.intent ?? current?.intent ?? null,
+            ...(fields.promoted || current?.promoted ? { promoted: true } : {}),
+            askerAccountId: current?.askerAccountId,
+            question: current?.question,
             permissionMode: fields.permissionMode ?? current?.permissionMode ?? null,
             retentionPolicy: fields.retentionPolicy ?? current?.retentionPolicy ?? null,
             runClass: fields.runClass ?? current?.runClass ?? null,
             ioMode: fields.ioMode ?? current?.ioMode ?? null,
             launchOrigin: fields.launchOrigin ?? current?.launchOrigin ?? null,
-            startedAtMs: typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : current?.startedAtMs,
+            startedAtMs: current?.startedAtMs ?? toolMessage.createdAt,
             updatedAtMs: typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : current?.updatedAtMs,
             finishedAtMs: nextStatus === 'running' ? undefined : (typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : current?.finishedAtMs),
         });

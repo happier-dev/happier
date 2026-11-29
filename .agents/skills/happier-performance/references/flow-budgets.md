@@ -435,3 +435,14 @@ The lane report records count-test gaps and the loaded measurement prerequisite.
 | Flow | Shape contract | Evidence |
 | --- | --- | --- |
 | `work-loop.wave5.task-comments` | Account sync with shared Tasks and task comments adds zero owed-key endpoints to the existing repair pass. Task comment keys travel through `/v1/tasks/recipients/owed`. Task comments create zero `DiscussionGrant` and zero `DiscussionKeyEnvelope` rows. | In `workLoop.taskCommentsSecurity.composed.spec.ts` against serverLight/PostgreSQL, cold owner UI startup and the late-member wake each issued zero Discussion key GETs. The late-member wake used the existing Task owed route and the member decrypted both earlier comments. Both independent Discussion row counts were zero. The two focused `sync.accountChangeCatchUp.composed.test.ts` cases preserved the E2EE and Plain membership-wake request shape. |
+
+## Side questions (PLAN 2026-11-29, DRAFT)
+
+Plan: `.project/plans/2026-11-29-side-questions/PLAN.md`. Each test is `it.fails` until its unit lands.
+
+| Flow | Shape contract | Evidence |
+| --- | --- | --- |
+| `side-question.ask` | 1 Action admission + 1 run start (question travels as `instructions`; no separate first-input call). Native context = 1 provider fork open and 0 transcript page reads; Replay = page reads ∝ the seed window, never ∝ Session length. Main-chat rows written 0; roster rows 0; main turn queue/steer writes 0. Surface renders ∝ answer deltas. | pending (U1, U2) |
+| `side-question.dismiss` | 1 run stop; 0 transcript writes. | pending (U1) |
+| `side-question.promote` | 1 run action = 1 visible marker; 0 transcript re-reads; roster +1 row. | `sideQuestion.promote.composed.test.ts` observes one tool call, a result on the same tool ID, no writes on repeat, and zero transcript re-reads. `deriveExecutionRunSubagents.test.ts` measures the roster transition. |
+| `side-question.idle` | With no active question, the settled Session adds 0 live subscriptions, 0 requests and 0 timers. The settings page adds 0 live subscriptions and requests. | `apps/ui/sources/components/sessions/sideQuestion/useSessionSideQuestion.idle.test.tsx` measures 0 Run activity, Home change, store, or Account retirement subscriptions, 0 Action or HTTP requests, and 0 timeout or interval starts. The one existing device presentation subscription lets the composer observe a future `/btw`. Settings-page measurement remains open. |

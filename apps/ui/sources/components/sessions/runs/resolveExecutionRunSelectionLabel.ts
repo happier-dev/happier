@@ -58,10 +58,12 @@ export function resolveExecutionRunSelectionLabel(
  */
 /** The model a Run records, from its resolved launch selection, else what was requested. */
 export function readExecutionRunModelId(run: Readonly<{
+  sideQuestionEffectiveModelId?: string;
   resolvedSelection?: ExecutionRunResolvedSelection | null;
   requestedConfiguration?: Readonly<{ modelId?: string | null }> | null;
 }>): string | null {
-  return (run.resolvedSelection?.modelSelection?.modelId
+  return (run.sideQuestionEffectiveModelId
+    ?? run.resolvedSelection?.modelSelection?.modelId
     ?? run.resolvedSelection?.teamCredentialModel?.modelId
     ?? run.resolvedSelection?.modelId
     ?? run.requestedConfiguration?.modelId)?.trim() || null;

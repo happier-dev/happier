@@ -4,11 +4,14 @@ import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/act
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
-import { readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { evaluateNativeForkEligibility, readProviderSessionIdSessionState } from '@happier-dev/agents';
+import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { isAcpForkEligibleForAgent } from '@/agent/acp/acpForkEligibility';
+import { readAgentSessionCapabilities, readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
-import { readExecutionRunOfferedModel } from './structuredOutputAdmission';
+import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
 import { isExecutionRunInRequesterAccountScope, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmExecutionRunAccountScope } from './profileStart';
@@ -78,7 +81,12 @@ import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/cre
 import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { borrowExecutionRunRuntimeTurn } from './hostRuntime/borrowedTurn';
-import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveReplaySeedDraft } from '@/session/replay/resolveReplaySeedDraft';
+import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
+import { readLlmTaskRunnerCandidatesOnThisMachine } from '@/agent/executionRuns/tasks/llmTaskRunner';
+import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import {
   createExecutionRunSnapshotLease,
   executionRunContributionSnapshotUnavailable,
@@ -128,6 +136,7 @@ import type {
 import { omitExecutionRunRoleCompositionContext, startExecutionRun } from './startExecutionRun';
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { buildExecutionRunTranscriptCall, buildPromotedSideQuestionTranscriptResult } from './executionRunTranscriptPublisher';
 import type { ExecutionRunSessionStateTarget } from './sessionStateDelivery';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract } from './executionRunBridgeContract';
@@ -373,7 +382,7 @@ async function prepareExecutionRunManagerStartParams(
     requesterWorkAttributionV1: params.requesterWorkAttributionV1,
     ...(offeredModel ? { nativeOfferedModel: offeredModel } : {}),
   };
-  delete prepared.replay;
+  if (params.intent !== 'side_question') delete prepared.replay;
 
   return prepared as ExecutionRunManagerStartParams;
 }
@@ -1132,7 +1141,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const controller = this.controllers.get(runId);
     const transcriptSettled = options && 'transcriptSettled' in options ? options.transcriptSettled : null;
     if (transcriptSettled && controller !== transcriptSettled) return;
-    const state = transcriptSettled ? null : this.captureRetainedState(runId);
+    const alreadyRetained = options && 'alreadyRetained' in options;
+    const state = transcriptSettled || alreadyRetained ? null : this.captureRetainedState(runId);
     if (state) {
       void this.enqueueMarkerWrite(runId, () => retainExecutionRunState(state)).catch(() => {
         logger.warn('[EXECUTION RUN] Run checkpoint unavailable', { runId, code: 'execution_run_state_unavailable' });
@@ -1550,15 +1560,23 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         && (controller.workflowRunId || controller.workflowObservation?.workflowRunId)
         ? controller : undefined;
     };
-    // Machine readers bind the admitted invocation's private Account holder;
-    // Session readers already capture their original parent and stay unchanged.
-    const accountSnapshotResolver = Object.hasOwn(opts, 'resolveAccountSettingsSnapshot')
+    // An attached Run with captured requester custody must use the requesting Account.
+    const attachedRequester = scope === 'session_owned' ? run?.executionAuthorization : undefined;
+    const requesterCustody = readRequesterAccountActionContext(attachedRequester);
+    const usesSessionAccount = hasInstalledRuntimeAccountCustody(undefined, attachedRequester);
+    const sessionAccountSnapshotResolver = Object.hasOwn(opts, 'resolveAccountSettingsSnapshot')
       ? opts.resolveAccountSettingsSnapshot
       : this.bindInvocationAccountSettingsSnapshot(opts.projectLaunchContext?.ingress);
+    // Both direct Provider launch and the daemon service check this snapshot's
+    // Account scope before opening the selected credential.
+    const accountSnapshotResolver = usesSessionAccount ? sessionAccountSnapshotResolver
+      : requesterCustody ? Object.assign(async () => requesterCustody.savedSecretOperationContext.readSnapshot(), {
+        readOperationContext: () => requesterCustody.savedSecretOperationContext,
+      }) : undefined;
     // The Machine's purpose resolver selects from its installed Account. The
     // admitted requester must own that Account before a detached Run can use it.
-    const canUseInstalledAccount = scope === 'session_owned'
-      || (run && this.runtimeAccountId && resolveExecutionRunRequesterAccountId(run) === this.runtimeAccountId);
+    const canUseInstalledAccount = usesSessionAccount && (scope === 'session_owned'
+        || (run && this.runtimeAccountId && resolveExecutionRunRequesterAccountId(run) === this.runtimeAccountId));
     const resolveManagedPurposeBindingIntentSelection = canUseInstalledAccount ? this.resolveManagedPurposeBindingIntentSelection : undefined;
     const runtime = createExecutionRunBridgeRuntime({
       nativeSandbox: opts.nativeSandbox,
@@ -1604,7 +1622,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       modelSelectionSource: opts.modelSelectionSource,
       onEffectiveEngine: (engine) => {
         const run = opts.runId ? this.runs.get(opts.runId) : null;
-        if (run) this.runs.set(run.runId, { ...run, effectiveEngine: engine });
+        if (run) {
+          const meta = run.structuredMeta;
+          this.runs.set(run.runId, { ...run, effectiveEngine: engine,
+            ...(meta?.kind === 'side_question.v1' && meta.payload && typeof meta.payload === 'object' ? { structuredMeta: {
+              ...meta, payload: { ...meta.payload, ...engine },
+            } } : {}),
+          });
+        }
       },
       ...(opts.modelSelection ? { modelSelection: opts.modelSelection } : {}),
       ...(opts.teamCredentialModel ? { teamCredentialModel: opts.teamCredentialModel } : {}),
@@ -1749,7 +1774,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // Keep its private requester ports with the existing runtime lifetime,
     // including cold resume; currentness still checks the admitted authority.
     const releaseRequester = opts.projectLaunchContext?.forRunLifetime ? undefined
-      : readRequesterAccountActionContext(opts.projectLaunchContext?.ingress?.callerInputAuthorization)?.retain();
+      : (requesterCustody ?? readRequesterAccountActionContext(opts.projectLaunchContext?.ingress?.callerInputAuthorization))?.retain();
     const retainedRuntime = releaseRequester ? withExecutionRunHostRuntimeCleanup(runtime, releaseRequester) : runtime;
     // Preserve runtime accessors and the host's pending-permission projection.
     return Object.create(retainedRuntime, {
@@ -2539,6 +2564,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
   }
 
+  async readAppliedBackendTarget(sessionId: string): Promise<ExecutionRunManagerStartParams['backendTarget'] | undefined> {
+    const host = this.sessionInteractionHost;
+    if (host?.session.sessionId !== sessionId) return;
+    const applied = await host.readAppliedChildSelection?.({ waitForReady: true });
+    if (applied?.status === 'applied') return readBackendTargetRefV2(applied.backendTarget);
+  }
+
   async start(params: ExecutionRunManagerStartParams): Promise<ExecutionRunStartResult> {
     return await this.startWithRetainedRuntime(params);
   }
@@ -2810,6 +2842,100 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         } : this.admitStart,
         recoverRetainedRuns: retained ? undefined : this.recoverRetainedRuns.bind(this),
         params: preparedParams,
+        resolveSideQuestionNativeFork: (current, parent, callbacks) => {
+          if (parent?.status !== 'applied' || !current.sessionId) return;
+          const metadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
+          if (!metadata?.path) return;
+          const agentId = resolveExecutionRunRuntimeBackendId(current.runnerAgentTarget ?? current.backendTarget);
+          const parentAgentId = resolveExecutionRunRuntimeBackendId(readBackendTargetRefV2(parent.backendTarget));
+          const definition = resolution.engineRegistry?.contributions.agentDefinitionsById.get(agentId)?.richDefinition?.definition;
+          const verdict = evaluateNativeForkEligibility({
+            agentId: parentAgentId, metadata, forkPoint: { type: 'latest' },
+            sessionCapabilities: readAgentSessionCapabilities(definition),
+            run: {
+              parent: { agentId: parentAgentId, connectedServices: parent.connectedServices },
+              child: { agentId, connectedServices: current.connectedServices },
+              acpOnly: isAcpForkEligibleForAgent({ agentId: parentAgentId, metadata }),
+              workspaceMatches: (current.cwd ?? this.cwd) === metadata.path,
+              usesProviderModel: usesExecutionRunProviderModel(parent) || usesExecutionRunProviderModel(current),
+            },
+          });
+          if (verdict.strategy !== 'native') return;
+          const providerSessionId = readProviderSessionIdSessionState(metadata).value;
+          if (providerSessionId) return {
+            source: { sessionId: current.sessionId, providerSessionId, cwd: metadata.path },
+            runtimeDescriptorV1: readRuntimeDescriptorV1FromMetadata(metadata) ?? undefined,
+            ...callbacks,
+          };
+        },
+        resolveSideQuestionReplaySeed: async (current, authorization) => {
+          const replay = current.replay;
+          const sessionId = current.sessionId;
+          if (replay?.kind !== 'side_question.v1' || !sessionId) return;
+          const requester = readRequesterAccountActionTransportContext(authorization);
+          if (!requester) throw createExecutionRunCodedError('requester_account_context_unavailable', 'Side question context requires the asking Account');
+          const requesterSettings = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext
+            ?? (authorization?.binding.accountId === this.runtimeAccountId ? accountSnapshotResolver?.readOperationContext?.() : undefined);
+          const settings = replay.strategy === 'summary_plus_recent' ? requesterSettings?.readSnapshot()?.settings : undefined;
+          const summaryRunner = settings?.sessionReplaySummaryRunnerV1;
+          const cwd = current.cwd ?? this.cwd;
+          const renderInvocation = replay.transcriptAccess && current.permissionMode === 'read_only'
+            ? buildSessionTranscriptRetrievalInvocation({
+                agentId: resolveExecutionRunRuntimeBackendId(current.runnerAgentTarget ?? current.backendTarget),
+                sessionId: current.sessionId,
+                directory: cwd,
+              })
+            : null;
+          const seeded = await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => resolveReplaySeedDraft({
+            credentials: requester.credentials,
+            resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${requester.credentials.token}` }),
+            cwd,
+            source: { kind: 'side_question', sessionId: current.sessionId },
+            strategy: replay.strategy,
+            maxSeedChars: replay.maxSeedChars,
+            recentMessagesCount: null,
+            candidateLimit: configuration.replaySeedCandidateLimit,
+            summaryRunner,
+            ...(summaryRunner && settings && requesterSettings ? {
+              summaryExecution: {
+                credentials: requester.credentials,
+                signal: current.signal,
+                deps: {
+                  readCandidates: () => readLlmTaskRunnerCandidatesOnThisMachine({
+                    credentials: requester.credentials,
+                    savedSecretOperationContext: requesterSettings,
+                    signal: current.signal,
+                  }, settings),
+                  executeStart: async (input, context) => {
+                    // The summary is a bounded child of the admitted ask on this host.
+                    const { createExecutionRunRpcActionExecutor } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
+                    const { resolveExecutionRunPolicy } = await import('@/agent/executionRuns/policy/executionRunPolicy');
+                    return await createExecutionRunRpcActionExecutor({
+                      manager: this,
+                      policy: resolveExecutionRunPolicy(),
+                      isExecutionRunsEnabled: () => true,
+                      context: {
+                        sessionId, cwd,
+                        serverId: authorization?.binding.serverIdentityId,
+                        serverUrl: requester.serverHttpBaseUrl,
+                        runtimeAccountId: this.runtimeAccountId,
+                        attachedRequesterAuthorization: authorization,
+                        resolveAccountSettings: () => settings,
+                      },
+                    }).execute('execution.run.start', input, context);
+                  },
+                },
+              },
+            } : {}),
+            ...(renderInvocation ? { retrieval: { sessionId: current.sessionId, renderInvocation } } : {}),
+          }));
+          if (seeded.status === 'seeded') return seeded.seedDraft;
+          if (seeded.status === 'no_source_dialog') return;
+          const reason = seeded.status === 'unavailable' ? seeded.reason ?? seeded.status : seeded.status;
+          throw Object.assign(createExecutionRunCodedError('execution_run_context_unavailable', reason), {
+            details: { reason },
+          });
+        },
         ...(finalizeStartParamsForRuntime ? { finalizeStartParamsForRuntime } : {}),
         resolveAccountSettingsSnapshot: accountSnapshotResolver,
         childSelectionContext: {
@@ -4080,6 +4206,29 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       : { ok: false, errorCode: 'permission_request_not_found', error: 'Permission request not found' };
   }
 
+  private async promoteRun(runId: string): Promise<ExecutionRunActionResult> {
+    await this.enqueueMarkerWrite(runId, async () => {
+      const run = this.runs.get(runId);
+      if (!run || run.promoted) return;
+      await this.sendAcp(this.parentProvider, buildExecutionRunTranscriptCall({ ...run, promoted: true }));
+      // Finish can settle while the call enters custody. Whoever observes the
+      // terminal state and promotion first owns the one result publication.
+      const current = this.captureRetainedState(runId)!;
+      if (current.status !== 'running') {
+        await this.sendAcp(this.parentProvider, buildPromotedSideQuestionTranscriptResult(current), {
+          localId: current.terminalOccurrenceId ?? `${current.callId}:result`,
+          ...(current.resumeHandle ? { meta: { happierExecutionRun: { resumeHandle: current.resumeHandle } } } : {}),
+        });
+      }
+      // From here a concurrent finish owns the result and queues its retained
+      // state behind this write. An active Run keeps the mark between turns.
+      this.runs.set(runId, { ...this.runs.get(runId)!, promoted: true });
+      await retainExecutionRunState({ ...current, promoted: true });
+      this.emitPublicStateUpdated(runId, { alreadyRetained: true });
+    });
+    return { ok: true, result: { runId, promoted: true } };
+  }
+
   async applyAction(
     runId: string,
     params: ExecutionRunActionParams,
@@ -4212,6 +4361,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(this.materializeReviewHostAction ? { materializeReviewHostAction: this.materializeReviewHostAction } : {}),
         ...(this.reviewComments ? { reviewComments: this.reviewComments } : {}),
         ...(opts?.reviewRoundCapture ? { reviewRoundCapture: opts.reviewRoundCapture } : {}),
+        promoteRun: this.promoteRun.bind(this),
         applyReviewNarrationAction: async (actionId, input) => {
           const enqueue = this.sessionInteractionHost?.session.enqueueSessionUserMessageWithDisposition;
           if (run?.sessionId !== null && !enqueue) return { ok: false, errorCode: 'execution_run_host_action_unavailable', error: 'Canonical Session Pending admission is unavailable' };

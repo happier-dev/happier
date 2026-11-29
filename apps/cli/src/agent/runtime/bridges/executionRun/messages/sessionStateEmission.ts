@@ -7,7 +7,7 @@ import type { AgentMessageHandler, SessionId } from '@/agent/core/AgentMessage';
 import type { ExecutionRunParentSessionPermissionRequestEnvelope } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
-import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import type { ExecutionRunState } from '../executionRunTypes';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -172,6 +172,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   onModelOutput?: () => void;
 }>): AgentMessageHandler {
+  const sideQuestionMeta = projectSideQuestionTranscriptMeta(args.runs.get(args.runId));
   const publishTranscriptFact = (provider: ACPProvider, body: ACPMessageData, opts?: Parameters<ExecutionRunTranscriptPublisher>[2]): void => {
     const source = args.ctrl.backend.toolNormalizationSource;
     const publicationOptions = source ? { ...opts, toolNormalizationSource: source } : opts;
@@ -529,8 +530,11 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
           const delta = nextStreamText.slice(prevStreamText.length);
           if (delta.length > 0) {
             streamWriter.appendAssistantDelta(delta, { sidechainId: args.sidechainId,
-              ...(inputTurn ? { meta: { runtimeTurnId: inputTurn.turnId,
-                happierExecutionRunInputTurnV1: projectExecutionRunInputTurn(inputTurn) } } : {}),
+              ...(sideQuestionMeta || inputTurn ? { meta: {
+                ...sideQuestionMeta,
+                ...(inputTurn ? { runtimeTurnId: inputTurn.turnId,
+                  happierExecutionRunInputTurnV1: projectExecutionRunInputTurn(inputTurn) } : {}),
+              } } : {}),
             });
           }
         } else {

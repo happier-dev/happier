@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { isReviewRunStartActionIdV1 } from '../actionIds.js';
+import { isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './definition.js';
 import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
@@ -142,6 +142,7 @@ export function preprocessRunStartConnectedServicesInput(raw: ExecutionRunStartA
 }
 
 export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
   // Action callers use the canonical permission-intent vocabulary. The
   // execution-run RPC retains its historical wire tokens, so this shared
   // Action-boundary schema projects `safe-yolo` → `workspace_write` once,
@@ -179,6 +180,7 @@ export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend
 })));
 
 export const ExecutionRunStartPluginInputSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
   // Trusted plugins share the public Action contract; do not let them carry
   // a second, unnormalized permission-mode vocabulary into execution runs.
   permissionMode: ExecutionRunActionPermissionModeSchema,
@@ -224,7 +226,7 @@ export const ExecutionRunGetInputSchema = lazyZodSchema(() => (<T extends z.ZodM
 })));
 
 export const DetachedExecutionRunSendInputSchema = lazyZodSchema(() => z.strictObject({
-  sessionId: z.null(),
+  sessionId: z.nullable(z.string().check(z.minLength(1))),
   runId: z.string().check(z.minLength(1)),
   message: z.string().check(z.minLength(1)),
   localInputId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -240,6 +242,10 @@ export const DetachedExecutionRunSendInputSchema = lazyZodSchema(() => z.strictO
     });
   }
 })));
+
+export const ExecutionRunStopInputSchema = lazyZodSchema(() => z.extend(ExecutionRunIdInputSchema, {
+  sideQuestion: z.optional(z.literal(true)),
+}));
 
 export const ExecutionRunEnsureInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   resume: z.optional(z.boolean()),
@@ -337,7 +343,7 @@ export type ExecutionRunActionSpecs = readonly [
   ExecutionRunActionSpec<'execution.run.stream.start', typeof ExecutionRunStreamStartInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamStartResponseSchema>>,
   ExecutionRunActionSpec<'execution.run.stream.read', typeof ExecutionRunStreamReadInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamReadResponseSchema>>,
   ExecutionRunActionSpec<'execution.run.stream.cancel', typeof ExecutionRunStreamCancelInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamCancelResponseSchema>>,
-  ExecutionRunActionSpec<'execution.run.stop', typeof ExecutionRunIdInputSchema, typeof ExecutionRunStopResponseSchema>,
+  ExecutionRunActionSpec<'execution.run.stop', typeof ExecutionRunStopInputSchema, typeof ExecutionRunStopResponseSchema>,
   ExecutionRunActionSpec<'execution.run.cancel_turn', ExecutionRunScopedInputSchema<typeof ExecutionRunCancelTurnRequestSchema>, typeof ExecutionRunCancelTurnResponseSchema>,
   ExecutionRunActionSpec<'execution.run.action', typeof ExecutionRunActionInputSchema, typeof StrictJsonValueSchema>,
   ExecutionRunActionSpec<'execution.run.permission.respond', typeof ExecutionRunPermissionRespondInputSchema, z.ZodMiniObject<{ ok: z.ZodMiniLiteral<true> }, z.core.$strict>>,
@@ -359,6 +365,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     placements: [],
     bindings: {
       rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+      rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_START_V1],
       voiceClientToolName: 'startExecutionRun',
       mcpToolName: 'execution_run_start',
     },
@@ -530,8 +537,8 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.send', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Send to detached execution run',
-    description: 'Send a message to a detached execution run on the selected Machine. Requires sessionId: null. Session-owned runs use session.message.send with a recipient.',
+    title: 'Send to execution run',
+    description: 'Send to a detached run or continue a promoted side question using its Session id and resume: true. Other Session-owned runs use session.message.send with a recipient.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_SEND, mcpToolName: 'execution_run_send' },
@@ -545,9 +552,9 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       rpc: true,
       },
     inputHints: {
-      title: 'Send to detached run',
+      title: 'Send to execution run',
       fields: [
-        { path: 'sessionId', title: 'Detached scope (null)', widget: 'text', required: true },
+        EXECUTION_RUN_SESSION_SCOPE_HINT,
         { path: 'runId', title: 'Run id', widget: 'text', required: true },
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
@@ -711,11 +718,15 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   {
     id: 'execution.run.stop', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     originalExecution: { machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: input => {
+      const stop = ExecutionRunStopInputSchema.safeParse(input);
+      return stop.success && stop.data.sessionId !== null && stop.data.sideQuestion === true;
+    },
     title: 'Stop execution run',
     description: `Stop one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: ['run_card', 'run_list'],
-    bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, voiceClientToolName: 'stopExecutionRun', mcpToolName: 'execution_run_stop' },
+    bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1], voiceClientToolName: 'stopExecutionRun', mcpToolName: 'execution_run_stop' },
     sideEffectClass: 'write',
     examples: {
       voice: { argsExample: '{"sessionId":"{{sessionId}}","runId":"run_123"}' },
@@ -737,7 +748,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         ],
 	    },
 	    outputSchema: ExecutionRunStopResponseSchema,
-	    inputSchema: ExecutionRunIdInputSchema,
+	    inputSchema: ExecutionRunStopInputSchema,
 	  } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.cancel_turn', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
@@ -765,13 +776,15 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     id: 'execution.run.action', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     requesterAccountContentDemandForInput: input => {
       const action = ExecutionRunActionInputSchema.safeParse(input);
-      return action.success && action.data.sessionId === null && isReviewRunStartActionIdV1(action.data.actionId);
+      return action.success && (action.data.sessionId === null
+        ? isReviewRunStartActionIdV1(action.data.actionId)
+        : action.data.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID);
     },
     title: 'Apply execution run action',
     description: `Apply an action to one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: ['run_card'],
-    bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, voiceClientToolName: 'actionExecutionRun', mcpToolName: 'execution_run_action' },
+    bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1], voiceClientToolName: 'actionExecutionRun', mcpToolName: 'execution_run_action' },
     sideEffectClass: 'write',
     examples: {
       voice: { argsExample: '{"sessionId":"{{sessionId}}","runId":"run_123","actionId":"voice_agent.commit","input":{"maxChars":1200}}' },

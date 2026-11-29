@@ -125,6 +125,7 @@ export interface QueryOptions extends ClaudeRemoteAdvancedOptions {
     permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'dontAsk' | 'auto';
     continue?: boolean;
     resume?: string;
+    forkSession?: boolean;
     strictMcpConfig?: boolean;
     settingSources?: readonly ClaudeSettingSourceV2[];
     canCallTool?: CanCallToolCallback;

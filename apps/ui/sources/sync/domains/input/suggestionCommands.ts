@@ -3,6 +3,9 @@
  * Reads commands directly from session metadata storage
  */
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readLastSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
+import type { SessionSideQuestionTarget } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 import Fuse from 'fuse.js';
 import { evaluateAgentSessionCompactionAvailability, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { AgentSessionCompactionCapability, AgentSessionCompactionAvailabilityV1 } from '@happier-dev/protocol/plugins/agents';
@@ -25,6 +28,7 @@ export interface CommandItem {
     /** Search-only aliases that must not change a collision row's displayed spelling. */
     searchTerms?: readonly string[];
     promptInvocation?: PromptInvocationSuggestionMetadata;
+    sideQuestionRecall?: SessionSideQuestionTarget;
     /** Controller-admitted Action carried through the incumbent slash picker. */
     pluginContributedAction?: PluginContributedActionDescriptor;
 }
@@ -35,6 +39,7 @@ export interface SearchOptions {
     compactionAvailability?: AgentSessionCompactionAvailabilityV1;
     /** Admitted Account catalog value; absence is not permission to read Settings. */
     invocations?: PromptInvocationsV1 | null;
+    accountScope?: ServerAccountScope;
     nativeCommands?: readonly Pick<CommandItem, 'command' | 'description'>[];
     limit?: number;
     threshold?: number;
@@ -269,6 +274,17 @@ export async function searchCommands(
     // Get commands from session metadata (no caching)
     const commands = getCommandsFromSession(sessionId, contributedActions, options.nativeCommands, options.invocations, options.compaction, options.compactionAvailability);
     
+    const sideQuestionTarget = sessionId && options.accountScope ? { sessionId, scope: options.accountScope } : null;
+    if (sideQuestionTarget && readLastSessionSideQuestion(sideQuestionTarget)) {
+        commands.unshift({
+            key: 'last-side-question',
+            command: 'btw',
+            description: 'Last side question',
+            searchTerms: ['last side question'],
+            sideQuestionRecall: sideQuestionTarget,
+        });
+    }
+
     // If query is empty, return all commands
     if (!query || query.trim().length === 0) {
         return commands.slice(0, limit);

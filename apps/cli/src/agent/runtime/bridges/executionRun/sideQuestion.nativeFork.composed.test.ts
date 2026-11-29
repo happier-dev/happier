@@ -1,0 +1,254 @@
+import { expect, it, vi } from 'vitest';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime.js';
+import { managedServiceHandle } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit.js';
+import { createExecutionRunProviderRefusal } from './errors';
+import { createNativeAgentSessionExecutionRunHostRuntime } from './nativeAgentExecutionRun';
+import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
+import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
+
+const parentResume = { nativeResumeIdentityV1: { v: 1 as const, vendorResumeId: 'parent-conversation' } };
+const replay = { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 4000, transcriptAccess: false } as const;
+const guestAccountId = 'guest-account';
+const guestToken = `header.${Buffer.from(JSON.stringify({ sub: guestAccountId })).toString('base64url')}.signature`;
+
+it('issues one OpenCode server fork through the native Run adapter without preparing Replay', async () => {
+  const controller = new AbortController();
+  const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+    agent: { id: 'opencode' }, signal: controller.signal });
+  const requests: string[] = [];
+  const server = managedServiceHandle({ baseUrl: 'http://opencode.test',
+    async request({ method = 'GET', pathAndQuery }) {
+      const path = new URL(pathAndQuery, 'http://opencode.test').pathname;
+      requests.push(`${method} ${path}`);
+      const response = path === '/global/health' ? Response.json({ healthy: true, version: '1.18.25' })
+        : method === 'POST' && path === '/session/ses-parent/fork' ? Response.json({ id: 'ses-child' })
+          : method === 'PATCH' && path === '/session/ses-child' ? new Response(null, { status: 204 })
+            : new Response(null, { status: 404 });
+      return { ok: response.ok, status: response.status, statusText: response.statusText,
+        headers: Object.fromEntries(response.headers), body: response.body };
+    },
+  });
+  const opened = vi.fn();
+  const prepareReplay = vi.fn<() => Promise<void>>();
+  const host = createNativeAgentSessionExecutionRunHostRuntime({ runtime, supportsResume: true,
+    generationSignal: controller.signal,
+    lease: { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode', localAgentId: 'opencode',
+      occurrenceId: 'opencode-fork-run', isCurrent: () => true },
+    options: { cwd: '/repo', runId: 'opencode-fork-run', scope: 'session_owned', backendId: 'opencode', permissionMode: 'read_only',
+      configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} },
+      start: { intent: 'side_question', runClass: 'bounded', retentionPolicy: 'resumable', sideQuestionNativeFork: {
+        source: { sessionId: 'parent-session', providerSessionId: 'ses-parent', cwd: '/repo' },
+        runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: {
+          backendMode: 'server', serverBaseUrl: 'http://opencode.test', serverBaseUrlExplicit: true,
+        } },
+        onOpened: opened, prepareReplay,
+      } },
+    },
+    createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({
+      services: { ...services, logger: { debug() {}, info() {}, warn() {}, error() {} },
+        connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; },
+          watch(_purpose, listen) { listen({ kind: 'resync', authorityChanged: false }); return { dispose() {} }; } },
+        managedServices: { ...services.managedServices, supervise: async () => server } },
+      signal, dispose: async () => undefined,
+    }),
+  });
+  try {
+    await host.provisionRuntime();
+    expect(requests.filter(request => request.endsWith('/fork'))).toEqual(['POST /session/ses-parent/fork']);
+    expect(requests).not.toContain('POST /session');
+    expect(opened).toHaveBeenCalledOnce();
+    expect(prepareReplay).not.toHaveBeenCalled();
+  } finally {
+    await host.dispose();
+    controller.abort();
+  }
+});
+
+async function admitGuest(fixture: AdmittedSessionRunFixture, caller?: 'agent-session') {
+  const attribution = fixture.requesterWorkAttributionV1;
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-side-question', binding: {
+    accountId: guestAccountId, custodianAccountId: attribution.accountId, admittedMachineRole: 'use',
+    authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+    serverIdentityId: 'fixture-home', machineId: attribution.machineId, installationId: attribution.installationId,
+    actionId: 'execution.run.start', requestId: 'side-question', requestEnvelopeDigest: 'a'.repeat(43),
+    target: { kind: 'machine', machineId: attribution.machineId },
+    ...(caller === 'agent-session' ? {
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'asking-agent-session', starterDepth: 1, turnDepth: 2 },
+        sourceTurnId: 'asking-turn', callerPermissionMode: 'read-only', workspaceWrites: 'deny', requestId: 'side-question' },
+      sessionActionSource: { machineId: attribution.machineId, installationId: attribution.installationId },
+    } : {}),
+  } });
+  const requester = await admitRequesterAccountActionContext({ authorization, credentials: { token: guestToken, encryption: null },
+    serverId: attribution.serverId, serverIdentityId: 'fixture-home', serverHttpBaseUrl: fixture.serverHttpBaseUrl,
+    isCurrent: async () => true });
+  if (!requester) throw new Error('Guest requester custody was refused');
+  return requester;
+}
+
+it.each(['person', 'agent-session'] as const)('opens the admitted parent conversation once for a guest %s without reading Replay pages', async caller => {
+  const replayPages: string[] = [];
+  await withAdmittedSessionRun({
+    fork: true, resume: true, directOwner: true,
+    parentMetadata: { nativeResumeIdentityV1: { v: 1, vendorResumeId: 'parent-conversation' } },
+    replayTranscript: { guestToken, rows: [], observeRead: path => {
+      if (/\/messages\b/.test(path)) replayPages.push(path);
+    } },
+    run: async fixture => {
+      const guest = await admitGuest(fixture, caller === 'agent-session' ? caller : undefined);
+      try {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const started = await fixture.start({
+          intent: 'side_question', instructions: 'What is the current task?', retentionPolicy: 'ephemeral',
+          requesterExecutionAuthorization: guest.authorization,
+          requesterWorkAttributionV1: { ...fixture.requesterWorkAttributionV1, accountId: guestAccountId },
+          launchOrigin: { kind: 'session', sessionId: fixture.session.sessionId }, modelSelection: undefined, connectedServices: undefined,
+          replay,
+        });
+        const bridge = fixture.bridge!;
+        await Promise.race([native.waitForInputs(1), bridge.waitForTerminal(started.runId)]);
+        expect(bridge.getPublic(started.runId)?.error).toBeUndefined();
+        expect(native.opens.map(({ kind, configuration, ...open }) => ({
+          kind, model: configuration?.model.value, ...('source' in open ? { source: open.source } : {}),
+        }))).toMatchObject([{ kind: 'fork', model: 'parent-applied-model', source: {
+          sessionId: fixture.session.sessionId, providerSessionId: 'parent-conversation',
+        } }]);
+        expect(replayPages).toEqual([]);
+        expect(bridge.getPublic(started.runId)).toMatchObject({ sideQuestionContextMode: 'native_fork' });
+        native.complete('The current task is to answer this question.', 'provider-observed-model');
+        await bridge.waitForTerminal(started.runId);
+        expect(bridge.getPublic(started.runId)).toMatchObject({ sideQuestionEffectiveModelId: 'provider-observed-model' });
+        expect(bridge.getStructuredMeta(started.runId)).toMatchObject({
+          kind: 'side_question.v1', payload: { contextMode: 'native_fork', agentId: expect.any(String), modelId: 'provider-observed-model' },
+        });
+      } finally {
+        await guest.dispose();
+      }
+    },
+  });
+});
+
+it.each(['model_not_granted', 'provider_endpoint_auth_required'] as const)(
+  'does not dispatch Replay after the typed native-open refusal %s', async (code) => {
+  await withAdmittedSessionRun({
+    fork: true, directOwner: true,
+    parentMetadata: { nativeResumeIdentityV1: { v: 1, vendorResumeId: 'parent-conversation' } },
+    run: async fixture => {
+      const refusal = createProviderErrorV1(code, { requestId: 'provider-refusal-test' });
+      fixture.nativeOpen.mockRejectedValueOnce(createExecutionRunProviderRefusal(refusal));
+      const started = await fixture.start({
+        intent: 'side_question', modelSelection: undefined, connectedServices: undefined,
+        replay: { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: false },
+      });
+      const bridge = fixture.bridge!;
+      await bridge.waitForTerminal(started.runId);
+      expect(bridge.getPublic(started.runId)).toMatchObject({
+        status: 'failed', error: { code, providerError: refusal },
+      });
+      expect(fixture.nativeOpen.mock.calls.map(([open]) => open.kind)).toEqual(['fork']);
+      expect(fixture.readHomeBoundary().filter(({ operation }) => /^GET .*\/messages\b/.test(operation))).toEqual([]);
+    },
+  });
+});
+
+it('does not dispatch Replay if the Run stops while the native fork is opening', async () => {
+  const opening = Promise.withResolvers<void>();
+  const pendingFork = Promise.withResolvers<never>();
+  await withAdmittedSessionRun({
+    fork: true, directOwner: true, parentMetadata: parentResume,
+    run: async fixture => {
+      fixture.nativeOpen.mockImplementationOnce(() => {
+        opening.resolve();
+        return pendingFork.promise;
+      });
+      const started = await fixture.start({ intent: 'side_question', modelSelection: undefined, connectedServices: undefined, replay });
+      const bridge = fixture.bridge!;
+      try {
+        await opening.promise;
+        const stopping = bridge.stop(started.runId);
+        await bridge.waitForTerminal(started.runId);
+        pendingFork.reject(Object.assign(new Error('Native fork is unavailable'), { code: 'agent_session_fork_unavailable' }));
+        await stopping;
+        expect(bridge.getPublic(started.runId)).toMatchObject({ status: 'cancelled' });
+        expect(fixture.nativeOpen.mock.calls.map(([open]) => open.kind)).toEqual(['fork']);
+        expect(fixture.readHomeBoundary().filter(({ operation }) => /^GET .*\/messages\b/.test(operation))).toEqual([]);
+      } finally {
+        pendingFork.reject(new Error('Test disposed'));
+      }
+    },
+  });
+});
+
+it('opens one fresh conversation when native reports that it could not create a child', async () => {
+  await withAdmittedSessionRun({
+    fork: true, directOwner: true,
+    parentMetadata: { nativeResumeIdentityV1: { v: 1, vendorResumeId: 'parent-conversation' } },
+    run: async fixture => {
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open).mockRejectedValueOnce(
+        Object.assign(new Error('Native fork is unavailable'), { code: 'agent_session_fork_unavailable' }),
+      );
+      const started = await fixture.start({ intent: 'side_question', modelSelection: undefined, connectedServices: undefined });
+      const bridge = fixture.bridge!;
+      await Promise.race([native.waitForInputs(1), bridge.waitForTerminal(started.runId)]);
+      expect(bridge.getPublic(started.runId)?.error).toBeUndefined();
+      expect(fixture.nativeOpen.mock.calls.map(([open]) => open.kind)).toEqual(['fork', 'create']);
+      expect(native.inputs).toHaveLength(1);
+      expect(bridge.getPublic(started.runId)).toMatchObject({ sideQuestionContextMode: 'none' });
+      native.complete('I answered with the information available.');
+      await bridge.waitForTerminal(started.runId);
+      expect(bridge.getStructuredMeta(started.runId)).toMatchObject({
+        kind: 'side_question.v1', payload: { contextMode: 'none' },
+      });
+    },
+  });
+});
+
+it.each(['provider-bound parent', 'ACP-only parent', 'changed account route'] as const)('uses the asking Account to Replay a %s', async reason => {
+  const reads: Array<{ path: string; authorization: string | undefined }> = [];
+  await withAdmittedSessionRun({
+    directOwner: true, fork: true,
+    ...(reason === 'changed account route' ? { parentConnectedServices: { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'parent-account' },
+    } } } : {}),
+    parentMetadata: {
+      ...parentResume,
+      ...(reason === 'ACP-only parent' ? { agentRuntimeCapabilitiesV1: {
+        sessionCapabilities: { sessionListing: 'unsupported', sessionRollback: { conversation: 'unsupported' },
+          sessionFork: { conversation: 'supported', fromMessage: 'unsupported', protocol: 'acp' } },
+      } } : {}),
+      ...(reason === 'provider-bound parent' ? { modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: {
+        agentTargetKey: 'agent:test.c42.attribution/agent', providerConnectionId: 'parent-provider', modelId: 'parent-applied-model',
+      } } } : {}),
+    },
+    replayTranscript: { guestToken, rows: [{ id: 'parent-message', seq: 1, createdAt: 1, sidechainId: null,
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'This is parent conversation context.' } } } }],
+      observeRead: (path, authorization) => reads.push({ path, authorization }) },
+    run: async fixture => {
+      const guest = await admitGuest(fixture);
+      try {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const started = await fixture.start({ intent: 'side_question', requesterExecutionAuthorization: guest.authorization, replay });
+        const bridge = fixture.bridge!;
+        await Promise.race([native.waitForInputs(1), bridge.waitForTerminal(started.runId)]);
+        expect(bridge.getPublic(started.runId)?.error).toBeUndefined();
+        expect(native.opens.map(({ kind }) => kind)).toEqual(['create']);
+        expect(JSON.stringify(native.inputs[0])).toContain('This is parent conversation context.');
+        expect(reads.filter(({ path }) => /\/messages\b/.test(path))).toEqual([
+          { path: expect.any(String), authorization: `Bearer ${guestToken}` },
+        ]);
+        expect(bridge.getPublic(started.runId)).toMatchObject({ sideQuestionContextMode: 'replay' });
+        native.complete('I answered with Replay.');
+        await bridge.waitForTerminal(started.runId);
+        expect(bridge.getStructuredMeta(started.runId)).toMatchObject({ kind: 'side_question.v1', payload: { contextMode: 'replay' } });
+      } finally {
+        await guest.dispose();
+      }
+    },
+  });
+});

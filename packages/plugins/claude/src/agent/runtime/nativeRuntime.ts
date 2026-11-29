@@ -82,7 +82,7 @@ import {
   isClaudeUltracodeSupportedModelId,
   resolveClaudeEffortForModel,
 } from './reasoningEffort.js';
-import { probeClaudeSupportsEffortRaw, probeClaudeSupportsSystemPromptSnapshotOffRaw, probeClaudeSupportsStartupInstructionsRaw } from '../preflight/models.js';
+import { probeClaudeInstalledSupportRaw } from '../preflight/models.js';
 
 export {
   claudeExternalSessionsContribution,
@@ -240,8 +240,8 @@ export function createClaudeNativeSessionOpener(openers: Readonly<{
   };
 }
 
-export async function resolveClaudeInstalledEffortSupport(input: Parameters<ClaudeInstalledLaunchControlSupportResolver>[0]) {
-  return await probeClaudeSupportsEffortRaw({
+async function readClaudeInstalledLaunchSupport(input: Parameters<ClaudeInstalledLaunchControlSupportResolver>[0]) {
+  return await probeClaudeInstalledSupportRaw({
     exec: input.context.services.exec,
     cwd: input.request.cwd,
     timeoutMs: 5_000,
@@ -252,16 +252,8 @@ export async function resolveClaudeInstalledEffortSupport(input: Parameters<Clau
   });
 }
 
-export async function resolveClaudeInstalledSystemPromptSnapshotOffSupport(input: Parameters<ClaudeInstalledLaunchControlSupportResolver>[0]) {
-  return await probeClaudeSupportsSystemPromptSnapshotOffRaw({
-    exec: input.context.services.exec,
-    cwd: input.request.cwd,
-    timeoutMs: 5_000,
-    env: resolveClaudeNativeBaseLaunchEnvironment({
-      launchEnvironment: input.request.launchEnvironment,
-      exec: input.context.services.exec,
-    }),
-  });
+export async function resolveClaudeInstalledEffortSupport(input: Parameters<ClaudeInstalledLaunchControlSupportResolver>[0]) {
+  return (await readClaudeInstalledLaunchSupport(input)).supportsEffort;
 }
 
 function diagnostic(code: string, message: string, error?: unknown): PluginDiagnosticData {
@@ -817,7 +809,8 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     runtimeCapabilities: {
       sessionCapabilities: {
         ...AGENT_DEFINITION.core.sessionCapabilities,
-        compaction: readClaudeSessionCompactionCapability(unifiedPromptAcceptanceOperations ? 'unifiedTerminal' : 'agentSdk'),
+        ...AGENT_DEFINITION.core.runtimeKinds.byKind[unifiedPromptAcceptanceOperations ? 'unifiedTerminal' : 'agentSdk']
+          .overrides.sessionCapabilities,
       },
       ...(unifiedPromptAcceptanceOperations ? { localControl: { supported: false } } : {}),
       backend: { session: { media: { acceptsImageInput: { supported: acceptsClaudeImageInput(operations) } } } },
@@ -1328,27 +1321,38 @@ export function createClaudeNativeRuntime(
 ): Extract<AgentRuntime, { sessions: unknown }> {
   const goals = createClaudeNativeGoalControl();
   const skillCatalog = createClaudeSessionSkillCatalog();
-  const openSession = async (
-    request: AgentSessionOpenRequest,
-    context: AgentSessionRuntimeContext,
-  ): Promise<AgentSessionRuntime> => {
-    if (request.kind !== 'fork' && request.startupInstructions
-      && !await probeClaudeSupportsStartupInstructionsRaw({
-        exec: context.services.exec, cwd: request.cwd, timeoutMs: 5_000,
-        env: resolveClaudeNativeBaseLaunchEnvironment({
-          launchEnvironment: request.launchEnvironment, exec: context.services.exec,
-        }),
-      })) {
+  const resolveLaunchControls = async (
+    input: Parameters<ClaudeInstalledLaunchControlSupportResolver>[0],
+    needsStartupInstructions = false,
+  ) => {
+    const installed = needsStartupInstructions || !options.resolveSupportsEffort || !options.resolveSupportsSystemPromptSnapshotOff
+      ? await readClaudeInstalledLaunchSupport(input)
+      : undefined;
+    if (needsStartupInstructions && !installed?.supportsStartupInstructions) {
       throw new PluginError({
         code: 'agent_session_startup_instructions_unsupported', retryable: false,
         message: 'Installed Claude cannot apply file-based startup instructions on resume.',
       });
     }
+    if (installed && !options.resolveSupportsEffort && !options.resolveSupportsSystemPromptSnapshotOff) {
+      return {
+        supportsEffort: installed.supportsEffort,
+        supportsSystemPromptSnapshotOff: installed.supportsSystemPromptSnapshotOff,
+      };
+    }
     const [supportsEffort, supportsSystemPromptSnapshotOff] = await Promise.all([
-      (options.resolveSupportsEffort ?? resolveClaudeInstalledEffortSupport)({ request, context }),
-      (options.resolveSupportsSystemPromptSnapshotOff ?? resolveClaudeInstalledSystemPromptSnapshotOffSupport)({ request, context }),
+      options.resolveSupportsEffort?.(input) ?? installed?.supportsEffort ?? false,
+      options.resolveSupportsSystemPromptSnapshotOff?.(input) ?? installed?.supportsSystemPromptSnapshotOff ?? false,
     ]);
-    const operations = await options.openSession({ request, context, supportsEffort, supportsSystemPromptSnapshotOff });
+    return { supportsEffort, supportsSystemPromptSnapshotOff };
+  };
+  const openSession = async (
+    request: AgentSessionOpenRequest,
+    context: AgentSessionRuntimeContext,
+  ): Promise<AgentSessionRuntime> => {
+    const launchControls = await resolveLaunchControls({ request, context },
+      request.kind !== 'fork' && Boolean(request.startupInstructions));
+    const operations = await options.openSession({ request, context, ...launchControls });
     const releaseGoals = goals.bind(request.sessionId, operations);
     const catalogBinding = skillCatalog.bind(request);
     const releaseControls = () => { releaseGoals(); catalogBinding.dispose(); };
@@ -1380,12 +1384,9 @@ export function createClaudeNativeRuntime(
     if (options.openExecutionRunConversation) {
       return await options.openExecutionRunConversation({ request, context });
     }
-    const [supportsEffort, supportsSystemPromptSnapshotOff] = await Promise.all([
-      (options.resolveSupportsEffort ?? resolveClaudeInstalledEffortSupport)({ request, context }),
-      (options.resolveSupportsSystemPromptSnapshotOff ?? resolveClaudeInstalledSystemPromptSnapshotOffSupport)({ request, context }),
-    ]);
+    const launchControls = await resolveLaunchControls({ request, context });
     return await openClaudeNativeAgentSdkExecutionRunConversation({
-      request, context, supportsEffort, supportsSystemPromptSnapshotOff,
+      request, context, ...launchControls,
     });
   };
   const runtime: AgentRuntime = {
@@ -1447,18 +1448,16 @@ export function createClaudeNativeRuntime(
   return runtime;
 }
 
-function providerSessionId(request: AgentSessionOpenRequest): string | null {
-  if (request.kind === 'resume') return request.providerSessionId;
-  if (request.kind === 'fork') return request.source.providerSessionId;
-  return null;
-}
-
 async function openClaudeNativeAgentSdkSession(input: Readonly<{
   request: AgentSessionOpenRequest;
   context: AgentSessionRuntimeContext;
   supportsEffort?: boolean;
   supportsSystemPromptSnapshotOff?: boolean;
 }>): Promise<ClaudeNativeSessionOperations> {
+  if (input.request.kind === 'fork' && input.request.source.target) {
+    throw new PluginError({ code: 'claude_native_point_fork_unsupported', retryable: false,
+      message: 'Claude Agent SDK supports conversation forks only.' });
+  }
   const sdkContext = createClaudeNativeAgentSdkContext(input.context);
   const launchSettings = await resolveClaudeNativeLaunchSettings({
     settings: input.context.services.settings.forScope({ kind: 'account' }),
@@ -1507,7 +1506,9 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
     ...(input.request.providerBinding
       ? { providerModel: input.request.providerBinding.model }
       : {}),
-    initialProviderSessionId: providerSessionId(input.request),
+    ...(input.request.kind === 'fork'
+      ? { forkSourceProviderSessionId: input.request.source.providerSessionId }
+      : { initialProviderSessionId: input.request.kind === 'resume' ? input.request.providerSessionId : null }),
     happierSessionId: input.request.sessionId,
     mcpServers: input.request.mcpServers,
     mcpToolPolicy: input.request.mcpToolPolicy,
@@ -1589,6 +1590,4 @@ export const createClaudeAgentRuntime = (_context: Parameters<AgentRuntimeFactor
     // The unified terminal runtime loads only when it is selected (P03-CODE-COVERAGE).
     openUnifiedTerminalSession: async (input) => (await import('./terminal/unified/nativeSession.js')).openClaudeNativeUnifiedTerminalSession(input),
   }),
-  resolveSupportsEffort: resolveClaudeInstalledEffortSupport,
-  resolveSupportsSystemPromptSnapshotOff: resolveClaudeInstalledSystemPromptSnapshotOffSupport,
 });

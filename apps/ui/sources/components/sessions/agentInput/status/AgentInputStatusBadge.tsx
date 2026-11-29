@@ -73,6 +73,20 @@ export function AgentInputStatusBadge(props: AgentInputStatusBadgeProps) {
             accessibilityLabel={props.accessibilityLabel}
             accessibilityHint={props.accessibilityHint}
             accessibilityState={props.accessibilityState}
+            {...(props.dismiss ? {
+                dismiss: {
+                    label: props.dismiss.label,
+                    onPress: props.dismiss.onPress,
+                    icon: (
+                        <Icon
+                            name="x"
+                            size={HAPPIER_COMPOSER_STATUS_BADGE_METRICS.dismissIconSize}
+                            color={theme.colors.text.secondary}
+                        />
+                    ),
+                    ...(props.testID ? { testID: `${props.testID}:dismiss` } : {}),
+                },
+            } : {})}
             testID={props.testID}
         />
     );

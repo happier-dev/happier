@@ -469,7 +469,7 @@ export type MachineConnectionActionResultById = {
             runId: string;
             callId: string;
             sidechainId: string;
-            intent: 'agent' | 'delegate' | 'memory_hints' | 'plan' | 'review' | 'scm_commit_message' | 'scm_diff_summary' | 'task' | 'voice_agent';
+            intent: 'agent' | 'delegate' | 'memory_hints' | 'plan' | 'review' | 'scm_commit_message' | 'scm_diff_summary' | 'side_question' | 'task' | 'voice_agent';
             backendTarget: {
                 kind: 'backend';
                 backendId: string;

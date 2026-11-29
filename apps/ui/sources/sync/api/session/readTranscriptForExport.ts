@@ -1,10 +1,12 @@
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { isSideQuestionTranscriptCallId } from '@happier-dev/protocol/execution/runs/index';
 import { serializeTranscript, type TranscriptExportFormat } from './serializeTranscript';
 import { runSessionMessagesPagePipeline, type SessionMessagesEncryption } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { log } from '@/log';
+import { readTranscriptExecutionRunToolFields } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
 
 export type HostedTranscriptExport = Readonly<{
     sessionId: string;
@@ -62,8 +64,20 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
     const state = createReducer();
     const messages = reducer(state, pages.reverse().flat(), null, [], { mainHistoryStartLoaded: true }).messages;
     const includeSubagents = params.includeSubagents !== false;
+    // A side question's marker is the transcript projection of its promotion.
+    const promotedSidechains = new Set<string>();
+    if (includeSubagents) {
+        for (const message of messages) {
+            if (message.kind !== 'tool-call' || message.tool.name !== 'SubAgentRun') continue;
+            const fields = readTranscriptExecutionRunToolFields(message.tool);
+            if (fields.intent === 'side_question' && fields.sidechainId) promotedSidechains.add(fields.sidechainId);
+        }
+    }
     const sidechainMessages = includeSubagents
-        ? Array.from(state.sidechains.keys()).flatMap(sidechainId => projectSidechainMessages(state, sidechainId))
+        ? Array.from(state.sidechains.keys()).flatMap(sidechainId =>
+            isSideQuestionTranscriptCallId(sidechainId) && !promotedSidechains.has(sidechainId)
+                ? []
+                : projectSidechainMessages(state, sidechainId))
         : [];
     if (params.seqs) {
         const wanted = new Set(params.seqs);

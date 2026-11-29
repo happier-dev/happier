@@ -1,6 +1,7 @@
 import type {
     ExecutionRunActionRequest,
     ExecutionRunActionResponse,
+    ExecutionRunSendRequest,
     ExecutionRunEnsureRequest,
     ExecutionRunEnsureResponse,
     ExecutionRunEnsureOrStartRequest,
@@ -22,6 +23,7 @@ import {
     ExecutionRunGetResponseSchema,
     ExecutionRunListResponseSchema,
     ExecutionRunStartResponseSchema,
+    ExecutionRunSendResponseSchema,
     ExecutionRunStartFailureDetailsV1Schema,
     withExecutionRunStartFailureDetails,
 } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -275,10 +277,11 @@ function ensureExecutionRunUserMessageAllowed(sessionId: string): { ok: false; e
 function notifyExecutionRunMutationSuccess(
     sessionId: string,
     serverId: string,
+    runId: string,
     response: ExecutionRunStopResponse | ExecutionRunActionResponse,
 ): void {
     if (response && typeof response === 'object' && (response as any).ok === true) {
-        notifyExecutionRunActivity({ serverId, sessionId });
+        notifyExecutionRunActivity({ serverId, sessionId }, { runId });
     }
 }
 
@@ -343,7 +346,7 @@ export async function sessionExecutionRunStart(
         if (!parsed.success) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunActivity({ serverId, sessionId });
+        notifyExecutionRunActivity({ serverId, sessionId }, { runId: parsed.data.runId });
         return parsed.data;
     } catch (error) {
         const { details: normalizedDetails, ...failure } = normalizeActionExecutorThrownError(error, 'execution.run.rpc',
@@ -379,7 +382,7 @@ export async function sessionExecutionRunStop(
         if (!response || typeof response !== 'object' || (response as any).ok !== true) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunMutationSuccess(sessionId, serverId, response);
+        notifyExecutionRunMutationSuccess(sessionId, serverId, request.runId, response);
         return response;
     } catch (error) {
         return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
@@ -407,7 +410,7 @@ export async function sessionExecutionRunCancelTurn(
         if (!response || typeof response !== 'object' || (response as { ok?: unknown }).ok !== true) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunActivity({ serverId, sessionId });
+        notifyExecutionRunActivity({ serverId, sessionId }, { runId: request.runId });
         return response;
     } catch (error) {
         return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
@@ -436,7 +439,7 @@ export async function sessionExecutionRunEnsure(
         if (!response || typeof response !== 'object' || (response as { ok?: unknown }).ok !== true) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunActivity({ serverId, sessionId });
+        notifyExecutionRunActivity({ serverId, sessionId }, { runId: request.runId });
         return response;
     } catch (error) {
         return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
@@ -522,12 +525,37 @@ export async function sessionExecutionRunAction(
         if (!response || typeof response !== 'object' || typeof (response as any).ok !== 'boolean') {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunMutationSuccess(sessionId, serverId, response);
+        notifyExecutionRunMutationSuccess(sessionId, serverId, request.runId, response);
         return response;
     } catch (error) {
         return {
             ok: false,
             ...normalizeActionExecutorThrownError(error, 'execution.run.rpc', 'execution_run_target_unavailable'),
         };
+    }
+}
+
+export async function sessionExecutionRunSend(
+    sessionId: string,
+    request: ExecutionRunSendRequest,
+    opts?: Readonly<{ serverId?: string | null; scope?: ServerAccountScope; signal?: AbortSignal }>,
+) {
+    try {
+        const serverId = opts?.scope?.serverId ?? resolveExecutionRunSessionServerId(sessionId, opts?.serverId);
+        if (!serverId) return createExecutionRunHomeUnavailableResult();
+        const refusal = ensureExecutionRunUserMessageAllowed(sessionId);
+        if (refusal) return refusal;
+        const response = await executionRunSessionRpc<unknown, ExecutionRunSendRequest & { sessionId: string }>({
+            sessionId, serverId, scope: opts?.scope, signal: opts?.signal,
+            method: SESSION_RPC_METHODS.EXECUTION_RUN_SEND, payload: { ...request, sessionId },
+        });
+        const error = readErrorResponseShape(response);
+        if (error) return error;
+        const parsed = ExecutionRunSendResponseSchema.safeParse(response);
+        if (!parsed.success) return { ok: false as const, error: 'Unsupported response from session RPC' };
+        notifyExecutionRunMutationSuccess(sessionId, serverId, request.runId, { ...request, ...parsed.data });
+        return parsed.data;
+    } catch (error) {
+        return { ok: false as const, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc', 'execution_run_target_unavailable') };
     }
 }

@@ -5,13 +5,15 @@ import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES, defaultExecutionRunPermissionMode } from '../../executionRunActionPermissionMode.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
 import { normalizeId } from '../inputReading.js';
-import { completeActionResult } from '../resultProjection.js';
+import { completeActionResult, completeExecutionRunServiceActionResult } from '../resultProjection.js';
 import type { SubagentRefInputV1, SubagentStatusV1, SubagentLifecycleDetailV1 } from '../../../sessions/subagents/subagentRefV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult } from '../types.js';
-import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from '../../actionIds.js';
+import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
 import type { SubagentReadOperand } from '../../specs/session/subagents.js';
+import { readLlmTaskPermissionModeV1, resolveLlmTaskRunnerV1 } from '../../../llm/tasks/llmTaskRunnerSelection.js';
+import { parseBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 
 
 
@@ -19,6 +21,44 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
   startExecutionRunWithSelection: (sessionId: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[0], input: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[1], opts: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2], context: ActionExecutorContext) => ReturnType<NonNullable<ActionExecutorDeps['executionRunStart']>>;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, data, parsed, ctx, deps, startExecutionRunWithSelection } = inv;
+
+  if (actionId === SIDE_QUESTION_START_ACTION_ID) {
+    const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
+    if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
+    if (!deps.readSideQuestionLaunchPreferences) {
+      return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    }
+    const preferences = await deps.readSideQuestionLaunchPreferences(sessionId, ctx);
+    if ('ok' in preferences) return preferences;
+    const { runner, replay } = preferences;
+    const selection = 'mode' in runner ? null : resolveLlmTaskRunnerV1({ task: 'side_question', choice: runner, candidates: [] });
+    if (selection?.ok === false) {
+      return { ok: false, errorCode: selection.errorCode, error: selection.errorCode, details: selection };
+    }
+    const explicit = selection?.runner;
+    // An inherited runner follows the applied Session selection on its host.
+    const backendTarget = explicit ? parseBackendTargetKeyV2(explicit.modelSelection.agentTargetKey) : null;
+    if (explicit && !backendTarget) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
+    const options = buildExecutionRunCallOptions(ctx.authority, serverId, ctx.signal, undefined, preferences.machineId, undefined, undefined, ctx);
+    const result = await startExecutionRunWithSelection(sessionId, {
+      ...(backendTarget ? { backendTarget } : {}),
+      intent: 'side_question',
+      instructions: data.question,
+      launchOrigin: { kind: 'session' },
+      runClass: 'bounded',
+      retentionPolicy: 'resumable',
+      ioMode: 'streaming',
+      permissionMode: readLlmTaskPermissionModeV1('side_question', runner.permissionMode),
+      ...(explicit ? {
+        modelSelection: explicit.modelSelection,
+        connectedServices: explicit.connectedServices,
+        sessionConfigOptionOverrides: explicit.sessionConfigOptionOverrides,
+      } : {}),
+      replay,
+    }, options, ctx);
+    return completeExecutionRunServiceActionResult('execution.run.start', result);
+  }
 
       if (actionId === 'subagents.plan.start' || actionId === 'subagents.delegate.start' || actionId === 'voice_agent.start') {
         const detached = actionId === 'subagents.plan.start' && readRecord(data.target).kind === 'detached';

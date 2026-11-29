@@ -1,6 +1,8 @@
 import type { AcpCatalogRecordV1, AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
 import { ACP_REGISTRY_ICONS_MONOCHROME_V1 } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
@@ -23,18 +25,27 @@ function projectBrandMarks(record: AcpCatalogRecordV1 | null, previous: AcpCatal
         iconMonochrome: definition.origin?.kind === 'registry' && ACP_REGISTRY_ICONS_MONOCHROME_V1,
     }, previous?.brandMarks?.[definition.id])]));
 }
+/** The Settings scope and the Machine's credential scope can name the same Home by different identifiers. */
+export function resolveAcpCatalogScope(scope: ServerAccountScope): ServerAccountScope {
+    if (isEmbedWindowContext()) return scope;
+    const serverId = resolveServerProfileScopeIdForIdentifier(scope.serverId);
+    return serverId === scope.serverId ? scope : { ...scope, serverId };
+}
+
 export function subscribeAcpCatalogSnapshots(listener: () => void): () => void { listeners.add(listener); return () => { listeners.delete(listener); }; }
 export function getAcpCatalogSnapshot(scope: ServerAccountScope | null | undefined): AcpCatalogSnapshot | null {
-    return scope ? snapshots.get(serverAccountScopeKeySuffix(scope)) ?? null : null;
+    return scope ? snapshots.get(serverAccountScopeKeySuffix(resolveAcpCatalogScope(scope))) ?? null : null;
 }
-export function applyAcknowledgedAcpCatalog(scope: ServerAccountScope, record: AcpCatalogRecordV1, revision: number, current: boolean): void {
-    const previous = getAcpCatalogSnapshot(scope);
+export function applyAcknowledgedAcpCatalog(requestedScope: ServerAccountScope, record: AcpCatalogRecordV1, revision: number, current: boolean): void {
+    const scope = resolveAcpCatalogScope(requestedScope);
+    const key = serverAccountScopeKeySuffix(scope);
+    const previous = snapshots.get(key) ?? null;
     if (!canPublishCatalogReceipt({ current, revision, retainedRevision: previous?.revision })) return;
     const next: AcpCatalogSnapshot = { scope, catalog: loading, data: record, revision, stale: true,
         brandMarks: projectBrandMarks(record, previous),
         ...(previous?.cleanup ? { cleanup: previous.cleanup } : {}) };
     if (previous && sameStrictJsonValue(previous, next)) return;
-    snapshots.set(serverAccountScopeKeySuffix(scope), next);
+    snapshots.set(key, next);
     for (const listener of [...listeners]) listener();
 }
 /** A captured nonfocused read stands alone; observed domain refreshes withdraw older facts. */
@@ -47,10 +58,12 @@ export function isAcpCatalogCaptureCurrent(scope: ServerAccountScope,
         && (captured.revision !== 'absent' || current.revision === 'absent'
             && current.source === captured.source && current.sourceSettingsVersion === captured.sourceSettingsVersion);
 }
-export function applyAcpCatalogSnapshot(scope: ServerAccountScope, catalog: AcpCatalogSnapshotV1, current: boolean,
+export function applyAcpCatalogSnapshot(requestedScope: ServerAccountScope, catalog: AcpCatalogSnapshotV1, current: boolean,
     cleanup?: AcpCatalogCleanupV1, staleRead = false): void {
     if (!current || catalog.status === 'unavailable' && catalog.reason === 'scope-retired') return;
-    const previous = getAcpCatalogSnapshot(scope);
+    const scope = resolveAcpCatalogScope(requestedScope);
+    const key = serverAccountScopeKeySuffix(scope);
+    const previous = snapshots.get(key) ?? null;
     if ('revision' in catalog && typeof catalog.revision === 'number'
         && !canPublishCatalogReceipt({ current, revision: catalog.revision, retainedRevision: previous?.revision })) return;
     const withdraw = catalog.status === 'unavailable' && ['account-mode-mismatch', 'encryption-material-unavailable', 'unauthorized',
@@ -75,7 +88,7 @@ export function applyAcpCatalogSnapshot(scope: ServerAccountScope, catalog: AcpC
     const retainedCleanup = cleanup ?? previous?.cleanup;
     if (previous?.catalog === catalog && previous.data === data && previous.stale === stale && previous.revision === revision
         && JSON.stringify(previous.cleanup) === JSON.stringify(retainedCleanup)) return;
-    snapshots.set(serverAccountScopeKeySuffix(scope), Object.freeze({ scope, catalog, data, stale,
+    snapshots.set(key, Object.freeze({ scope, catalog, data, stale,
         brandMarks: projectBrandMarks(data, previous),
         revision,
         ...(retainedCleanup ? { cleanup: retainedCleanup } : {}) }));

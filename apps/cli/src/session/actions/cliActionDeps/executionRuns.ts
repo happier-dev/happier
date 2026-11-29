@@ -2,7 +2,7 @@ import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
 import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
-import { isReviewRunStartActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -471,13 +471,19 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
     },
-    detachedExecutionRunSend: async (sessionId, request, opts) =>
-      await callDetachedExecutionRunRpc(
-        sessionId,
-        SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
-        { ...request, sessionId },
-        opts,
-      ),
+    detachedExecutionRunSend: async (sessionId, request, opts) => {
+      if (sessionId === null) return await callDetachedExecutionRunRpc(
+        sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_SEND, { ...request, sessionId }, opts,
+      );
+      const transport = await resolveTransportForSession(sessionId, opts?.signal);
+      if (!transport.ok) return { ok: false, code: transport.code };
+      const { sendExecutionRunMessage } = await import('@/session/services/executionRuns');
+      return await sendExecutionRunMessage({
+        ...transport, token: params.token, sessionId: transport.sessionId,
+        ...sessionRpcAuthority('execution.run.send', opts), request: { ...request, sessionId: transport.sessionId },
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+    },
     executionRunEnsure: async (sessionId, request, opts) => {
       if (sessionId === null) {
         return await callDetachedExecutionRunRpc(
@@ -627,7 +633,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
-        ...executionRunAuthorityCeiling(opts),
+        ...(request.sideQuestion === true ? sessionRpcAuthority('execution.run.stop', opts) : executionRunAuthorityCeiling(opts)),
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
@@ -650,7 +656,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
-        ...executionRunAuthorityCeiling(opts),
+        ...(request.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID
+          ? sessionRpcAuthority('execution.run.action', opts) : executionRunAuthorityCeiling(opts)),
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });

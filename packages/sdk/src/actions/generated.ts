@@ -878,6 +878,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "skills.updates.apply",
   "subagents.delegate.start",
   "subagents.plan.start",
+  "subagents.side_question.start",
   "tasks.internal.create",
   "tasks.internal.edit",
   "tasks.internal.labels.clearColor",
@@ -3588,6 +3589,9 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly plan: Readonly<{
       readonly start: (input: PublicActionInputById["subagents.plan.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"subagents.plan.start">>;
+    }> ;
+    readonly sideQuestion: Readonly<{
+      readonly start: (input: PublicActionInputById["subagents.side_question.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"subagents.side_question.start">>;
     }> ;
   }> ;
   readonly tasks: Readonly<{
@@ -6660,6 +6664,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       },
       plan: {
         start: (input: PublicActionInputById["subagents.plan.start"], options?: ActionExecutionOptions) => execute("subagents.plan.start", input, options),
+      },
+      sideQuestion: {
+        start: (input: PublicActionInputById["subagents.side_question.start"], options?: ActionExecutionOptions) => execute("subagents.side_question.start", input, options),
       },
     },
     tasks: {

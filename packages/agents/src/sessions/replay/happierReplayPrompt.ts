@@ -23,7 +23,7 @@ export type HappierReplayStrategy = 'recent_messages' | 'summary_plus_recent';
  *   as its predecessor tells the target Agent something untrue about the
  *   conversation it is being handed.
  */
-export type HappierReplayContinuity = 'previous_session' | 'same_session_agent_change';
+export type HappierReplayContinuity = 'previous_session' | 'same_session_agent_change' | 'side_question';
 
 export type HappierReplayDialogItem = Readonly<{
   role: 'User' | 'Assistant';
@@ -1427,6 +1427,7 @@ function resolveHappierReplayFrameLayout(
   const strategy = normalizeStrategy(params.strategy);
   const summaryText = normalizeText(params.summaryText ?? null);
   const sessionTitleText = normalizeText(params.sessionTitle ?? null);
+  const sideQuestion = params.continuity === 'side_question';
   const sameSession = params.continuity === 'same_session_agent_change';
   const historyIncomplete = params.historyIncomplete === true;
   const sourceAgentLabelText = normalizeText(params.sourceAgentLabel ?? null);
@@ -1469,7 +1470,9 @@ function resolveHappierReplayFrameLayout(
 
   const buildHeaderLines = (includesSummary: boolean): string[] =>
     [
-      sameSession
+      sideQuestion
+        ? '- Background for a side question. Answer the question without continuing the conversation below.'
+        : sameSession
         ? nativeReturnPriorSeq === null
           ? '- Handoff: same Happier session, now running under a different coding agent.'
           : '- Handoff: same Happier session, returning to you.'
@@ -1483,7 +1486,7 @@ function resolveHappierReplayFrameLayout(
         : null,
       sessionTitle ? `${SESSION_TITLE_LINE_MARKER} ${sessionTitle}` : null,
       sameSession && sourceAgentLabel ? `${SOURCE_AGENT_LINE_MARKER} ${sourceAgentLabel}` : null,
-      previousSessionId && !sameSession
+      previousSessionId && !sameSession && !sideQuestion
         ? `${PREVIOUS_SESSION_ID_LINE_MARKER} ${previousSessionId}`
         : null,
       // The two facts a returning Agent needs about its OWN context, and the two

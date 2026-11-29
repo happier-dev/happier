@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1, SIDE_QUESTION_START_ACTION_ID, type ActionId } from '../actionIds.js';
 import { type ActionContextualDefaults } from '../contextualDefaults.js';
 
 
@@ -32,6 +32,7 @@ export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'review.explain_findings',
   'subagents.plan.start',
   'subagents.delegate.start',
+  SIDE_QUESTION_START_ACTION_ID,
   'voice_agent.start',
   'execution.run.start',
   'execution.run.list',

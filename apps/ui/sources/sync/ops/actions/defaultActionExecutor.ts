@@ -2598,6 +2598,18 @@ type VoiceActionExecutorBinding = Readonly<{
     // Host facts for the shared approval router: the person's settings (with the Source Control
     // preference) and installed Settings declarations' operations, classified like the built-ins.
     readActionsSettings: () => resolveExecutorActionsSettingsV1(readAccountSettingsSnapshot()),
+    readSideQuestionLaunchPreferences: async (sessionId, context) => {
+      if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+      const { target } = await readAccountSessionControlTarget(accountContext, sessionId, context.signal);
+      if (!target) return { ok: false, errorCode: 'execution_run_target_not_selected', error: 'execution_run_target_not_selected' };
+      const settings = readAccountSettingsSnapshot();
+      return {
+        machineId: target.machineId,
+        runner: settings.sideQuestionRunnerV1,
+        replay: { kind: 'side_question.v1', strategy: settings.sideQuestionReplayStrategy,
+          maxSeedChars: settings.sideQuestionReplayMaxSeedChars, transcriptAccess: settings.sideQuestionTranscriptAccess },
+      };
+    },
     readSettingsDeclarationOperation: anchor => {
       const settings = accountContext?.readLiveSettings();
       return settings ? readSettingsDeclarationOperation(anchor, settings) : undefined;

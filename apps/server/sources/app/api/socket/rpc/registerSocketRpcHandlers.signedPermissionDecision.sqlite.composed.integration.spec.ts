@@ -13,7 +13,7 @@ import {
   signExternalActionMachineRpcRequestV1,
   verifyExternalActionMachineRpcRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
   SOCKET_RPC_EVENTS,
   type SocketRpcRequestPayload,
@@ -27,6 +27,7 @@ import {
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import {
   createFakeSocket,
   createSocketRoomDiscoveryHarness,
@@ -57,10 +58,15 @@ describe('signed Session permission decision RPC admission', () => {
   });
 
   type Requester = 'present_user' | 'terminal';
+  const sideQuestionMethods = {
+    'execution.run.start': SESSION_RPC_METHODS.SIDE_QUESTION_START_V1,
+    'execution.run.stop': SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1,
+    'execution.run.action': SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1,
+  } as const;
 
   async function fixture(
     requester: Requester,
-    effectActionId: 'session.permission.respond' | 'session.message.send' = 'session.permission.respond',
+    effectActionId: 'session.permission.respond' | 'session.message.send' | keyof typeof sideQuestionMethods = 'session.permission.respond',
   ) {
     const account = await db.account.create({
       data: { publicKey: null, encryptionMode: 'plain' },
@@ -104,7 +110,10 @@ describe('signed Session permission decision RPC admission', () => {
         ? { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }
         : { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' },
     );
-    const target = { kind: 'session' as const, sessionId: session.id };
+    const sideQuestion = effectActionId !== 'session.permission.respond' && effectActionId !== 'session.message.send';
+    const target = sideQuestion
+      ? { kind: 'machine' as const, machineId: machine.id }
+      : { kind: 'session' as const, sessionId: session.id };
     const actionInput = effectActionId === 'session.message.send' ? {
       sessionId: session.id,
       message: 'Follow up',
@@ -135,11 +144,12 @@ describe('signed Session permission decision RPC admission', () => {
           computeExternalActionRequestEnvelopeDigestV1(envelope),
       }),
     );
-    const methodSuffix = RPC_METHODS.SESSION_PERMISSION_RESPOND;
-    const params = buildSessionPermissionRespondRpcParamsV1({
+    const methodSuffix = effectActionId === 'session.permission.respond' || effectActionId === 'session.message.send'
+      ? RPC_METHODS.SESSION_PERMISSION_RESPOND : sideQuestionMethods[effectActionId];
+    const params = methodSuffix === RPC_METHODS.SESSION_PERMISSION_RESPOND ? buildSessionPermissionRespondRpcParamsV1({
       id: 'tool-call-1',
       decision: 'allow',
-    });
+    }) : { runId: 'run-side-question' };
     // sessionRpc seals the requester's own credential for this exact Session RPC purpose.
     const authorization = sealExternalActionRequesterAccountContextV1({
       authorization: root,
@@ -261,6 +271,26 @@ describe('signed Session permission decision RPC admission', () => {
       signedPacket,
     };
   }
+
+  it.each(['execution.run.start', 'execution.run.stop', 'execution.run.action'] as const)(
+    'routes signed Side Question %s without a second routing read for placement',
+    async (actionId) => {
+      const f = await fixture('present_user', actionId);
+      const ack = vi.fn();
+      const requests: string[] = [];
+      const packet = f.signedPacket();
+      const stopObserving = observeSqliteRequests({ before: ({ model, action }) => { requests.push(`${model}.${action}`); } });
+      try {
+        await triggerSocketHandler(f.caller, SOCKET_RPC_EVENTS.CALL, packet, ack);
+      } finally {
+        stopObserving();
+      }
+      expect(ack).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
+      expect(f.forwarded).toHaveLength(1);
+      expect(f.forwarded[0]?.method).toBe(`${f.session.id}:${sideQuestionMethods[actionId]}`);
+      expect(requests.filter(request => request === 'Session.findUnique'), requests.join(' → ')).toHaveLength(4);
+    },
+  );
 
   it.each(['present_user', 'terminal'] as const)(
     'routes the approved %s replay to the Session publisher once',

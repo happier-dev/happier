@@ -20,13 +20,15 @@ import type { ExternalSessionHostOperationPortFactory } from '@/agent/runtime/re
 
 /** Controllable external Agent SDK boundary; host admission and lifecycle stay real. */
 export function createNativeSessionBoundary() {
+    type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string };
     const opens: AgentSessionOpenRequest[] = [];
     const inputs: AgentSessionSendRequest[] = [];
     const inputWaiters: Array<Readonly<{ count: number; resolve(): void }>> = [];
     const openWaiters: Array<Readonly<{ count: number; resolve(): void }>> = [];
     let disposal = Promise.resolve();
     let readDisposed = () => false;
-    let completeCurrent: ((text: string) => void) | undefined;
+    let emitCurrent: ((output: Output) => void) | undefined;
+    let completeCurrent: ((text: string, modelId?: string) => void) | undefined;
     return {
         opens,
         inputs,
@@ -51,9 +53,20 @@ export function createNativeSessionBoundary() {
             const base = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: Date.now() });
             readDisposed = () => disposed;
             disposal = new Promise<void>(resolve => { resolveDisposal = resolve; });
-            completeCurrent = text => {
+            emitCurrent = output => {
                 if (!currentInput) throw new Error('The external Agent has no admitted input');
                 const turnId = currentInput.delivery.turnId;
+                listener?.(output.kind === 'tool-call'
+                    ? { ...base(), kind: 'tool-call', turnId, toolCallId: 'fixture-tool', toolName: 'Read', input: { path: output.path } }
+                    : { ...base(), ...output, turnId, channel: 'assistant' });
+            };
+            completeCurrent = (text, modelId) => {
+                if (!currentInput) throw new Error('The external Agent has no admitted input');
+                const turnId = currentInput.delivery.turnId;
+                if (modelId) listener?.({ ...base(), kind: 'usage-observed', turnId,
+                    observationId: 'fixture-final-usage', source: 'provider', scope: 'turn_delta', modelId,
+                    tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
+                });
                 listener?.({ ...base(), kind: 'message-delta', turnId, channel: 'assistant', text });
                 listener?.({ ...base(), kind: 'turn-complete', turnId });
                 currentInput = null;
@@ -82,9 +95,13 @@ export function createNativeSessionBoundary() {
                 async dispose() { disposed = true; resolveDisposal(); },
             };
         },
-        complete(text = JSON.stringify({ summary: 'Completed.', deliverables: [] })) {
+        emit(output: Output) {
+            if (!emitCurrent) throw new Error('The external Agent has not opened');
+            emitCurrent(output);
+        },
+        complete(text = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string) {
             if (!completeCurrent) throw new Error('The external Agent has not opened');
-            completeCurrent(text);
+            completeCurrent(text, modelId);
         },
     };
 }

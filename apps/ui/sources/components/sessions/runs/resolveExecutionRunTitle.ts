@@ -23,6 +23,7 @@ export function resolveExecutionRunTitle(
         case 'review': return t('runPage.intentTitles.review');
         case 'plan': return t('runPage.intentTitles.plan');
         case 'delegate': return t('runPage.intentTitles.delegate');
+        case 'side_question': return t('runPage.intentTitles.sideQuestion');
         case 'scm_diff_summary': return t('runPage.intentTitles.scmDiffSummary');
         default: return unnamedFallback?.trim() || t('runPage.untitledRun');
     }

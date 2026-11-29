@@ -168,6 +168,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
 
     // Status-badge popover state (moved verbatim from the composer status container).
     const statusBadgeAnchorRef = React.useRef<any>(null);
+    const stripRowRef = React.useRef<any>(null);
     const [uncontrolledActiveKey, setUncontrolledActiveKey] = React.useState<string | null>(null);
     const activeStatusBadgeKey = props.activeStatusBadgeKey !== undefined
         ? props.activeStatusBadgeKey
@@ -365,7 +366,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     }
 
     return (
-        <View style={[instrumentStripStyles.root, contentInsetStyle]} onLayout={onLayout}>
+        <View ref={stripRowRef} style={[instrumentStripStyles.root, contentInsetStyle]} onLayout={onLayout}>
             {props.connectionStatus ? (
                 <Animated.View key={lineKey} testID="agent-input-connection-line" style={instrumentStripStyles.connectionGroup}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
@@ -421,8 +422,14 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             disabled={props.connectionStatus.secondaryAction.disabled}
                         />
                     ) : null}
-                    {/* Work items stand beside the status they qualify (0.2); the gauges keep the right. */}
-                    {workBadges.map(renderBadge)}
+                    {/* Work items stand beside the status they qualify (0.2); the gauges keep the right. They give way
+                        before the sentence, so a long side question never squeezes the Session's own status. */}
+                    {workBadges.map((badge) => (
+                        <View key={`work-${badge.key}`}
+                            style={[instrumentStripStyles.connectionWorkItem, badge.dismiss ? instrumentStripStyles.connectionWorkItemDismissible : null]}>
+                            {renderBadge(badge)}
+                        </View>
+                    ))}
                 </Animated.View>
             ) : workBadges.length > 0 ? (
                 <View style={instrumentStripStyles.connectionGroup}>{workBadges.map(renderBadge)}</View>
@@ -456,6 +463,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
             {activeStatusBadge?.renderPopover?.({
                 open: true,
                 anchorRef: statusBadgeAnchorRef,
+                rowRef: stripRowRef,
                 onRequestClose: closeStatusBadgePopover,
             })}
         </View>

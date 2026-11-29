@@ -1,7 +1,9 @@
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SIDE_QUESTION_START_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+
+import { openSessionSideQuestionFromComposer, startSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 
 import type { SessionComposerSendResolution } from './resolveSessionComposerSend';
 import type { ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
@@ -99,6 +101,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
   permissionMode: string | null;
   actionExecutor: SessionComposerActionExecutor;
   previousMessage?: string | null;
+  isSideQuestionRunning?: (runId: string) => boolean;
 
   setMessage: (text: string) => void;
   clearDraft: () => void;
@@ -210,6 +213,41 @@ export async function executeSessionComposerResolution(args: Readonly<{
 
   const actionId = args.resolved.actionId;
   const rest = args.resolved.rest;
+
+  if (actionId === SIDE_QUESTION_START_ACTION_ID) {
+    if (!accountScope) return true;
+    const target = { scope: accountScope, sessionId: args.sessionId };
+    const question = rest.trim();
+    if (!question) {
+      clearAcceptedComposer(args);
+      openSessionSideQuestionFromComposer(target);
+      return true;
+    }
+
+    args.setMessage('');
+    args.clearDraft();
+    const outcome = await startSessionSideQuestion(target, question, args.actionExecutor, {
+      context: ctx,
+      isCurrent: isAccountCurrent,
+      isRunRunning: args.isSideQuestionRunning,
+    });
+    if (outcome.kind === 'retired' || !isAccountCurrent()) return true;
+    if (outcome.kind === 'refused') {
+      restorePreviousComposerSnapshot(args);
+      return true;
+    }
+
+    args.clearSemanticDraftValues?.();
+    args.clearTransientInputState?.();
+    if (outcome.stopPrevious) {
+      const stopped = await outcome.stopPrevious;
+      if (isAccountCurrent()) {
+        const error = resolveActionExecutionFailureMessage(stopped, t('common.error'));
+        if (error) args.modalAlert(t('common.error'), error);
+      }
+    }
+    return true;
+  }
 
   if (actionId === 'session.fork') {
     args.setMessage('');

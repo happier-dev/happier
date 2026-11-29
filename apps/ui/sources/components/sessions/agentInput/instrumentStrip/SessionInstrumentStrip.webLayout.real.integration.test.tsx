@@ -349,3 +349,119 @@ describe('the composer status row, as a browser lays it out', () => {
     expect(layout.rect('plugin-checks').right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 });
+
+describe('the side question chip on a crowded phone status line (QA-1 pass 2, 2026-11-29)', () => {
+  const QUESTION = 'How does this offline fixture report admission?';
+  const frameOf = (testId: string) => host!.querySelector<HTMLElement>(`[data-testid="${testId}"] > [data-happier-hit-area="true"]`);
+
+  it('keeps the words a finger-wide target with their mark, and both hit areas reach 44 on the open sides', async () => {
+    const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+          <View testID="frame" style={{ width: 358, paddingTop: 40, paddingBottom: 40 }}>
+            <SessionInstrumentStrip
+              connectionStatus={{
+                text: 'Inactive (resumable)',
+                color: '#888',
+                dotColor: '#888',
+                action: { label: 'Ask Happier', onPress: () => {} },
+              }}
+              statusBadges={[
+                {
+                  key: 'side-question',
+                  placement: 'withStatus',
+                  label: QUESTION,
+                  testID: 'chip',
+                  tone: 'neutral',
+                  emphasis: 'prominent',
+                  icon: () => <View testID="chip-mark" style={{ width: 14, height: 14 }} />,
+                  dismiss: { label: 'Dismiss', onPress: () => {} },
+                  renderPopover: () => null,
+                },
+                { key: 'cli', label: 'CLI update required', tone: 'warning', emphasis: 'prominent', testID: 'cli', onPress: () => {} },
+              ]}
+            />
+          </View>
+        </HappierUiPlatformProvider>,
+      );
+    });
+    await measureWebLayout(host, { viewport: { width: 400, height: 300 }, texts: [QUESTION], settle: (replay) => act(replay) });
+    frameOf('chip:toggle')?.setAttribute('data-testid', 'toggle-hit');
+    frameOf('chip:dismiss')?.setAttribute('data-testid', 'dismiss-hit');
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 400, height: 300 },
+      texts: [QUESTION],
+      edgeProbeTestIds: ['toggle-hit', 'dismiss-hit'],
+    });
+    const toggle = layout.rect('chip:toggle');
+    const dismiss = layout.rect('chip:dismiss');
+    const mark = layout.rect('chip-mark');
+    // The words never shrink to a sliver: their target holds the mark inside it, at least a finger wide.
+    expect(toggle.width).toBeGreaterThanOrEqual(44);
+    expect(mark.right).toBeLessThanOrEqual(toggle.right + 0.5);
+    expect(dismiss.left).toBeGreaterThanOrEqual(toggle.right - 0.5);
+    // The drawn capsule stays 24 high; the hit areas reach 44 and are not clipped or covered on their open sides.
+    expect(toggle.height).toBeLessThanOrEqual(24.5);
+    const toggleHit = layout.rect('toggle-hit');
+    const dismissHit = layout.rect('dismiss-hit');
+    expect(toggleHit.height).toBeGreaterThanOrEqual(44 - 0.5);
+    expect(dismissHit.height).toBeGreaterThanOrEqual(44 - 0.5);
+    expect(dismissHit.width).toBeGreaterThanOrEqual(44 - 0.5);
+    expect(toggleHit.receivesPointerAtEdges).toMatchObject({ top: true, bottom: true });
+    expect(dismissHit.receivesPointerAtEdges).toMatchObject({ top: true, bottom: true });
+    // Every drawn target keeps its own taps: neither chip target nor the next instrument is covered by another's reach.
+    expect(toggle.receivesPointer).toBe(true);
+    expect(dismiss.receivesPointer).toBe(true);
+    expect(layout.rect('cli').receivesPointer).toBe(true);
+    // The two targets meet at the slot's edge and never overlap.
+    expect(dismissHit.left).toBeGreaterThanOrEqual(toggleHit.right - 0.5);
+  });
+});
+
+describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-29)', () => {
+  const QUESTION = 'How does the offline fixture report admission when the Machine comes back online after a long sleep, and which owner decides it?';
+
+  it('keeps the Session status whole and shortens the side question first', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: 358 }}>
+          <SessionInstrumentStrip
+            connectionStatus={{ text: 'Running', color: '#888', dotColor: '#888' }}
+            statusBadges={[{
+              key: 'side-question',
+              placement: 'withStatus',
+              label: QUESTION,
+              testID: 'chip',
+              tone: 'neutral',
+              emphasis: 'prominent',
+              dismiss: { label: 'Dismiss', onPress: () => {} },
+              renderPopover: () => null,
+            }]}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 400, height: 300 },
+      texts: ['Running', QUESTION],
+      settle: (replay) => act(replay),
+    });
+    const frame = layout.rect('frame');
+    const sentence = layout.rect('agent-input-connection-status-text');
+    const chip = layout.rect('chip');
+    // The Session's own status keeps its full words (its box holds all of its text); the question is what gives way.
+    expect(sentence.clipped).toBe(false);
+    expect(sentence.scrollWidth).toBeLessThanOrEqual(sentence.clientWidth + 1);
+    expect(layout.rect(`chip:toggle`).width).toBeGreaterThanOrEqual(44);
+    expect(chip.width).toBeGreaterThanOrEqual(66 - 0.5);
+    expect(chip.right).toBeLessThanOrEqual(frame.right + 0.5);
+    expect(chip.left).toBeGreaterThanOrEqual(sentence.right - 0.5);
+  });
+});

@@ -31,7 +31,7 @@ export async function getCommandSuggestions(
     // dispatcher already turns a rejected kind into "no rows plus one diagnostic"
     // (`suggestions.ts`), and it is the single place that decision belongs.
     const commands = await searchCommands(sessionId, searchTerm, {
-        ...(scope ? { invocations } : {}),
+        ...(scope ? { invocations, accountScope: scope } : {}),
         limit: options?.limit ?? 8,
         contributedActions: options?.contributedActions,
         ...(options?.compaction !== undefined ? { compaction: options.compaction } : {}),
@@ -43,8 +43,9 @@ export async function getCommandSuggestions(
         kind: 'slashCommand' as const,
         key: `cmd-${cmd.key ?? cmd.command}`,
         text: `/${cmd.command}`,
-        label: `/${cmd.command}`,
-        ...(cmd.description ? { description: cmd.description } : {}),
+        label: cmd.sideQuestionRecall ? cmd.description : `/${cmd.command}`,
+        ...(cmd.sideQuestionRecall ? { sideQuestionRecall: cmd.sideQuestionRecall } : {}),
+        ...(!cmd.sideQuestionRecall && cmd.description ? { description: cmd.description } : {}),
         rowHeight: COMMAND_SUGGESTION_ROW_HEIGHT,
         ...(cmd.promptInvocation ? { promptInvocation: { ...cmd.promptInvocation,
             ...(cmd.promptInvocation.targetServerId ? {} : scope ? { targetServerId: scope.serverId } : {}),

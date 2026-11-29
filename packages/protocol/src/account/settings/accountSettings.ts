@@ -61,7 +61,7 @@ import {
   readBackendTargetKeyV2,
   type BackendTargetRefV2Input,
 } from '../../backends/targets/backendTargetRefV2.js';
-import { LlmTaskRunnerChoiceV1Schema } from '../../llm/tasks/llmTaskRunnerConfigV1.js';
+import { LlmTaskRunnerChoiceV1Schema, LlmTaskRunnerConfigV1Schema } from '../../llm/tasks/llmTaskRunnerConfigV1.js';
 import { InstallableAutoUpdateModeSchema } from '../../installables/descriptor.js';
 import { ComputerUseByMachineIdV1Schema } from '../../computer/v1.js';
 import {
@@ -1382,6 +1382,13 @@ const ACCOUNT_DISPLAY_CATALOG_DEFINITIONS = {
     showChatCodeBlockWrapControls: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'code presentation'), trackAccountBoolean),
     wrapChatCodeBlocks: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'code presentation'), trackAccountBoolean),
     wrapLinesInDiffs: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'code presentation'), trackAccountBoolean),
+    sideQuestionRunnerV1: accountPreference(z.union([
+        z.strictObject({ v: z.literal(1), mode: z.literal('session'), permissionMode: z.optional(z.enum(['read_only', 'no_tools'])) }),
+        LlmTaskRunnerConfigV1Schema,
+    ]), { v: 1, mode: 'session' }, 'side questions', 64 * 1024),
+    sideQuestionReplayStrategy: accountPreference(z.enum(['recent_messages', 'summary_plus_recent']), 'recent_messages', 'side questions'),
+    sideQuestionReplayMaxSeedChars: accountPreference(HappierReplayWritableMaxSeedCharsSchema, 120000, 'side questions'),
+    sideQuestionTranscriptAccess: accountPreference(z.boolean(), true, 'side questions'),
     sessionReplayStrategy: withAccountSettingAnalytics(accountPreference(z.enum(['recent_messages', 'summary_plus_recent']), 'recent_messages', 'session replay'), trackAccountEnum),
     // Bounds come from the one Replay-budget owner. A stored value outside them
     // recovers to the default: a budget below the floor produced no seed at all.

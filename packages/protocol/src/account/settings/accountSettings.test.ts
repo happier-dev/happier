@@ -37,6 +37,11 @@ it('links agent nicknames by default and preserves an explicit opt-out', () => {
   expect(accountSettingsParse({ transcriptLinkAgentNames: false })).toHaveProperty('transcriptLinkAgentNames', false);
 });
 
+it('enables side question transcript access by default and preserves an explicit opt-out', () => {
+  expect(accountSettingsParse({}).sideQuestionTranscriptAccess).toBe(true);
+  expect(accountSettingsParse({ sideQuestionTranscriptAccess: false }).sideQuestionTranscriptAccess).toBe(false);
+});
+
 describe('recording Session-list privacy preference', () => {
   it('defaults retained settings to no hidden tags and retains deliberate Home-local choices', () => {
     expect(accountSettingsParse({}).sessionListHiddenTagIdsWhileRecording).toEqual({});

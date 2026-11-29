@@ -11,7 +11,8 @@ import { RPC_METHODS } from '../../../rpc/methods.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../../executor/sessionScope.js';
-import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from '../../actionIds.js';
+import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
+import { ExecutionRunStartResponseSchema } from '../../../execution/runs/responseSchemas.js';
 import { AgentActivityStatusV1Schema } from '../../../sessions/work/agentActivity/agentActivityStatusV1.js';
 
 const transcriptBeforeSeq = () => z.number().check(z.int(), z.minimum(1), z.maximum(Number.MAX_SAFE_INTEGER));
@@ -86,6 +87,24 @@ export const SubagentWatchSnapshotOutputSchema = lazyZodSchema(() => z.looseObje
 
 function createSubagentActionSpecs() {
   return Object.freeze([
+  {
+    id: SIDE_QUESTION_START_ACTION_ID,
+    executionPlacement: 'session',
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
+    title: 'Ask a side question',
+    description: 'Ask about this Session without interrupting the main conversation.',
+    sideEffectClass: 'write',
+    safety: 'safe',
+    approval: { result: 'none' },
+    placements: ['slash_command', 'agent_input_chips'],
+    slash: { tokens: ['/btw'] },
+    surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+    inputSchema: lazyZodSchema(() => z.strictObject({
+      sessionId: subagentId(),
+      question: z.string().check(z.trim(), z.minLength(1)),
+    })),
+    outputSchema: ExecutionRunStartResponseSchema,
+  } satisfies PreNormalizedActionSpec,
   {
     id: 'subagents.plan.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },

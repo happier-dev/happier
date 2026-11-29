@@ -10,6 +10,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1, PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1,
   PROJECT_EXECUTION_OUTPUT_READ_ACTION_ID_V1 } from '../../../../actions/operations/actionIdsV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
+import { isSignedSideQuestionSessionRpc, resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
 import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } from '../stream/v1.js';
 import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1, resolveMachineRpcGovernance, type MachineRpcGovernanceClassification } from './governanceV1.js';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '../../../managed/actionIdsV1.js';
@@ -948,6 +949,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'custodian_only'),
   serverRequired(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  ...serverRequiredRows([SESSION_RPC_METHODS.SIDE_QUESTION_START_V1, SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1, SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1],
+    'durable_session_write', 'Home relays the signed Side Question effect to the current Session publisher.', 'custodian_only'),
   serverRequired(SESSION_RPC_METHODS.SESSION_DELETE, 'destructive_or_recovery_mutation',
     'Detached conversation history deletion uses exact Machine admission and the retained Run requester owner.', 'use'),
   serverRequired(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, 'durable_session_write',
@@ -1192,6 +1195,11 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
   binding?: ExternalActionExecutionAuthorizationV1['binding'],
   selectedTarget?: Readonly<{ machineId: string; installationId: string }>,
   reviewedChild?: ReviewedActionChildHttpProofV1): string | null {
+  if (isSignedSideQuestionSessionRpc(method)) {
+    const actionId = resolveSocketRpcSessionAuthorization(method)?.actionId;
+    return binding?.actionId === actionId && binding?.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      ? actionId ?? null : null;
+  }
   if (binding && method === readSessionOperationGetRpcMethodV1(binding.actionId, binding.sessionActionOrigin)) {
     return binding.actionId;
   }

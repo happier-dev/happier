@@ -86,7 +86,11 @@ import { classifyMachineAvailabilityState, readMachineAvailabilityState } from "
 import { mintWorkspaceSyncSeedCarrier } from '@/app/machines/peer/mediation/mintWorkspaceSyncSeedCarrier';
 import { resolveSessionAccessForOperation, type SessionAccessOperationDecision } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
-import { isCurrentSessionInputMachineTargetInTx, readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import {
+    isCurrentSessionInputMachineTargetInTx,
+    readCurrentCommittedSessionInputMachineTargetForSessionInTx,
+    readCurrentCommittedSessionInputMachineTargetInTx,
+} from '@/app/session/messages/sessionInputAdmission';
 import { db } from "@/storage/db";
 import { readMachineAdmissionFactsInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx } from "@/app/machines/machineAccess";
 import { isMachineOperationSupportedForRequester, isRetainedMachineOperationRequest, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
@@ -1945,6 +1949,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     return;
                 }
                 const decision = await admitSessionRpc({
+                    verifiedExternalAction,
                     actorAccountId, credentialAccountId: params.userId,
                     sessionId, rule: sessionAuthorization, authentication: sessionRequestAuthentication,
                     tokenAuthentication: requestAuthentication, viewerPrincipal: viewer?.principal,
@@ -1962,9 +1967,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     return;
                 }
                 if (sessionAuthorization.routeToSessionOwnerDaemon) {
+                    const startsAgentWork = sessionAuthorization.startsAgentWork === true;
                     const session = await db.session.findUnique({
                         where: { id: sessionId },
-                        select: { accountId: true },
+                        select: { accountId: true, archivedAt: startsAgentWork, runtimeMachineTarget: startsAgentWork },
                     });
                     if (!session) {
                         callback?.(buildForbiddenRpcResponse());
@@ -1978,11 +1984,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         return;
                     }
                     sessionWriteTargetUserId = session.accountId;
-                    if (sessionAuthorization.startsAgentWork) {
+                    if (startsAgentWork) {
                         // Retaining a publisher lets its admitted turn finish; a new provider
                         // operation is a new admission under the Session owner's Machine grant.
-                        const target = await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionId, { admittedWork: true });
-                        if (target?.accountId !== session.accountId || !await hasCurrentSessionScopedMachineAccessInTx({ tx: db,
+                        const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(
+                            db, { ...session, id: sessionId }, { admittedWork: true });
+                        if (!target || !await hasCurrentSessionScopedMachineAccessInTx({ tx: db,
                             accountId: session.accountId, machineId: target.machineId, sessionId })) {
                             callback?.(buildForbiddenRpcResponse());
                             return;

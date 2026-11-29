@@ -4,6 +4,7 @@ import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/session
 
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 import { buildTranscriptTurnUnits } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
+import { projectTranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 import { buildTranscriptTurns } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import {
   insertTranscriptMarkers,
@@ -74,7 +75,7 @@ const turnDiff = (seq: number, turnId: string) =>
   });
 
 /** The rows both layouts hand to the marker stage: real turn grouping, then real unit decomposition. */
-function rowsFor(messages: readonly Message[]) {
+function rowsFor(messages: readonly Message[], planSteps?: Parameters<typeof buildTranscriptTurns>[0]['planSteps']) {
   const byId = Object.fromEntries(
     messages.map((message) => [message.id, message]),
   );
@@ -82,7 +83,8 @@ function rowsFor(messages: readonly Message[]) {
     messageIdsOldestFirst: messages.map((m) => m.id),
     messagesById: byId,
     groupToolCalls: true,
-    toolCallsGroupStrategy: 'consecutive_tools',
+    toolCallsGroupStrategy: planSteps ? 'by_plan_step' : 'consecutive_tools',
+    planSteps,
   });
   const rows = buildTranscriptTurnUnits({
     items: turns.map((turn) => ({ kind: 'turn' as const, id: turn.id, turn })),
@@ -102,6 +104,36 @@ const shape = (rows: readonly { kind: string; id: string }[]) =>
   );
 
 describe('transcript markers', () => {
+  it('groups a promoted side question with the active plan step and preserves the Worked for anchor', () => {
+    const messages = [user(1), agent(2), tool(3, 'Bash'), agent(5)];
+    const promotion = tool(4, 'SubAgentRun', { runId: 'question-run', intent: 'side_question', promoted: true });
+    const planSteps = projectTranscriptPlanSteps({
+      v: 1, backendId: 'claude', updatedAt: 10,
+      items: [{ id: 'todo:1', kind: 'todo', origin: 'vendor', status: 'active', title: 'Fix', updatedAt: 10, startedSeq: 2 }],
+    });
+    const busyRows = [messages[0]!, messages[1]!, messages[2]!, promotion];
+    const turns = buildTranscriptTurns({
+      messageIdsOldestFirst: busyRows.map(row => row.id),
+      messagesById: Object.fromEntries(busyRows.map(row => [row.id, row])),
+      groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps,
+    });
+    expect(turns[0]?.content).toContainEqual(expect.objectContaining({
+      kind: 'tool_calls', stepId: 'todo:1', toolMessageIds: ['m3', 'm4'],
+    }));
+    const turnEnds = projectTranscriptTurnEnds([{
+      turnId: 'busy-turn', status: 'completed', startedAt: 0, updatedAt: 9000, terminalAt: 9000,
+      transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 5, finalAssistantMessageSeq: 5 },
+    }]);
+    for (const transcript of [messages, [...busyRows, messages[3]!]]) {
+      const { rows, getMessageById } = rowsFor(transcript, planSteps);
+      const projected = insertTranscriptMarkers({
+        items: rows, getMessageById, sessionId: 's1', turnEnds, viewerScope: viewer, newDividerAfterSeq: null,
+      });
+      expect(projected.at(-1)).toMatchObject({ kind: 'transcript-marker' });
+      expect(projected.at(-2)).toMatchObject({ kind: 'message', messageId: 'm5' });
+    }
+  });
+
   it('projects settled turn anchors with the next running turn boundary', () => {
     const facts = projectTranscriptTurnEnds([
       { turnId: 'running', status: 'in_progress', startedAt: 10_000, updatedAt: 10_000,

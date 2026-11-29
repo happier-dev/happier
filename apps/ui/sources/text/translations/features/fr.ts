@@ -2591,7 +2591,7 @@ const llmTaskRunnerTranslations = {
         chooseMachine: 'Choisissez une machine pour voir ce qu’Auto sélectionne.',
         permissionTitle: 'Niveau d’autorisation',
         permission: { no_tools: 'Sans outils', read_only: 'Lecture seule', workspace_write: 'Peut modifier les fichiers', full: 'Accès complet' },
-        permissionDescription: { no_tools: 'Travaille uniquement à partir du texte fourni.', read_only: 'Peut aussi utiliser des outils qui ne modifient rien.', workspace_write: 'Peut modifier les fichiers du projet.', full: 'Peut utiliser tous les outils de l’agent.' },
+        permissionDescription: { no_tools: 'Travaille uniquement à partir du texte fourni.', read_only: 'Peut lire les fichiers et chercher dans le projet. Ne modifie jamais rien.', workspace_write: 'Peut modifier les fichiers du projet.', full: 'Peut utiliser tous les outils de l’agent.' },
     },
 } as const satisfies Pick<Record<llmTaskRunnerTranslations__SupportedLanguage, Shared_llmTaskRunnerTranslations.LlmTaskRunnerCopy>, "fr">;
 
@@ -14022,7 +14022,7 @@ type RunPageTranslations = Shared_runPageTranslations.RunPageTranslations;
 
 const runPageTranslations = { fr: {
         untitledRun: 'Exécution d’agent',
-        intentTitles: { review: 'Revue', plan: 'Plan', delegate: 'Tâche déléguée', scmDiffSummary: 'Résumé des modifications' },
+        intentTitles: { review: 'Revue', plan: 'Plan', delegate: 'Tâche déléguée', sideQuestion: 'Question à part', scmDiffSummary: 'Résumé des modifications' },
         thisMachine: 'cette machine',
         menu: {
             cancelResponse: 'Annuler cette réponse',

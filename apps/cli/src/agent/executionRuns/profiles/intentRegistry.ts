@@ -15,6 +15,7 @@ import type { ExecutionRunIntentProfile } from './ExecutionRunIntentProfile';
 import { ReviewProfile } from './review/ReviewProfile';
 import { PlanProfile } from './plan/PlanProfile';
 import { DelegateProfile } from './delegate/DelegateProfile';
+import { SideQuestionProfile } from './sideQuestion/SideQuestionProfile';
 import { VoiceAgentProfile } from './voiceAgent/VoiceAgentProfile';
 import { MemoryHintsProfile } from './memoryHints/MemoryHintsProfile';
 import { TaskProfile } from './task/TaskProfile';
@@ -33,6 +34,7 @@ const PROFILES: Record<ExecutionRunIntent, ExecutionRunIntentProfile> = {
   agent: AgentProfile,
   task: TaskProfile,
   voice_agent: VoiceAgentProfile,
+  side_question: SideQuestionProfile,
   memory_hints: MemoryHintsProfile,
   scm_commit_message: ScmCommitMessageProfile,
   scm_diff_summary: ScmDiffSummaryProfile,

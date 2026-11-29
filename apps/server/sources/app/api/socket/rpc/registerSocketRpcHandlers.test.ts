@@ -21,6 +21,8 @@ import {
     SESSION_SERVER_START_DAEMON_RPC_METHOD_V1,
     uiBrowserAutomationDispatchMethod,
 } from "@happier-dev/protocol";
+import { resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { admitSessionRpc } from './admitSessionRpc';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import { Server, type Socket } from "socket.io";
 import { watchSessionScopedMachineAccess } from "../sessionScopedBinding";
@@ -3917,7 +3919,41 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(targetEmitWithAck).not.toHaveBeenCalled();
     });
 
-    it("routes collaborator Run start to the owner daemon but keeps privileged Run controls owner-only", async () => {
+    it.each([
+        [SESSION_RPC_METHODS.SIDE_QUESTION_START_V1, 'execution.run.start'],
+        [SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1, 'execution.run.stop'],
+        [SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1, 'execution.run.action'],
+    ] as const)('admits only the exact signed present-person Side Question effect %s', async (method, actionId) => {
+        await retainSessionMachineFixture();
+        const rule = resolveSocketRpcSessionAuthorization(method);
+        expect(rule).toBeDefined();
+        if (!rule) throw new Error('Session RPC was not classified');
+        const { io } = createIo();
+        const authentication = { env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined };
+        const sessionId = 'sess_1';
+        const target = { kind: 'machine', machineId: 'machine-1' } as const;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-requester', binding: {
+            accountId: 'user-1', custodianAccountId: 'session-owner', admittedMachineRole: 'use',
+            authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+            serverIdentityId: 'fixture-home', machineId: target.machineId, installationId: 'installation-1',
+            actionId, requestId: 'side-question-control',
+            requestEnvelopeDigest: Buffer.alloc(32).toString('base64url'), target,
+        } });
+        const admission = { actorAccountId: 'user-1', credentialAccountId: 'session-owner', sessionId, rule,
+            authentication, tokenAuthentication: authentication, io };
+        const proof = { binding: authorization.binding, effectiveAuthority: 'present_user' as const,
+            effectActionId: actionId, sessionRpcTarget: { sessionId, machineId: target.machineId } };
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: proof })).resolves.toMatchObject({ status: 'allowed' });
+        await expect(admitSessionRpc(admission)).resolves.toMatchObject({ status: 'unavailable' });
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, effectiveAuthority: 'account_automation' } }))
+            .resolves.toMatchObject({ status: 'unavailable' });
+        await expect(admitSessionRpc({ ...admission, actorAccountId: 'another-member', verifiedExternalAction: proof }))
+            .resolves.toMatchObject({ status: 'unavailable' });
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, effectActionId: 'execution.run.cancel_turn' } }))
+            .resolves.toMatchObject({ status: 'unavailable' });
+    });
+
+    it("routes collaborator Run reads to the owner daemon and keeps unsigned Run starts and privileged controls owner-only", async () => {
         await retainSessionMachineFixture();
         const targetEmitWithAck = vi.fn().mockResolvedValue({ ok: true });
         const target = {
@@ -3942,11 +3978,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             method: startMethod,
             params: { instructions: "Review." },
         }, startCallback);
-        expect(inMock).toHaveBeenCalledWith(`rpc:session-owner:${startMethod}`);
-        expect(targetEmitWithAck).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
-            method: startMethod,
-            authorization: { kind: "session.write", sessionId: "sess_1" },
-        }));
+        expect(startCallback).toHaveBeenCalledWith(expect.objectContaining({ errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(inMock).not.toHaveBeenCalledWith(`rpc:session-owner:${startMethod}`);
         const readCallback = vi.fn();
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: readMethod, params: { runId: 'attached-run' } }, readCallback);
         expect(readCallback).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
@@ -3957,6 +3990,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         for (const method of [
             SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
             SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
+            SESSION_RPC_METHODS.SIDE_QUESTION_START_V1,
+            SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1,
+            SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1,
             SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START,
             SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1,
             SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL,
@@ -3981,7 +4017,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         await triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, { method: publisherMethod, params: {} }, ownerCallback);
         expect(ownerCallback).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
         expect(targetEmitWithAck).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
-            method: publisherMethod, authorization: { kind: 'session.write', sessionId: 'sess_1' },
+            method: publisherMethod, authorization: { kind: 'session.write', sessionId: 'sess_1', authority: 'sessionOwner' },
         }));
         sessionShareFindUniqueMock.mockResolvedValue(null);
         const revokedRead = vi.fn();

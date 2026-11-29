@@ -2481,7 +2481,7 @@ const llmTaskRunnerTranslations = {
         chooseMachine: '选择一台机器以查看自动会选择什么。',
         permissionTitle: '权限级别',
         permission: { no_tools: '无工具', read_only: '只读', workspace_write: '可编辑文件', full: '完全访问' },
-        permissionDescription: { no_tools: '只处理提供给它的文本。', read_only: '还可以使用不做任何更改的工具。', workspace_write: '可以更改项目中的文件。', full: '可以使用智能体的所有工具。' },
+        permissionDescription: { no_tools: '只处理提供给它的文本。', read_only: '可以读取文件并搜索项目，从不做任何更改。', workspace_write: '可以更改项目中的文件。', full: '可以使用智能体的所有工具。' },
     },
 } as const satisfies Pick<Record<llmTaskRunnerTranslations__SupportedLanguage, Shared_llmTaskRunnerTranslations.LlmTaskRunnerCopy>, "zh-Hans">;
 
@@ -13891,7 +13891,7 @@ type RunPageTranslations = Shared_runPageTranslations.RunPageTranslations;
 
 const runPageTranslations = { 'zh-Hans': {
         untitledRun: '智能体运行',
-        intentTitles: { review: '审查', plan: '计划', delegate: '委派任务', scmDiffSummary: '变更摘要' },
+        intentTitles: { review: '审查', plan: '计划', delegate: '委派任务', sideQuestion: '旁支问题', scmDiffSummary: '变更摘要' },
         thisMachine: '这台机器',
         menu: {
             cancelResponse: '取消本次回复',

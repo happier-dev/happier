@@ -1852,9 +1852,15 @@ export type ActionExecutorDeps = Readonly<{
     | Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>
   >;
   executionRunStart?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
+  readSideQuestionLaunchPreferences?: (sessionId: string, context: ActionExecutorContext) => Promise<
+    Readonly<{
+      machineId: string;
+      runner: import('../../account/settings/accountSettings.js').AccountSettings['sideQuestionRunnerV1'];
+      replay: import('../../execution/runs/startRequest.js').ExecutionRunStartRequest['replay'];
+    }> | ActionExecuteFailure>;
   executionRunList?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunGet?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
-  detachedExecutionRunSend?: (sessionId: null, request: ExecutionRunSendRequest, opts?: ExecutionRunActionOptions) => Promise<unknown>;
+  detachedExecutionRunSend?: (sessionId: string | null, request: ExecutionRunSendRequest, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunEnsure?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunEnsureOrStart?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunStreamStart?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;

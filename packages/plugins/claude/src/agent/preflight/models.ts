@@ -73,7 +73,7 @@ async function runClaudeHelpProbe(params: Readonly<{
  * The in-flight half is load-bearing: a fan-out that opens N Claude runs at once would otherwise
  * have every caller pay the whole spawn before the first one could populate the cache.
  */
-async function probeClaudeInstalledSupportRaw(params: Readonly<{
+export async function probeClaudeInstalledSupportRaw(params: Readonly<{
     exec: ExecService;
     cwd: string;
     timeoutMs: number;

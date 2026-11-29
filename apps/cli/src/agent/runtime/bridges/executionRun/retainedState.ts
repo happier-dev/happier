@@ -23,6 +23,7 @@ import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/execu
 
 /** Private lifecycle custody, independent of the daemon's disposable visibility marker. */
 const RetainedRunStateSchema = z.strictObject({
+  promoted: z.optional(z.boolean()),
   runId: z.string().check(z.minLength(1)), callId: z.string().check(z.minLength(1)), sidechainId: z.string().check(z.minLength(1)),
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
   workflowOriginSessionId: z.optional(z.string().check(z.minLength(1))),

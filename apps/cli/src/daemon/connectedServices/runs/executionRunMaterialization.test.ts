@@ -849,7 +849,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             .resolves.toEqual({ ok: true, released: false });
     });
 
-    it.each(['agent', 'engine'] as const)('keeps a hosted Session\'s %s Run authority when another Session of the same host ends', async runtime => {
+    it.each(['agent', 'engine', 'guest side question'] as const)('isolates a hosted Session\'s %s Run authority', async runtime => {
         // Two Sessions in one session host share its pid; each Run belongs to the Session that started it.
         const hostPid = 4242;
         const home = await mkdtemp(join(tmpdir(), 'happier-hosted-run-authority-'));
@@ -863,15 +863,19 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             const sessionA = hosted('session-a');
             const sessionB = hosted('session-b');
             const trackedSessionsByKey: TrackedSessionMap = new Map([sessionA, sessionB].map(tracked => [tracked.trackingKey, tracked]));
+            const guest = runtime === 'guest side question';
             await retainExecutionRunState({ runId: 'run_abc', callId: 'call', sidechainId: 'side', sessionId: 'session-b', depth: 0,
-                intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: runtime === 'engine' ? 'deepsec' : 'codex' },
+                intent: guest ? 'side_question' : 'review', backendTarget: { kind: 'builtInAgent', agentId: runtime === 'engine' ? 'deepsec' : 'codex' },
                 backendId: runtime === 'engine' ? 'deepsec' : 'codex', instructions: 'Review',
                 ...(runtime === 'engine' ? { launch: { runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } : {}),
+                ...(guest ? { requesterWorkAttributionV1: { accountId: 'guest', serverId: 'home',
+                    machineId: 'machine-test', installationId: 'installation-test' } } : {}),
                 permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
                 status: 'running', startedAtMs: 1 });
             const { bridge, unregisterRunTargets, cleanupOnExit } = createBridge({
                 captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
-                    machineId: 'machine-test', trackedSessionsByKey, getApiMachineForSessions: () => null, isCurrent: () => true,
+                    machineId: 'machine-test', serverId: 'home', externalActionAccountId: 'installed',
+                    trackedSessionsByKey, getApiMachineForSessions: () => null, isCurrent: () => true,
                 }),
             });
             const result = await bridge.materialize({ ...MATERIALIZE_INPUT, runnerPid: hostPid, activationId: randomUUID() });

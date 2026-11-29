@@ -7281,8 +7281,9 @@ deprecated compatibility argv alias over the same `session.message.send`
 invocation and its result. Omitting `--run` constructs no recipient. The CLI runs
 no capability preflight for a targeted send and never strips the recipient to
 retry into the parent Session; the canonical Session-input owner returns the typed
-refusal. `execution.run.send` remains the detached-run Action, and it requires
-explicit `sessionId: null` rather than accepting either scope.
+refusal. Detached input through `execution.run.send` requires explicit
+`sessionId: null`. The 0.3 development Side Question flow uses the same Action
+with the exact Session id and `resume: true` after [promotion](runtime-core.md).
 
 The refusals the CLI presents for a targeted send are the canonical admission
 codes, not CLI inventions: `session_input_target_update_required` when this

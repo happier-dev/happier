@@ -92,6 +92,9 @@ const ExecutionRunStartFailureEvidenceV1Schema = lazyZodSchema(() => z.strictObj
 }));
 
 // Run-start failures forward repair facts, never prose from an arbitrary rejected input.
+export const ExecutionRunContextRefusalReasonSchema = lazyZodSchema(() =>
+  z.enum(['seed_budget_too_small', 'summary_refused', 'unavailable']));
+
 const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(ActionInputIssueSchema, { message: true })));
 
 /**
@@ -108,6 +111,7 @@ export const ExecutionRunStartFailureDetailsV1Schema = lazyZodSchema(() => z.str
   providerError: z.optional(ProviderErrorV1Schema),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
   issues: z.optional(ExecutionRunStartInputIssuesSchema),
+  reason: z.optional(ExecutionRunContextRefusalReasonSchema),
 }));
 export type ExecutionRunStartFailureDetailsV1 = z.infer<typeof ExecutionRunStartFailureDetailsV1Schema>;
 
@@ -146,6 +150,8 @@ export function withExecutionRunStartFailureDetails(
   const preflight = ExecutionRunPreflightFailureV1Schema.safeParse(details && typeof details === 'object'
     && 'executionRunPreflight' in details ? details.executionRunPreflight : undefined);
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(details);
+  const reason = ExecutionRunContextRefusalReasonSchema.safeParse(details && typeof details === 'object'
+    && 'reason' in details ? details.reason : undefined);
   return {
     executionRunStart: { v: 1, runCreation, ...(parsedClass.success ? { errorClass: parsedClass.data } : {}),
       ...(refusal.success ? { refusal: refusal.data } : {}) },
@@ -155,6 +161,7 @@ export function withExecutionRunStartFailureDetails(
     ...(issues.success ? { issues: issues.data } : {}),
     ...(preflight.success ? { executionRunPreflight: preflight.data } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
+    ...(reason.success ? { reason: reason.data } : {}),
   };
 }
 
@@ -168,7 +175,9 @@ export const ExecutionRunErrorSchema = lazyZodSchema(() => z.looseObject({
   message: z.optional(z.string()),
   /** Present only when the Run owner knows it never dispatched the initial input. */
   inputDispatch: z.optional(z.literal('not_attempted')),
-  details: z.optional(z.strictObject({ reason: SessionTeamCredentialBindingMutationRejectionV1Schema.shape.reason })),
+  details: z.optional(z.strictObject({ reason: z.union([
+    SessionTeamCredentialBindingMutationRejectionV1Schema.shape.reason, ExecutionRunContextRefusalReasonSchema,
+  ]) })),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
 }));
@@ -239,6 +248,10 @@ export const ExecutionRunPublicStateSchema = lazyZodSchema(() => z.looseObject({
   permissionMode: z.string().check(z.minLength(1)),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   retentionPolicy: ExecutionRunRetentionPolicySchema,
+  promoted: z.optional(z.boolean()),
+  /** Context actually opened for a side question after provider selection. */
+  sideQuestionContextMode: z.optional(z.enum(['native_fork', 'replay', 'none'])),
+  sideQuestionEffectiveModelId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   runClass: ExecutionRunClassSchema,
   ioMode: ExecutionRunIoModeSchema,
   status: ExecutionRunStatusSchema,

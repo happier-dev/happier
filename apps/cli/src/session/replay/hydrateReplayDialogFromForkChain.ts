@@ -9,7 +9,6 @@ import { configuration } from '@/configuration';
 import {
   resolveSessionEncryptionContextFromCredentials,
   tryDecryptSessionMetadata,
-  tryDecryptSessionOwnerMetadataView,
   type SessionEncryptionContext,
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -165,6 +164,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   credentials: StoredCredentials;
   resolveAuthorizationHeaders?: Parameters<typeof fetchForkTranscriptSegments>[0]['resolveAuthorizationHeaders'];
   startingSessionId: string;
+  sourceKind?: string;
   /** Transcript page size. The server caps a single request at 500 rows. */
   limit: number;
   /**
@@ -356,14 +356,9 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
       ? Math.max(0, Math.floor(startingSegment.upToSeqInclusive))
       : startingSessionSeq;
 
-  const sourceTitleText = readSessionTitleText(
-    tryDecryptSessionOwnerMetadataView({
-      credentials: params.credentials,
-      rawSession: startingSegment.rawSession,
-      accountEncryptionMode: accountEncryptionCurrentness.mode,
-    })
-      ?? tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: startingSegment.rawSession }),
-  );
+  const startingMetadata = startingSegment.metadata
+    ?? tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: startingSegment.rawSession });
+  const sourceTitleText = readSessionTitleText(startingMetadata);
 
   // Resolved BEFORE the walk, because the summary is part of the frame the
   // transcript shares its budget with: planning the walk without it would fetch
@@ -572,7 +567,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   // The window is all agent output, so the instruction it is serving is outside
   // it. One targeted lookup — the newest user row of the source, nothing else —
   // is the whole cost of not handing the target Agent the work without the ask.
-  if (!lastUserDialogItem && startingCtx !== 'unavailable') {
+  if (params.sourceKind !== 'side_question' && !lastUserDialogItem && startingCtx !== 'unavailable') {
     const pinnedPage = await fetchEncryptedTranscriptMessagesPage({
       token: params.credentials.token,
       sessionId: startingSegment.sessionId,

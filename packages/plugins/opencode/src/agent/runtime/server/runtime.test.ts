@@ -24,6 +24,7 @@ import recordedNativeHistory from './opencode119.httpHistory.fixture.json';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
 import { normalizeOpenCodeV2Messages } from './openCodeV2Wire.js';
 import { OpenCodeSseHttpError } from './openCodeSse.js';
+import { OpenCodeServerHttpError } from './openCodeServerClient.js';
 import { OpenCodeServerUnsupportedOperationError } from './openCodeServerClient.js';
 import { createOpenCodeRuntimeContext, type OpenCodeRuntimeContext } from './runtimeContext.js';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -7115,6 +7116,21 @@ describe('OpenCode provider-minted session identity', () => {
 
     expect(client.sessionCreate).not.toHaveBeenCalled();
     expect(client.sessionFork).not.toHaveBeenCalled();
+  });
+
+  it.each([404, 401, 403, 500])('classifies fork HTTP %i before opening a child', async status => {
+    const { ctx } = createContextFixture();
+    const client = createClientFixture();
+    const refusal = new OpenCodeServerHttpError({ message: 'OpenCode fork failed', operation: 'fork', status });
+    vi.mocked(client.sessionFork).mockRejectedValue(refusal);
+    const runtime = createOpenCodeServerRuntime({
+      ctx, directory: '/repo', happierSessionId: 'happy-fork-refusal',
+      baseUrl: 'http://127.0.0.1:49196', client, mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection,
+    });
+    const opening = runtime.openSession({ kind: 'fork', source: { providerSessionId: PROVIDER_MINTED_PARENT_SESSION_ID } });
+    if (status === 404) await expect(opening).rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
+    else await expect(opening).rejects.toBe(refusal);
+    expect(client.sessionUpdatePermissions).not.toHaveBeenCalled();
   });
 
   it('forks from the exact parent and checkpoint bytes and adopts the exact child id', async () => {

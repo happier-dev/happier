@@ -11,14 +11,11 @@ import { seedForkVisualsBestEffort } from '@/session/fork/seedForkVisuals';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { isSessionReplayEnabled, requiresReplayForSessionForkWorkspace, SessionForkRpcParamsSchema } from '@happier-dev/protocol/sessions/fork';
+import { isSessionReplayEnabled, SessionForkRpcParamsSchema } from '@happier-dev/protocol/sessions/fork';
 import { ACCOUNT_SETTING_ARTIFACTS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import {
-    evaluateAgentSessionCapabilitySupport,
-    isProviderBoundSessionMetadata,
-} from '@happier-dev/agents';
+import { evaluateNativeForkEligibility } from '@happier-dev/agents';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 
@@ -166,7 +163,15 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         const sessionCapabilities = forkAgentId === null ? null : readAgentSessionCapabilities(
             readAgentCatalogSnapshot().agentDefinitionsById.get(forkAgentId)?.richDefinition?.definition,
         );
-        const workspaceRequiresReplay = requiresReplayForSessionForkWorkspace(sessionCapabilities, parentMetadata);
+        const nativeFork = evaluateNativeForkEligibility({
+            agentId: forkAgentId,
+            metadata: parentMetadata,
+            forkPoint,
+            sessionCapabilities,
+            requireSessionOpen: true,
+        });
+        const nativeRefusal = nativeFork.strategy === 'replay' ? nativeFork.reason : null;
+        const workspaceRequiresReplay = nativeRefusal === 'workspace';
         if (workspaceRequiresReplay && requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
             return {
                 ok: false,
@@ -174,16 +179,6 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 errorMessage: 'This agent can only fork natively in the source workspace. Use Replay to fork into a new managed workspace.',
             };
         }
-        const nativeForkOpenSupported = forkAgentId !== null
-            && sessionCapabilities?.open.includes('fork') === true
-            && evaluateAgentSessionCapabilitySupport({
-                agentId: forkAgentId,
-                capability: forkPoint.type === 'seq'
-                    ? 'sessionFork.fromMessage'
-                    : 'sessionFork.conversation',
-                metadata: parentMetadata,
-                declaredSupport: 'supported',
-            }) === 'supported';
         const inheritedForkOverrides = resolveForkInheritedOverridesFromMetadata(
             parentMetadata,
             forkBackendResolution.backendTargetV2,
@@ -193,13 +188,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 primaryTeamId: parentSession.primaryTeamId,
             },
         );
-        // One shared fact, read by this gate and by the UI's fork-card
-        // availability owner, so the modal can never offer a Native card this
-        // handler will refuse. Equivalent to the previous local derivation from
-        // the inherited overrides: a Provider-bound canonical intent always wins
-        // the effective-source rule, and a mismatched or absent agent target
-        // already threw above.
-        const providerBoundFork = isProviderBoundSessionMetadata(parentMetadata);
+        const providerBoundFork = nativeRefusal === 'provider_bound';
         // A guest path is usable only through the child launch owner.
         const inPlaceFork = readSessionCreationCorrespondence(parentMetadata)?.recipe.inPlaceWorkspace !== undefined;
         if (
@@ -279,6 +268,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             const genericNativeIntent = !workspaceRequiresReplay && (requestedStrategy === 'auto' || requestedStrategy === 'native');
             const shouldAttemptAcpForkLatest =
                 !inPlaceFork &&
+                !workspaceRequiresReplay &&
                 !providerBoundFork &&
                 (genericNativeIntent || requestedStrategy === 'acp_fork_latest') &&
                 forkPoint.type === 'latest' &&
@@ -289,8 +279,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 });
 
             if (
-                !providerBoundFork
-                && nativeForkOpenSupported
+                nativeFork.strategy === 'native'
                 && (genericNativeIntent || requestedStrategy === 'provider_native')
             ) {
                 const nativeForkOpen = await attemptNativeForkOpen({

@@ -53,8 +53,12 @@ export function deriveExecutionRunSubagents(params: Readonly<{
         ...runningFromExternal.keys(),
     ]);
 
-    return Array.from(allRunIds.values()).map((runId) => {
+    const roster: SessionSubagent[] = [];
+    for (const runId of allRunIds) {
         const transcriptState = byRunId.get(runId);
+        const liveRun = runningFromExternal.get(runId);
+        const intent = transcriptState?.intent ?? liveRun?.intent ?? null;
+        if (intent === 'side_question' && !(transcriptState?.promoted || liveRun?.promoted)) continue;
         // Liveness authority, strongest first: an explicit stop, then the run registry (structured,
         // live), then the transcript's own terminal evidence, and only then the agent's prose. Prose
         // may recover a run whose transcript state is ambiguous (an interrupted call), never
@@ -72,16 +76,16 @@ export function deriveExecutionRunSubagents(params: Readonly<{
                 : transcriptState?.status ?? 'unknown'
                 );
         // What the Run is for, never its id: the id is plumbing, and it reaches recipient chips and cards.
-        const displayTitle = transcriptState?.displayLabel ?? resolveExecutionRunTitle({ intent: transcriptState?.intent ?? null });
+        const displayTitle = transcriptState?.displayLabel ?? resolveExecutionRunTitle({ intent });
         const canOpen = Boolean(transcriptState?.sidechainId);
         const canSend = isExecutionRunAddressableRecipient({
             status: effectiveStatus,
-            intent: transcriptState?.intent ?? null,
+            intent,
             runClass: transcriptState?.runClass ?? null,
         });
         const backendLabel = transcriptState ? resolveTranscriptBackendLabel(transcriptState) : null;
 
-        return {
+        roster.push({
             id: `execution_run:${runId}`,
             kind: 'execution_run',
             status: effectiveStatus,
@@ -128,6 +132,7 @@ export function deriveExecutionRunSubagents(params: Readonly<{
                 ...(transcriptState?.updatedAtMs ? { updatedAtMs: transcriptState.updatedAtMs } : {}),
                 ...(transcriptState?.finishedAtMs ? { finishedAtMs: transcriptState.finishedAtMs } : {}),
             },
-        } satisfies SessionSubagent;
-    });
+        });
+    }
+    return roster;
 }

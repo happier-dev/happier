@@ -141,6 +141,9 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL]: { authority: 'sessionOwner', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1]: { authority: 'sessionOwner', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_STOP]: { authority: 'sessionOwner', machineScope: true },
+  [SESSION_RPC_METHODS.SIDE_QUESTION_START_V1]: { authority: 'submitAgentInput', actionId: 'execution.run.start', startsAgentWork: true },
+  [SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1]: { authority: 'submitAgentInput', actionId: 'execution.run.stop' },
+  [SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1]: { authority: 'submitAgentInput', actionId: 'execution.run.action' },
   [SESSION_RPC_METHODS.SESSION_DELETE]: { authority: 'sessionOwner', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_LIST]: { authority: 'readTranscript', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_GET]: { authority: 'readTranscript', machineScope: true },
@@ -330,6 +333,12 @@ export function resolveSocketRpcSessionAuthorization(
   return SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.get(normalized) ?? null;
 }
 
+export function isSignedSideQuestionSessionRpc(method: string): boolean {
+  const unscoped = resolveUnscopedSocketRpcMethod(method);
+  return unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1
+    || unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1 || unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1;
+}
+
 /**
  * Session context for a caller that holds the Session's own Account on the Session's host machine
  * (the same-OS-user local channel). Only rows whose context the server mints from the Session id
@@ -345,7 +354,7 @@ export function resolveSocketRpcSameAccountSessionAuthorizationV1(
   admission?: Readonly<{ admittedAgentStart: boolean }>,
 ): SocketRpcSessionReadAuthorizationContext | SocketRpcSessionWriteAuthorizationContext | null {
   const rule = resolveSocketRpcSessionAuthorization(method);
-  if (!rule || !sessionId || rule.optionalSessionScope || rule.sessionIdParam) return null;
+  if (!rule || !sessionId || rule.optionalSessionScope || rule.sessionIdParam || isSignedSideQuestionSessionRpc(rule.method)) return null;
   if (rule.startsAgentWork && !(admission?.admittedAgentStart === true
     && rule.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)) return null;
   if (rule.serverMintedContext === 'session.read') return { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_READ, sessionId };

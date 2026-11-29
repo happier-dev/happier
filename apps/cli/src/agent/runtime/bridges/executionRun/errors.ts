@@ -5,9 +5,9 @@ import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/conn
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
-import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunContextRefusalReasonSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readAgentStartupFailureDetails, sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turns/runtimeTurnOperations';
 import type { ExecutionRunState } from './executionRunTypes';
@@ -124,6 +124,13 @@ export function readExecutionRunRuntimeIssue(error: unknown): NonNullable<Execut
     occurredAt: event.emittedAtMs, agentTurnId: event.turnId }) : undefined;
 }
 
+function readExecutionRunProviderRefusal(error: unknown) {
+  const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+  const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details
+    ? details.providerError : error);
+  return parsed.success ? parsed.data : undefined;
+}
+
 function readTeamCredentialRefusal(error: unknown) {
   if (!error || typeof error !== 'object' || !('reason' in error)) return undefined;
   const parsed = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
@@ -133,14 +140,23 @@ function readTeamCredentialRefusal(error: unknown) {
   return parsed.success ? parsed.data : undefined;
 }
 
+function readExecutionRunContextRefusalReason(error: unknown) {
+  if (readExecutionRunErrorCode(error) !== 'execution_run_context_unavailable'
+    || !error || typeof error !== 'object' || !('details' in error)
+    || !error.details || typeof error.details !== 'object' || !('reason' in error.details)) return;
+  return ExecutionRunContextRefusalReasonSchema.safeParse(error.details.reason).data;
+}
+
 export function projectExecutionRunError(error: unknown, context?: Readonly<{ runId: string }>): NonNullable<ExecutionRunState['error']> & Readonly<{ message: string }> {
   recordExecutionRunHttpFailure(error, value => value, context);
   const runtimeIssueV1 = readExecutionRunRuntimeIssue(error);
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
-  const teamRefusal = readTeamCredentialRefusal(error);
+  const reason = readTeamCredentialRefusal(error)?.reason ?? readExecutionRunContextRefusalReason(error);
+  const providerError = readExecutionRunProviderRefusal(error);
   return { code: readExecutionRunErrorCode(error) ?? 'execution_run_failed', message: readExecutionRunErrorMessage(error),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
-    ...(teamRefusal ? { details: { reason: teamRefusal.reason } } : {}),
+    ...(reason ? { details: { reason } } : {}),
+    ...(providerError ? { providerError } : {}),
     ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
 }
 
@@ -187,7 +203,16 @@ export function sanitizeExecutionRunError(
   if (error instanceof Error) sanitized.name = sanitize(error.name);
   const code = readExecutionRunErrorCode(error);
   const runtimeIssueV1 = readExecutionRunRuntimeIssue(error);
-  const details = readAgentStartupFailureDetails(error);
+  const providerError = readExecutionRunProviderRefusal(error);
+  const safeProviderError = providerError
+    ? ProviderErrorV1Schema.safeParse(redactPluginInvocationResultData(providerError, sanitize)).data : undefined;
+  const startupDetails = readAgentStartupFailureDetails(error);
+  const contextReason = readExecutionRunContextRefusalReason(error);
+  const details = safeProviderError || contextReason ? {
+    ...startupDetails,
+    ...(safeProviderError ? { providerError: safeProviderError } : {}),
+    ...(contextReason ? { reason: contextReason } : {}),
+  } : startupDetails;
   const teamRefusal = readTeamCredentialRefusal(error);
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
   // Redaction can invalidate a typed identifier or enum. Omit that projection
@@ -200,6 +225,10 @@ export function sanitizeExecutionRunError(
     teamRefusal ? { reason: teamRefusal.reason } : {},
     safeRuntimeIssue ? { runtimeIssueV1: safeRuntimeIssue } : {},
     safeUxDiagnostic ? { uxDiagnostic: safeUxDiagnostic, details: { ...details, uxDiagnostic: safeUxDiagnostic } } : {});
+}
+
+export function createExecutionRunProviderRefusal(error: ProviderErrorV1): Error & { code: string } {
+  return Object.assign(new Error(error.code), { code: error.code, details: { providerError: error } });
 }
 
 export function createExecutionRunCodedError(code: string, message: string): Error {

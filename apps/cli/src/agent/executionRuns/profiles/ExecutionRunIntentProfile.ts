@@ -40,6 +40,8 @@ export type ExecutionRunProfileStartParams = Readonly<{
   modelSelection?: PersonalSessionModelRef;
   connectedServices?: ConnectedServiceBindingsV2 | null;
   instructions: string;
+  /** Background for the opening bounded prompt only. */
+  sideQuestionReplaySeed?: string;
   intentInput?: unknown;
   resultContract?: ExecutionRunResultContractV1;
   permissionMode: string;
@@ -107,7 +109,14 @@ export type ExecutionRunProfileTurnCompleteParams = ExecutionRunProfileBoundedCo
   previousStructuredMeta?: ExecutionRunStructuredMeta;
 }>;
 
+export type ExecutionRunProfileActionCaller = Pick<
+  import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext,
+  'surface' | 'authority' | 'actionCaller' | 'externalActionCredential' | 'externalActionExecutionAuthorization'
+  | 'rpcSessionAuthorization' | 'requesterWorkAttributionV1'
+>;
+
 export type ExecutionRunProfileActionParams = Readonly<{
+  caller?: ExecutionRunProfileActionCaller;
   start: ExecutionRunProfileStartParams;
   actionId: string;
   input?: unknown;
@@ -116,6 +125,7 @@ export type ExecutionRunProfileActionParams = Readonly<{
 
 export type ExecutionRunProfileActionResult = Readonly<Partial<Omit<ActionExecuteFailure, 'ok'>> & {
   ok: boolean;
+  promoteRun?: true;
   updatedToolResultOutput?: unknown;
   updatedToolResultMeta?: Record<string, unknown>;
   updatedStructuredMeta?: ExecutionRunStructuredMeta;

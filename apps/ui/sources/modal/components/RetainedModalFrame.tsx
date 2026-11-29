@@ -5,7 +5,7 @@ import { EscapeLayerProvider, useEscapeLayerScope } from '@/keyboard/escape';
 import { ModalBoundaryProvider, useIsInsideModalBoundary, useModalContentViewport } from '../context/ModalBoundaryContext';
 import { ModalContentIdProvider, useModalContentId } from '../context/ModalContentIdContext';
 import { ModalPortalPlacementProvider, useModalPortalPlacement } from '../portal/ModalPortalTarget';
-import { SheetDismissProvider, useIsBottomSheet, useSheetDismiss } from './card/sheetDragDismiss';
+import { SheetDismissProvider, SheetDragHandlersProvider, useIsBottomSheet, useSheetDismiss, useSheetDragHandlers } from './card/sheetDragDismiss';
 import { PopoverScrollSourceProvider, usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
 import { ContainedPageScopeProvider, useContainedPageScope } from '@/components/ui/lists/listPresentation';
 import { SurfaceFreshnessOnSheetProvider, useSurfaceFreshnessOnSheet } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -32,6 +32,8 @@ type ShellFacts = Readonly<{
     portal: ReturnType<typeof useModalPortalPlacement>;
     isBottomSheet: boolean;
     dismiss: ReturnType<typeof useSheetDismiss>;
+    /** The presenting sheet frame's drag, so the body's own title takes the sheet down (`SheetDragZone`). */
+    drag: ReturnType<typeof useSheetDragHandlers>;
     scroll: ReturnType<typeof usePopoverScrollSourceRef>;
     contained: ReturnType<typeof useContainedPageScope>;
     onSheet: ReturnType<typeof useSurfaceFreshnessOnSheet>;
@@ -119,6 +121,7 @@ export function useRetainedPlacement<TArgs>(
             <ModalPortalPlacementProvider placement={placement.portal}>
                 <ModalBoundaryProvider viewport={placement.viewport} inside={placement.inside}>
                     <SheetDismissProvider isBottomSheet={placement.isBottomSheet} onDismiss={placement.dismiss}>
+                    <SheetDragHandlersProvider panHandlers={placement.drag}>
                         <PopoverScrollSourceProvider scrollSourceRef={placement.scroll}>
                             <PluginSurfaceFocusEligibilityTransfer captured={placement.focus}>
                                 <PaneRegionProvider region={placement.region}>
@@ -141,6 +144,7 @@ export function useRetainedPlacement<TArgs>(
                                 </PaneRegionProvider>
                             </PluginSurfaceFocusEligibilityTransfer>
                         </PopoverScrollSourceProvider>
+                    </SheetDragHandlersProvider>
                     </SheetDismissProvider>
                 </ModalBoundaryProvider>
             </ModalPortalPlacementProvider>
@@ -192,6 +196,7 @@ function RetainedPlacementSlot<TArgs>(props: Readonly<{
     const shellDismissRef = React.useRef(shellDismiss);
     const [stableDismiss] = React.useState(() => () => { shellDismissRef.current?.(); });
     const dismiss = shellDismiss === null ? null : stableDismiss;
+    const drag = useSheetDragHandlers();
     const scroll = usePopoverScrollSourceRef();
     const contained = useContainedPageScope();
     const onSheet = useSurfaceFreshnessOnSheet();
@@ -224,9 +229,9 @@ function RetainedPlacementSlot<TArgs>(props: Readonly<{
     React.useLayoutEffect(() => { shellDismissRef.current = shellDismiss; }, [shellDismiss]);
     const publishArgs = React.useCallback((nextArgs: TArgs) => {
         if (owner.current !== token) return;
-        publish({ args: nextArgs, viewport, inside, modalId, escape, portal, isBottomSheet, dismiss, scroll, contained, onSheet, focus, region,
+        publish({ args: nextArgs, viewport, inside, modalId, escape, portal, isBottomSheet, dismiss, drag, scroll, contained, onSheet, focus, region,
             planes, onFloatingSheet, onPhonePanel, pushStack, pushedView });
-    }, [owner, token, publish, viewport, inside, modalId, escape, portal, isBottomSheet, dismiss, scroll, contained, onSheet, focus, region,
+    }, [owner, token, publish, viewport, inside, modalId, escape, portal, isBottomSheet, dismiss, drag, scroll, contained, onSheet, focus, region,
         planes, onFloatingSheet, onPhonePanel, pushStack, pushedView]);
     React.useImperativeHandle(props.publishArgsRef, () => publishArgs, [publishArgs]);
     React.useLayoutEffect(() => publishArgs(args), [args, publishArgs]);

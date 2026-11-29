@@ -45,6 +45,10 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 }>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  replay?: import('@happier-dev/protocol').ExecutionRunReplaySeedRequest;
+  requesterExecutionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+  /** Host-prepared background for the bounded first turn. */
+  sideQuestionReplaySeed?: string;
   /** Original nonsecret Review output choice, independent of the reviewer's own input. */
   reviewOutputSelection?: import('@happier-dev/protocol/reviews/reviewNarration').ReviewOutputSelection | null;
   /** Existing Account Voice invocation admitted by the signed Action front door; live only. */
@@ -203,6 +207,7 @@ export type ExecutionRunRuntimeSettings = Readonly<{
 }>;
 
 export type ExecutionRunState = Readonly<{
+  promoted?: boolean;
   /** Live original admission; public state excludes it and private retention stores only its token. */
   executionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
   /** The accepted occurrence's invocation, never reconstructed from authored input or persisted. */
@@ -338,6 +343,7 @@ export type AttachRetainedRunSessionInput = (params: Readonly<{
 }>) => RetainedRunSessionInputAttachment | null;
 
 export type ExecutionRunActionParams = Readonly<{
+  caller?: import('@/agent/executionRuns/profiles/ExecutionRunIntentProfile').ExecutionRunProfileActionCaller;
   actionId: string;
   input?: unknown;
 }>;

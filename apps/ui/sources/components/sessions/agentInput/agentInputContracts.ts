@@ -205,9 +205,13 @@ export type AgentInputStatusBadge = Readonly<{
     placement?: 'withStatus';
     icon?: (tint: string) => React.ReactNode;
     onPress?: () => void;
+    /** A trailing × in the caret slot (the shared item's dismiss action): its name and tooltip, and what it does. */
+    dismiss?: Readonly<{ label: string; onPress: () => void }>;
     renderPopover?: (ctx: Readonly<{
         open: boolean;
         anchorRef: React.RefObject<any>;
+        /** The status row itself: a surface that rises from the row takes its width and edge from it. */
+        rowRef?: React.RefObject<any>;
         onRequestClose: () => void;
     }>) => React.ReactNode;
 }>;

@@ -681,7 +681,7 @@ export interface PluginManifest {
       engine?: Readonly<{ agentTargetKey: string; modelId?: string; effort?: string }>;
       runsAs: Readonly<{ kind: 'session' }> | Readonly<{
         kind: 'background_run';
-        intent: 'review' | 'plan' | 'delegate' | 'agent' | 'task' | 'voice_agent' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary';
+        intent: 'review' | 'plan' | 'delegate' | 'agent' | 'task' | 'voice_agent' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary' | 'side_question';
       }>;
       profileId?: string;
       workspaceWrites: 'allow' | 'deny';

@@ -391,6 +391,11 @@ import { useSessionProviderUsage } from "@/components/sessions/usage/useSessionP
 import type { ComposerAgentContinuationIntentV1, SessionAgentTransitionResultV1 } from "@happier-dev/protocol/sessions/agentTransition";
 import { Icon, type IconName } from "@/components/ui/icons/Icon";
 import type { SessionComposerModel } from "./sessionComposerModel";
+import { buildSideQuestionStatusBadge, SIDE_QUESTION_STATUS_BADGE_KEY, useSessionSideQuestion } from "@/components/sessions/sideQuestion/useSessionSideQuestion";
+
+// The open side question mounts the Run's transcript list; a composer without one never loads it.
+const SideQuestionSurface = React.lazy(() => import("@/components/sessions/sideQuestion/SideQuestionSurface")
+    .then((module) => ({ default: module.SideQuestionSurface })));
 
 
 const MAX_USAGE_LIMIT_RECOVERY_READY_TIMER_MS = 2_147_483_647;
@@ -1276,6 +1281,27 @@ export function useSessionComposerController({
         sessionRouteServerId,
     ]);
     const actionExecutor = React.useMemo(() => createDefaultActionExecutor(actionExecutorOptions), [actionExecutorOptions]);
+    // This device's side question (`/btw`): its chip stands beside the Session's status and opens its surface.
+    const sideQuestion = useSessionSideQuestion({
+        sessionId, accountLifetime: sessionAccountLifetime, actionExecutor,
+        machineOffline: machineReachability === 'unreachable',
+    });
+    const sideQuestionRefusalMachineId = sideQuestion?.kind === 'refused'
+        ? (controlMachineTarget?.machineId ?? machineId ?? null)
+        : null;
+    const sideQuestionBadge = React.useMemo(() => sideQuestion ? buildSideQuestionStatusBadge(sideQuestion, ({ anchorRef, rowRef, onRequestClose }) => (
+        <React.Suspense fallback={null}>
+            <SideQuestionSurface
+                sideQuestion={sideQuestion}
+                sessionId={sessionId}
+                serverId={sessionRouteServerId}
+                refusalMachineId={sideQuestionRefusalMachineId}
+                anchorRef={rowRef ?? anchorRef}
+                chipRef={anchorRef}
+                onRequestClose={onRequestClose}
+            />
+        </React.Suspense>
+    )) : null, [sessionId, sessionRouteServerId, sideQuestion, sideQuestionRefusalMachineId]);
     const resumeActions = useMountedActionExecution(sessionAccountScope ?? sessionRouteServerId, { executorOptions: actionExecutorOptions });
     // Reference search has no Account data, but it is still daemon work scoped to
     // the active Account. Borrow the incumbent lifetime as a currentness fence.
@@ -1438,6 +1464,20 @@ export function useSessionComposerController({
         [sessionWorkStateSnapshot],
     );
     const [activeStatusBadgeKey, setActiveStatusBadgeKey] = React.useState<string | null>(null);
+    // The side question's open/collapsed state is its own device state, not this local popover key: the strip
+    // shows it open by key, and pressing its chip or outside it (or opening another badge) collapses it.
+    const sideQuestionRef = React.useRef(sideQuestion);
+    sideQuestionRef.current = sideQuestion;
+    const changeActiveStatusBadgeKey = React.useCallback((key: string | null) => {
+        const current = sideQuestionRef.current;
+        if (key === SIDE_QUESTION_STATUS_BADGE_KEY) {
+            current?.setOpen(true);
+            setActiveStatusBadgeKey(null);
+            return;
+        }
+        if (current?.open) current.setOpen(false);
+        setActiveStatusBadgeKey(key);
+    }, []);
     const appliedWorkStateRequestKeyRef = React.useRef<number | null>(null);
     React.useEffect(() => {
         if (
@@ -6221,6 +6261,7 @@ export function useSessionComposerController({
             ...(managedWakeStatusBadge ? [managedWakeStatusBadge] : []),
             ...(agentTransitionOutcomeBadge ? [agentTransitionOutcomeBadge] : []),
             ...(externalTranscriptSnapshotBadge ? [externalTranscriptSnapshotBadge] : []),
+            ...(sideQuestionBadge ? [sideQuestionBadge] : []),
             ...(pendingMessageEdit
                 ? [{
                     key: 'pending-message-edit',
@@ -6255,6 +6296,7 @@ export function useSessionComposerController({
             sessionConnectedServicesAuthSwitch.statusBadges,
             sessionStatusBadges,
             sessionCapabilitiesApplyBadge,
+            sideQuestionBadge,
             t,
         ]);
         // AgentInput goal chip (D4): the first-goal entry point on a fresh active goal-capable session
@@ -8380,6 +8422,10 @@ export function useSessionComposerController({
                             permissionMode,
                             actionExecutor,
                             previousMessage,
+                            isSideQuestionRunning: (runId) => {
+                                const current = sideQuestionRef.current;
+                                return current?.kind !== 'run' || current.run.runId !== runId || current.status.dismissStops;
+                            },
                             setMessage: setComposerDraftValue,
                             clearDraft,
                             clearTransientInputState: inputComposerPersistence.clearTransientInputState,
@@ -8429,8 +8475,8 @@ export function useSessionComposerController({
                 instrumentQuota={instrumentQuota}
                 statusBadges={agentInputStatusBadges}
                 statusRegions={composerPluginPresentation.statusRegions}
-                activeStatusBadgeKey={activeStatusBadgeKey}
-                onActiveStatusBadgeKeyChange={setActiveStatusBadgeKey}
+                activeStatusBadgeKey={sideQuestion?.open ? SIDE_QUESTION_STATUS_BADGE_KEY : activeStatusBadgeKey}
+                onActiveStatusBadgeKeyChange={changeActiveStatusBadgeKey}
                 extraActionChips={agentInputExtraActionChips}
                 attachmentRowItems={sessionAttachmentRowItems}
                 isSending={isComposerSending}

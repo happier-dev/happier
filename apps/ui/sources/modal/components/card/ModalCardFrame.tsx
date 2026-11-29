@@ -16,7 +16,7 @@ import { ModalCardBody } from './ModalCardBody';
 import { PopoverScrollSourceProvider, usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
 import { PopoverBoundaryProvider, usePopoverBoundary } from '@/components/ui/popover/PopoverBoundary';
 import { ModalCardHeader } from './ModalCardHeader';
-import { SheetGrabber, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
+import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -330,8 +330,10 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 } : null,
                 sheet ? styles.sheetFrame : null,
             ]}>
+                <SheetDragHandlersProvider panHandlers={dismiss ? drag.panHandlers : null}>
                 {dismiss ? <SheetGrabber panHandlers={drag.panHandlers} {...(props.testID ? { testID: `${props.testID}.grabber` } : {})} /> : null}
                 {hasHeader ? (
+                    <SheetDragZone>
                     <ModalCardHeader
                         leading={props.leading}
                         leadingPlacement={props.leadingPlacement}
@@ -347,6 +349,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         closeButtonTestID={props.closeButtonTestID}
                         style={props.headerStyle}
                     />
+                    </SheetDragZone>
                 ) : null}
 
                 {/* A card (not fullscreen) is a contained scope: page lists inside take its width (R-APP-7). */}
@@ -386,6 +389,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         endInset={framed && props.footer != null ? 0 : theme.space.s12}
                         testID={props.testID ? `${props.testID}.safe-area-foot` : undefined} />
                 ) : null}
+                </SheetDragHandlersProvider>
                 {framed && !fullscreen ? <SurfaceRim role="floating" radius={theme.borderRadius.modalCard} border="modal" /> : null}
             </GlassSurface>
             </GlassLivePictureBackdropContext.Provider>

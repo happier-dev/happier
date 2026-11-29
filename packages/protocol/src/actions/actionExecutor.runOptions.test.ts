@@ -60,6 +60,31 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
  * agent-only `execution.run.ensure`.
  */
 const UI_CALLER = { surface: 'ui' } as const;
+
+it.each([false, true])('starts one side question with Machine inventory only for an explicit runner (%s)', async explicit => {
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const machinesAgentsList = vi.fn(async () => ({ items: [] }));
+  const deps = createDeps({
+    machinesAgentsList,
+    readSideQuestionLaunchPreferences: async () => ({ machineId: 'host-machine', runner: explicit
+      ? { v: 1, modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'model-1' }, permissionMode: 'read_only' }
+      : { v: 1, mode: 'session' },
+      replay: { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: true } }),
+  });
+  const result = await createActionExecutor(deps).execute('subagents.side_question.start', {
+    sessionId: 's1', question: 'Why did the main task choose this approach?',
+  }, UI_CALLER);
+  expect(result).toMatchObject({ ok: true, result: { runId: 'run_1' } });
+  expect(machinesAgentsList).toHaveBeenCalledTimes(explicit ? 1 : 0);
+  expect(deps.executionRunStart).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({
+    intent: 'side_question', instructions: 'Why did the main task choose this approach?',
+    launchOrigin: { kind: 'session' }, runClass: 'bounded', retentionPolicy: 'resumable', ioMode: 'streaming',
+    permissionMode: 'read_only', replay: { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: true },
+  }), expect.objectContaining({ targetMachineId: 'host-machine' }));
+  const request = vi.mocked(deps.executionRunStart!).mock.calls[0]?.[1];
+  if (explicit) expect(request).toMatchObject({ backendTarget: parseBackendTargetKeyV2(agentTargetKey) });
+  else expect(request).not.toHaveProperty('backendTarget');
+});
 const UI_RUNTIME_ACCOUNT_CONTEXT = {
   ...UI_CALLER,
   serverId: 'server_1',

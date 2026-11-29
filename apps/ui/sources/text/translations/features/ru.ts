@@ -2577,7 +2577,7 @@ const llmTaskRunnerTranslations = {
         chooseMachine: 'Выберите компьютер, чтобы увидеть, что выберет Авто.',
         permissionTitle: 'Уровень доступа',
         permission: { no_tools: 'Без инструментов', read_only: 'Только чтение', workspace_write: 'Может менять файлы', full: 'Полный доступ' },
-        permissionDescription: { no_tools: 'Работает только с переданным текстом.', read_only: 'Может также использовать инструменты, которые ничего не меняют.', workspace_write: 'Может менять файлы проекта.', full: 'Может использовать все инструменты агента.' },
+        permissionDescription: { no_tools: 'Работает только с переданным текстом.', read_only: 'Может читать файлы и искать по проекту. Никогда ничего не меняет.', workspace_write: 'Может менять файлы проекта.', full: 'Может использовать все инструменты агента.' },
     },
 } as const satisfies Pick<Record<llmTaskRunnerTranslations__SupportedLanguage, Shared_llmTaskRunnerTranslations.LlmTaskRunnerCopy>, "ru">;
 
@@ -14036,7 +14036,7 @@ type RunPageTranslations = Shared_runPageTranslations.RunPageTranslations;
 
 const runPageTranslations = { ru: {
         untitledRun: 'Запуск агента',
-        intentTitles: { review: 'Ревью', plan: 'План', delegate: 'Поручение', scmDiffSummary: 'Сводка изменений' },
+        intentTitles: { review: 'Ревью', plan: 'План', delegate: 'Поручение', sideQuestion: 'Дополнительный вопрос', scmDiffSummary: 'Сводка изменений' },
         thisMachine: 'этой машине',
         menu: {
             cancelResponse: 'Отменить этот ответ',

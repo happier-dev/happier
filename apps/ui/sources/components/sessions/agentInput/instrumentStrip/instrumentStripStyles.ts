@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HappierHitReach } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH } from '@happier-dev/plugin-ui/presentation';
 
 import { Typography } from '@/constants/Typography';
 
@@ -76,6 +77,20 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     connectionActionHost: {
         flexShrink: 1,
         minWidth: 0,
+    },
+    /**
+     * A work item beside the sentence (a side question, a goal) gives way before the Session's own status,
+     * at `instrumentEntranceYielding`'s factor: the sentence keeps its words until the item reaches its floor.
+     */
+    connectionWorkItem: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 10000,
+        minWidth: 0,
+    },
+    /** A dismissible item's wrapper keeps the item's own floor, so its × slot never spills over its neighbour. */
+    connectionWorkItemDismissible: {
+        minWidth: HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH,
     },
     /** The tooltip host around a line that carries a detail: it shrinks like the text it wraps. */
     connectionTextHost: {

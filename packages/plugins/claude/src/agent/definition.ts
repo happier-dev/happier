@@ -71,7 +71,7 @@ export const AGENT_DEFINITION = defineAgentWithPublicModelConfig({
     structuredOutput: { formats: ['json'] },
     sessionCapabilities: {
       sessionListing: 'supported',
-      sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+      sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
       sessionRollback: { conversation: 'unsupported' },
       usageLimitRecovery: { checkNow: 'unsupported' },
       usageReporting: 'supported',
@@ -81,7 +81,10 @@ export const AGENT_DEFINITION = defineAgentWithPublicModelConfig({
       defaultKind: 'agentSdk',
       byKind: {
         agentSdk: { kind: 'agentSdk', overrides: { sessionCapabilities: { compaction: CLAUDE_SDK_COMPACTION_CAPABILITY } } },
-        unifiedTerminal: { kind: 'unifiedTerminal', overrides: { tools: { nativeCodeMode: true }, sessionCapabilities: { compaction: CLAUDE_NATIVE_COMPACTION_CAPABILITY } } },
+        unifiedTerminal: { kind: 'unifiedTerminal', overrides: { tools: { nativeCodeMode: true }, sessionCapabilities: {
+          compaction: CLAUDE_NATIVE_COMPACTION_CAPABILITY,
+          sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+        } } },
       },
     },
     handoff: { vendorStateTransfer: 'supported' },

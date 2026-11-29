@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierReplayWritableMaxSeedCharsSchema } from '@happier-dev/protocol/sessions/replay-seed-budget';
+import { readLlmTaskPermissionModeV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { StyleSheet } from 'react-native-unistyles';
 import { Icon } from '@/components/ui/icons/Icon';
 
@@ -12,7 +13,11 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Text } from '@/components/ui/text/Text';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { LlmTaskRunnerConfigV1BackendModelPicker } from '@/components/settings/llmTasks/LlmTaskRunnerConfigV1BackendModelPicker';
+import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
+import { resolvePreferredMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
+import { useActiveServerAccountScope, useAuthoringMemoryField } from '@/sync/domains/state/storage';
+import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
+import { useActiveMachineFacts } from '@/sync/store/hooks';
 import { Typography } from '@/constants/Typography';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
@@ -27,14 +32,41 @@ function formatIntegerSettingValue(value: unknown): string {
     return typeof value === 'number' && Number.isFinite(value) ? String(Math.trunc(value)) : '';
 }
 
+/**
+ * Replay's one size resolver, shared by every replayed seed (Replay and side questions): a draft the budget owner
+ * accepts is written when it changed and shown normalized; anything else puts the stored value back.
+ */
+function commitReplayMaxSeedCharsDraft(draft: string, stored: unknown, write: (value: number) => void): string {
+    const parsed = HappierReplayWritableMaxSeedCharsSchema.safeParse(Number(draft));
+    if (!parsed.success) return formatIntegerSettingValue(stored);
+    if (parsed.data !== stored) write(parsed.data);
+    return String(parsed.data);
+}
+
+/** Replay summaries run where the person usually works: the preferred reachable machine of the active Account. */
+function usePreferredMachineTarget(): Readonly<{ machineId: string | null; serverId: string | null }> {
+    const machines = useActiveMachineFacts();
+    const scope = useActiveServerAccountScope();
+    const reachabilityRevision = useMachineReachabilityRevision();
+    const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
+    const machineId = React.useMemo(() => resolvePreferredMachineId({ machines, scope,
+        recentMachinePaths: Array.isArray(recentMachinePaths) ? recentMachinePaths : [] }) ?? null,
+    [machines, recentMachinePaths, scope, reachabilityRevision]);
+    return React.useMemo(() => ({ machineId, serverId: scope?.serverId ?? null }), [machineId, scope?.serverId]);
+}
+
 export const SessionResumeSettingsView = React.memo(function SessionResumeSettingsView() {
     const router = useRouter();
-    const popoverBoundaryRef = React.useRef<any>(null);
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
     const [sessionReplayEnabled, setSessionReplayEnabled] = useSettingMutable('sessionReplayEnabled');
     const [sessionReplayStrategy, setSessionReplayStrategy] = useSettingMutable('sessionReplayStrategy');
     const [sessionReplayMaxSeedChars, setSessionReplayMaxSeedChars] = useSettingMutable('sessionReplayMaxSeedChars');
     const [sessionReplaySummaryRunnerV1, setSessionReplaySummaryRunnerV1] = useSettingMutable('sessionReplaySummaryRunnerV1');
+    const summaryMachine = usePreferredMachineTarget();
+    const [sideQuestionRunnerV1, setSideQuestionRunnerV1] = useSettingMutable('sideQuestionRunnerV1');
+    const [sideQuestionReplayStrategy, setSideQuestionReplayStrategy] = useSettingMutable('sideQuestionReplayStrategy');
+    const [sideQuestionReplayMaxSeedChars, setSideQuestionReplayMaxSeedChars] = useSettingMutable('sideQuestionReplayMaxSeedChars');
+    const [sideQuestionTranscriptAccess, setSideQuestionTranscriptAccess] = useSettingMutable('sideQuestionTranscriptAccess');
     /**
      * "Summary + recent" only reaches the daemon as a summary when a runner is
      * forwarded, and the fork resolver forwards one only when execution runs
@@ -42,6 +74,7 @@ export const SessionResumeSettingsView = React.memo(function SessionResumeSettin
      * recent-only, so the screen states the unmet requirement instead of
      * letting the user discover it from a fork that looks wrong.
      */
+    // Unset means no summary (recent messages only); Auto or a chosen runner starts one.
     const summaryRunnerRequirement: 'satisfied' | 'needs_execution_runs' | 'needs_model' =
         !executionRunsEnabled
             ? 'needs_execution_runs'
@@ -64,15 +97,27 @@ export const SessionResumeSettingsView = React.memo(function SessionResumeSettin
         },
     ];
     const maxSeedCharsDescription = t('settingsSession.replayResume.maxSeedCharsDescription');
-    const commitSessionReplayMaxSeedChars = React.useCallback((draft: string) => {
-        const parsed = HappierReplayWritableMaxSeedCharsSchema.safeParse(Number(draft));
-        if (!parsed.success) return formatIntegerSettingValue(sessionReplayMaxSeedChars);
-        if (parsed.data !== sessionReplayMaxSeedChars) setSessionReplayMaxSeedChars(parsed.data);
-        return String(parsed.data);
-    }, [sessionReplayMaxSeedChars, setSessionReplayMaxSeedChars]);
+    const commitSessionReplayMaxSeedChars = React.useCallback(
+        (draft: string) => commitReplayMaxSeedCharsDraft(draft, sessionReplayMaxSeedChars, setSessionReplayMaxSeedChars),
+        [sessionReplayMaxSeedChars, setSessionReplayMaxSeedChars]);
+
+    // Side questions take Replay's own size bound and resolver: one budget owner for every replayed seed.
+    const commitSideQuestionReplayMaxSeedChars = React.useCallback(
+        (draft: string) => commitReplayMaxSeedCharsDraft(draft, sideQuestionReplayMaxSeedChars, setSideQuestionReplayMaxSeedChars),
+        [sideQuestionReplayMaxSeedChars, setSideQuestionReplayMaxSeedChars]);
+    // A specific engine (not "Same as this session") forks only when it is the Session's own route; elsewhere it replays.
+    const sideQuestionRunnerSpecific = sideQuestionRunnerV1 != null && !('mode' in sideQuestionRunnerV1);
+    // With No tools the transcript read tool is never offered, so the access preference has nothing to grant.
+    const sideQuestionToolsOff = readLlmTaskPermissionModeV1('side_question', sideQuestionRunnerV1?.permissionMode) === 'no_tools';
+    const sideQuestionTranscriptEffective = sideQuestionTranscriptAccess && !sideQuestionToolsOff;
+    const sideQuestionReplayStrategyOptions: Array<{ id: ReplayStrategy; label: string }> = [
+        { id: 'recent_messages', label: t('settingsSessionPages.resume.strategyRecent') },
+        { id: 'summary_plus_recent', label: t('settingsSessionPages.resume.strategySummary') },
+    ];
+    const sideQuestionSections = SESSION_RESUME_SETTINGS.settings;
 
     return (
-        <ItemList ref={popoverBoundaryRef} style={{ paddingTop: 0 }}>
+        <ItemList style={{ paddingTop: 0 }}>
             <SettingsPageHeader description={t('settingsSessionPages.resume.pageDescription')} />
             <SettingSection section={SESSION_RESUME_SETTINGS.sectionRefs.replay}>
                 <ItemGroup title={t('settingsSession.replayResume.title')} description={t('settingsSession.replayResume.footer')}>
@@ -126,16 +171,72 @@ export const SessionResumeSettingsView = React.memo(function SessionResumeSettin
                         title={t(SESSION_RESUME_SETTINGS.settings.summaryModel.titleKey)}
                         description={t('settingsSessionPages.resume.summaryModelDescription')}
                     >
-                        <LlmTaskRunnerConfigV1BackendModelPicker
+                        <LlmTaskRunnerPicker
+                            task="session_replay_summary"
                             value={sessionReplaySummaryRunnerV1 ?? null}
-                            onChange={(next) => setSessionReplaySummaryRunnerV1(next ?? null)}
-                            backendTestID="settings-session-replay-summaryRunner-backend"
-                            modelTestID="settings-session-replay-summaryRunner-model"
-                            popoverBoundaryRef={popoverBoundaryRef}
-                            showLabels={false}
+                            unsetMeansAuto={false}
+                            onChange={setSessionReplaySummaryRunnerV1}
+                            machineId={summaryMachine.machineId}
+                            serverId={summaryMachine.serverId}
+                            engineFieldTitle={null}
+                            testIDPrefix="settings-session-replay-summaryRunner"
                         />
                     </ItemGroup>
                 </SettingAnchor>
+            ) : null}
+            {executionRunsEnabled ? (
+                <SettingSection section={SESSION_RESUME_SETTINGS.sectionRefs.sideQuestions}>
+                    <ItemGroup title={t('sideQuestion.settings.title')} description={t('sideQuestion.settings.description')}>
+                        <SettingAnchor setting={sideQuestionSections.sideQuestionRunner}>
+                            <LlmTaskRunnerPicker
+                                task="side_question"
+                                leading="session"
+                                value={sideQuestionRunnerV1}
+                                onChange={setSideQuestionRunnerV1}
+                                machineId={summaryMachine.machineId}
+                                serverId={summaryMachine.serverId}
+                                engineFieldTitle={t('sideQuestion.settings.answeredBy')}
+                                engineFieldDescription={sideQuestionRunnerSpecific ? t('sideQuestion.settings.specificRunnerDescription')
+                                    : t('sideQuestion.settings.sameAsSessionDescription')}
+                                permissionTitle={t('sideQuestion.settings.tools')}
+                                testIDPrefix="settings-session-sideQuestion-runner"
+                            />
+                        </SettingAnchor>
+                        <SettingAnchor setting={sideQuestionSections.sideQuestionStartFrom}>
+                            <SegmentedChoiceItem<ReplayStrategy>
+                                testIDPrefix="settings-session-sideQuestion-strategy"
+                                title={t(sideQuestionSections.sideQuestionStartFrom.titleKey)}
+                                options={sideQuestionReplayStrategyOptions}
+                                value={sideQuestionReplayStrategy === 'summary_plus_recent' ? 'summary_plus_recent' : 'recent_messages'}
+                                onChange={setSideQuestionReplayStrategy}
+                            />
+                        </SettingAnchor>
+                        <SettingAnchor setting={sideQuestionSections.sideQuestionReplaySize}>
+                            <FieldValueItem
+                                title={t(sideQuestionSections.sideQuestionReplaySize.titleKey)}
+                                subtitle={maxSeedCharsDescription}
+                                subtitleLines={0}
+                                kind="integer"
+                                fieldTestID="settings-session-sideQuestion-maxSeedChars-input"
+                                placeholder={t('settingsSession.replayResume.maxSeedCharsPlaceholder')}
+                                value={formatIntegerSettingValue(sideQuestionReplayMaxSeedChars)}
+                                onCommit={commitSideQuestionReplayMaxSeedChars}
+                            />
+                        </SettingAnchor>
+                        <SettingRow
+                            setting={sideQuestionSections.sideQuestionTranscript}
+                            testID="settings-session-sideQuestion-transcript"
+                            subtitle={sideQuestionToolsOff ? t('sideQuestion.settings.fullTranscriptNoTools')
+                                : sideQuestionTranscriptAccess ? t('sideQuestion.settings.fullTranscriptOn') : t('sideQuestion.settings.fullTranscriptOff')}
+                            // The stored preference is kept for when tools come back; the row shows what applies now.
+                            rightElement={<Switch value={sideQuestionTranscriptEffective} disabled={sideQuestionToolsOff}
+                                onValueChange={setSideQuestionTranscriptAccess} />}
+                            disabled={sideQuestionToolsOff}
+                            showChevron={false}
+                            onPress={() => setSideQuestionTranscriptAccess(!sideQuestionTranscriptAccess)}
+                        />
+                    </ItemGroup>
+                </SettingSection>
             ) : null}
             <ItemGroup title={t('settingsSessionPages.resume.handoffSection')}>
                 <SettingRow

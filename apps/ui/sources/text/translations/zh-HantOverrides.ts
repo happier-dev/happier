@@ -13,6 +13,7 @@ import { newAppTranslations } from './newAppTranslations.shared';
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.zh-Hant';
+import { sideQuestion } from './features/sideQuestion.zh-Hant';
 import { managedMachines } from './features/managedMachines.zh-Hant';
 import { projectWorkers } from './features/projectWorkers.zh-Hant';
 import { publicIdentity } from './features/publicIdentity.zh-Hant';
@@ -15450,6 +15451,7 @@ settingsSession: {
   ...profilesPageTranslations['zh-Hant'],
   ...machineDetailPageTranslations['zh-Hant'],
   ...machineSharing,
+  ...sideQuestion,
   machineResources: { ask: machineResourceUiTranslations.zhHant.ask, askSuggestions: machineResourceUiTranslations.zhHant.askSuggestions },
   machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.zhHant.widgets },
   ...managedMachines,

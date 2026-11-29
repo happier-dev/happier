@@ -19,9 +19,19 @@ export type AgentInputSelectionPopoverProps = Readonly<{
     maxWidthCap?: number;
     /** The room the content needs to show whole, when known up front (see `useAgentInputPopoverLayout`). */
     contentRoom?: number;
-    /** `field`: a form field's picker hangs below it (see `useAgentInputPopoverLayout`); default: a chip's, above. */
-    anchor?: 'field';
+    /**
+     * `field`: a form field's picker hangs below it; `row`: a surface rises just above the composer's status row at
+     * its width (see `useAgentInputPopoverLayout`); default: a chip's, above.
+     */
+    anchor?: 'field' | 'row';
     portalTopBottomLayout?: 'anchored' | 'boundary';
+    /**
+     * How it sits on a phone (`Popover`'s `phonePresentation`): `panel` (default) spans the screen above its chip;
+     * `sheet` is the shared bottom sheet, for a reading surface with its own header (the side question).
+     */
+    phonePresentation?: 'panel' | 'sheet';
+    /** `none`: an undimmed phone sheet about the screen, which stays readable above it (`Popover`'s `sheetBackdrop`). */
+    sheetBackdrop?: 'scrim' | 'none';
     /** A pushed view's name: the title beside its Back (default) or `none` when the content draws its own. */
     sheetHeader?: 'band' | 'none';
     sheetSubtitle?: string;
@@ -94,7 +104,8 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
             horizontalBoundaryRef={popoverLayout.horizontalBoundaryRef}
             // Every composer picker is a phone panel: it spans the screen above its chip, and a + menu row's
             // picker pushes inside the menu, where there is no room beside it.
-            phonePresentation="panel"
+            phonePresentation={props.phonePresentation ?? 'panel'}
+            sheetBackdrop={props.sheetBackdrop}
             sheetHeader={props.sheetHeader}
             sheetSubtitle={props.sheetSubtitle}
             accessibilityLabel={props.accessibilityLabel ?? submenu?.title}

@@ -2,34 +2,19 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { isSessionReplayEnabled, type SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
 import {
-  isProviderBoundSessionMetadata,
+  areSameAgentRoutingIdentity,
+  evaluateNativeForkEligibility,
+  type NativeForkUnavailableReason,
   resolveAgentIdFromSessionMetadata,
 } from '@happier-dev/agents';
-import {
-  supportsAgentLifecycleCapability,
-  type CurrentProjectedAgentCapabilities,
-} from '@/agents/backendCatalog/currentAgentCapabilities';
+import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 export type SessionForkSupportSource =
   | Pick<Session, 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'serverId'>
   | (Pick<SessionListRenderableSession, 'metadata'> & Readonly<{ serverId?: string | null }>);
 
-/**
- * Why the Native route is closed for this exact Session + cutoff.
- *
- * A closed set, not free text and not a per-Agent copy catalog: the strategy
- * modal renders the Native card disabled with one of these explanations rather
- * than omitting it, so the reader learns why the route they expected is not
- * available instead of watching the whole affordance disappear.
- */
-export type SessionForkNativeUnavailableReason =
-  /** This Agent declares no fork capability for this cutoff at all. */
-  | 'agent_unsupported'
-  /** This Agent forks the whole conversation but not from an earlier message. */
-  | 'agent_conversation_only'
-  /** A Provider-bound Session; the fork lifecycle owner refuses every non-replay strategy. */
-  | 'provider_bound';
+export type SessionForkNativeUnavailableReason = Exclude<NativeForkUnavailableReason, 'workspace' | 'child_route_changed'>;
 
 /**
  * Which fork routes this exact Session + cutoff can offer.
@@ -37,12 +22,8 @@ export type SessionForkNativeUnavailableReason =
  * `canForkConversation`/`canForkFromMessage` used to collapse these facts into
  * one boolean with an `||`, which was enough while the UI never had to say *how*
  * it was forking. The strategy modal has to name the routes separately — a
- * Native card may be shown disabled where only Replay is possible — so they are
- * resolved once here and the legacy predicates are expressed in terms of them.
- * There is no second fork-eligibility owner: `native` is exactly the canonical
- * `supportsAgentLifecycleCapability` verdict for every Agent, bundled or
- * externally installed, and the UI never chooses between provider-native and
- * ACP-native itself.
+ * Native card may be shown disabled where only Replay is possible. The
+ * shared Agents verdict drives the card and the CLI lifecycle handler.
  *
  * `configure` lives here rather than a layer up for the same reason: the entry
  * points' "is there anything to open a modal for?" question and the modal's
@@ -97,39 +78,23 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
     ? readSessionOwnerMetadataView(session)
     : session.metadata;
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
-  const supportsNative = (capability: 'sessionFork.conversation' | 'sessionFork.fromMessage'): boolean => (
-    supportsAgentLifecycleCapability({
-      agentId,
-      capability,
-      metadata,
-      currentAgentCapabilities: params.currentAgentCapabilities,
-    })
-  );
-
-  const cutoffCapability = params.forkPoint.type === 'latest'
-    ? 'sessionFork.conversation' as const
-    : 'sessionFork.fromMessage' as const;
-  const agentCanFork = supportsNative(cutoffCapability);
-  // A Provider-bound Session cannot fork natively however capable its Agent is:
-  // the fork lifecycle owner refuses every non-replay strategy so Provider
-  // authorization completes before any vendor fork side effect. Both gates read
-  // the one shared `isProviderBoundSessionMetadata` fact, so this is not a
-  // second fork policy — and it is only worth naming when the Agent could
-  // otherwise have done it.
-  const providerBound = isProviderBoundSessionMetadata(metadata);
-  const native = agentCanFork && !providerBound;
+  const currentAgent = params.currentAgentCapabilities;
+  const verdict = evaluateNativeForkEligibility({
+    agentId,
+    metadata,
+    forkPoint: params.forkPoint,
+    sessionCapabilities: currentAgent && agentId && areSameAgentRoutingIdentity(currentAgent.agentId, agentId)
+      ? currentAgent.capabilities.sessions
+      : null,
+  });
 
   return {
-    native,
+    native: verdict.strategy === 'native',
     replay: isSessionReplayEnabled(params.replayEnabled),
     configure: params.agentSwitchingEnabled === true,
-    nativeUnavailableReason: native
-      ? null
-      : !agentCanFork
-        ? (cutoffCapability === 'sessionFork.fromMessage' && supportsNative('sessionFork.conversation')
-          ? 'agent_conversation_only'
-          : 'agent_unsupported')
-        : 'provider_bound',
+    nativeUnavailableReason: verdict.strategy === 'native' ? null
+      : verdict.reason === 'workspace' || verdict.reason === 'child_route_changed' ? 'agent_unsupported'
+      : verdict.reason,
   };
 }
 

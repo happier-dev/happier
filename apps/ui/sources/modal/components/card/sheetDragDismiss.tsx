@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated, PanResponder, View, type LayoutChangeEvent } from 'react-native';
+import { Animated, PanResponder, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -77,6 +77,29 @@ export function useSheetDrag(onDismiss: (() => void) | null) {
     return { offset, panHandlers: handlers.panHandlers, onLayout };
 }
 
+type SheetPanHandlers = ReturnType<typeof PanResponder.create>['panHandlers'];
+const SheetDragHandlersContext = React.createContext<SheetPanHandlers | null>(null);
+
+/** The dismissible sheet frame shares its drag with the zones inside it; outside one, zones are plain views. */
+export function SheetDragHandlersProvider(props: Readonly<{ panHandlers: SheetPanHandlers | null; children: React.ReactNode }>): React.ReactElement {
+    return <SheetDragHandlersContext.Provider value={props.panHandlers}>{props.children}</SheetDragHandlersContext.Provider>;
+}
+
+/** The presenting sheet frame's drag, for a retained body that carries it to the frame that now presents it. */
+export function useSheetDragHandlers(): SheetPanHandlers | null {
+    return React.useContext(SheetDragHandlersContext);
+}
+
+/**
+ * The sheet's top, where a finger takes it down as on the grabber: its band, or the own title of a body that
+ * leads with one (a reading sheet with no band). Only a mostly vertical drag is taken, so taps, the controls
+ * inside and sideways gestures keep working. Outside a dismissible sheet it is a plain view.
+ */
+export function SheetDragZone(props: Readonly<{ style?: StyleProp<ViewStyle>; testID?: string; children: React.ReactNode }>): React.ReactElement {
+    const panHandlers = useSheetDragHandlers();
+    return <View testID={props.testID} style={props.style} {...panHandlers}>{props.children}</View>;
+}
+
 const GRABBER_PAD_TOP_PX = 8;
 const GRABBER_HEIGHT_PX = 5;
 const GRABBER_PAD_BOTTOM_PX = 4;
@@ -85,7 +108,7 @@ export const SHEET_GRABBER_ZONE_PX = GRABBER_PAD_TOP_PX + GRABBER_HEIGHT_PX + GR
 
 /** The grabber at the top of a dismissible sheet: where the drag starts; the sheet header owns its Close control. */
 export function SheetGrabber(props: Readonly<{
-    panHandlers: ReturnType<typeof PanResponder.create>['panHandlers'];
+    panHandlers: SheetPanHandlers;
     testID?: string;
 }>): React.ReactElement {
     return (

@@ -2482,7 +2482,7 @@ const llmTaskRunnerTranslations = {
         chooseMachine: '選擇一台機器以查看自動會選擇什麼。',
         permissionTitle: '權限等級',
         permission: { no_tools: '無工具', read_only: '唯讀', workspace_write: '可編輯檔案', full: '完全存取' },
-        permissionDescription: { no_tools: '只處理提供給它的文字。', read_only: '也可以使用不做任何變更的工具。', workspace_write: '可以變更專案中的檔案。', full: '可以使用代理的所有工具。' },
+        permissionDescription: { no_tools: '只處理提供給它的文字。', read_only: '可以讀取檔案並搜尋專案，從不做任何變更。', workspace_write: '可以變更專案中的檔案。', full: '可以使用代理的所有工具。' },
     },
 } as const satisfies Pick<Record<llmTaskRunnerTranslations__SupportedLanguage, Shared_llmTaskRunnerTranslations.LlmTaskRunnerCopy>, "zh-Hant">;
 
@@ -13891,7 +13891,7 @@ type RunPageTranslations = Shared_runPageTranslations.RunPageTranslations;
 
 const runPageTranslations = { 'zh-Hant': {
         untitledRun: '智慧代理執行',
-        intentTitles: { review: '審查', plan: '計畫', delegate: '委派任務', scmDiffSummary: '變更摘要' },
+        intentTitles: { review: '審查', plan: '計畫', delegate: '委派任務', sideQuestion: '旁支問題', scmDiffSummary: '變更摘要' },
         thisMachine: '這台機器',
         menu: {
             cancelResponse: '取消這次回覆',

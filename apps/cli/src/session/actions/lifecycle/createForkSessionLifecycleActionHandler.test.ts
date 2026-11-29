@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
   attemptAcpLatestFork: vi.fn(),
   createReplayForkSession: vi.fn(),
   isAcpForkEligibleForAgent: vi.fn(),
-  evaluateAgentSessionCapabilitySupport: vi.fn(),
   forkAgentId: 'codex',
   nativeForkOpenModes: [] as string[],
   nativeForkRetainsWorkspace: false,
@@ -50,13 +49,6 @@ vi.mock('@/plugins/runtime/reload/singleton', () => ({
     }),
     isRuntimeRegistryCurrent: () => true,
   },
-}));
-
-vi.mock('@happier-dev/agents', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@happier-dev/agents')>(),
-  evaluateAgentSessionCapabilitySupport: (...args: unknown[]) => (
-    mocks.evaluateAgentSessionCapabilitySupport(...args)
-  ),
 }));
 
 vi.mock('@/plugins/projection/registry/builtIn/snapshot', () => ({
@@ -202,7 +194,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
     mocks.attemptAcpLatestFork.mockResolvedValue(null);
     mocks.createReplayForkSession.mockResolvedValue({ ok: true, childSessionId: 'child-replay' });
     mocks.isAcpForkEligibleForAgent.mockReturnValue(false);
-    mocks.evaluateAgentSessionCapabilitySupport.mockReturnValue('unsupported');
     mocks.forkAgentId = 'codex';
     mocks.nativeForkOpenModes.length = 0;
     mocks.declarationSource = 'cold';
@@ -296,7 +287,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
 
   it('terminalizes cancellation while a native fork owner is pending', async () => {
     mocks.nativeForkOpenModes.push('fork');
-    mocks.evaluateAgentSessionCapabilitySupport.mockReturnValue('supported');
     const controller = new AbortController();
     const abortError = Object.assign(new Error('Action operation cancelled'), {
       name: 'AbortError',
@@ -375,7 +365,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
     });
     mocks.nativeForkOpenModes.push('create', 'resume', 'fork');
-    mocks.evaluateAgentSessionCapabilitySupport.mockReturnValue('supported');
     mocks.attemptNativeForkOpen.mockResolvedValue({
       ok: true,
       childSessionId: 'child-native-open',
@@ -416,7 +405,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
     mocks.forkAgentId = 'acme.agent';
     mocks.declarationSource = 'runtime';
     mocks.nativeForkOpenModes.push('fork');
-    mocks.evaluateAgentSessionCapabilitySupport.mockReturnValue('supported');
     mocks.attemptNativeForkOpen.mockResolvedValue({
       ok: true,
       childSessionId: 'child-external-native-open',
@@ -434,12 +422,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
     })).resolves.toEqual({ ok: true, childSessionId: 'child-external-native-open' });
 
     expect(mocks.attemptNativeForkOpen).toHaveBeenCalledTimes(1);
-    expect(mocks.evaluateAgentSessionCapabilitySupport).toHaveBeenCalledWith({
-      agentId: 'acme.agent',
-      capability: 'sessionFork.conversation',
-      metadata: { path: '/tmp/project' },
-      declaredSupport: 'supported',
-    });
     expect(mocks.createReplayForkSession).not.toHaveBeenCalled();
   });
 
@@ -448,7 +430,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
     mocks.nativeForkOpenModes.push('create', 'resume', 'fork');
     mocks.nativeForkRetainsWorkspace = true;
     try {
-      mocks.evaluateAgentSessionCapabilitySupport.mockReturnValue('supported');
       mocks.tryDecryptSessionOwnerMetadataView.mockReturnValue({ path: '/tmp/project', sessionDirectoryV1: { v: 1, kind: 'managed' } });
       mocks.attemptNativeForkOpen.mockResolvedValue({ ok: false, errorCode: 'agent_session_error' });
       mocks.attemptProviderNativeFork.mockResolvedValue(null);
@@ -474,7 +455,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
 
   it('resolves the generic native intent through the existing native-open policy', async () => {
     mocks.nativeForkOpenModes.push('create', 'resume', 'fork');
-    mocks.evaluateAgentSessionCapabilitySupport.mockReturnValue('supported');
     mocks.attemptNativeForkOpen.mockResolvedValue({ ok: true, childSessionId: 'child-native-open' });
     const handler = createForkSessionLifecycleActionHandler({
       sessionHostBridge: createBridge({ forkSurface: null }),
@@ -580,7 +560,6 @@ describe('createForkSessionLifecycleActionHandler', () => {
       runtimeDescriptorV1,
     });
     mocks.nativeForkOpenModes.push('fork');
-    mocks.evaluateAgentSessionCapabilitySupport.mockReturnValue('supported');
     mocks.attemptNativeForkOpen.mockResolvedValue({
       ok: true,
       childSessionId: 'child-native-open',

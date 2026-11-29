@@ -57,6 +57,7 @@ import { actionSettingsResourcesTranslations } from './actionSettingsResourcesTr
 import { resourceProposalTranslations } from './resourceProposalTranslations.shared';
 import { machineResourceUiTranslations } from './machineResourceUiTranslations.shared';
 import { machineSharing } from './features/machineSharing.en';
+import { sideQuestion } from './features/sideQuestion.en';
 import { managedMachines } from './features/managedMachines.en';
 import { projectWorkers } from './features/projectWorkers.en';
 import { publicIdentity } from './features/publicIdentity.en';
@@ -25512,6 +25513,7 @@ export const en: TranslationStructure = {
     actionPresentation: actionPresentationTranslations.en,
     conversationSearch: enConversationSearch,
   ...machineSharing,
+  ...sideQuestion,
   machineResources: { ask: machineResourceUiTranslations.en.ask, askSuggestions: machineResourceUiTranslations.en.askSuggestions },
   machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.en.widgets },
   ...managedMachines,
@@ -26555,7 +26557,12 @@ type EnglishNamespaces30 = TranslationOverlay<
 
 type EnglishNamespaces31 = TranslationOverlay<EnglishNamespaces30, typeof themeSurfaces>;
 
-export type TranslationsEn = EnglishNamespaces31 & Readonly<{ botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }>;
+type EnglishNamespaces32 = TranslationOverlay<
+  EnglishNamespaces31,
+  typeof sideQuestion
+>;
+
+export type TranslationsEn = EnglishNamespaces32 & Readonly<{ botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }>;
 
 // Shape contract for all locales: enforce identical key structure without requiring English literal
 // string values. Functions are preserved so parameter lists remain typechecked.

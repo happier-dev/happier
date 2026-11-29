@@ -1,4 +1,37 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createExecutionRunHeaderDemand } from './executionRunHeaderReads';
+
+it('shares the collapsed chip and panel read, ignoring sibling Runs and ordinary Session changes', async () => {
+    const address = { serverId: 'home-header', sessionId: 'session-header' };
+    const source = { kind: 'execution_run' as const, sessionId: address.sessionId, runId: 'question' };
+    const lifetime = { scope: { serverId: address.serverId, accountId: 'asker' },
+        isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const reference = { source, demanded: true, refreshKey: 'visible' };
+    readHeader.mockResolvedValue({ run: { runId: source.runId, intent: 'side_question', status: 'running' } });
+    const chip = createExecutionRunHeaderDemand(lifetime, () => {});
+    const panel = createExecutionRunHeaderDemand(lifetime, () => {});
+    try {
+        chip.update([reference]);
+        await vi.waitFor(() => expect(chip.read(source).loading).toBe(false));
+        expect(readHeader).toHaveBeenCalledTimes(1);
+        publishHomeAccountChange(address.serverId, [address.sessionId], { changeKinds: ['session'] });
+        notifyExecutionRunActivity(address, { runId: 'sibling' });
+        expect(readHeader).toHaveBeenCalledTimes(1);
+        panel.update([reference]);
+        notifyExecutionRunActivity(address, { runId: source.runId });
+        await vi.waitFor(() => expect(panel.read(source).loading).toBe(false));
+        expect(readHeader).toHaveBeenCalledTimes(2);
+        publishHomeAccountChange(address.serverId, undefined, { source: 'connected' });
+        expect(readHeader).toHaveBeenCalledTimes(3);
+    } finally {
+        chip.dispose();
+        panel.dispose();
+    }
+});
+
+const { readHeader } = vi.hoisted(() => ({ readHeader: vi.fn() }));
+vi.mock('@/sync/domains/workflows/callWorkflowAction', () => ({ callWorkflowAction: readHeader }));
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import {

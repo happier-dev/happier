@@ -567,6 +567,20 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await loaded(); await menu();
         expect(screen.findByTestId('session-run-details-delete')).toBeNull();
     });
+    it('sends a promoted Side Question follow-up to the same attached Run', async () => {
+        runState = createRun({ intent: 'side_question', promoted: true, retentionPolicy: 'resumable',
+            status: 'succeeded', finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' } });
+        await mount(); await loaded();
+        const prompt = 'Explain the next line';
+        const input = screen.findAllByTestId('session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => input.props.onChangeText(prompt));
+        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: prompt }));
+        await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]).toMatchObject({
+            runId: runState.runId, message: prompt, resume: true, delivery: 'steer_if_supported',
+        });
+        expect(home.requests.filter(request => request.method === 'POST' && request.path.includes('/pending'))).toEqual([]);
+    });
     it('reads and replies to a detached Run through its exact Machine without Session input', async () => {
         runState = liveRun();
         latestToolResult = { text: 'The selected line is safe.' };

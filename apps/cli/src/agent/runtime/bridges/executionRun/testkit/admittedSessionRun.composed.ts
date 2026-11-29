@@ -10,6 +10,7 @@ import { createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub, 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { ApiSessionClient } from '@/api/session/sessionClient';
+import { resolveSessionSnapshotRequestPurpose } from '@/api/session/sessionSnapshotRefreshReason';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -113,6 +114,8 @@ const nativeDetachedOpen = vi.fn<(request: AgentExecutionRunOpenRequest) => Prom
 const nativeConversationOpen = vi.fn<(request: AgentExecutionRunOpenRequest) => Promise<AgentExecutionRunConversationRuntimeV1>>();
 type AdmittedSessionRunOptions = Readonly<{
   resume?: boolean;
+  fork?: boolean;
+  parentConnectedServices?: import('@happier-dev/protocol').ConnectedServiceBindingsV2;
   profile?: boolean;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
@@ -127,6 +130,14 @@ type AdmittedSessionRunOptions = Readonly<{
   beforeRunReportPreferencesRead?: () => Promise<void>;
   beforeTranscriptAck?: () => Promise<void>;
   observeTranscriptObservation?: (payload: unknown) => void;
+  observePublicRunState?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['onPublicStateUpdated'];
+  observeLiveTranscript?: (body: unknown) => void;
+  busyParentTurn?: Readonly<{ id: string; observeMutation(mutation: unknown): void }>;
+  replayTranscript?: Readonly<{
+    guestToken: string;
+    rows: readonly import('@happier-dev/protocol').SessionMessageV1[];
+    observeRead(path: string, authorization: string | undefined, rowCount?: number): void;
+  }>;
   runtimePluginIds?: readonly string[];
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   parentMetadata?: Partial<import('@/api/types').Metadata>;
@@ -176,7 +187,7 @@ const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOpti
   agents: {
     agent: {
       declaration: { title: 'Attribution test Agent', runtime: { kind: 'custom' }, primary: 'sessions',
-        capabilities: { sessions: { open: options?.resume ? ['create', 'resume'] : ['create'], delivery: ['newTurn'], cancel: true,
+        capabilities: { sessions: { open: ['create', ...(options?.resume ? ['resume' as const] : []), ...(options?.fork ? ['fork' as const] : [])], delivery: ['newTurn'], cancel: true,
           // This external SDK leaf emits observations only; it has no workspace effects.
           workspaceWrites: 'deny',
           executionRunContext: { versions: [1] } },
@@ -331,7 +342,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     },
   }) : undefined;
   socketHome = new SocketIoServer(home.server, { path: '/v1/updates/' });
-  socketHome.use((socket, next) => next(socket.handshake.auth.token === token ? undefined : new Error('Unauthorized fixture socket')));
+  socketHome.use((socket, next) => next(socket.handshake.auth.token === token
+    || (options?.replayTranscript && socket.handshake.auth.token === options.replayTranscript.guestToken)
+    ? undefined : new Error('Unauthorized fixture socket')));
   socketHome.on('connection', socket => {
     socket.onAny(async (event: string, ...args: unknown[]) => {
       if (event === SOCKET_RPC_EVENTS.REGISTER) {
@@ -344,6 +357,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         return;
       }
       const callback = args.at(-1);
+      if (event === 'session-turn-mutation') options?.busyParentTurn?.observeMutation(args[0]);
       const answer = event === 'session-turn-mutation'
         ? createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(args[0]))
         : pendingHome?.answer(event, args[0]) ?? activityHome.answer(event, args[0]) ?? transcriptHome.answer(event, args[0]);
@@ -363,6 +377,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   home.addHook('preHandler', async (request, reply) => {
     if (request.url === '/v1/features') return;
+    if (options?.replayTranscript && request.headers.authorization === `Bearer ${options.replayTranscript.guestToken}`) return;
     if (request.headers.authorization !== `Bearer ${token}`) {
       return reply.code(401).send({ error: 'Unauthorized' });
     }
@@ -375,7 +390,37 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   home.get('/v1/features', async () => features);
   home.get('/v1/features/authenticated', async () => features);
-  home.get('/v1/account/profile', async () => AccountProfileResponseSchema.parse({ id: accountId }));
+  home.get('/v1/account/profile', async request => AccountProfileResponseSchema.parse({
+    id: options?.replayTranscript && request.headers.authorization === `Bearer ${options.replayTranscript.guestToken}`
+      ? 'guest-account' : accountId,
+  }));
+  if (options?.replayTranscript) {
+    const replay = options.replayTranscript;
+    if (!options.parentRuntime) home.get('/v2/sessions/admitted-session', async (request, reply) => {
+      if (request.headers['x-happier-request-purpose'] === resolveSessionSnapshotRequestPurpose('session-replay')) {
+        replay.observeRead(request.url, request.headers.authorization);
+      }
+      if (!parentSessionRow) return reply.code(404).send({ error: 'session-not-found' });
+      if (request.headers.authorization === `Bearer ${replay.guestToken}`) {
+        const { ownerMetadata: _ownerMetadata, ...sharedRow } = parentSessionRow;
+        return { session: { ...sharedRow, agentState: null, share: { accessLevel: 'edit', canApprovePermissions: false } } };
+      }
+      return { session: parentSessionRow };
+    });
+    if (!options.parentRuntime) home.get<{ Querystring: { beforeSeq?: string; limit?: string } }>(
+      '/v1/sessions/admitted-session/messages', async request => {
+        const beforeSeq = Number(request.query.beforeSeq ?? Infinity);
+        const requestedRows = replay.rows.filter(row => row.seq < beforeSeq);
+        const messages = requestedRows.slice(0, Number(request.query.limit ?? 100));
+        const hasMore = messages.length < requestedRows.length;
+        replay.observeRead(request.url, request.headers.authorization, messages.length);
+        return { messages, hasMore, nextBeforeSeq: hasMore ? messages.at(-1)?.seq ?? null : null, nextAfterSeq: null };
+      });
+    home.get('/v2/sessions/admitted-session/system-records/latest', async request => {
+      replay.observeRead(request.url, request.headers.authorization);
+      return { record: null };
+    });
+  }
   if (options?.parentRuntime) {
     home.get('/v1/machines/admitted-machine', async () => ({ machine: MachinePublishedRowV1Schema.parse({
       id: attribution.machineId, installationId: attribution.installationId,
@@ -851,19 +896,23 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   }).metadata : { path: directory, host: 'host', homeDir: directory, happyHomeDir: directory, happyLibDir: directory,
     happyToolsDir: directory, flavor: 'claude', machineId: 'metadata-decoy-machine' };
   const parentMetadata = { ...defaultParentMetadata, ...options?.parentMetadata };
-  const initialParentSession = createPlainSessionFixture({ id: 'admitted-session',
+  const parentTurn = options?.busyParentTurn ? {
+    latestTurnId: options.busyParentTurn.id, latestTurnStatus: 'in_progress' as const, latestTurnStatusObservedAt: Date.now(),
+  } : {};
+  const initialParentSession = { ...createPlainSessionFixture({ id: 'admitted-session',
     metadata: options?.parentCapabilitySelection
       ? writeSessionCapabilitySelectionToMetadataV1(parentMetadata, options.parentCapabilitySelection, { sessionActive: false })
       : parentMetadata,
-  });
-  const parentTuple = options?.parentRuntime ? buildSessionMetadataEnvelopeFields({ credentials,
+  }), ...parentTurn };
+  const parentTuple = options?.parentRuntime || options?.replayTranscript ? buildSessionMetadataEnvelopeFields({ credentials,
     accountEncryptionMode: 'plain', metadata: initialParentSession.metadata,
     agentState: initialParentSession.agentState, storedContentMode: 'plain' }) : null;
   if (parentTuple) parentSessionRow = createSessionRecordFixture({ id: initialParentSession.id,
+    ...(options?.replayTranscript ? { seq: options.replayTranscript.rows.reduce((head, row) => Math.max(head, row.seq), 0) } : {}),
     metadataLayoutVersion: 1, metadata: parentTuple.sharedMetadata.ciphertext,
     metadataVersion: initialParentSession.metadataVersion, ownerMetadata: parentTuple.ownerMetadata,
     agentState: parentTuple.agentState, agentStateVersion: initialParentSession.agentStateVersion,
-    encryptionMode: 'plain', share: null });
+    encryptionMode: 'plain', share: null, ...parentTurn });
   const session = source === 'admitted Workflow' ? undefined : createTestApiSessionClient(ApiSessionClient, token,
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
@@ -920,6 +969,14 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const workflowAbort = new AbortController();
   let bridge: ExecutionRunHostBridge | undefined;
   const createDirectBridge = () => options?.directOwner && session && parentPermissionHandler ? new ExecutionRunHostBridge({
+    onPublicStateUpdated: options.observePublicRunState,
+    ...(options.observeLiveTranscript ? { streamedTranscriptSession: {
+      sendAgentMessageEphemeral: (provider, body, opts) => {
+        options.observeLiveTranscript?.(body);
+        return session.sendAgentMessageEphemeral(provider, body, opts);
+      },
+      enqueueAgentMessageCommitted: session.enqueueAgentMessageCommitted.bind(session),
+    } } : {}),
     ...(options.reviewComments ? { reviewComments: options.reviewComments } : {}),
     getPermissionRequestStore: () => session.getAgentStateRequestStore(),
     parentProvider: readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
@@ -940,7 +997,14 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       serverId: attribution.serverId, sessionMetadata: parentMetadata, machineId: attribution.machineId,
       directory, accountEntries: [], profileEntries: [], projectEntries: [] }),
     sessionInteractionHost: { session, machineId: attribution.machineId, permissionHandler: parentPermissionHandler,
-      readOwnerAccountCredentials: async () => credentials },
+      readOwnerAccountCredentials: async () => credentials,
+      ...(options.fork ? { readAppliedChildSelection: () => {
+        const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+          admittedFixture.registry.contributes.agents), agentIdentity);
+        if (!agentId) throw new Error('Missing applied fixture Agent identity');
+        return { status: 'applied' as const, backendTarget: { kind: 'builtInAgent' as const, agentId },
+          modelId: 'parent-applied-model', connectedServices: options.parentConnectedServices ?? null };
+      } } : {}) },
     sendAcp: createCommittedExecutionRunTranscriptPublisher({
       enqueueAgentMessageCommitted: session.enqueueAgentMessageCommitted.bind(session),
       readParentToolNormalizationSource: () => null,

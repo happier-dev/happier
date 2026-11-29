@@ -1,5 +1,8 @@
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isSignedSideQuestionSessionRpc } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcActionExecutor } from '../_actionDispatchAdapter';
 import { EXECUTION_RUN_RPC_SCOPES } from '../actionSpecRpcRegistration';
 import { registerActionSpecRpcHandlers } from '../registerActionSpecRpcHandlers';
@@ -32,6 +35,19 @@ export function registerExecutionRunActionRpcHandlers(rpc: RpcHandlerRegistrar, 
     },
   };
   registerActionSpecRpcHandlers({ rpcHandlerManager: rpc, actionExecutor,
+    mapRequestForMethod: ({ method, input }) => {
+      if (!isSignedSideQuestionSessionRpc(method)) return { accepted: true, input, actionRequestId: undefined };
+      const request = readRecord(input);
+      if (!params.defaultSessionId || (request.sessionId !== undefined && request.sessionId !== params.defaultSessionId)) {
+        return { accepted: false, response: invalidExecutionRunRpcParams() };
+      }
+      if (method === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1 && request.intent !== 'side_question'
+        || method === SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1 && request.actionId !== SIDE_QUESTION_PROMOTE_ACTION_ID) {
+        return { accepted: false, response: invalidExecutionRunRpcParams() };
+      }
+      return { accepted: true, input: method === SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1
+        ? { ...request, sideQuestion: true } : request, actionRequestId: undefined };
+    },
     scopes: [...EXECUTION_RUN_RPC_SCOPES,
       // Detached machine scopes already have the canonical approval registrar.
       ...(params.defaultSessionId ? [{ id: 'executionRun.approval', methods: [RPC_METHODS.APPROVAL_REQUEST_DECIDE] }] : []),

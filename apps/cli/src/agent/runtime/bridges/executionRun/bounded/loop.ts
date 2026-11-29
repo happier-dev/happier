@@ -26,7 +26,7 @@ import {
   type ExecutionRunTimeoutError,
 } from '../errors';
 import { logger } from '@/ui/logger';
-import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
@@ -93,6 +93,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendId: resolveExecutionRunRuntimeBackendId(params.backendTarget),
       backendTarget: params.backendTarget,
       instructions: params.instructions ?? '',
+      sideQuestionReplaySeed: params.sideQuestionReplaySeed,
       intentInput: params.intentInput,
       ...(params.resultContract ? { resultContract: params.resultContract } : {}),
       permissionMode: params.permissionMode,
@@ -495,7 +496,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     if (shouldMaterializeInTranscript && (shouldEmitFinalSidechainMessageWhenStreamed || !streamed)) {
       // Even when streaming progress, emit a final terminal summary line so users get a clear completion status.
       if (sidechainMessage && sidechainMessage.trim().length > 0) {
-        await args.sendAcp(args.parentProvider, { type: 'message', message: sidechainMessage.trim(), sidechainId });
+        const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
+        await args.sendAcp(args.parentProvider, { type: 'message', message: sidechainMessage.trim(), sidechainId }, meta ? { meta } : undefined);
       }
     }
 

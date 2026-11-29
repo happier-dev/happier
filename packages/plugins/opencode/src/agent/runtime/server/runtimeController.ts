@@ -23,7 +23,7 @@ import {
   projectOpenCodeRuntimeScope,
 } from './openCodeRuntimeEvents.js';
 import type { OpenCodeServerClient } from './openCodeServerClient.js';
-import { OpenCodeServerUnsupportedOperationError } from './openCodeServerClient.js';
+import { OpenCodeServerHttpError, OpenCodeServerUnsupportedOperationError } from './openCodeServerClient.js';
 import { OpenCodeSkillIdentityError } from './openCodeV2Wire.js';
 import type { OpenCodeMcpRegistrationResult, OpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { OpenCodeMcpRegistrationError, resolveOpenCodeProjectedMcpToolName } from './mcpRegistration.js';
@@ -2374,6 +2374,14 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         const forked = await client.sessionFork({
           sessionId: parentProviderSessionId,
           ...(messageId ? { messageId } : {}),
+        }).catch((error: unknown) => {
+          // Only a missing source or fork route proves the request stopped before creating a child.
+          if (error instanceof OpenCodeServerHttpError && error.status === 404) {
+            throw Object.assign(new Error('OpenCode session fork is unavailable', { cause: error }), {
+              code: 'agent_session_fork_unavailable',
+            });
+          }
+          throw error;
         });
         state.providerSessionId = forked.id;
         await client.sessionUpdatePermissions({

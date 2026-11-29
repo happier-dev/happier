@@ -17,7 +17,7 @@ import {
 } from './llmTaskRunnerConfigV1.js';
 
 /** Background tasks whose runner this owner picks. */
-export const LLM_TASK_IDS_V1 = Object.freeze(['memory_hints', 'deploy_suggestion', 'scm_commit_message', 'scm_diff_summary', 'session_replay_summary'] as const);
+export const LLM_TASK_IDS_V1 = Object.freeze(['memory_hints', 'deploy_suggestion', 'scm_commit_message', 'scm_diff_summary', 'session_replay_summary', 'side_question'] as const);
 export type LlmTaskIdV1 = typeof LLM_TASK_IDS_V1[number];
 export const LlmTaskIdV1Schema = lazyZodSchema(() => z.enum(LLM_TASK_IDS_V1));
 
@@ -40,6 +40,7 @@ export const LLM_TASK_DECLARATIONS_V1: Readonly<Record<LlmTaskIdV1, LlmTaskDecla
   // Fast: the low tier ranks first. Its prompt asks for JSON. Commit generation is never tool-capable.
   scm_commit_message: { structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },
   scm_diff_summary: { structuredOutput: 'required', permissionModes: ['read_only'], costTiers: 'low_only' },
+  side_question: { structuredOutput: 'optional', permissionModes: ['read_only', 'no_tools'], costTiers: 'cheapest_first' },
   session_replay_summary: { structuredOutput: 'optional', permissionModes: ['no_tools', 'read_only'], costTiers: 'cheapest_first' },
 });
 

@@ -32,6 +32,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
+import { createExecutionRunProviderRefusal } from './errors';
 import { createExecutionRunHostBackendFromSessionRuntime } from './sessionAdapter';
 import { buildExecutionRunConfiguration } from './runtime/openInputs';
 import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
@@ -917,6 +918,7 @@ function createNativeAgentInvocationContext(params: Readonly<{
             isCurrent: params.lease.isCurrent,
             services,
             nativeLaunch,
+            selectedAccountFailures: params.agent?.catalogEntry?.connectedAccountSelectedAccountFailures ?? null,
             ...(params.currentSession
                 ? { interactions: params.currentSession.interactions }
                 : {}),
@@ -962,6 +964,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     readMaxInputUnicodeCharacters?: () => number | null | Promise<number | null>;
     /** Session-derived carriers intercept native turn failures before this projection. */
     sessionTurnRecoveryOwned?: boolean;
+    sessionFork?: NonNullable<CreateCliExecutionRunBackendParams['start']>['sideQuestionNativeFork'];
     generationSignal?: AbortSignal;
     services?: Promise<PluginServices>;
     createExecutionRunContext?: NativeAgentExecutionRunContextLeaseFactory;
@@ -1545,10 +1548,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 throw sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
             }
             if (providerCurrent && !providerCurrent.ok) {
-                throw Object.assign(
-                    new Error(providerCurrent.error.code),
-                    { code: providerCurrent.error.code },
-                );
+                throw createExecutionRunProviderRefusal(providerCurrent.error);
             }
             assertUsable();
             let opened: NativeRun;
@@ -1662,6 +1662,17 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         profile,
                         ...boundedOpenInputs,
                         checkpointId: options.resumeRuntimeId,
+                    });
+                    await openNative(openRequest);
+                } else if (params.sessionFork) {
+                    openRequest = Object.freeze({
+                        kind: 'fork' as const,
+                        runId,
+                        cwd: params.options.cwd,
+                        profile,
+                        ...boundedOpenInputs,
+                        sourceRunId: params.sessionFork.source.sessionId,
+                        checkpointId: params.sessionFork.source.providerSessionId,
                     });
                     await openNative(openRequest);
                 } else if (options?.initialPrompt !== undefined) {
@@ -1870,6 +1881,31 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     });
 }
 
+async function openNativeSessionWithForkFallback(params: Readonly<{
+    request: AgentSessionOpenRequest;
+    fork?: ExecutionRunBackendStartContext['sideQuestionNativeFork'];
+    open(request: AgentSessionOpenRequest): Promise<AgentSessionRuntime>;
+    assertCurrent(): void;
+}>) {
+    const { request, fork, open } = params;
+    if (request.kind !== 'fork' || !fork) return { session: await open(request), request };
+    let session: AgentSessionRuntime;
+    try {
+        session = await open(request);
+    } catch (error) {
+        // Only the SDK opener can report that it definitively created no child.
+        if (readExecutionRunErrorCode(error) !== 'agent_session_fork_unavailable') throw error;
+        params.assertCurrent();
+        await fork.prepareReplay();
+        params.assertCurrent();
+        const { source: _source, runtimeDescriptorV1: _sourceDescriptor, ...common } = request;
+        const fresh = { ...common, kind: 'create' as const };
+        return { session: await open(fresh), request: fresh };
+    }
+    fork.onOpened();
+    return { session, request };
+}
+
 /**
  * Host-owned finite Run projection for an Agent whose provider-native owner is
  * a Session runtime. A parent Session supplies its complete host context;
@@ -1899,8 +1935,9 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
             request: AgentExecutionRunOpenRequest,
             executionContext: AgentExecutionRunRuntimeContextV1,
         ) {
-                if (request.kind === 'fork') {
-                    throw new Error('Host-derived Session execution runs do not support fork');
+                const fork = request.kind === 'fork' ? params.options.start?.sideQuestionNativeFork : undefined;
+                if (request.kind === 'fork' && !fork) {
+                    throw new Error('Session Run fork requires an admitted parent source');
                 }
                 const sessionContext = preparedSessionContext?.lease;
                 if (!sessionContext || preparedSessionContext?.executionRunContext !== executionContext) {
@@ -1947,7 +1984,7 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
                         // services, but it never owns the parent's published work state.
                         workState: createRunScopedWorkStateService(executionContext.signal),
                     });
-                    const openNativeSession = async (sessionRequest: Extract<AgentSessionOpenRequest, { kind: 'create' | 'resume' }>) => {
+                    const openNativeSession = async (sessionRequest: AgentSessionOpenRequest) => {
                         sessionRequest = withSessionRunAgentEnvironment(sessionRequest, sessionContext.agentEnvironment);
                         const opened = await sessions.open(sessionRequest, runScopedContext);
                         sourceSession = opened;
@@ -1978,8 +2015,16 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
                             ...(sessionContext.skills ? { skills: sessionContext.skills } : {}),
                         },
                         sessionId: sessionContext.context.session.id,
-                        openSession: async (sessionRequest) => {
-                            const native = await openNativeSession(sessionRequest);
+                        ...(fork ? { fork: { source: fork.source, runtimeDescriptorV1: fork.runtimeDescriptorV1 } } : {}),
+                        openSession: async (initialRequest) => {
+                            const { session: native, request: sessionRequest } = await openNativeSessionWithForkFallback({
+                                request: initialRequest, fork,
+                                open: sessionRequest => openNativeSession(sessionRequest),
+                                assertCurrent() {
+                                    const boundaryError = readBoundaryError();
+                                    if (boundaryError) throw boundaryError;
+                                },
+                            });
                             const opened = params.supportsResume && params.options.prepareRuntimeFailureRecovery
                                 ? createRecoveringAgentSessionRuntime({
                                     session: native,
@@ -2071,6 +2116,7 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
     return createNativeAgentExecutionRunHostRuntime({
         runtime: derivedRuntime,
         sessionTurnRecoveryOwned: true,
+        sessionFork: params.options.start?.sideQuestionNativeFork,
         lease: params.lease,
         options: params.options,
         supportsResume: params.supportsResume,
@@ -2238,12 +2284,20 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 ...(params.options.configuration ? { configuration: projectNativeAgentProviderBindingConfiguration(params.options.configuration, params.options.providerBinding) } : {}),
                 ...(params.options.providerBinding ? { providerBinding: params.options.providerBinding } : {}),
             };
-            const request = withSessionRunAgentEnvironment<Extract<AgentSessionOpenRequest, { kind: 'create' | 'resume' }>>(resumeSessionId
+            const fork = params.options.start?.sideQuestionNativeFork;
+            const initialRequest = withSessionRunAgentEnvironment<AgentSessionOpenRequest>(resumeSessionId
                 ? { ...common, kind: 'resume', providerSessionId: resumeSessionId }
-                : { ...common, kind: 'create' }, sessionContext.agentEnvironment);
+                : fork ? { ...common, kind: 'fork', source: fork.source,
+                    ...(fork.runtimeDescriptorV1 ? { runtimeDescriptorV1: fork.runtimeDescriptorV1 } : {}) }
+                    : { ...common, kind: 'create' }, sessionContext.agentEnvironment);
             let opened: AgentSessionRuntime | null = null;
             try {
-                opened = await sessions.open(request, context);
+                const { session, request } = await openNativeSessionWithForkFallback({
+                    request: initialRequest, fork,
+                    open: sessionRequest => sessions.open(sessionRequest, context),
+                    assertCurrent() { signal.throwIfAborted(); assertUsable(); },
+                });
+                opened = session;
                 sourceSession = opened;
                 if (request.functionTools?.length && opened.functionToolsDelivered !== true) {
                     throw createExecutionRunCodedError('VOICE_AGENT_UNSUPPORTED',

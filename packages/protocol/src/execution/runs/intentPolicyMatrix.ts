@@ -46,6 +46,13 @@ export const EXECUTION_RUN_INTENT_POLICY_MATRIX: Readonly<Record<ExecutionRunInt
     allowedIoModes: ['request_response'],
     invariant: 'Keep generic task execution bounded, detached-safe, and non-interactive.',
   },
+  side_question: {
+    description: 'Answer a side question using context from the host Session.',
+    allowedRetentionPolicies: ['resumable'],
+    allowedRunClasses: ['bounded'],
+    allowedIoModes: ['streaming'],
+    invariant: 'Answer independently of the main Session turn.',
+  },
   voice_agent: {
     description: 'Maintain an ongoing Voice conversation with long-lived streaming interaction.',
     allowedRetentionPolicies: ['resumable'],

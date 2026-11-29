@@ -19,7 +19,9 @@ const MOBILE_AGENT_INPUT_POPOVER_EDGE_PADDING = 12;
 const DEFAULT_AGENT_INPUT_POPOVER_EDGE_PADDING = 16;
 const DEFAULT_POPOVER_MAX_HEIGHT = 400;
 const NATIVE_KEYBOARD_VISIBLE_POPOVER_FRACTION = 0.5;
-const DEFAULT_POPOVER_GAP = 8;
+/** The space between a composer popover and its anchor; a surface that covers the transcript reports it with its height. */
+export const AGENT_INPUT_POPOVER_GAP_PX = 8;
+const DEFAULT_POPOVER_GAP = AGENT_INPUT_POPOVER_GAP_PX;
 /**
  * A caret-anchored menu (slash/@ autocomplete) opens toward the roomier side of the composer: no
  * side is "enough" on its own, so the bottom placement flips whenever the top has more.
@@ -79,8 +81,10 @@ export function useAgentInputPopoverLayout(input: Readonly<{
      * `chip` (default): a composer picker opens directly above its chip and may overlap the composer
      * (the 0.2 composition, owner 2026-10-18). `caret`: the slash/@ menu clears the whole composer.
      * `field`: a form field's picker hangs below its field, as every form select does (bc270db50c).
+     * `row`: a surface that rises from the composer's status row (the side question, lab btw-1129): it
+     * stands just above the row at the row's width, the composer field's width.
      */
-    anchor?: 'chip' | 'caret' | 'field';
+    anchor?: 'chip' | 'caret' | 'field' | 'row';
     /**
      * The room the content needs to show whole, when it is known up front (a list that keeps its whole
      * height needs its whole cap). A chip popover whose side above cannot hold it opens below when that
@@ -215,6 +219,19 @@ export function useAgentInputPopoverLayout(input: Readonly<{
             // chip picker, so a narrow field (a workflow's Machine) does not wrap every row.
             portal: { ...portal, matchAnchorWidth: true, anchoredMinWidth: AGENT_INPUT_POPOVER_WIDTH_PX },
             ...(pickerWidth === 'window' ? {} : { horizontalBoundaryRef: columnRef }),
+        };
+    }
+    if (input.anchor === 'row') {
+        return {
+            maxHeightCap,
+            keyboardBottomInset: effectiveKeyboardHeight,
+            placement: 'top',
+            placementMinSpace: input.contentRoom ?? POPOVER_PREFERRED_ROOM_PX,
+            // It always rises from the row: below the row is the composer field it belongs to.
+            flip: false,
+            gap: DEFAULT_POPOVER_GAP,
+            edgePadding,
+            portal: { ...portal, matchAnchorWidth: true },
         };
     }
     const caretAnchored = input.anchor === 'caret';

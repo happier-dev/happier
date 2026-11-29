@@ -7,6 +7,7 @@ import {
     isLlmTaskRunnerAutoV1,
     type LlmTaskPermissionMode,
     type LlmTaskRunnerChoiceV1,
+    type LlmTaskRunnerConfigV1,
 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import {
     LLM_TASK_DECLARATIONS_V1,
@@ -32,22 +33,42 @@ import { useLlmTaskRunnerAutoResolution, type LlmTaskRunnerAutoResolutionState }
 
 export const LLM_TASK_RUNNER_AUTO_OPTION_ID = 'llm-task-runner:auto';
 
-export type LlmTaskRunnerPickerProps = Readonly<{
+/** "Same as this session": the Session's own Agent and model answer (side questions); no model input is stored. */
+export type LlmTaskRunnerSessionChoiceV1 = Readonly<{ v: 1; mode: 'session'; permissionMode?: LlmTaskPermissionMode }>;
+
+/**
+ * The choice the picker leads with. `auto` (default): Auto picks among what is ready. `session`: the task
+ * runs as the Session it is asked from; Auto is not offered (side questions, PLAN 2026-11-29).
+ */
+type LlmTaskRunnerLeadingChoice =
+    | Readonly<{
+        leading?: 'auto';
+        /** The stored choice; `{ mode: 'auto' }` is Auto, and so is null unless `unsetMeansAuto` is false. */
+        value: LlmTaskRunnerChoiceV1 | null | undefined;
+        onChange: (next: LlmTaskRunnerChoiceV1) => void;
+    }>
+    | Readonly<{
+        leading: 'session';
+        /** The stored choice; `{ mode: 'session' }` and null both mean the Session's own runner. */
+        value: LlmTaskRunnerSessionChoiceV1 | LlmTaskRunnerConfigV1 | null | undefined;
+        onChange: (next: LlmTaskRunnerSessionChoiceV1 | LlmTaskRunnerConfigV1) => void;
+    }>;
+
+export type LlmTaskRunnerPickerProps = LlmTaskRunnerLeadingChoice & Readonly<{
     task: LlmTaskIdV1;
-    /** The stored choice; `{ mode: 'auto' }` is Auto, and so is null unless `unsetMeansAuto` is false. */
-    value: LlmTaskRunnerChoiceV1 | null | undefined;
     /** False where an unset choice means the task does not run (replay summaries): unset is shown as not chosen. */
     unsetMeansAuto?: boolean;
     /** The Session the task runs for: Auto stays on its own Agent. Absent outside a Session (the default Agent). */
     sessionAgentTargetKey?: string | null;
     /** `fields` (default) for Settings rows; `chips` for a quiet choice beside the action it affects. */
     presentation?: 'fields' | 'chips';
-    onChange: (next: LlmTaskRunnerChoiceV1) => void;
     /** The Machine the task runs on: Agents, models and Auto come from it. */
     machineId: string | null;
     serverId: string | null;
     /** The engine row's title; null when the host section already names it. */
     engineFieldTitle?: string | null;
+    /** The engine row's description: what the current choice means for the task. */
+    engineFieldDescription?: string;
     permissionTitle?: string;
     disabled?: boolean;
     testIDPrefix?: string;
@@ -55,13 +76,32 @@ export type LlmTaskRunnerPickerProps = Readonly<{
     onAvailabilityChange?: (available: boolean) => void;
 }>;
 
+function isUnsetRunnerSelection(props: LlmTaskRunnerPickerProps): boolean {
+    return props.leading !== 'session' && props.unsetMeansAuto === false && props.value == null;
+}
+
 /**
  * The one picker for a background task's runner: the composer's engine chips (Agent, model, effort,
  * connected service) led by Auto, plus the task's permission level when it allows more than one.
  */
 export function LlmTaskRunnerPicker(props: LlmTaskRunnerPickerProps): React.ReactElement {
-    const facts = useSessionAuthoringControlFacts({ machineId: props.machineId, serverId: props.serverId, profilesDemanded: false });
-    return <LlmTaskRunnerControls {...props} facts={facts} />;
+    const [engineOpen, setEngineOpen] = React.useState(false);
+    const inheritsSession = props.leading === 'session'
+        && (props.value == null || ('mode' in props.value && props.value.mode === 'session'));
+    const facts = useSessionAuthoringControlFacts({
+        machineId: props.machineId, serverId: props.serverId,
+        catalogDemanded: engineOpen || (!inheritsSession && !isUnsetRunnerSelection(props)),
+        profilesDemanded: false,
+    });
+    return <LlmTaskRunnerControls {...props} facts={facts} engineOpenDemand={<EngineOpenDemand setOpen={setEngineOpen} />} />;
+}
+
+function EngineOpenDemand({ setOpen }: Readonly<{ setOpen: (open: boolean) => void }>) {
+    React.useEffect(() => {
+        setOpen(true);
+        return () => setOpen(false);
+    }, [setOpen]);
+    return null;
 }
 
 const AUTO_FIELDS: readonly SessionAuthoringFieldId[] = ['agentTarget'];
@@ -86,38 +126,53 @@ function readSettled(state: LlmTaskRunnerAutoResolutionState): LlmTaskRunnerReso
 }
 
 /** Facts-injected body of {@link LlmTaskRunnerPicker}. */
-export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly<{ facts: SessionAuthoringControlFacts }>): React.ReactElement {
-    const { task, facts, onChange } = props;
+export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly<{ facts: SessionAuthoringControlFacts; engineOpenDemand?: React.ReactNode }>): React.ReactElement {
+    const { task, facts } = props;
+    // One write path for both leading kinds: the props union keeps each caller's own value type.
+    const onChange = props.onChange as (next: LlmTaskRunnerChoiceV1 | LlmTaskRunnerSessionChoiceV1) => void;
+    const leadingSession = props.leading === 'session';
+    const choice: LlmTaskRunnerChoiceV1 | null | undefined = props.value && 'mode' in props.value && props.value.mode === 'session'
+        ? null : props.value as LlmTaskRunnerChoiceV1 | null | undefined;
     const declaration = LLM_TASK_DECLARATIONS_V1[task];
-    const unset = props.unsetMeansAuto === false && props.value == null;
-    const auto = !unset && isLlmTaskRunnerAutoV1(props.value);
+    const unset = isUnsetRunnerSelection(props);
+    // The leading choice is selected: Auto, or "Same as this session".
+    const auto = !unset && isLlmTaskRunnerAutoV1(choice);
     const permissionMode = readLlmTaskPermissionModeV1(task, props.value?.permissionMode);
     const eligibleFacts = React.useMemo(() => ({
         ...facts,
         agentTargets: facts.agentTargets?.filter(option => supportsLlmTaskRunnerPermissionV1(permissionMode, option.noTools)),
     }), [facts, permissionMode]);
-    const values = React.useMemo(() => projectLlmTaskRunnerAuthoringSelection(props.value, facts), [props.value, facts]);
+    const values = React.useMemo(() => projectLlmTaskRunnerAuthoringSelection(choice, facts), [choice, facts]);
     const sessionAgentTargetKey = props.sessionAgentTargetKey ?? null;
     const resolutionState = useLlmTaskRunnerAutoResolution({ task, machineId: props.machineId, serverId: props.serverId,
-        permissionMode, sessionAgentTargetKey, enabled: auto });
+        permissionMode, sessionAgentTargetKey, enabled: auto && !leadingSession });
     const settled = readSettled(resolutionState);
     const currentRunner = formatRunner(settled, facts);
-    const autoLabel = currentRunner ? t('llmTaskRunner.autoCurrently', { runner: currentRunner })
-        : settled?.ok === false ? t('llmTaskRunner.autoNothingReady') : t('llmTaskRunner.auto');
+    const autoLabel = leadingSession ? t('sideQuestion.settings.sameAsSession')
+        : currentRunner ? t('llmTaskRunner.autoCurrently', { runner: currentRunner })
+            : settled?.ok === false ? t('llmTaskRunner.autoNothingReady') : t('llmTaskRunner.auto');
 
     const onAvailabilityChange = props.onAvailabilityChange;
     // Unknown while Auto is first being read: the host keeps what it last knew rather than flashing a notice.
-    const available = !auto || settled?.ok === true ? true
+    const available = !auto || leadingSession || settled?.ok === true ? true
         : settled?.ok === false || (resolutionState.status === 'idle' && props.machineId === null) ? false : null;
     React.useEffect(() => { if (available !== null) onAvailabilityChange?.(available); }, [onAvailabilityChange, available]);
 
-    const latest = React.useRef({ onChange, permissionMode, values, auto, facts });
-    latest.current = { onChange, permissionMode, values, auto, facts };
+    const leadingMode = leadingSession ? 'session' as const : 'auto' as const;
+    const latest = React.useRef({ onChange, permissionMode, values, auto, facts, leadingMode });
+    latest.current = { onChange, permissionMode, values, auto, facts, leadingMode };
     const chooseAuto = React.useCallback(() => {
-        latest.current.onChange({ v: 1, mode: 'auto', permissionMode: latest.current.permissionMode });
+        latest.current.onChange({ v: 1, mode: latest.current.leadingMode, permissionMode: latest.current.permissionMode });
     }, []);
     const machineId = props.machineId;
-    const autoOption = React.useMemo<AgentInputChipPickerOption>(() => ({
+    const autoOption = React.useMemo<AgentInputChipPickerOption>(() => leadingSession ? {
+        id: LLM_TASK_RUNNER_AUTO_OPTION_ID,
+        label: t('sideQuestion.settings.sameAsSession'),
+        subtitle: t('sideQuestion.settings.sameAsSessionDescription'),
+        icon: <AutoIcon />,
+        closeOnSelectImmediate: false,
+        onSelectImmediate: chooseAuto,
+    } : {
         id: LLM_TASK_RUNNER_AUTO_OPTION_ID,
         label: t('llmTaskRunner.auto'),
         ...(currentRunner ? { subtitle: currentRunner } : {}),
@@ -126,7 +181,7 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
         onSelectImmediate: chooseAuto,
         renderDetailContent: () => <LlmTaskRunnerAutoDetail machineId={machineId} state={resolutionState} runner={currentRunner}
             facts={facts} sessionAgentTargetKey={sessionAgentTargetKey} />,
-    }), [chooseAuto, currentRunner, machineId, resolutionState, facts, sessionAgentTargetKey]);
+    }, [chooseAuto, currentRunner, leadingSession, machineId, resolutionState, facts, sessionAgentTargetKey]);
     const engineLeadingOption = React.useMemo(() => ({ option: autoOption, selected: auto, valueLabel: autoLabel }),
         [autoOption, auto, autoLabel]);
 
@@ -153,7 +208,9 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
                 values={values}
                 facts={eligibleFacts}
                 {...(props.engineFieldTitle !== undefined ? { engineFieldTitle: props.engineFieldTitle } : {})}
+                {...(props.engineFieldDescription !== undefined ? { engineFieldDescription: props.engineFieldDescription } : {})}
                 engineLeadingOption={engineLeadingOption}
+                engineOpenDemand={props.engineOpenDemand}
                 onChangeFields={writeExplicit}
                 onChangeField={onChangeField}
                 {...(props.disabled ? { disabled: true } : {})}
@@ -169,7 +226,7 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
                         const current = latest.current;
                         const selected = findSessionAuthoringAgentTargetOption(current.facts.agentTargets, current.values.agentTarget);
                         if (current.auto || !supportsLlmTaskRunnerPermissionV1(mode, selected?.noTools)) {
-                            current.onChange({ v: 1, mode: 'auto', permissionMode: mode });
+                            current.onChange({ v: 1, mode: current.leadingMode, permissionMode: mode });
                             return;
                         }
                         const runner = readLlmTaskRunnerFromAuthoringSelection(current.values, mode);

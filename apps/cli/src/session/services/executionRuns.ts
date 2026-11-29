@@ -3,6 +3,8 @@ import { normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from
 import { FeatureAxisSchema, FeatureBlockerCodeSchema } from '@happier-dev/protocol/features/decision';
 import { isFeatureId } from '@happier-dev/protocol/features/catalog';
 import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetResponse, FeatureAxis, FeatureBlockerCode, FeatureId } from '@happier-dev/protocol';
+import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
@@ -547,7 +549,8 @@ export async function startExecutionRun(
     try {
         const result = await callExecutionRunRpc({
             ...params,
-            methodSuffix: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+            methodSuffix: params.externalAction && readRecord(params.request).intent === 'side_question'
+                ? SESSION_RPC_METHODS.SIDE_QUESTION_START_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_START,
             executionRunStart: true,
             transportTimeoutMs: null,
         });
@@ -759,10 +762,18 @@ export async function getExecutionRun(
     }
 }
 
-/** Released attached-send compatibility: current input uses session.message.send. */
 export async function sendExecutionRunMessage(
-    _params: ExecutionRunRpcContext & Readonly<{ request: unknown }>,
+    params: ExecutionRunRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
+    if (params.request && typeof params.request === 'object'
+        && 'sessionId' in params.request && params.request.sessionId === params.sessionId
+        && 'resume' in params.request && params.request.resume === true) {
+        return await callExecutionRunControlRpc({
+            ...params,
+            methodSuffix: SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
+            transportTimeoutMs: null,
+        });
+    }
     return {
         ok: false,
         code: 'session_input_target_update_required',
@@ -775,7 +786,8 @@ export async function stopExecutionRun(
 ): Promise<ExecutionRunServiceResult<unknown>> {
     return await callExecutionRunControlRpc({
         ...params,
-        methodSuffix: SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
+        methodSuffix: params.externalAction && readRecord(params.request).sideQuestion === true
+            ? SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
         transportTimeoutMs: null,
     });
 }
@@ -785,7 +797,8 @@ export async function executeExecutionRunAction(
 ): Promise<ExecutionRunServiceResult<unknown>> {
     return await callExecutionRunControlRpc({
         ...params,
-        methodSuffix: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
+        methodSuffix: params.externalAction && readRecord(params.request).actionId === SIDE_QUESTION_PROMOTE_ACTION_ID
+            ? SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
         transportTimeoutMs: null,
     });
 }

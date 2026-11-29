@@ -466,6 +466,8 @@ export type SessionAuthoringControlsProps = Readonly<{
     presentation?: SessionAuthoringControlsPresentation;
     /** A titled host section can omit the engine row's repeated title with null. */
     engineFieldTitle?: string | null;
+    /** The engine row's description in `fields`: the consequence of the current choice. */
+    engineFieldDescription?: string;
     /**
      * Fields this subject sets itself rather than inherits (own-property
      * presence, never equality). Their chips are bordered; `'all'` borders every
@@ -518,6 +520,7 @@ export type SessionAuthoringControlsProps = Readonly<{
      * A host choice that leads the engine picker (a background task's Auto). While `selected`, the
      * engine row reads `valueLabel` and the option is the picker's selection.
      */
+    engineOpenDemand?: React.ReactNode;
     engineLeadingOption?: Readonly<{ option: AgentInputChipPickerOption; selected: boolean; valueLabel: string }>;
 }>;
 
@@ -811,11 +814,13 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         {...(props.resetOverride === undefined ? {} : { reset: { label: props.resetOverride.label,
                             onReset: () => props.resetOverride?.onResetField('agentTarget') } })}
                         onSelect={enginePicker.onSelect} testID={`${testIDPrefix}-${engineField}`}
-                        openDemand={enginePicker.readinessDemand}
+                        openDemand={<>{enginePicker.readinessDemand}{props.engineOpenDemand}</>}
                     />;
                     return presentation !== 'fields' || props.engineFieldTitle === null ? <React.Fragment key={field}>{rendered}</React.Fragment>
                         : <Item key={field} testID={`${testIDPrefix}-${engineField}-row`}
                             title={props.engineFieldTitle === undefined ? t('workflows.page.sections.agentTitle') : props.engineFieldTitle} mode="info" accessoryLayout="stacked" rightElement={rendered}
+                            {...(props.engineFieldDescription === undefined ? {} : { subtitle: props.engineFieldDescription,
+                                subtitleTestID: `${testIDPrefix}-${engineField}-description` })}
                             titleMeta={props.fieldMeta?.[engineField]} />;
                 }
                 const control = controlFor(field);

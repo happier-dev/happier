@@ -11,6 +11,15 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 describe('Run startup failure redaction', () => {
+    it.each(['seed_budget_too_small', 'summary_refused', 'unavailable'])('keeps the Replay refusal %s through public projection', reason => {
+        const failure = Object.assign(new Error('Side question context unavailable'), {
+            code: 'execution_run_context_unavailable', details: { reason, privateSourceText: 'hidden' },
+        });
+        const projected = ExecutionRunErrorSchema.parse(projectExecutionRunError(sanitizeExecutionRunError(failure, value => value)));
+        expect(projected).toMatchObject({ code: 'execution_run_context_unavailable', details: { reason } });
+        expect(projected.details).toEqual({ reason });
+    });
+
     it('preserves a closed Team credential refusal in the terminal Run without copying private details', () => {
         const code = 'session_team_credential_binding_rejected';
         const privateText = 'private source evidence';

@@ -60,14 +60,15 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     /** The project folder on that Machine; with the Machine it scopes the MCP preview. */
     directory?: string | null;
     requireWorkspaceWriteDenial?: boolean;
+    catalogDemanded?: boolean;
     profilesDemanded?: boolean;
 }>): SessionAuthoringControlFacts {
-    const { machineId, requireWorkspaceWriteDenial, profilesDemanded = true } = params;
+    const { machineId, requireWorkspaceWriteDenial, catalogDemanded = true, profilesDemanded = true } = params;
     const serverId = params.serverId ?? null;
     const directory = params.directory?.trim() ?? '';
     const selectedMachine = useServerScopedMachine(serverId, machineId);
     const preferredLanguage = getPreferredLanguage();
-    const { snapshot: acpCatalog, refresh: refreshAcpCatalog } = useAcpCatalogForServer(params.serverId);
+    const { snapshot: acpCatalog, refresh: refreshAcpCatalog } = useAcpCatalogForServer(params.serverId, undefined, { enabled: catalogDemanded });
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
     const useProfiles = useSetting('useProfiles') === true && profilesDemanded;
@@ -83,7 +84,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         sections: ['agentsById', 'settingsById', 'familiesById.pluginUi', 'resourcesById'],
         machineId,
         serverId,
-        enabled: machineId !== null,
+        enabled: catalogDemanded && machineId !== null,
         refreshKey: projectionRefreshKey,
     });
     const projectionInputs = daemonProjection.phase === 'ready' ? daemonProjection.inputs : null;

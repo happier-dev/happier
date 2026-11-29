@@ -163,6 +163,42 @@ const context = {
 } as unknown as AgentSessionRuntimeContext;
 
 describe('createClaudeNativeRuntime', () => {
+  it('resolves the installed binary once for the launch controls of a native fork', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-claude-fork-probe-'));
+    const executablePath = join(directory, 'claude');
+    const probeOutput = new TextEncoder().encode('--effort <level> --system-prompt-snapshot <on|off>');
+    const probe: Pick<ExecService, 'systemTools' | 'run' | 'readEnvironment'> = {
+      readEnvironment: createSdkExecFixture().service.readEnvironment,
+      systemTools: {
+        resolve: vi.fn(async () => ({
+          executable: { kind: 'systemTool' as const, id: 'claude-cli' },
+          executablePath,
+        })),
+      },
+      run: vi.fn(async () => ({
+        termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } },
+        stdout: probeOutput, stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+      })),
+    };
+    const openSession = vi.fn(() => createNativeOperations('probe-fork').runtime);
+    const runtime = createClaudeNativeRuntime({ openSession });
+
+    try {
+      await writeFile(executablePath, '');
+      const session = await runtime.sessions.open({
+        kind: 'fork', sessionId: 'probe-fork', cwd: directory,
+        source: { sessionId: 'parent', providerSessionId: 'parent-native', cwd: directory },
+      }, { ...context, services: { ...context.services, exec: { ...context.services.exec, ...probe } } });
+      await session.dispose();
+      expect(openSession).toHaveBeenCalledWith(expect.objectContaining({
+        supportsEffort: true, supportsSystemPromptSnapshotOff: true,
+      }));
+      expect(probe.systemTools.resolve).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('publishes the opened SDK compaction descriptor instead of inheriting the native prelaunch declaration', async () => {
     const session = createClaudeNativeSessionRuntimeFromOperations(
       createNativeOperations('compaction-capability').runtime,

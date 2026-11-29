@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import nacl from 'tweetnacl';
 import { buildHappierReplayPromptFromDialog } from '@happier-dev/agents';
@@ -62,6 +62,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
   it('hydrates a layout-v1 fork chain from the owner metadata envelope', async () => {
     const childSessionId = 'sess_layout_v1_child';
     const parentSessionId = 'sess_layout_v0_parent';
+    const guestReads: string[] = [];
     const secret = new Uint8Array(32).fill(1);
     const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
       v: 1,
@@ -86,7 +87,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
         archivedAt: null,
         encryptionMode: 'plain',
         metadataLayoutVersion: 1,
-        metadata: JSON.stringify({ v: 1 }),
+        metadata: JSON.stringify({ v: 1, summary: { text: 'Shared Replay title', updatedAt: 5 } }),
         metadataVersion: 0,
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(5) }),
         agentState: null,
@@ -131,12 +132,17 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
       if (respondAccountEncryptionCurrentness(url, res)) return;
+      const guest = req.headers.authorization === 'Bearer guest';
+      if (guest) guestReads.push(url.pathname);
       const sessionMatch = /^\/v2\/sessions\/([^/]+)$/u.exec(url.pathname);
       if (req.method === 'GET' && sessionMatch) {
         const session = sessions.get(sessionMatch[1]!);
-        res.statusCode = session ? 200 : 404;
+        const visibleSession = guest
+          ? session?.id === childSessionId && { ...session, ownerMetadata: undefined, share: { accessLevel: 'edit', canApprovePermissions: false } }
+          : session;
+        res.statusCode = visibleSession ? 200 : 404;
         res.setHeader('content-type', 'application/json');
-        res.end(session ? JSON.stringify({ session }) : undefined);
+        res.end(visibleSession ? JSON.stringify({ session: visibleSession }) : undefined);
         return;
       }
 
@@ -169,6 +175,8 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     reloadConfiguration();
 
     const { hydrateReplayDialogFromForkChain } = await import('./hydrateReplayDialogFromForkChain');
+    const openOwnerEnvelope = vi.spyOn(nacl.secretbox, 'open');
+    onTestFinished(() => { openOwnerEnvelope.mockRestore(); });
     const result = await hydrateReplayDialogFromForkChain({
       credentials: { token: 't', encryption: { type: 'legacy', secret } },
       startingSessionId: childSessionId,
@@ -176,6 +184,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
       wantSynopsisText: false,
     });
 
+    expect(openOwnerEnvelope).toHaveBeenCalledTimes(1);
     expect(result?.dialog.map((item) => item.text)).toEqual([
       'parent turn',
       'child turn',
@@ -194,6 +203,18 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
       { text: 'parent turn', seq: 1, sessionId: parentSessionId },
       { text: 'child turn', seq: 1, sessionId: childSessionId },
     ]);
+
+    openOwnerEnvelope.mockClear();
+    const guest = await hydrateReplayDialogFromForkChain({
+      credentials: { token: 'guest', encryption: null },
+      startingSessionId: childSessionId,
+      limit: 10,
+      wantSynopsisText: false,
+    });
+    expect(guest?.sourceTitleText).toBe('Shared Replay title');
+    expect(guest?.dialog.map((item) => item.text)).toEqual(['child turn']);
+    expect(guestReads).toEqual([`/v2/sessions/${childSessionId}`, `/v1/sessions/${childSessionId}/messages`]);
+    expect(openOwnerEnvelope).not.toHaveBeenCalled();
   });
 
   it('does not carry media from rows rejected by the replay window', async () => {

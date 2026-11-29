@@ -7,7 +7,7 @@ import type { ActionDtoShape_007565c8c05605ff, ActionDtoShape_018437f8f05070dd, 
 export type InventoryActionInputById = {
     readonly "agents.models.list": {
         purpose?: 'llm_task_runner' | 'scm_diff_summary' | undefined;
-        task?: 'deploy_suggestion' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary' | 'session_replay_summary' | undefined;
+        task?: 'deploy_suggestion' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary' | 'session_replay_summary' | 'side_question' | undefined;
         choice?: unknown;
         sessionAgentTargetKey?: string | undefined;
         discoveryTargetKey?: string | undefined;

@@ -66,8 +66,16 @@ export type AgentInputContentPopoverProps = Readonly<{
     /** The hover preview's stacking (`useHoverPreviewPopover`'s `popoverLayer`). */
     layer?: 'hoverCard';
     anchorRef: React.RefObject<any>;
-    /** `field`: the picker of a form field, hanging below it; default: a composer chip's, above it. */
-    anchor?: 'field';
+    /**
+     * `field`: the picker of a form field, hanging below it; `row`: a surface rising from the composer's status
+     * row at its width (pass the row as `anchorRef`); default: a composer chip's, above it.
+     */
+    anchor?: 'field' | 'row';
+    /**
+     * `sheet`: on a phone, the shared bottom sheet undimmed at half the screen (a reading surface about the
+     * screen, which stays in view above it) instead of the composer's phone panel.
+     */
+    phonePresentation?: 'panel' | 'sheet';
     boundaryRef?: React.RefObject<any> | null;
     content: AgentInputPopoverContent;
     header?: AgentInputContentPopoverHeader;
@@ -101,7 +109,7 @@ export function AgentInputContentPopover(props: AgentInputContentPopoverProps) {
     const maxWidthCap = React.useMemo(() => {
         // A field-anchored picker takes its field's width (the layout matches the anchor), so no chip cap applies.
         const baseMaxWidthCap = spansFloatingFormColumn ? Number.MAX_SAFE_INTEGER
-            : props.maxWidthCap ?? (props.anchor === 'field' ? Number.MAX_SAFE_INTEGER : AGENT_INPUT_POPOVER_WIDTH_PX);
+            : props.maxWidthCap ?? (props.anchor === 'field' || props.anchor === 'row' ? Number.MAX_SAFE_INTEGER : AGENT_INPUT_POPOVER_WIDTH_PX);
         if (!usesMobileWebBoundaryLayout) {
             return baseMaxWidthCap;
         }
@@ -125,9 +133,10 @@ export function AgentInputContentPopover(props: AgentInputContentPopoverProps) {
             maxHeightCap={props.maxHeightCap ?? 420}
             maxWidthCap={maxWidthCap}
             portalTopBottomLayout={usesMobileWebBoundaryLayout || spansFloatingFormColumn ? 'boundary' : undefined}
+            {...(props.phonePresentation === 'sheet' ? { phonePresentation: 'sheet' as const, sheetBackdrop: 'none' as const } : {})}
             // A titled popover names itself beside a pushed view's Back; an untitled one (the machine list, led by
-            // its own search) shows the Back alone.
-            sheetHeader={props.header ? 'band' : 'none'}
+            // its own search) shows the Back alone. A sheet whose content leads with its own title keeps only its grabber.
+            sheetHeader={props.header && !(props.phonePresentation === 'sheet' && props.header.placement === 'label') ? 'band' : 'none'}
             accessibilityLabel={props.header?.title}
             sheetSubtitle={props.header?.description}
             onRequestClose={props.onRequestClose}

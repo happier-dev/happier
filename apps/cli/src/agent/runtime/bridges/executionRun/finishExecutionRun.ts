@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
-import type { ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import type { ExecutionRunIntentProfile, ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import {
   resolveExecutionRunIntentProfile,
   resolveExecutionRunIntentProfileFromCatalog,
@@ -131,14 +131,11 @@ export async function finishExecutionRun(args: Readonly<{
     ? { ...args.toolResult, output: redactTerminalProse(args.toolResult.output) } : args.toolResult;
   let structuredMeta = inputStructuredMeta;
   let terminalizationError: unknown = null;
-  let shouldPublishTranscriptMarker = false;
+  let profile: ExecutionRunIntentProfile | undefined;
   try {
-    const profile = args.profileCatalog
+    profile = args.profileCatalog
       ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, existing.intent, existing.profileId, existing.profileSourceCustody)
       : resolveExecutionRunIntentProfile(existing.intent);
-    shouldPublishTranscriptMarker = shouldPublishExecutionRunTranscriptMarker(profile, {
-      sessionId: existing.sessionId, launchOrigin: existing.launch?.launchOrigin,
-    });
     if (next.status === 'failed' || next.status === 'cancelled') {
       const settled = await profile.onTerminal?.({ start: existing, status: next.status, finishedAtMs: next.finishedAtMs,
         structuredMeta: structuredMeta ?? existing.structuredMeta,
@@ -202,7 +199,12 @@ export async function finishExecutionRun(args: Readonly<{
     catch (error) { terminalizationError ??= error; }
   }
   // Required comment and Review record writes precede terminal observation.
+  if (args.runs.get(args.runId)?.promoted === true) updated = { ...updated, promoted: true };
   args.runs.set(args.runId, updated);
+  const shouldPublishTranscriptMarker = profile && shouldPublishExecutionRunTranscriptMarker(profile, {
+    sessionId: updated.sessionId, launchOrigin: updated.launch?.launchOrigin,
+    intent: updated.intent, promoted: updated.promoted,
+  });
   args.budgetRegistry?.releaseExecutionRun(args.runId);
 
   const mergedMeta = (() => {
@@ -224,10 +226,13 @@ export async function finishExecutionRun(args: Readonly<{
           type: 'tool-result',
           callId: existing.callId,
           output: toolResult.output,
-          id: terminalEventId,
+          id: updated.intent === 'side_question' ? updated.callId : terminalEventId,
           ...(toolResult.isError || updated.status === 'failed' ? { isError: true } : {}),
         },
-        Object.keys(mergedMeta).length > 0 ? { meta: mergedMeta } : undefined,
+        {
+          ...(updated.intent === 'side_question' ? { localId: terminalEventId } : {}),
+          ...(Object.keys(mergedMeta).length > 0 ? { meta: mergedMeta } : {}),
+        },
       );
     } catch {
       terminalizationError = createExecutionRunTranscriptCustodyError();
@@ -294,7 +299,9 @@ export async function finishExecutionRun(args: Readonly<{
   } as const;
 
   const markerWritePromise = args.enqueueMarkerWrite(args.runId, async (): Promise<void> => {
-    await retainExecutionRunState(updated, parentWorkerUpdate ? terminalEventId : undefined);
+    const promoted = args.runs.get(args.runId)?.promoted === true;
+    await retainExecutionRunState(promoted && !updated.promoted ? { ...updated, promoted } : updated,
+      parentWorkerUpdate ? terminalEventId : undefined);
     if (parentWorkerUpdate) {
       await retainExecutionRunWorkerUpdate({ ...parentWorkerUpdate,
         ...(updated.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: updated.requesterWorkAttributionV1 } : {}),

@@ -376,6 +376,12 @@ export {
   type AgentSessionCapabilityKey,
 } from './session/controls/sessionCapabilities.js';
 export {
+  evaluateNativeForkEligibility,
+  type NativeForkEligibility,
+  type NativeForkRoute,
+  type NativeForkUnavailableReason,
+} from './session/controls/nativeForkEligibility.js';
+export {
   catchUpTranscriptSourceWindow,
   readInitialTranscriptSourceWindow,
   type TranscriptSourceFollowLease,

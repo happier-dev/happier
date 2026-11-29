@@ -2575,7 +2575,7 @@ const llmTaskRunnerTranslations = {
         chooseMachine: 'Tria una màquina per veure què tria Auto.',
         permissionTitle: 'Nivell de permís',
         permission: { no_tools: 'Sense eines', read_only: 'Només lectura', workspace_write: 'Pot editar fitxers', full: 'Accés complet' },
-        permissionDescription: { no_tools: 'Treballa només amb el text que rep.', read_only: 'També pot fer servir eines que no canvien res.', workspace_write: 'Pot canviar fitxers del projecte.', full: 'Pot fer servir totes les eines de l’agent.' },
+        permissionDescription: { no_tools: 'Treballa només amb el text que rep.', read_only: 'Pot llegir fitxers i cercar al projecte. Mai no canvia res.', workspace_write: 'Pot canviar fitxers del projecte.', full: 'Pot fer servir totes les eines de l’agent.' },
     },
 } as const satisfies Pick<Record<llmTaskRunnerTranslations__SupportedLanguage, Shared_llmTaskRunnerTranslations.LlmTaskRunnerCopy>, "ca">;
 
@@ -14003,7 +14003,7 @@ type RunPageTranslations = Shared_runPageTranslations.RunPageTranslations;
 
 const runPageTranslations = { ca: {
         untitledRun: 'Execució d’agent',
-        intentTitles: { review: 'Revisió', plan: 'Pla', delegate: 'Tasca delegada', scmDiffSummary: 'Resum dels canvis' },
+        intentTitles: { review: 'Revisió', plan: 'Pla', delegate: 'Tasca delegada', sideQuestion: 'Pregunta addicional', scmDiffSummary: 'Resum dels canvis' },
         thisMachine: 'aquesta màquina',
         menu: {
             cancelResponse: 'Cancel·la aquesta resposta',

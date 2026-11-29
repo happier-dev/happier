@@ -15,6 +15,7 @@ import { newAppTranslations } from './newAppTranslations.shared';
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ja';
+import { sideQuestion } from './features/sideQuestion.ja';
 import { managedMachines } from './features/managedMachines.ja';
 import { projectWorkers } from './features/projectWorkers.ja';
 import { publicIdentity } from './features/publicIdentity.ja';
@@ -20848,6 +20849,7 @@ settingsSession: {
    ...profilesPageTranslations.ja,
    ...machineDetailPageTranslations.ja,
    ...machineSharing,
+   ...sideQuestion,
    machineResources: { ask: machineResourceUiTranslations.ja.ask, askSuggestions: machineResourceUiTranslations.ja.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.ja.widgets },
    ...managedMachines,

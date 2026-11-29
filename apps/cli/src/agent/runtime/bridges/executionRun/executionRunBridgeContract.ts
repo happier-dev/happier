@@ -78,6 +78,7 @@ export interface ExecutionRunHostBridgeContract {
   ): readonly ExecutionRunPublicState[] | null;
   getDepthByRunId(runId: string): number | null;
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;
+  readAppliedBackendTarget?(sessionId: string): Promise<ExecutionRunManagerStartParams['backendTarget'] | undefined>;
   start(params: ExecutionRunManagerStartParams): Promise<ExecutionRunStartResult>;
   send(
     runId: string,

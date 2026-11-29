@@ -37,6 +37,7 @@ import type {
 } from '@/components/plugins/actions/pluginContributedActionController';
 
 import type { AutocompleteSuggestion } from './autocompleteTypes';
+import { reopenLastSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 import { getCommandSuggestions } from './commandSuggestions';
 import {
     matchesComposerSuggestionQuery,
@@ -796,6 +797,13 @@ async function resolveSlashCommandSuggestions(
 async function applySlashCommandSelection(
     args: ComposerSuggestionApplySelectionArgs,
 ): Promise<ComposerSuggestionSelectionResult> {
+    const sideQuestionRecall = args.suggestion.sideQuestionRecall;
+    if (sideQuestionRecall) {
+        if (!reopenLastSessionSideQuestion(sideQuestionRecall)) return { handled: false, preserveInput: true };
+        const start = args.activeWord?.offset ?? args.selection.start;
+        const end = args.activeWord?.endOffset ?? args.selection.end;
+        return { handled: true, text: args.inputText.slice(0, start) + args.inputText.slice(end), cursorPosition: start };
+    }
     const action = args.suggestion.pluginContributedAction;
     if (action) {
         if (!args.onContributedActionSuggestionSelect) return { handled: false };

@@ -1,24 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol';
+import { SIDE_QUESTION_TRANSCRIPT_META_KEY, type SideQuestionTranscriptRefV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 
 /** Explicit Session starts retain one way back to their Run even when its profile keeps the sidechain private. */
 export function shouldPublishExecutionRunTranscriptMarker(
   profile: Pick<ExecutionRunIntentProfile, 'transcriptMaterialization'>,
-  input: Readonly<{ sessionId: string | null; launchOrigin?: ExecutionRunLaunchOrigin }>,
+  input: Readonly<{ sessionId: string | null; launchOrigin?: ExecutionRunLaunchOrigin; intent?: ExecutionRunIntentProfile['intent']; promoted?: boolean }>,
 ): boolean {
   return input.sessionId !== null
-    && (profile.transcriptMaterialization === 'full' || input.launchOrigin?.kind === 'session');
+    && (input.intent === 'side_question'
+      ? input.promoted === true
+      : profile.transcriptMaterialization === 'full' || input.launchOrigin?.kind === 'session');
 }
 
 export type ExecutionRunTranscriptPublisher = (
   provider: ACPProvider,
   body: ACPMessageData,
-  opts?: { meta?: Record<string, unknown>; toolNormalizationSource?: ToolNormalizationSourceV3 },
+  opts?: { localId?: string; meta?: Record<string, unknown>; toolNormalizationSource?: ToolNormalizationSourceV3 },
 ) => Promise<void>;
 
 /** Commits Run observations through their parent Session's existing custody boundary. */
@@ -27,7 +32,7 @@ export function createCommittedExecutionRunTranscriptPublisher(params: Readonly<
   readParentToolNormalizationSource: () => ToolNormalizationSourceV3 | null;
 }>): ExecutionRunTranscriptPublisher {
   return async (provider, body, opts) => {
-    const localId = 'id' in body && typeof body.id === 'string' ? body.id : randomUUID();
+    const localId = opts?.localId ?? ('id' in body && typeof body.id === 'string' ? body.id : randomUUID());
     const toolNormalizationSource = opts?.toolNormalizationSource ?? params.readParentToolNormalizationSource();
     let meta = opts?.meta;
     const envelope = meta?.happier;
@@ -74,4 +79,54 @@ export function projectExecutionRunTranscriptIntentInput(intentInput: unknown): 
     return selector;
   }
   return intentInput;
+}
+
+export function buildExecutionRunTranscriptCall(run: ExecutionRunState): ACPMessageData {
+  const intentInput = projectExecutionRunTranscriptIntentInput(run.intentInput);
+  return {
+    type: 'tool-call',
+    callId: run.callId,
+    name: 'SubAgentRun',
+    input: {
+      runId: run.runId,
+      intent: run.intent,
+      backendTarget: run.backendTarget,
+      instructions: run.instructions,
+      ...(intentInput !== undefined ? { intentInput } : {}),
+      ...(run.display ? { display: run.display } : {}),
+      ...(run.launch?.launchOrigin ? { launchOrigin: run.launch.launchOrigin } : {}),
+      ...(run.requestedConfiguration ? { requestedConfiguration: run.requestedConfiguration } : {}),
+      ...(run.resolvedSelection ? { resolvedSelection: run.resolvedSelection } : {}),
+      permissionMode: run.permissionMode,
+      retentionPolicy: run.retentionPolicy,
+      runClass: run.runClass,
+      ioMode: run.ioMode,
+      ...(run.promoted ? { promoted: true } : {}),
+    },
+    id: run.intent === 'side_question' ? run.callId : randomUUID(),
+  };
+}
+
+/** The hidden sidechain retains the recall reference on its existing answer rows. */
+export function projectSideQuestionTranscriptMeta(run: ExecutionRunState | undefined) {
+  if (run?.intent !== 'side_question' || !run.requesterWorkAttributionV1) return undefined;
+  return {
+    [SIDE_QUESTION_TRANSCRIPT_META_KEY]: {
+      runId: run.runId,
+      askerAccountId: run.requesterWorkAttributionV1.accountId,
+      startedAtMs: run.startedAtMs,
+      question: redactTranscriptSecrets(run.instructions),
+    } satisfies SideQuestionTranscriptRefV1,
+  };
+}
+
+/** The tool id groups the marker. The durable row id deduplicates a single observation. */
+export function buildPromotedSideQuestionTranscriptResult(run: ExecutionRunState): ACPMessageData {
+  return {
+    type: 'tool-result',
+    callId: run.callId,
+    id: run.callId,
+    output: run.latestToolResult ?? run.summary ?? '',
+    ...(run.status === 'failed' ? { isError: true } : {}),
+  };
 }

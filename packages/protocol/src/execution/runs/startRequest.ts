@@ -283,7 +283,15 @@ export const ExecutionRunLaunchOriginSchema = lazyZodSchema(() => z.discriminate
 ]));
 export type ExecutionRunLaunchOrigin = z.infer<typeof ExecutionRunLaunchOriginSchema>;
 
+export const ExecutionRunSideQuestionReplayRequestSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('side_question.v1'),
+  strategy: HappierReplayStrategySchema,
+  maxSeedChars: HappierReplayWireMaxSeedCharsSchema,
+  transcriptAccess: z.boolean(),
+}));
+
 export const ExecutionRunReplaySeedRequestSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ExecutionRunSideQuestionReplayRequestSchema,
   z.looseObject({
     kind: z.literal('voice_session.v1'),
     previousSessionId: z.string().check(z.minLength(1)),
@@ -511,7 +519,6 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
 
 type ExecutionRunStartRequestRefinementValue = Pick<
   z.output<typeof ExecutionRunStartRequestBaseSchema>,
-  | 'backendTarget'
   | 'runnerAgentTarget'
   | 'intent'
   | 'intentInput'
@@ -533,7 +540,8 @@ type ExecutionRunStartRequestRefinementValue = Pick<
   | 'profileId'
   | 'retentionPolicy'
   | 'runClass'
-> & Readonly<Record<string, unknown>>;
+> & Readonly<{ backendTarget?: z.output<typeof ExecutionRunStartRequestBaseSchema>['backendTarget'] }>
+  & Readonly<Record<string, unknown>>;
 
 export function refineExecutionRunStartRequest(
   value: ExecutionRunStartRequestRefinementValue,
@@ -553,7 +561,14 @@ export function refineExecutionRunStartRequest(
       path: ['instructions'],
     });
   }
-  const modelTargetKey = buildBackendTargetKeyV2(value.runnerAgentTarget ?? value.backendTarget);
+  const modelTarget = value.runnerAgentTarget ?? value.backendTarget;
+  const modelTargetKey = modelTarget ? buildBackendTargetKeyV2(modelTarget) : undefined;
+  if (!value.backendTarget && (
+    value.intent !== 'side_question' || value.sessionId === null || value.runnerAgentTarget !== undefined
+    || value.modelId !== undefined || value.modelSelection !== undefined || value.teamCredentialModel !== undefined
+  )) {
+    ctx.addIssue({ code: 'custom', message: 'Backend target is required', path: ['backendTarget'] });
+  }
   if (value.resultContract && !value.localInputId) {
     ctx.addIssue({
       code: "custom",
@@ -634,8 +649,8 @@ export function refineExecutionRunStartRequest(
           path: ['intentInput', 'commitTeamCredentialModel'] });
       }
       if (
-        commitSelection && commitSelection.agentTargetKey
-          !== buildBackendTargetKeyV2(value.backendTarget)
+        commitSelection && (!value.backendTarget || commitSelection.agentTargetKey
+          !== buildBackendTargetKeyV2(value.backendTarget))
       ) {
         ctx.addIssue({
           code: "custom",
@@ -815,7 +830,7 @@ export function refineExecutionRunStartRequest(
     });
   }
   if (
-    value.backendTarget.kind === 'backend'
+    value.backendTarget?.kind === 'backend'
     && hasLegacyCustomAcpConcreteBackendId({
       backendId: value.backendTarget.backendId,
       configuredBackendId: value.backendTarget.configuredBackendId,

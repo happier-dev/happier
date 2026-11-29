@@ -279,3 +279,13 @@ describe('deriveExecutionRunSubagents display title', () => {
         expect(JSON.stringify([summary?.display, other?.display])).not.toContain('run_');
     });
 });
+
+it('adds the side question to the roster only after promotion', () => {
+    const run = { runId: 'question', status: 'running', intent: 'side_question', runClass: 'bounded' };
+    expect(deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: [run] })).toHaveLength(0);
+    const marker = createRunToolMessage({ id: 'promoted', runId: run.runId, state: 'running',
+        input: { intent: run.intent, promoted: true } });
+    expect(deriveExecutionRunSubagents({ messages: [marker], activeExecutionRuns: [run] })).toMatchObject([
+        { runRef: { runId: run.runId, intent: 'side_question' } },
+    ]);
+});

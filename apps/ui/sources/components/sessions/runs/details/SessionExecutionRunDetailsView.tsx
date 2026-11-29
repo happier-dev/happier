@@ -831,15 +831,18 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             }
         })(), { tag: `SessionExecutionRunDetailsView.${kind}` });
     }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, pendingInteraction, props.runId, props.sessionId]);
-    const submitDetachedMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
-        if (props.sessionId !== null || !props.workspace) throw new Error(t('common.unavailable'));
-        const result = await executeAction('execution.run.send', { sessionId: null, runId: props.runId,
-            message: submission.text, localInputId: submission.localId }, runOperation);
+    const promotedSideQuestion = state.status === 'loaded'
+        && state.run.intent === 'side_question' && state.run.promoted === true;
+    const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
+        if (props.sessionId === null ? !props.workspace : !promotedSideQuestion) throw new Error(t('common.unavailable'));
+        const result = await executeAction('execution.run.send', { sessionId: props.sessionId, runId: props.runId,
+            message: submission.text, localInputId: submission.localId,
+            ...(promotedSideQuestion ? { resume: true, delivery: 'steer_if_supported' } : {}) }, runOperation);
         if (!result.ok) throw new Error(result.error ?? t('errors.failedToSendMessage'));
         if (!actionScopeIsCurrent()) throw new Error(t('common.unavailable'));
         submission.onOutboundHandoff();
         void load();
-    }, [actionScopeIsCurrent, executeAction, runOperation, load, props.runId, props.sessionId, props.workspace?.machineId]);
+    }, [actionScopeIsCurrent, executeAction, runOperation, load, promotedSideQuestion, props.runId, props.sessionId, props.workspace]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));
         const output = ScmDiffSummaryGenerateOutputSchema.safeParse(structuredMeta?.payload ?? state.latestToolResult);
@@ -867,7 +870,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         void load();
     }, [actionScopeIsCurrent, browserContextRuntime?.composerContext.state, executeAction, load, pendingOutboxScope, props.runId, props.sessionId, props.workspace?.machineId, state, structuredMeta]);
     const submitRunMessage = state.status === 'loaded' && state.run.intent === 'scm_diff_summary'
-        ? submitScmConversationMessage : props.sessionId === null ? submitDetachedMessage : undefined;
+        ? submitScmConversationMessage : props.sessionId === null || promotedSideQuestion ? submitRunConversationMessage : undefined;
     const failedTurn = state.status === 'loaded' && state.run.status === 'running' && !state.run.inputTurns?.current && state.run.inputTurns?.last?.state === 'failed'
         ? state.run.inputTurns.last : null;
     // A failed Run says its typed cause the same way a failed turn does: one line and its account action.

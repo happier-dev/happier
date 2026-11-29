@@ -1,4 +1,4 @@
-import { isReviewRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunGetRequestSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -14,6 +14,7 @@ import {
     sessionExecutionRunEnsure,
     sessionExecutionRunGet,
     sessionExecutionRunList,
+    sessionExecutionRunSend,
     sessionExecutionRunStart,
     sessionExecutionRunStop,
     sessionExecutionRunWait,
@@ -107,8 +108,8 @@ async function callDetachedExecutionRunRpc(
 
 /**
  * UI transport adapter for the one shared execution.run Action family. Session
- * reads stay on session RPC. Voice admission and detached mutations use the
- * signed Account front door and its exact selected Machine.
+ * reads stay on session RPC. Requester-scoped launches and detached mutations
+ * use the signed Account front door and its exact selected Machine.
  */
 export function createUiExecutionRunActionDeps(scope?: ServerAccountScope, account?: LazyActionAccountContext): UiExecutionRunActionDeps {
     const withRunRequestSignal = <T>(opts: ExecutionRunOptions, run: (opts: NonNullable<ExecutionRunOptions>) => Promise<T>) =>
@@ -126,7 +127,7 @@ export function createUiExecutionRunActionDeps(scope?: ServerAccountScope, accou
             ...(request.signal ? { signal: request.signal } : {}) }),
     }) : null;
     const requesterRunAction = async (
-        actionId: 'execution.run.start' | 'execution.run.send' | 'execution.run.ensure' | 'execution.run.action',
+        actionId: 'execution.run.start' | 'execution.run.send' | 'execution.run.ensure' | 'execution.run.stop' | 'execution.run.action',
         input: unknown,
         opts: NonNullable<ExecutionRunOptions>,
     ) => {
@@ -192,7 +193,7 @@ export function createUiExecutionRunActionDeps(scope?: ServerAccountScope, accou
             return { ok: true as const, exactMachineId: machineId };
         }),
         executionRunStart: (sessionId, request, options) => withRunRequestSignal(options, async opts => {
-            if (sessionId === null || opts.surface === 'voice' && request.intent === 'voice_agent') {
+            if (sessionId === null || request.intent === 'side_question' || opts.surface === 'voice' && request.intent === 'voice_agent') {
                 // Launch provenance belongs to the receiving host. The original
                 // Action ingress re-admits the public input for this exact target.
                 const { launchOrigin: _launchOrigin, ...input } = request;
@@ -214,11 +215,14 @@ export function createUiExecutionRunActionDeps(scope?: ServerAccountScope, accou
         executionRunGet: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
             ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_GET, request, opts)
             : await sessionExecutionRunGet(sessionId, request, readOptions(opts))),
-        detachedExecutionRunSend: (sessionId, request, options) => withRunRequestSignal(options, async opts =>
-            await requesterRunAction('execution.run.send', { ...request, sessionId }, opts)),
+        detachedExecutionRunSend: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
+            ? await requesterRunAction('execution.run.send', { ...request, sessionId }, opts)
+            : await sessionExecutionRunSend(sessionId, request, { serverId: opts.serverId, scope, signal: opts.signal })),
         executionRunStop: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
             ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, request, opts)
-            : await sessionExecutionRunStop(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
+            : request.sideQuestion === true
+                ? await requesterRunAction('execution.run.stop', { ...request, sessionId }, opts)
+                : await sessionExecutionRunStop(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
                 ...(opts?.onTransportIssued ? { onIssued: opts.onTransportIssued } : {}),
                 ...(opts?.signal ? { signal: opts.signal } : {}) })),
         executionRunCancelTurn: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
@@ -229,10 +233,11 @@ export function createUiExecutionRunActionDeps(scope?: ServerAccountScope, accou
             ? await requesterRunAction('execution.run.ensure', { ...request, sessionId }, opts)
             : await sessionExecutionRunEnsure(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
                 ...(opts?.signal ? { signal: opts.signal } : {}) })),
-        executionRunAction: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
-            ? isReviewRunStartActionIdV1(request.actionId)
+        executionRunAction: (sessionId, request, options) => withRunRequestSignal(options, async opts =>
+            request.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID || (sessionId === null && isReviewRunStartActionIdV1(request.actionId))
                 ? await requesterRunAction('execution.run.action', { ...request, sessionId }, opts)
-                : await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, opts)
+                : sessionId === null
+                    ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, opts)
             : await sessionExecutionRunAction(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
                 ...(opts?.signal ? { signal: opts.signal } : {}) })),
         executionRunPermissionRespond: async (request, context) => {

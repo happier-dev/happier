@@ -45,7 +45,7 @@ export const motionTokens = {
     overlay: {
         popover: {
             enterMs: 140,
-            exitMs: 120,
+            exitMs: HAPPIER_MOTION_V1.overlayExitMs,
             fromScale: 0.98,
             fromDistance: 8,
             /**

@@ -100,7 +100,65 @@ function mountComposer(text: string, editable = true, presented: () => boolean =
     return { ref, owner, focus };
 }
 
+describe('Side Question recall', () => {
+    it('offers and reopens the asking Account’s synced sidechain without a transcript read', async () => {
+        const sessionId = 'source-session';
+        const target = { scope, sessionId };
+        const { formatExecutionRunTranscriptCallId, SIDE_QUESTION_TRANSCRIPT_META_KEY } =
+            await import('@happier-dev/protocol/execution/runs/runPrimitives');
+        const { searchCommands } = await import('@/sync/domains/input/suggestionCommands');
+        const { reopenLastSessionSideQuestion } =
+            await import('@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions');
+        const { readSessionSideQuestionState, dismissSessionSideQuestion } =
+            await import('@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState');
+        const run = { runId: 'answer-for-account-a', sidechainId: formatExecutionRunTranscriptCallId('side_question', 'answer-for-account-a'), question: 'Why?' };
+        getStorage().getState().applyMessages(sessionId, [{
+            id: 'side-answer', localId: null, seq: 1, createdAt: 2, role: 'agent',
+            content: [{ type: 'text', text: 'Here is why.', uuid: 'side-answer', parentUUID: null }],
+            isSidechain: true, sidechainId: run.sidechainId,
+            meta: { [SIDE_QUESTION_TRANSCRIPT_META_KEY]: { runId: run.runId, askerAccountId: scope.accountId, startedAtMs: 1, question: run.question } },
+        }]);
+        const transcriptReads = () => home.requests.filter(request => request.path.includes('/messages'));
+        const before = transcriptReads();
+        try {
+            expect(await searchCommands(sessionId, 'btw', { accountScope: scope })).toContainEqual(expect.objectContaining({ sideQuestionRecall: target }));
+            expect(reopenLastSessionSideQuestion(target)).toBe(true);
+            expect(readSessionSideQuestionState(target)).toEqual({ presentation: 'open', run, unread: false });
+            expect(await searchCommands(sessionId, 'btw', { accountScope: scope })).not.toContainEqual(expect.objectContaining({ sideQuestionRecall: target }));
+            expect(transcriptReads()).toEqual(before);
+        } finally {
+            dismissSessionSideQuestion(target, run.runId);
+        }
+    });
+});
+
 describe('appendMountedComposerDraft', () => {
+    it.each([
+        { selection: ' Selected detail ', expected: 'Selected detail' },
+        { selection: undefined, expected: 'First segment\n\nSecond segment' },
+    ])('appends the selection or all displayed Side Question segments ($expected)', async ({ selection, expected }) => {
+        const { ref, owner, focus } = mountComposer('Keep this');
+        const target = { scope, sessionId: ref.sessionId };
+        const run = { runId: 'side-run', sidechainId: 'side_question:side-run', question: 'Why?' };
+        const { openSessionSideQuestion, readSessionSideQuestionState, dismissSessionSideQuestion } =
+            await import('@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState');
+        const { addSessionSideQuestionToMessage, readSideQuestionAnswer } =
+            await import('@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions');
+        openSessionSideQuestion(target, run);
+        try {
+            const answer = readSideQuestionAnswer(['First segment', 'Second segment'].map((text, index) => ({
+                kind: 'agent-text', id: String(index), localId: null, createdAt: index, text,
+            })));
+            expect(await addSessionSideQuestionToMessage(target, run.runId, answer, selection)).toBe(true);
+            expect(owner.read().document.text).toBe(`Keep this\n${expected}`);
+            expect(focus).toHaveBeenCalled();
+            expect(readSessionSideQuestionState(target)).toMatchObject({ presentation: 'collapsed', run });
+            expect(home.requests.some(request => request.path.includes('/sessions') && request.input != null)).toBe(false);
+        } finally {
+            dismissSessionSideQuestion(target, run.runId);
+        }
+    });
+
     it('adds several annotation attachments through real ingress and draft ownership, retaining text and references without sending', async () => {
         const { ref, owner, focus } = mountComposer('Keep @Session');
         const reference = { kind: 'happier.session', ref: 'session:other-session', label: 'Session',

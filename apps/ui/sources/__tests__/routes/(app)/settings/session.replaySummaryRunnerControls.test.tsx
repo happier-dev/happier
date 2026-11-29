@@ -34,7 +34,7 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { Item } = await import('@/components/ui/lists/Item');
-const { LlmTaskRunnerConfigV1BackendModelPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerConfigV1BackendModelPicker');
+const { LlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
 await import('@/app/(app)/settings/session/resume');
 let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
 
@@ -105,11 +105,12 @@ describe('Session resume settings (Replay summary runner controls)', () => {
         const SessionResumeSettingsScreen = mod.default;
 
         const screen = await renderScreen(React.createElement(SessionResumeSettingsScreen));
-        const summaryRunnerPickers = screen.findAllByType(LlmTaskRunnerConfigV1BackendModelPicker);
+        // The page also carries the Side questions runner; this test reads the Replay summary runner only.
+        const summaryRunnerPickers = screen.findAllByType(LlmTaskRunnerPicker)
+            .filter(picker => picker.props.task === 'session_replay_summary');
 
         expect(summaryRunnerPickers).toHaveLength(1);
-        expect(summaryRunnerPickers[0]?.props?.backendTestID).toBe('settings-session-replay-summaryRunner-backend');
-        expect(summaryRunnerPickers[0]?.props?.modelTestID).toBe('settings-session-replay-summaryRunner-model');
+        expect(summaryRunnerPickers[0]?.props).toMatchObject({ task: 'session_replay_summary', value: null });
     });
 
     it('does not render summary runner inputs when execution runs are disabled', async () => {
@@ -121,7 +122,7 @@ describe('Session resume settings (Replay summary runner controls)', () => {
         const SessionResumeSettingsScreen = mod.default;
 
         const screen = await renderScreen(React.createElement(SessionResumeSettingsScreen));
-        const summaryRunnerPickers = screen.findAllByType(LlmTaskRunnerConfigV1BackendModelPicker);
+        const summaryRunnerPickers = screen.findAllByType(LlmTaskRunnerPicker);
 
         expect(summaryRunnerPickers).toHaveLength(0);
     });
@@ -174,16 +175,16 @@ describe('Session resume settings (Replay summary runner controls)', () => {
     });
 });
 
-// A user who picks "Summary + recent" and never opens the backend picker
-// silently receives recent-only, because the fork resolver forwards the runner
-// only when one is set. The screen has to say so.
+// "Summary + recent" without a chosen runner, or with execution runs off,
+// silently receives recent-only. The screen has to say so.
 describe('Session resume settings (summary strategy discloses its requirement)', () => {
     async function renderResume() {
         const mod = await import('@/app/(app)/settings/session/resume');
         return renderScreen(React.createElement(mod.default));
     }
 
-    it('discloses the unmet summary-model requirement when the strategy is selected', async () => {
+    // Unset means no summary: the screen asks for a runner (Auto or a model).
+    it('discloses the unmet summary-model requirement when no runner is chosen', async () => {
         executionRunsEnabledState.enabled = true;
         sessionSettingsEntryState.settingsState.sessionReplayEnabled = true;
         sessionSettingsEntryState.settingsState.sessionReplayStrategy = 'summary_plus_recent';
@@ -193,7 +194,19 @@ describe('Session resume settings (summary strategy discloses its requirement)',
 
         expect(screen.findByTestId('settings-session-replay-summaryRunner-requirement')).toBeTruthy();
         expect(screen.getTextContent()).toContain('settingsSession.replayResume.summaryRunner.requiresModelNotice');
-        expect(screen.getTextContent()).not.toContain('settingsSession.replayResume.summaryRunner.requiresExecutionRunsNotice');
+        expect(screen.findAllByType(LlmTaskRunnerPicker).find(picker => picker.props.task === 'session_replay_summary')?.props)
+            .toMatchObject({ value: null, unsetMeansAuto: false });
+    });
+
+    it('counts an explicit Auto choice as a configured summary runner', async () => {
+        executionRunsEnabledState.enabled = true;
+        sessionSettingsEntryState.settingsState.sessionReplayEnabled = true;
+        sessionSettingsEntryState.settingsState.sessionReplayStrategy = 'summary_plus_recent';
+        sessionSettingsEntryState.settingsState.sessionReplaySummaryRunnerV1 = { v: 1, mode: 'auto' };
+
+        const screen = await renderResume();
+
+        expect(screen.findByTestId('settings-session-replay-summaryRunner-requirement')).toBeNull();
     });
 
     it('stops disclosing once a summary model is configured', async () => {

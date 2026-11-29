@@ -1,11 +1,13 @@
 import { ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-dev/protocol';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunState } from './executionRunTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 
 export type ExecutionRunPublicStateUpdateOptions =
+  | Readonly<{ alreadyRetained: true }>
   | Readonly<{ transcriptSettled: ExecutionRunBackendController }>;
 
 export type NotifyExecutionRunPublicStateUpdate = (runId: string, options?: ExecutionRunPublicStateUpdateOptions) => void;
@@ -35,6 +37,13 @@ export function projectExecutionRunPublicState(
     teamCredentialModel: run.launch?.teamCredentialModel,
     connectedServices: run.launch?.connectedServicesSelection,
   });
+  const sideQuestionMeta = run.intent === 'side_question' && run.structuredMeta?.kind === 'side_question.v1'
+    ? readRecord(run.structuredMeta.payload)
+    : undefined;
+  const contextMode = ExecutionRunPublicStateSchema.shape.sideQuestionContextMode.safeParse(sideQuestionMeta?.contextMode);
+  const effectiveModel = ExecutionRunPublicStateSchema.shape.sideQuestionEffectiveModelId.safeParse(
+    run.intent === 'side_question' ? run.effectiveEngine?.modelId ?? sideQuestionMeta?.modelId : undefined,
+  );
   return ExecutionRunPublicStateSchema.parse({
     runId: run.runId, callId: run.callId, sidechainId: run.sidechainId, intent: run.intent,
     ...(run.originWorkflowRunId ? { originWorkflowRunId: run.originWorkflowRunId } : {}),
@@ -44,6 +53,9 @@ export function projectExecutionRunPublicState(
     ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
+    ...(run.promoted === undefined ? {} : { promoted: run.promoted }),
+    ...(contextMode.success && contextMode.data !== undefined ? { sideQuestionContextMode: contextMode.data } : {}),
+    ...(effectiveModel.success && effectiveModel.data !== undefined ? { sideQuestionEffectiveModelId: effectiveModel.data } : {}),
     permissionMode: run.permissionMode, retentionPolicy: run.retentionPolicy, runClass: run.runClass, ioMode: run.ioMode,
     approvalProfileId: run.approvalProfileId ?? null,
     status: run.status, lifecycle: resolveExecutionRunLifecycle(run, controller).projection,

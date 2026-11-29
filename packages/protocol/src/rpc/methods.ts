@@ -697,6 +697,9 @@ export const SESSION_RPC_METHODS = {
   /** Host-private live occurrence/currentness query; persisted markers only route to this owner. */
   EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1: 'execution.run.brokerAuthority.resolve.v1',
   EXECUTION_RUN_STOP: 'execution.run.stop',
+  SIDE_QUESTION_START_V1: 'execution.run.sideQuestion.start.v1',
+  SIDE_QUESTION_STOP_V1: 'execution.run.sideQuestion.stop.v1',
+  SIDE_QUESTION_PROMOTE_V1: 'execution.run.sideQuestion.promote.v1',
   SESSION_DELETE: 'session.delete',
   EXECUTION_RUN_LIST: 'execution.run.list',
   EXECUTION_RUN_GET: 'execution.run.get',

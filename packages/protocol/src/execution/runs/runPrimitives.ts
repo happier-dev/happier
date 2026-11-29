@@ -20,11 +20,33 @@ export const ExecutionRunIntentSchema = lazyZodSchema(() => z.enum([
   'agent',
   'task',
   'voice_agent',
+  'side_question',
   'memory_hints',
   'scm_commit_message',
   'scm_diff_summary',
 ]));
 export type ExecutionRunIntent = z.infer<typeof ExecutionRunIntentSchema>;
+
+const SIDE_QUESTION_TRANSCRIPT_CALL_ID_PREFIX = 'subagent_run_side_question_';
+
+export function formatExecutionRunTranscriptCallId(intent: ExecutionRunIntent, nonce: string): string {
+  return (intent === 'side_question' ? SIDE_QUESTION_TRANSCRIPT_CALL_ID_PREFIX : 'subagent_run_') + nonce;
+}
+
+/** Unmarked sidechains still need their kind when projected from stored transcript rows. */
+export function isSideQuestionTranscriptCallId(callId: string): boolean {
+  return callId.startsWith(SIDE_QUESTION_TRANSCRIPT_CALL_ID_PREFIX);
+}
+
+/** Display facts on existing sidechain rows. These carry no authorization authority. */
+export const SIDE_QUESTION_TRANSCRIPT_META_KEY = 'happierSideQuestionV1';
+export const SideQuestionTranscriptRefV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: z.string().check(z.minLength(1)),
+  askerAccountId: z.string().check(z.minLength(1)),
+  startedAtMs: z.number().check(z.int(), z.nonnegative()),
+  question: z.string(),
+}));
+export type SideQuestionTranscriptRefV1 = z.infer<typeof SideQuestionTranscriptRefV1Schema>;
 
 export const ExecutionRunRetentionPolicySchema = lazyZodSchema(() => z.enum(['ephemeral', 'resumable']));
 export type ExecutionRunRetentionPolicy = z.infer<typeof ExecutionRunRetentionPolicySchema>;

@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { EXECUTION_RUN_INTENT_POLICY_MATRIX } from '@happier-dev/protocol/execution/runs/intentPolicyMatrix';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { retrySideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
+import { readSessionSideQuestionState } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 
 import { executeSessionComposerResolution } from './executeSessionComposerResolution';
 import { resolveSessionComposerSend } from './resolveSessionComposerSend';
@@ -61,5 +64,66 @@ describe('composer start command → Action admission', () => {
     })]);
     expect(trackMessageSent).toHaveBeenCalledOnce();
     expect(setMessage).toHaveBeenLastCalledWith('');
+  });
+});
+
+it('handles /btw as an Action before text delivery and preserves the double-slash escape', async () => {
+  const execute = vi.fn(async () => ({ ok: true as const, result: { runId: 'side-run', sidechainId: 'chain', callId: 'chain' } }));
+  const text = '/btw Why?';
+  const resolve = (input: string) => resolveSessionComposerSend({ input, executionRunsEnabled: true, sessionId: 'side-session' });
+  expect(resolve('/' + text)).toEqual({ kind: 'send', text });
+  const args = {
+    sessionId: 'side-session', accountScope: { serverId: 'test-server', accountId: 'test-member' }, agentId: 'claude', permissionMode: 'default',
+    actionExecutor: { execute }, setMessage: vi.fn(), clearDraft: vi.fn(),
+    trackMessageSent: vi.fn(), navigateToRuns: vi.fn(), modalAlert: vi.fn(),
+  };
+  const deliverMain = vi.fn();
+  if (!await executeSessionComposerResolution({ ...args, resolved: resolve(text) })) deliverMain(text);
+  expect(execute).toHaveBeenCalledWith('subagents.side_question.start', { sessionId: 'side-session', question: 'Why?' }, expect.anything());
+  expect(deliverMain).not.toHaveBeenCalled();
+});
+
+it('keeps a refused side question open with its recovery facts and composer draft', async () => {
+  const target = { sessionId: 'side-refused-session', scope: { serverId: 'test-server', accountId: 'test-member' } };
+  const text = '/btw Why is the sky blue?';
+  const refusal = {
+    ok: false as const, errorCode: 'provider_auth_required', error: 'Sign in to the provider.',
+    details: { reason: 'credential_unavailable', providerId: 'test-provider' },
+  };
+  const execute = vi.fn<(...args: unknown[]) => Promise<ActionExecuteResult>>()
+    .mockResolvedValueOnce(refusal)
+    .mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable', error: 'Machine offline.', details: { reason: 'machine_offline' } })
+    .mockResolvedValueOnce({ ok: true, result: { runId: 'retried-run', sidechainId: 'retried-chain', callId: 'retried-chain' } });
+  const modalAlert = vi.fn();
+  const setMessage = vi.fn();
+  expect(await executeSessionComposerResolution({
+    resolved: resolveSessionComposerSend({ input: text, executionRunsEnabled: true, sessionId: target.sessionId }),
+    sessionId: target.sessionId, accountScope: target.scope, agentId: 'claude', permissionMode: 'default',
+    actionExecutor: { execute }, previousMessage: text, setMessage, clearDraft: vi.fn(),
+    trackMessageSent: vi.fn(), navigateToRuns: vi.fn(), modalAlert,
+  })).toBe(true);
+
+  expect(readSessionSideQuestionState(target)).toMatchObject({
+    presentation: 'open', run: null, refusal: { question: 'Why is the sky blue?', failure: refusal },
+  });
+  expect(modalAlert).not.toHaveBeenCalled();
+  expect(setMessage).toHaveBeenLastCalledWith(text);
+  expect(execute).toHaveBeenCalledOnce();
+
+  const retry = () => retrySideQuestion(target, { execute }, { isCurrent: () => true });
+  await expect(retry()).resolves.toMatchObject({ kind: 'refused', failure: { errorCode: 'target_unavailable' } });
+  expect(readSessionSideQuestionState(target)).toMatchObject({
+    presentation: 'open', refusal: { question: 'Why is the sky blue?', failure: { details: { reason: 'machine_offline' } } },
+  });
+  await expect(retry()).resolves.toMatchObject({ kind: 'started' });
+  expect(readSessionSideQuestionState(target)).toEqual({
+    presentation: 'open', unread: false,
+    run: { runId: 'retried-run', sidechainId: 'retried-chain', question: 'Why is the sky blue?' },
+  });
+  expect(execute.mock.calls.map(([id, input]) => [id, input])).toEqual(Array.from({ length: 3 }, () => [
+    'subagents.side_question.start', { sessionId: target.sessionId, question: 'Why is the sky blue?' },
+  ]));
+  expect(execute.mock.calls[1]?.[2]).toMatchObject({
+    placement: 'agent_input_chips', serverId: target.scope.serverId, expectedAccountId: target.scope.accountId,
   });
 });

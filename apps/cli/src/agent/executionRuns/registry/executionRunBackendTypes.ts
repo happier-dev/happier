@@ -4,6 +4,13 @@ export type ExecutionRunBackendStartContext = Readonly<{
   allowedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['allowedTools'];
   unlistedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['unlistedTools'];
   intentInput?: unknown;
+  /** Host-admitted parent source for the first bounded side-question open. */
+  sideQuestionNativeFork?: Readonly<{
+    source: Extract<import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest, { kind: 'fork' }>['source'];
+    runtimeDescriptorV1?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['runtimeDescriptorV1'];
+    onOpened(): void;
+    prepareReplay(): Promise<void>;
+  }>;
   /** Host-private selected-model fact, read once during runtime preparation. */
   readSelectedModelStructuredOutputSupport?: (signal: AbortSignal) => Promise<boolean>;
   structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;

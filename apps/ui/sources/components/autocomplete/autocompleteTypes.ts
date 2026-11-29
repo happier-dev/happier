@@ -1,3 +1,4 @@
+import type { SessionSideQuestionTarget } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 import type * as React from 'react';
 import type { ComposerStructuredInputMentionPayload } from '@/components/sessions/agentInput/structuredInputMentions';
 import type { PromptInvocationSuggestionMetadata } from '@/sync/domains/input/slashCommands/promptInvocationSuggestion';
@@ -29,6 +30,7 @@ export type AutocompleteSuggestion = Readonly<{
      */
     structuredInput?: ComposerStructuredInputMentionPayload;
     promptInvocation?: PromptInvocationSuggestionMetadata;
+    sideQuestionRecall?: SessionSideQuestionTarget;
     /**
      * The row is shown but cannot be taken: `description` carries the reason, the picker announces it
      * disabled, keyboard movement skips it and no selection path acts on it.

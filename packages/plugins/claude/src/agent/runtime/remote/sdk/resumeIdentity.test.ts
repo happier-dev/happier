@@ -962,7 +962,7 @@ describe('createClaudeAgentSdkResumeIdentityOwner', () => {
         });
 
         try {
-            expect(owner.validateSdkResultProviderSessionId('provider\nses/AB+cd==')).not.toBeNull();
+            expect(owner.validateSdkResultProviderSessionId('provider\nses/AB+cd==', true)).not.toBeNull();
         } finally {
             await owner.dispose();
         }
@@ -980,7 +980,7 @@ describe('createClaudeAgentSdkResumeIdentityOwner', () => {
         });
 
         try {
-            expect(owner.validateSdkResultProviderSessionId('  provider\nses/AB+cd==  ')).toBeNull();
+            expect(owner.validateSdkResultProviderSessionId('  provider\nses/AB+cd==  ', true)).toBeNull();
         } finally {
             await owner.dispose();
         }

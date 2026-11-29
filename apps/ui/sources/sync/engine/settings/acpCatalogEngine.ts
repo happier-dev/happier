@@ -3,10 +3,13 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/dom
 import { readAcpCatalog } from '@/sync/api/account/apiAcpCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
-import { applyAcpCatalogSnapshot, beginAcpCatalogLoad, getAcpCatalogSnapshot, invalidateAcpCatalogsForServer } from '@/sync/store/settings/acpCatalogSnapshot';
+import { applyAcpCatalogSnapshot, beginAcpCatalogLoad, getAcpCatalogSnapshot, invalidateAcpCatalogsForServer, resolveAcpCatalogScope } from '@/sync/store/settings/acpCatalogSnapshot';
 
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
-const targetFor = (scope: ServerAccountScope): Target => ({ key: `acp:${serverAccountScopeKeySuffix(scope)}`, serverId: scope.serverId, scope });
+function targetFor(requestedScope: ServerAccountScope): Target {
+    const scope = resolveAcpCatalogScope(requestedScope);
+    return { key: `acp:${serverAccountScopeKeySuffix(scope)}`, serverId: scope.serverId, scope };
+}
 const publicationGuards = new Map<string, () => void>();
 const loader = createScopedSnapshotLoader<Target>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,

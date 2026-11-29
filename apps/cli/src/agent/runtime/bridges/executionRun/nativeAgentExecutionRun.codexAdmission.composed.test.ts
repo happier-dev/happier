@@ -21,6 +21,52 @@ vi.mock('node:os', async importOriginal => {
 });
 
 describe('native start admission through the host Run adapter', () => {
+  it.each(['finite', 'retained'] as const)('opens one Codex app-server fork through the %s Run adapter', async adapter => {
+    await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests }) => {
+      const controller = new AbortController();
+      const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
+        agent: { id: 'codex' }, signal: controller.signal });
+      const createSessionContext: NativeAgentSessionContextLeaseFactory = ({ services, signal }) =>
+        createVoiceSessionContextLease({ services: { ...services, exec, logger: {
+          debug() {}, info() {}, warn() {}, error() {},
+        } }, signal, async dispose() {} });
+      const opened = vi.fn();
+      const prepareReplay = vi.fn<() => Promise<void>>();
+      const runId = `side-question-fork-${adapter}`;
+      const common = { runtime, createSessionContext, generationSignal: controller.signal,
+        lease: { pluginId: 'happier.agent.codex', pluginVersion: '0.0.0', agentId: 'codex', localAgentId: 'codex',
+          occurrenceId: runId, isCurrent: () => true },
+        options: { cwd: directory, runId, scope: 'session_owned' as const, backendId: 'codex',
+          permissionMode: 'read_only', isolation: { env: launchEnvironment.values },
+          configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'fixture-model', updatedAtMs: 1 },
+            permissionIntent: { value: 'read-only' as const, updatedAtMs: 1 }, unlistedTools: 'deny' as const, options: {} },
+          start: { intent: 'side_question' as const, runClass: 'bounded' as const, retentionPolicy: 'resumable' as const,
+            sideQuestionNativeFork: {
+              source: { sessionId: 'parent-session', providerSessionId: 'source-thread', cwd: directory },
+              onOpened: opened, prepareReplay,
+            },
+          },
+        },
+      };
+      const host = adapter === 'finite'
+        ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, supportsResume: true })
+        : createNativeAgentSessionInteractionHostRuntime({ ...common,
+          sessionCapabilities: { open: ['create', 'resume', 'fork'], delivery: ['newTurn'], cancel: true } });
+      try {
+        await host.provisionRuntime();
+        expect(requests.filter(({ method }) => method === 'thread/fork')).toMatchObject([
+          { params: { threadId: 'source-thread' } },
+        ]);
+        expect(requests.some(({ method }) => method === 'thread/start')).toBe(false);
+        expect(opened).toHaveBeenCalledOnce();
+        expect(prepareReplay).not.toHaveBeenCalled();
+      } finally {
+        await host.dispose();
+        controller.abort();
+      }
+    });
+  });
+
   it.each([
     { adapter: 'finite', kind: 'create' }, { adapter: 'finite', kind: 'resume' },
     { adapter: 'retained', kind: 'create' }, { adapter: 'retained', kind: 'resume' },

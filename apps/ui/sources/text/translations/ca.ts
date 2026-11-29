@@ -15,6 +15,7 @@ import { newAppTranslations } from './newAppTranslations.shared';
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ca';
+import { sideQuestion } from './features/sideQuestion.ca';
 import { managedMachines } from './features/managedMachines.ca';
 import { projectWorkers } from './features/projectWorkers.ca';
 import { publicIdentity } from './features/publicIdentity.ca';
@@ -19745,6 +19746,7 @@ La meva pregunta: `,
    ...profilesPageTranslations.ca,
    ...machineDetailPageTranslations.ca,
    ...machineSharing,
+   ...sideQuestion,
    machineResources: { ask: machineResourceUiTranslations.ca.ask, askSuggestions: machineResourceUiTranslations.ca.askSuggestions },
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.ca.widgets },
    ...managedMachines,
