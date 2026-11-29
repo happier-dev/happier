@@ -1,5 +1,5 @@
 import { ForgeCiSelectionV1Schema } from '@happier-dev/triage-protocol/ci/v1';
-import { ScmSuggestionV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
+import { ScmSuggestionV1ProtocolSchema } from '@happier-dev/protocol/scm';
 import {
   defineProtocolArray,
   defineProtocolLiteral,
