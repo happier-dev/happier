@@ -1192,59 +1192,59 @@ export function registerExternalActionRoutes(
             }
             if (!principal) return sendExternalActionCredentialScopeRefusal(reply, request, refusal);
             const envelope = wrapped.success && (admittedRoot || continuation || wrapped.data.sessionActionOrigin || wrapped.data.workflowActionOrigin)
-                ? ExternalActionRequestEnvelopeSchema.safeParse(wrapped.data.envelope)
-                : rawEnvelope ?? ExternalActionRequestEnvelopeSchema.safeParse(request.body);
-            if (!envelope.success) {
+                ? wrapped.data.envelope
+                : rawEnvelope?.success ? rawEnvelope.data : null;
+            if (!envelope) {
                 return sendExternalActionHttpError(
                     reply,
                     "invalid_envelope",
                     readExternalActionProtectedRequestId(request.body),
                 );
             }
-            if (envelope.data.v === 2 && envelope.data.telemetryCollectorCodec
+            if (envelope.v === 2 && envelope.telemetryCollectorCodec
                 && (!admittedRoot || !admittedRoot.authorization.binding.telemetryCollectorCodec
                     || !admittedRoot.authorization.requesterAccountContext)) {
-                return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.data.requestId);
+                return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
             }
             if (actionId.data === 'workflow.trigger.run_now' && request.headers['idempotency-key'] !== undefined
-                && request.headers['idempotency-key'] !== envelope.data.idempotencyKey) {
-                return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.data.requestId);
+                && request.headers['idempotency-key'] !== envelope.idempotencyKey) {
+                return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
             }
-            if (!admittedRoot && !continuation && !await isNewDeploymentOrBotWorkEnabled(request, actionId.data, envelope.data)) {
-                return sendExternalActionHttpError(reply, 'target_unavailable', envelope.data.requestId);
+            if (!admittedRoot && !continuation && !await isNewDeploymentOrBotWorkEnabled(request, actionId.data, envelope)) {
+                return sendExternalActionHttpError(reply, 'target_unavailable', envelope.requestId);
             }
-            if (!isExternalActionRequestWithinLimit(envelope.data)) {
+            if (!isExternalActionRequestWithinLimit(envelope)) {
                 return sendExternalActionHttpError(reply, "request_too_large");
             }
             if (wrapped.success && wrapped.data.sessionActionOrigin
-                && envelope.data.target?.kind === 'machine' && envelope.data.target.machineId !== wrapped.data.machineId) {
-                return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.data.requestId);
+                && envelope.target?.kind === 'machine' && envelope.target.machineId !== wrapped.data.machineId) {
+                return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
             }
 
             if (!admittedRoot && actionId.data === 'machines.managed.credentials.install') {
                 let native: ReturnType<typeof readExternalActionManagedRecoveryAdmission>;
-                try { native = readExternalActionManagedRecoveryAdmission(actionId.data, envelope.data); }
+                try { native = readExternalActionManagedRecoveryAdmission(actionId.data, envelope); }
                 catch (error) {
                     if (!(error instanceof ManagedMachineError)) throw error;
-                    return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.data.requestId);
+                    return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
                 }
-                if (native?.actionId !== actionId.data || envelope.data.target?.kind !== 'machine'
+                if (native?.actionId !== actionId.data || envelope.target?.kind !== 'machine'
                     || !await prepareManagedCredentialDeliveryForAction(app, {
-                        actorAccountId: principal.accountId, machineId: envelope.data.target.machineId, request: native.input,
+                        actorAccountId: principal.accountId, machineId: envelope.target.machineId, request: native.input,
                         authentication: { env: process.env, authority: principal.authority,
                             authenticationEvidence: request.authTokenAuthenticationEvidence },
                         ...(wrapped.success && wrapped.data.sessionActionSource ? { sessionActionSource: wrapped.data.sessionActionSource } : {}),
                         ...('sessionActionOrigin' in principal ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
-                    })) return sendExternalActionHttpError(reply, 'target_unavailable', envelope.data.requestId);
+                    })) return sendExternalActionHttpError(reply, 'target_unavailable', envelope.requestId);
             }
 
             dispatchedRequests.add(request);
             // An accepted approval decision is not work owned by its HTTP
             // observer. Closing review must not cancel daemon decision/publication
             // admission. Other Actions keep cooperative caller cancellation.
-            const result = await withWebLatencyTrace(envelope.data.requestId, () => timeWebLatencyPhase('action.http.dispatch', () => dispatch({
+            const result = await withWebLatencyTrace(envelope.requestId, () => timeWebLatencyPhase('action.http.dispatch', () => dispatch({
                 actionId: actionId.data,
-                envelope: envelope.data,
+                envelope: envelope,
                 principal,
                 ...(workflowAdmission ? { workflowAdmission } : {}),
                 ...(admittedRoot ? { executionAuthorization: admittedRoot.authorization,
@@ -1259,23 +1259,23 @@ export function registerExternalActionRoutes(
                     ? { sessionActionSource: wrapped.data.sessionActionSource } : {}),
             }, actionId.data === 'approval.request.decide' ? {} : { signal: lifetime.signal })));
             if (result.kind === "submitted_unknown") {
-                return sendExternalActionSubmittedUnknown(reply, envelope.data.requestId, result.cause);
+                return sendExternalActionSubmittedUnknown(reply, envelope.requestId, result.cause);
             }
             if (result.kind === "placement_error") {
                 if (result.code === "credential_scope_denied") return sendExternalActionHttpError(
-                    reply, result.code, envelope.data.requestId, undefined, result.credentialScopeDiagnostic,
+                    reply, result.code, envelope.requestId, undefined, result.credentialScopeDiagnostic,
                     undefined, undefined, result.failureCause,
                 );
-                if (envelope.data.v === 2) {
-                    return sendExternalActionHttpError(reply, result.code, envelope.data.requestId, result.managedAdmission,
+                if (envelope.v === 2) {
+                    return sendExternalActionHttpError(reply, result.code, envelope.requestId, result.managedAdmission,
                         undefined, undefined, result.machineAvailabilityDiagnostic, result.failureCause);
                 }
                 const response = projectExternalActionResponseEnvelopeV1({
                     v: 1,
                     actionId: actionId.data,
-                    ...(envelope.data.requestId === undefined
+                    ...(envelope.requestId === undefined
                         ? {}
-                        : { requestId: envelope.data.requestId }),
+                        : { requestId: envelope.requestId }),
                     execution: {
                         ok: false,
                         errorCode: result.code,
@@ -1295,7 +1295,7 @@ export function registerExternalActionRoutes(
             if (result.kind === "invalid_request") {
                 const projected = projectExternalActionHttpError(
                     result.errorCode,
-                    envelope.data.requestId,
+                    envelope.requestId,
                     undefined,
                     undefined,
                     'phase' in result ? result.phase : undefined,

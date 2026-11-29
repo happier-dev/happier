@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import type { Server } from 'socket.io';
@@ -7,7 +7,7 @@ import {
   MACHINE_PLAIN_DATA_KEY_MARKER,
   encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import {
@@ -143,8 +143,15 @@ it("refuses a retained Bot-template root replayed after the presenter's Machine 
         },
       });
 
-    await execute();
-    expect(forwarded).toHaveLength(1);
+    const directEnvelopeParse = vi.spyOn(ExternalActionRequestEnvelopeSchema, 'safeParse');
+    try {
+      await execute();
+      expect(forwarded).toHaveLength(1);
+      // The strict wrapped request already admitted its nested Action envelope.
+      expect(directEnvelopeParse).not.toHaveBeenCalled();
+    } finally {
+      directEnvelopeParse.mockRestore();
+    }
 
     await inTx((tx) =>
       removeMachineAccessGrantInTx(tx, {
