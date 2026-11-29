@@ -58,6 +58,9 @@ export async function attachExactRunnerRetainedPluginGenerations(
   const immutableGenerationIds = [...new Set(
     params.immutableGenerationIds,
   )].sort();
+  // The registry fence prevents retirement of the named generation bytes.
+  // Empty retention still checks runner ownership at the attachment owner.
+  if (immutableGenerationIds.length === 0) return await params.attach();
   const withCommitFence = params.withCommitFence
     ?? (async <T>(operation: () => Promise<T>) =>
       await withPluginRegistryCommitFence({

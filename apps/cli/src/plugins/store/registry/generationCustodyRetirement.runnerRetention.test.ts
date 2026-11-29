@@ -52,6 +52,26 @@ function managedSourceCustody(immutableGenerationId: string) {
 }
 
 describe('live Runner Agent generation retention', () => {
+  it('can attach a runner with no managed generations while the registry is unavailable', async () => {
+    const paths = resolvePluginStorePaths({ happyHomeDir: tmpdir() });
+    const withCommitFence = async () => {
+      throw new Error('the plugin registry is busy with a generation transaction');
+    };
+
+    await expect(attachExactRunnerRetainedPluginGenerations({
+      paths,
+      immutableGenerationIds: [],
+      attach: async () => true,
+      withCommitFence,
+    })).resolves.toBe(true);
+    await expect(attachExactRunnerRetainedPluginGenerations({
+      paths,
+      immutableGenerationIds: [],
+      attach: async () => false,
+      withCommitFence,
+    })).resolves.toBe(false);
+  });
+
   it('retains a live generation while pruning an obsolete bundled copy without remote generation retirement', async () => {
     const happyHomeDir = await mkdtemp(
       join(tmpdir(), 'happier-current-bundled-retention-'),

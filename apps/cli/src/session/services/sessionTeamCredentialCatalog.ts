@@ -121,15 +121,28 @@ export async function readSessionTeamCredentialResourceCatalog(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const teamIds = input.teamIds ?? await readSessionMemberTeamIds(input);
-  const resourcesById = new Map<string, TeamCredentialResourceCatalogEntryV1>();
-  const pages: (readonly TeamCredentialResourceCatalogEntryV1[])[] = [];
-  for (const application of input.applications.length > 0 ? input.applications : [undefined]) {
-    const resources = await readSpawnConnectedServicesTeamResources({
+  const applications = input.applications.length > 0 ? input.applications : [undefined];
+  const readApplication = (application: ProviderBrokerApplicationBindingV1 | undefined) =>
+    readSpawnConnectedServicesTeamResources({
       homeDomainAction: input.homeDomainAction, teamIds, ...(application ? { application } : {}),
       ...(input.resourceId ? { resourceId: input.resourceId } : {}),
       ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });
+  // Reads of one exact offer are independent across applications. Observe every
+  // rejection when the reads start, and admit pages in declaration order.
+  const exactOfferReads = input.resourceId && teamIds.length === 1 && applications.length > 1
+    ? applications.map(application => readApplication(application).then(
+      resources => ({ ok: true as const, resources }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ))
+    : null;
+  const resourcesById = new Map<string, TeamCredentialResourceCatalogEntryV1>();
+  const pages: (readonly TeamCredentialResourceCatalogEntryV1[])[] = [];
+  for (const [index, application] of applications.entries()) {
+    const result = await exactOfferReads?.[index];
+    if (result?.ok === false) throw result.error;
+    const resources = result?.resources ?? await readApplication(application);
     pages.push(resources);
     for (const resource of resources) {
       const prior = resourcesById.get(resource.id);

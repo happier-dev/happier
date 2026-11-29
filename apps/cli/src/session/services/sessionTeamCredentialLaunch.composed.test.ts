@@ -338,6 +338,38 @@ describe('Session Team launch composition', () => {
     })).rejects.toMatchObject({ code: 'resource_changed', phase: 'catalog_revision' });
   });
 
+  it('reads applications for the same exact offer concurrently and merges them in declaration order', async () => {
+    const [firstApplication] = applications;
+    const secondApplication = { ...firstApplication!, endpointTemplateId: 'other-responses' };
+    const secondRow = { ...resource.providerModels[0]!, application: secondApplication };
+    let finishFirst!: () => void;
+    const holdFirst = new Promise<void>(resolve => { finishFirst = resolve; });
+    const started: string[] = [];
+
+    const result = readSessionTeamCredentialResourceCatalog({
+      applications: [firstApplication!, secondApplication],
+      teamIds: [resource.teamId],
+      resourceId: resource.id,
+      homeDomainAction: async request => {
+        const { application, resourceId, teamId } = TeamCredentialResourceReadInputV1Schema.parse(request.input);
+        expect({ resourceId, teamId }).toEqual({ resourceId: resource.id, teamId: resource.teamId });
+        started.push(application!.endpointTemplateId);
+        if (application?.endpointTemplateId === firstApplication!.endpointTemplateId) {
+          await holdFirst;
+          return { resources: [resource], nextCursor: null };
+        }
+        return { resources: [{ ...resource, providerModels: [secondRow] }], nextCursor: null };
+      },
+    });
+    try {
+      expect(started).toEqual([firstApplication!.endpointTemplateId, secondApplication.endpointTemplateId]);
+    } finally {
+      finishFirst();
+      await result;
+    }
+    expect((await result).flatMap(entry => entry.providerModels)).toEqual([...resource.providerModels, secondRow]);
+  });
+
   it('refuses malformed supplied Connected Account bindings through the typed launch refusal', async () => {
     await expect(normalizeSessionTeamCredentialLaunch({ options: { ...options, connectedServices: { v: 99 } },
       agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
