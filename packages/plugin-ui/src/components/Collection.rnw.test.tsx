@@ -7911,8 +7911,10 @@ describe("the search in the caller's header row", () => {
       });
       expect(store.getSnapshot().isSelectionMode).toBe(true);
       expect([...store.getSnapshot().selectedKeys]).toEqual(['a']);
-      // The way out is the selection bar's own dismiss (and Escape): no "Done" joins the header.
+      // The way out is the selection bar's own dismiss (and Escape): no "Done" joins the header. With no bar of the
+      // author's, the Collection draws the shared one, once.
       expect(view.query('happier-list-selection-mode')).toBeNull();
+      expect(view.queryAll('happier-list-selection-bar')).toHaveLength(1);
       expect(view.openChanges).toEqual([]);
       await act(async () => {
         view!.query('row:a')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));

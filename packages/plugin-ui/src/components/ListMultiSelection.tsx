@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,6 +11,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Platform } from 'react-native';
+import { useHappierPrecisePointer } from '../presentation/interaction/precisePointer.js';
 
 import {
   HAPPIER_LIST_MULTI_SELECTION_INERT_ROW_SNAPSHOT,
@@ -343,6 +345,52 @@ function usePluginSelectionBarHost(): HappierSelectionActionBarHost {
  * message selection) draw the same presentation owner, so there is one bar, not one per runtime.
  */
 export function ListSelectionActionBar(props: ListSelectionActionBarProps): ReactElement | null {
+  useListSelectionBarPresence(useContext(ListMultiSelectionContext));
+  return <ListSelectionActionBarView {...props} />;
+}
+
+/**
+ * Which stores have a selection bar mounted for them, so on a precise pointer (which has no Select/Done control) a
+ * list whose author mounted none draws the shared one itself: a live selection always shows its count and a way out.
+ */
+const mountedSelectionBars = new WeakMap<ListMultiSelectionStore, number>();
+const selectionBarListeners = new Set<() => void>();
+function subscribeSelectionBars(listener: () => void): () => void {
+  selectionBarListeners.add(listener);
+  return () => { selectionBarListeners.delete(listener); };
+}
+
+/** A host's own selection bar for `store` (one drawn outside `List.SelectionActionBar`) declares itself here. */
+export function useListSelectionBarPresence(store: ListMultiSelectionStore | null): void {
+  useLayoutEffect(() => {
+    if (store === null) return undefined;
+    mountedSelectionBars.set(store, (mountedSelectionBars.get(store) ?? 0) + 1);
+    for (const listener of selectionBarListeners) listener();
+    return () => {
+      mountedSelectionBars.set(store, (mountedSelectionBars.get(store) ?? 1) - 1);
+      for (const listener of selectionBarListeners) listener();
+    };
+  }, [store]);
+}
+
+/** @internal A Collection draws the one default bar for its store; a List it renders over that store draws none. */
+export const CollectionDrawsSelectionBarContext = createContext<ListMultiSelectionStore | null>(null);
+
+/** @internal The list's own bar: drawn only while no other bar is mounted for its store. */
+export function ListDefaultSelectionBar(props: Readonly<{ store: ListMultiSelectionStore | null; drawnByCollection?: boolean }>): ReactElement | null {
+  const collectionStore = useContext(CollectionDrawsSelectionBarContext);
+  // Touch keeps its Select/Done control as the way out; a precise pointer has none (it would move the rows).
+  const precisePointer = useHappierPrecisePointer();
+  const store = !precisePointer || (props.drawnByCollection !== true && collectionStore === props.store) ? null : props.store;
+  const authored = useSyncExternalStore(subscribeSelectionBars,
+    () => store !== null && (mountedSelectionBars.get(store) ?? 0) > 0,
+    () => false);
+  return store === null || authored ? null : <ListSelectionActionBarView actions={NO_BAR_ACTIONS} onAction={ignoreBarAction} testID="happier-list-selection-bar" />;
+}
+const NO_BAR_ACTIONS: readonly ListBulkAction[] = Object.freeze([]);
+function ignoreBarAction(): void {}
+
+function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactElement | null {
   const translate = usePluginTranslation();
   const theme = usePluginTheme();
   const host = usePluginSelectionBarHost();

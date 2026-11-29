@@ -323,6 +323,34 @@ describe('List multi-selection capability', () => {
     mounted.unmount();
   });
 
+  it('always offers a way out of a live selection: its own bar when the author mounted none, one bar when they did', async () => {
+    const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
+    // A precise pointer draws no Select/Done control, so the bar is the visible exit there.
+    (globalThis as { matchMedia?: unknown }).matchMedia = (query: string) => ({
+      matches: query === '(pointer: fine)' || query === '(hover: hover)',
+    });
+    const dismissals = (container: HTMLElement) => container.querySelectorAll('[aria-label="Clear selection"]');
+    try {
+      const bare = mount(<Harness />);
+      expect(dismissals(bare.container)).toHaveLength(0);
+      await pressRow(bare.container, 'Bravo', { shiftKey: true });
+      expect(selectedLabels(bare.container)).toEqual(['Bravo']);
+      expect(bare.container.querySelector('[data-testid="happier-list-selection-mode"]')).toBeNull();
+      expect(dismissals(bare.container)).toHaveLength(1);
+      await act(async () => { (dismissals(bare.container)[0] as HTMLElement).click(); });
+      expect(selectedLabels(bare.container)).toEqual([]);
+      bare.unmount();
+
+      const authored = mount(<Harness withActionBar />);
+      await pressRow(authored.container, 'Bravo', { shiftKey: true });
+      expect(dismissals(authored.container)).toHaveLength(1);
+      expect(authored.container.querySelector('[data-testid="bulk-bar"]')).not.toBeNull();
+      authored.unmount();
+    } finally {
+      (globalThis as { matchMedia?: unknown }).matchMedia = matchMedia;
+    }
+  });
+
   it('extends a shift range over the collection and skips unselectable rows', async () => {
     const mounted = mount(<Harness />);
 

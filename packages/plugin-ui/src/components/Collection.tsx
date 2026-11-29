@@ -102,7 +102,7 @@ import { HappierRadioMark } from '../presentation/form/RadioMark.js';
 import { HAPPIER_DISCLOSURE_CHEVRON_METRICS, HappierChevron, HappierDisclosureChevron } from '../presentation/collection/DisclosureChevron.js';
 import { ListCollectionControlContext, type ListCollectionControl } from './listCollectionControl.js';
 import { CollectionKeyCap, ListCollectionHeader, useListCollectionSearch, useListSelectionModeControl, type ListCollectionSearchToken } from './listCollectionHeader.js';
-import { ListMultiSelectionProvider, useListMultiSelectionStoreSnapshot } from './ListMultiSelection.js';
+import { CollectionDrawsSelectionBarContext, ListDefaultSelectionBar, ListMultiSelectionProvider, useListMultiSelectionStoreSnapshot } from './ListMultiSelection.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
 import { DetailsPane, DetailsPaneBody, PushedDetailHeader, PushedDetailLeadContextInternal, useDetailsPanePlacement, useDetailsPaneHostInstalled, usePushedDetailPageInternal, type PushedDetailHeaderPlacementInternal } from './DetailsPane.js';
 import { CollectionRowNeedsYouHighlightInViewport } from './CollectionRowNeedsYouHighlight.js';
@@ -3727,6 +3727,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     <HappierCollectionRowActionsAtRestContext.Provider value={props.rowActionsAtRest === true}>
     <CollectionVirtualizerContext.Provider value={props.virtualizer}>
     <ListMultiSelectionProvider store={multipleStore}>
+    <CollectionDrawsSelectionBarContext.Provider value={multipleStore}>
     <HappierCollectionLayoutContext.Provider value={layoutState}>
       <View ref={rootRef} testID={props.testID} style={rootStyle} onLayout={pageScroll ? onPageViewportLayout : undefined}
         {...{ dataSet: { happierSelectionMode: multipleSnapshot.isSelectionMode ? 'true' : undefined } }}>
@@ -3897,6 +3898,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         </PageColumn>
         {/* Page sections in a caller's footer own their insets, just like its header. */}
         {pageSections && loadingNotice === null ? props.footer : null}
+        {/* A live selection's count and way out, when the author mounted no bar of their own. */}
+        <ListDefaultSelectionBar store={multipleStore} drawnByCollection />
         </PageScroller>
         {pane ? (
           // The page's app details pane: the same detail, beside the page with the pane's own motion, width and
@@ -3913,6 +3916,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         ) : null}
       </View>
     </HappierCollectionLayoutContext.Provider>
+    </CollectionDrawsSelectionBarContext.Provider>
     </ListMultiSelectionProvider>
     </CollectionVirtualizerContext.Provider>
     </HappierCollectionRowActionsAtRestContext.Provider>

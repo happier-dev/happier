@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { SessionBoundActionToolContext } from '@happier-dev/protocol/actions/actionToolContext';
 
@@ -32,6 +33,8 @@ export function ArtifactBrowserSelection(props: Readonly<{
 }>) {
     const scope = useActiveServerAccountScope();
     const selection = useListMultiSelectionStoreSnapshot(props.store);
+    // This bar is the Collection's way out of the selection, so the Collection draws none of its own.
+    useListSelectionBarPresence(props.store);
     const scopeKey = JSON.stringify([scope?.serverId, scope?.accountId]);
     React.useEffect(() => {
         const current = props.store.getSnapshot();

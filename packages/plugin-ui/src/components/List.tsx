@@ -86,6 +86,7 @@ import { HappierChevron } from '../presentation/collection/DisclosureChevron.js'
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import type { HappierTone } from '../presentation/semantics.js';
 import {
+  ListDefaultSelectionBar,
   ListMultiSelectionProvider,
   activateListItem,
   ListSelectionActionBar,
@@ -2349,6 +2350,8 @@ function VirtualizedList<Item>(
         )}
         {scrollsEndContent ? null : authorEndContent}
         {flatPageSheet ? null : props.footer}
+        {/* A live selection's count and way out, when the author mounted no bar of their own. */}
+        <ListDefaultSelectionBar store={multiStore} />
       </View>
       </PreserveListPrepend>
     </ListMultiSelectionProvider>

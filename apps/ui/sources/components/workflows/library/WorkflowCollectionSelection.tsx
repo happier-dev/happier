@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -34,6 +35,8 @@ export function WorkflowCollectionSelection(props: Props) {
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
     const selection = useListMultiSelectionStoreSnapshot(props.store);
+    // This bar is the Collection's way out of the selection, so the Collection draws none of its own.
+    useListSelectionBarPresence(props.store);
     const scope = props.lifetime?.scope;
     const scopeKey = workflowSelectionScopeKey(props.kind, props.lifetime, props.spaceId);
     React.useEffect(() => {
