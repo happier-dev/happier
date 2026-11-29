@@ -628,10 +628,11 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     it('reaches the mounted Collector for review before its Action projection is loaded', async () => {
         const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!;
         const { scope } = CURRENT_ACCOUNT_LIFETIME;
+        const displayName = 'Telemetry';
         const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: action.pluginId,
-            version: '1.0.0', displayName: 'Telemetry', runtime: { apiVersion: 1 }, contributes: {} });
+            version: '1.0.0', displayName, runtime: { apiVersion: 1 }, contributes: {} });
         const restoreBundle = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id,
-            pluginVersion: manifest.version, displayName: manifest.displayName, packageName: '@happier-dev/plugins-telemetry',
+            pluginVersion: manifest.version, displayName, packageName: '@happier-dev/plugins-telemetry',
             normalizedManifest: manifest, entriesById: {} }]);
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
             availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
@@ -662,7 +663,13 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             binding: { executeHostAction: createFrontDoorActionExecute(executor) },
         });
         try {
-            const controlRequest = (payload: unknown) => ({ ...request('actionControl', payload), surface: controller.surfaceContext });
+            const controlRequest = (payload: PluginUiJsonValueV1) => ({
+                version: 1,
+                requestId: 'req:actionControl',
+                surface: controller.surfaceContext,
+                method: 'actionControl',
+                payload,
+            } as const);
             const events: PluginUiActionControlEventV1[] = [];
             await controller.hostApi.handleRequest(controlRequest({
                 kind: 'bind', subscriptionId: 'resolve', action, presentation: { title: 'Resolve' },
