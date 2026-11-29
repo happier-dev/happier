@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -36,6 +37,8 @@ vi.mock('@/components/appShell/search/UniversalSearchController', () => ({
     },
 }));
 
+const Route = (await import('@/app/(app)/search')).default;
+
 afterEach(() => {
     harness.controllerProps = null;
     harness.platformOs = 'ios';
@@ -54,8 +57,6 @@ describe('/search Universal Search command context', () => {
             title: 'Session-only command',
             action: vi.fn(),
         }]);
-        const Route = (await import('@/app/(app)/search')).default;
-
         await renderScreen(
             <UniversalSearchRuntimeProvider value={{ open: vi.fn(), buildCommands }}>
                 <Route />
@@ -71,12 +72,34 @@ describe('/search Universal Search command context', () => {
         ]));
     });
 
+    it('updates an open native route when the addressed Session favorite becomes available', async () => {
+        let subtitle = 'Loading';
+        let publishFavorites: (() => void) | undefined;
+        const subscribeModelFavorites = vi.fn((_sessionId: string | null, _serverId: string | null | undefined, onChange: () => void) => {
+            publishFavorites = onChange;
+            return () => { publishFavorites = undefined; };
+        });
+        const buildCommands = () => [{ id: 'team-favorite', title: 'Team favorite', subtitle, action: vi.fn() }];
+        const screen = await renderScreen(
+            <UniversalSearchRuntimeProvider value={{ open: vi.fn(), buildCommands, subscribeModelFavorites }}>
+                <Route />
+            </UniversalSearchRuntimeProvider>,
+        );
+        expect(subscribeModelFavorites).toHaveBeenCalledWith('captured-session', 'home-a', expect.any(Function));
+        expect(harness.controllerProps?.commands).toEqual([expect.objectContaining({ subtitle: 'Loading' })]);
+        await act(async () => {
+            subtitle = 'Current';
+            publishFavorites?.();
+        });
+        expect(harness.controllerProps?.commands).toEqual([expect.objectContaining({ subtitle: 'Current' })]);
+        await screen.unmount();
+        expect(publishFavorites).toBeUndefined();
+    });
+
     it('opens the one Search modal from a web link, carrying its query and scope, and draws no page of its own', async () => {
         harness.platformOs = 'web';
         harness.params = { q: 'needle', source: 'fileContent', replace: '1', sessionId: 'captured-session', serverId: 'home-a', accountId: 'account-a' };
         const open = vi.fn();
-        const Route = (await import('@/app/(app)/search')).default;
-
         const screen = await renderScreen(
             <UniversalSearchRuntimeProvider value={{ open, buildCommands: vi.fn(() => []) }}>
                 <Route />
@@ -98,8 +121,6 @@ describe('/search Universal Search command context', () => {
         harness.canGoBack = true;
         harness.params = {};
         const open = vi.fn();
-        const Route = (await import('@/app/(app)/search')).default;
-
         await renderScreen(
             <UniversalSearchRuntimeProvider value={{ open, buildCommands: vi.fn(() => []) }}>
                 <Route />

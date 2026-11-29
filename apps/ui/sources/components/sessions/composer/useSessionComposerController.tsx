@@ -81,7 +81,7 @@ import { mergeAbortSignals } from "@/utils/runtime/abortSignals";
 import { useComposerPresentationInputEffects } from "@/components/sessions/presentation/useComposerPresentationInputEffects";
 import { presentSessionTeamCredentialDenial } from "@/components/sessions/presentation/sessionTeamCredentialDenialPresentation";
 import { SESSION_MODEL_PICKER_CHIP_KEY } from "@/components/sessions/presentation/useSessionModelPickerEntry";
-import { applyComposerPresentationTransaction, flushPendingRegisteredSessionComposerActionChip, flushPendingRegisteredSessionComposerFocus, notifyComposerPresentationTargetChanged, notifySessionComposerPresentationTargetChanged, readComposerPresentationSnapshot, readReleasedComposerStagedMediaHandles, readSessionComposerPresentationTargetAtAddress, registerComposerPresentationTarget, registerSessionComposerPresentationTarget, releaseComposerStagedMedia, useStableComposerPresentationTarget, type ComposerPresentationDocumentMutation, type SessionComposerModelFavorite } from "@/components/sessions/presentation/sessionComposerPresentationTargets";
+import { applyComposerPresentationTransaction, flushPendingRegisteredSessionComposerActionChip, flushPendingRegisteredSessionComposerFocus, notifyComposerPresentationTargetChanged, notifySessionComposerModelFavoritesChanged, notifySessionComposerPresentationTargetChanged, readComposerPresentationSnapshot, readReleasedComposerStagedMediaHandles, readSessionComposerPresentationTargetAtAddress, registerComposerPresentationTarget, registerSessionComposerPresentationTarget, releaseComposerStagedMedia, useStableComposerPresentationTarget, type ComposerPresentationDocumentMutation, type SessionComposerModelFavorite } from "@/components/sessions/presentation/sessionComposerPresentationTargets";
 import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1, composerRefV1Key } from "@happier-dev/protocol/plugins/ui/composerRef";
 import { PluginContextualResourceStoreProvider } from "@/components/plugins/surfaces/PluginContextualResourceStoreProvider";
 import { projectComposerAttachmentRowItems } from "@/components/sessions/composer/composerAttachmentProjection";
@@ -5151,6 +5151,11 @@ export function useSessionComposerController({
         if (!shouldShowInput || activeComposerRef.kind === 'session') return;
         return registerSessionComposerPresentationTarget(sessionComposerAddress, sessionComposerPresentationTarget);
     }, [activeComposerRef.kind, sessionComposerAddress, sessionComposerPresentationTarget, shouldShowInput]);
+    React.useEffect(() => {
+        if (shouldShowInput) notifySessionComposerModelFavoritesChanged(sessionComposerAddress);
+    }, [canSelectModel, declarationContext, modelPickerAgentTargetKey, sessionComposerAddress, shouldShowInput,
+        teamCredentialCatalog.condition, teamCredentialCatalog.displayNames, teamCredentialCatalog.homeNameByTeamId,
+        teamCredentialCatalog.resources, teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.teamNameById]);
     // Catalog replacement and surface-focus transitions change the derived
     // view without changing the persisted document revision. Notify
     // presentation readers so an external composer transaction cannot observe

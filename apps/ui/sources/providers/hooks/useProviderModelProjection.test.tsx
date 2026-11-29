@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -58,6 +58,24 @@ beforeEach(async () => {
 });
 
 describe('useProviderModelProjection', () => {
+    it('recovers a cold Machine transport refusal on the addressed Machine reconnect', async () => {
+        const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        describeProviderModels.mockResolvedValueOnce({ status: 'error', error: createProviderErrorV1('provider_machine_unavailable') });
+        describeProviderModels.mockResolvedValue(projection(['pc_recovered']));
+        const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: 'machine-a', serverId,
+            agentTargetKey: 'agent:happier.agent.codex/codex' }));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().error?.code).toBe('provider_machine_unavailable'));
+            await act(async () => { clearMachineRequestReachabilityForMachine(scope, 'machine-b'); });
+            expect(projectionRequests).toHaveLength(1);
+            await act(async () => { clearMachineRequestReachabilityForMachine(scope, 'machine-a'); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().data?.groups).toMatchObject([{ connectionId: 'pc_recovered' }]));
+            expect(projectionRequests).toHaveLength(2);
+        } finally { await hook.unmount(); }
+    });
+
     it('loads the Provider catalog without reinterpreting a selected Team resource as a native model', async () => {
         describeProviderModels.mockResolvedValue(projection());
         const currentSelection = { kind: 'team_credential_provider_model' as const, teamId: 'team-a', resourceId: 'resource-a',

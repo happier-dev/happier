@@ -77,7 +77,8 @@ import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, readTranscriptMessageCursorA
 import { focusPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
 import { useAskHappierStarter } from '@/components/sessions/bots/useAskHappierOffer';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
-import { readSessionComposerActionChipOffer, readSessionComposerModelFavorites, requestRegisteredSessionComposerActionChip } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { readSessionComposerActionChipOffer, readSessionComposerModelFavorites, requestRegisteredSessionComposerActionChip, subscribeSessionComposerModelFavorites } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { SESSION_MODEL_PICKER_CHIP_KEY } from '@/components/sessions/presentation/useSessionModelPickerEntry';
 import { readFocusedSessionActionTargetSource } from '@/components/sessions/actions/focusedSessionActionTargets';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
@@ -337,6 +338,13 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             && (requestedScope.accountId === null || accountScope?.accountId === requestedScope.accountId)
         );
     }, [commandContextSessionId]);
+    const resolveModelPickerServerId = useCallback((sessionId: string | null, serverId: string | null | undefined) => (
+        serverId ?? (sessionId === commandContextSessionId ? commandContextServerId : null)
+    ), [commandContextServerId, commandContextSessionId]);
+    const subscribeModelFavorites = React.useCallback((sessionId: string | null, serverId: string | null | undefined, listener: () => void) => {
+        const address = normalizeSessionAddress(resolveModelPickerServerId(sessionId, serverId), sessionId);
+        return address ? subscribeSessionComposerModelFavorites(address, listener) : undefined;
+    }, [resolveModelPickerServerId]);
     const buildCommands = useCallback((requestedActiveSessionId: string | null = commandContextSessionId, requestedScope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols'], keyboardCommandId?: import('@/keyboard/types').KeyboardCommandId) => {
         // The contributed Action presentation is captured for the rendered
         // route's exact Session. An imperative opener may target another Home
@@ -348,11 +356,8 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             ? pluginActionPresentation
             : null;
         const askHappierLifetime = captureActiveServerAccountScopeLifetime();
-        // The Session's composer decides whether its model picker is offered; read once as the palette opens.
-        const modelPickerServerId = requestedScope?.serverId
-            ?? (requestedActiveSessionId === commandContextSessionId ? commandContextServerId : null);
-        const modelPickerAddress = requestedActiveSessionId && modelPickerServerId
-            ? { serverId: modelPickerServerId, sessionId: requestedActiveSessionId } : null;
+        const modelPickerServerId = resolveModelPickerServerId(requestedActiveSessionId, requestedScope?.serverId);
+        const modelPickerAddress = normalizeSessionAddress(modelPickerServerId, requestedActiveSessionId);
         const sessionModelPicker = modelPickerAddress
             && readSessionComposerActionChipOffer(modelPickerAddress, SESSION_MODEL_PICKER_CHIP_KEY) === 'offered'
             ? { open: () => { requestRegisteredSessionComposerActionChip(modelPickerAddress, SESSION_MODEL_PICKER_CHIP_KEY); } }
@@ -435,7 +440,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 await Modal.alertAsync(title, message);
             },
         });
-    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
+    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
 
     const actionCommandBuilder = React.useRef(buildCommands);
     actionCommandBuilder.current = buildCommands;
@@ -496,12 +501,11 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             openWorkspaceFile,
         });
     }, [buildCommands, openWorkspaceFile]);
+    // Only an open palette follows Session commands and the addressed composer's favorites.
     React.useEffect(() => {
-        refreshOpenPaletteCommands();
-    }, [refreshOpenPaletteCommands]);
-    // The open palette lists sessions, so it follows them while open, and only while open.
-    React.useEffect(() => {
-        if (!paletteOpen) return;
+        const openModal = openUniversalSearchModalRef.current;
+        if (!paletteOpen || !openModal) return;
+        const unsubscribeFavorites = subscribeModelFavorites(openModal.activeSessionId, openModal.scope.serverId, refreshOpenPaletteCommands);
         const unsubscribeContext = currentUiContextReader?.subscribe(refreshOpenPaletteCommands);
         const unsubscribeSessions = storage.subscribe(() => {
             const openModal = openUniversalSearchModalRef.current;
@@ -512,8 +516,9 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             }
             refreshOpenPaletteCommands();
         }, { sessions: true });
-        return () => { unsubscribeContext?.(); unsubscribeSessions(); };
-    }, [currentUiContextReader, paletteOpen, refreshOpenPaletteCommands]);
+        refreshOpenPaletteCommands();
+        return () => { unsubscribeFavorites?.(); unsubscribeContext?.(); unsubscribeSessions(); };
+    }, [currentUiContextReader, paletteOpen, refreshOpenPaletteCommands, subscribeModelFavorites]);
 
     // Opening reads the latest route and Account facts when invoked; its identity must not follow them,
     // because the Search runtime and the shortcut handlers are retained by always-mounted consumers.
@@ -647,12 +652,14 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
     });
 
     const buildRuntimeCommands = useEventCallback(buildCommands);
+    const subscribeRuntimeModelFavorites = useEventCallback(subscribeModelFavorites);
     const universalSearchRuntime = useMemo<UniversalSearchRuntime>(() => ({
         open: showCommandPalette,
         buildCommands: buildRuntimeCommands,
+        subscribeModelFavorites: subscribeRuntimeModelFavorites,
         get routeSymbols() { return routeSymbolsRef.current; },
         releaseSessionCommands: () => { sessionCommandDemandRelease.current?.(); sessionCommandDemandRelease.current = null; },
-    }), [buildRuntimeCommands, showCommandPalette]);
+    }), [buildRuntimeCommands, showCommandPalette, subscribeRuntimeModelFavorites]);
     textSearchOpener.current = (requestedScope, replace) => showCommandPalette(undefined, requestedScope, { source: 'fileContent', ...(replace ? { replace } : {}) });
     fileSearchOpener.current = (source, requestedScope, symbols) => showCommandPalette(undefined, requestedScope, { source, ...(symbols ? { symbols } : {}) });
 

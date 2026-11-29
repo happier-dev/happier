@@ -38,9 +38,17 @@ function UniversalSearchNativeRoute(): React.ReactElement {
     const subscribeCommands = React.useCallback((listener: () => void) => currentUiContext?.subscribe(listener) ?? (() => {}), [currentUiContext]);
     const readCommandIds = React.useCallback(() => JSON.stringify(currentUiContext?.readCurrentUiContext()?.commands.map(command => command.id) ?? []), [currentUiContext]);
     const commandIds = React.useSyncExternalStore(subscribeCommands, readCommandIds, readCommandIds);
+    const [favoritesVersion, refreshFavorites] = React.useReducer((version: number) => version + 1, 0);
+    const subscribeModelFavorites = runtime.subscribeModelFavorites;
+    const favoritesServerId = initialScope?.serverId;
+    React.useEffect(() => {
+        const unsubscribe = subscribeModelFavorites?.(activeSessionId, favoritesServerId, refreshFavorites);
+        if (unsubscribe) refreshFavorites();
+        return unsubscribe;
+    }, [activeSessionId, favoritesServerId, subscribeModelFavorites]);
     const commands = React.useMemo(
         () => runtime.buildCommands(activeSessionId, initialScope ?? undefined, symbols),
-        [activeSessionId, commandIds, initialScope, runtime, symbols],
+        [activeSessionId, commandIds, favoritesVersion, initialScope, runtime, symbols],
     );
     const close = React.useCallback(() => {
         if (router.canGoBack()) router.back();

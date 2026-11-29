@@ -8,6 +8,7 @@ import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
+import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { sessionModelSelectionKey, type SessionModelPickerOptionValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { modelProjectionScopeKey } from './modelProjectionScopeKey';
@@ -216,6 +217,16 @@ export function useProviderModelProjection(input: Readonly<{
             pendingRead.current = null;
         };
     }, [accountLifetime, input.active, refreshWithResult, scopeKey]);
+
+    // Cold reads can reach a Home before its Machine transport reconnects.
+    // Retry the same scoped read when that transport reports recovery.
+    React.useEffect(() => {
+        if (!scopeEnabled || input.active === false || !input.machineId || !binding
+            || error?.code !== 'provider_machine_unavailable') return;
+        return subscribeMachineRpcRecovery({
+            machineId: input.machineId, serverId: binding.scope.serverId, expectedAccountId: binding.scope.accountId,
+        }, () => { if (!pendingRead.current) void refreshWithResult(false); });
+    }, [binding, error?.code, input.active, input.machineId, refreshWithResult, scopeEnabled]);
 
     return {
         data, error,

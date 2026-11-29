@@ -438,6 +438,7 @@ const targets = new Map<string | symbol, ComposerPresentationFocusTarget[]>();
 // public document identity, while navigation focus must distinguish Homes that
 // contain the same raw Session id.
 const qualifiedSessionTargets = new Map<string, ComposerPresentationTarget[]>();
+const modelFavoriteListenersByAddress = new Map<string, Set<() => void>>();
 let pendingSessionComposerFocusAddressKey: string | null = null;
 let pendingSessionComposerActionChip: Readonly<{ addressKey: string; chipKey: string; anchorRef?: React.RefObject<View | null> }> | null = null;
 const listeners = new Set<() => void>();
@@ -2996,11 +2997,13 @@ export function registerSessionComposerPresentationTarget(
     const unregister = registerComposerPresentationTarget({ kind: 'session', sessionId: address.sessionId }, target);
     deliverPendingSessionComposerFocus(addressKey, target);
     deliverPendingSessionComposerActionChip(addressKey, target);
+    if (target.readModelFavorites) notifySessionComposerModelFavoritesChanged(address);
     return () => {
         // Remove the qualified entry first so the generic observers woken by `unregister` already
         // resolve to the restored presentation.
         removeQualified();
         unregister();
+        if (target.readModelFavorites) notifySessionComposerModelFavoritesChanged(address);
     };
 }
 
@@ -3174,13 +3177,29 @@ export type SessionComposerModelFavorite = Readonly<{
     invokeAction?: (context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>;
 
-/** The exact Session composer's favourite models, read once by a surface as it opens; none without a composer. */
+/** The exact Session composer's favourite models; none without a composer. */
 export function readSessionComposerModelFavorites(addressRaw: SessionAddress): readonly SessionComposerModelFavorite[] {
     const address = normalizeSessionAddress(addressRaw.serverId, addressRaw.sessionId);
     if (!address) return [];
     const target = resolveQualifiedSessionTarget(sessionAddressKey(address));
     if (!target?.readModelFavorites || target.isCurrent?.() === false) return [];
     return target.readModelFavorites();
+}
+
+/** Keep an open Search on this Home and Session in step with its composer. */
+export function subscribeSessionComposerModelFavorites(address: SessionAddress, listener: () => void): () => void {
+    const key = sessionAddressKey(address);
+    const scopedListeners = modelFavoriteListenersByAddress.get(key) ?? new Set<() => void>();
+    scopedListeners.add(listener);
+    modelFavoriteListenersByAddress.set(key, scopedListeners);
+    return () => {
+        scopedListeners.delete(listener);
+        if (scopedListeners.size === 0) modelFavoriteListenersByAddress.delete(key);
+    };
+}
+
+export function notifySessionComposerModelFavoritesChanged(address: SessionAddress): void {
+    modelFavoriteListenersByAddress.get(sessionAddressKey(address))?.forEach(listener => listener());
 }
 
 export function readSessionComposerActionChipOffer(addressRaw: SessionAddress, chipKey: string): SessionComposerActionChipOffer {

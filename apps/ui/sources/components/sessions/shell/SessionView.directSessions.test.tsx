@@ -5545,8 +5545,13 @@ describe('SessionView (direct sessions)', () => {
     }));
   });
 
-  it('marks only the applied Team share current and keeps a withdrawn Team favorite in Search', async () => {
-    const { buildCommandPaletteCommands } = await import('@/components/appShell/commandPalette/buildCommandPaletteCommands');
+  it('marks only the applied Team share current and keeps a withdrawn Team favorite in Search', async ({ onTestFinished }) => {
+    const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
+    const { useUniversalSearchRuntime } = await import('@/components/appShell/search/UniversalSearchRuntimeContext');
+    await import('@/components/appShell/search/UniversalSearchModal');
+    const { Modal } = await import('@/modal');
+    const { JSDOM } = await import('jsdom');
+    type SearchProps = import('@/components/appShell/search/UniversalSearchModal').UniversalSearchModalProps;
     const { readSessionComposerModelFavorites } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     const modelId = 'team-model';
@@ -5579,23 +5584,50 @@ describe('SessionView (direct sessions)', () => {
       },
     } };
 
-    await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    const address = { sessionId: 's1', serverId: 'server-route-1' };
+    const address = { sessionId: 's1', serverId: canonicalDraftScope.serverId };
+    let openSearch!: () => unknown;
+    function SearchOpener() {
+      const search = useUniversalSearchRuntime();
+      openSearch = () => search.open('Applied Team', {
+        ...address, accountId: canonicalDraftScope.accountId, machineId: null, rootPath: null,
+      });
+      return null;
+    }
+    function Wrapper({ children }: React.PropsWithChildren) {
+      return <InjectedAuthProvider credentials={accountConnection!.credentials}>
+        <AppPaneProvider><CommandPaletteProvider><SearchOpener />{children}</CommandPaletteProvider></AppPaneProvider>
+      </InjectedAuthProvider>;
+    }
+    // The web keyboard bridge registers on a browser Window. Keep its behavior
+    // real while observing Search at the modal host's public boundary.
+    const browser = new JSDOM('', { url: 'https://server-route-1' });
+    vi.stubGlobal('window', browser.window);
+    vi.stubGlobal('document', browser.window.document);
+    onTestFinished(() => { directory.resolve(); vi.unstubAllGlobals(); browser.window.close(); });
+    vi.mocked(Modal.show).mockClear();
+    vi.mocked(Modal.update).mockClear();
+    await renderSessionViewAndSettle({ routeServerId: address.serverId, wrapper: Wrapper });
     const readFavorites = () => readSessionComposerModelFavorites(address);
     const readCurrent = () => readFavorites().find(entry => entry.label === 'Applied Team favorite');
-    expect.soft(readCurrent()).toMatchObject({ current: true, unavailableReason: 'teams.directory.loading' });
+    const readSearchCommand = () => {
+      const props = (vi.mocked(Modal.update).mock.calls.at(-1)?.[1]
+        ?? vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props) as SearchProps | undefined;
+      return props?.commands.find(entry => entry.id === `session.model.favorite:${readCurrent()?.key}`);
+    };
+    await act(async () => { await openSearch(); });
+    await vi.waitFor(() => expect(readSearchCommand()?.subtitle).toContain('teams.directory.loading'), { timeout: 8_000 });
     await act(async () => { directory.resolve(); });
-    await waitForHomeGovernance(() => expect(readCurrent()?.unavailableReason).toBeUndefined());
+    await vi.waitFor(() => {
+      expect(readCurrent()).toMatchObject({ current: true });
+      expect(readCurrent()?.unavailableReason).toBeUndefined();
+    }, { timeout: 8_000 });
+    await vi.waitFor(() => expect(readSearchCommand()?.subtitle).toBe(
+      'commandPalette.commands.favoriteModelCurrent · commandPalette.commands.favoriteModelVia',
+    ), { timeout: 8_000 });
     const favorites = readFavorites();
     expect(favorites.find(entry => entry.label === 'Native favorite')).toMatchObject({ current: false, requiresRestart: true });
     expect(favorites.find(entry => entry.label === 'Applied Team favorite')).toMatchObject({ current: true, requiresRestart: false });
-    const command = buildCommandPaletteCommands({
-      sessionsById: {}, activeSessionId: address.sessionId, activeSessionServerId: address.serverId,
-      isDev: false, features: { executionRunsEnabled: false, voiceEnabled: false },
-      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
-      actions: { execute: async () => ({ ok: true, result: {} }) }, alert: async () => {},
-      sessionModelFavorites: favorites,
-    }).find(entry => entry.id === `session.model.favorite:${readCurrent()?.key}`);
+    const command = readSearchCommand();
     if (!command) throw new Error('Expected a Search command for the applied Team favorite');
     await act(async () => { await command.action(); });
     expect(modalAlertSpy).toHaveBeenCalledWith('Applied Team favorite', 'commandPalette.commands.favoriteModelCurrent');
