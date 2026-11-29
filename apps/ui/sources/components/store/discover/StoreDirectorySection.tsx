@@ -43,7 +43,7 @@ export function StoreDiscoverItemMark(props: Readonly<{ item: StoreDiscoverItem;
     const reference = props.item.reference;
     const selected = useStoreRegistryIdentity(reference);
     const facts = selected
-        ? { kind: props.item.kind, title: selected.title, brand: selected.brandMark }
+        ? { kind: props.item.kind, title: selected.title, brand: selected.brandMark, listing: true }
         : storeMarkFactsOfReference(props.item.kind, props.item.title, reference);
     return <StoreItemMark facts={facts}
         size={props.size ?? ROW_MARK_PX} />;

@@ -19,6 +19,7 @@ import {
   StoreAppListingController,
 } from './StoreAppListing';
 import {
+  isStoreOwnSourceGroup,
   useRegistryRows,
   useSourceCatalog,
   type DirectoryRow,
@@ -117,7 +118,8 @@ function StoreAppChooseBody(
         title: (row) => row.title,
         description: (row) => row.description,
         mark: (row) => row.mark,
-        facts: (row) => ({
+        // A row under its own catalog's section ("From Data services") does not name that catalog again (DR4 D9).
+        facts: (row) => isStoreOwnSourceGroup(row) ? {} : ({
           source: { kind: 'registry', label: sourceTitle(row.item.sourceId) },
         }),
         accessibilityLabel: (row) => row.title,

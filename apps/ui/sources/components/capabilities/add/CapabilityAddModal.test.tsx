@@ -204,6 +204,26 @@ describe('CapabilityAddModalBody', () => {
     expect(body.nodes('add:detail:pdf').length).toBeGreaterThan(0);
   });
 
+  it('lands again on the first displayed row when an earlier group arrives after it landed (DR4 D8)', async () => {
+    const body = await renderBody(async (skill) => ({ itemId: skill.name }), {
+      items: SKILLS.filter(skill => skill.name === 'docx'),
+      groups: [{ key: 'recommended', title: 'Recommended', itemKeys: ['pdf'] },
+        { key: 'other', title: 'Other', itemKeys: ['docx'] }],
+    });
+    const stage = body.screen.findAll(node => node.props.testID === 'add:collection:stage'
+      && typeof node.props.onLayout === 'function')[0]!;
+    await act(async () => stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1080, height: 600 } } }));
+    expect(body.nodes('add:detail:docx').length).toBeGreaterThan(0);
+    // A later catalog page brings the first group's row: the detail beside the list follows the list's first row.
+    await body.updateItems(SKILLS);
+    expect(body.nodes('add:detail:pdf').length).toBeGreaterThan(0);
+    expect(body.nodes('add:detail:docx')).toHaveLength(0);
+    // A row the person chose stays chosen however the list grows.
+    await body.select('docx');
+    await body.updateItems([...SKILLS]);
+    expect(body.nodes('add:detail:docx').length).toBeGreaterThan(0);
+  });
+
   it('keeps a late primary acknowledgement on its item instead of closing a newly selected preview', async () => {
     let complete: ((result: { itemId: string }) => void) | undefined;
     const body = await renderBody(() => new Promise(resolve => { complete = resolve; }));

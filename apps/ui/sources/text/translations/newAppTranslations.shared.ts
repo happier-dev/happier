@@ -305,7 +305,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: 'Paste it; Happier keeps it with the app',
     builtFolder: 'A folder on a Machine',
     builtFolderSubtitle: 'Your code as it is there, no repository needed',
-    browseCatalog: 'Browse the catalog',
+    browseCatalog: 'Browse all apps',
     chooseApp: { title: 'Choose an app', subtitle: 'Apps from the Store. The one you choose comes back to Deploy an app.', search: 'Search apps', use: ({ name }) => `Use ${name}` },
     auto: {
       entryTitle: "Describe your app",
@@ -558,7 +558,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: 'Enganxa’l; Happier el desa amb l’app',
     builtFolder: 'Una carpeta en una Machine',
     builtFolderSubtitle: 'El teu codi tal com és allà, sense repositori',
-    browseCatalog: 'Explora el catàleg',
+    browseCatalog: 'Explora totes les apps',
     chooseApp: { title: 'Tria una app', subtitle: 'Apps de la Botiga. La que triïs torna a Desplega una app.', search: 'Cerca apps', use: ({ name }) => `Fes servir ${name}` },
     auto: {
       entryTitle: "Descriu la teva app",
@@ -811,7 +811,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: 'Einfügen; Happier bewahrt sie bei der App auf',
     builtFolder: 'Ein Ordner auf einer Machine',
     builtFolderSubtitle: 'Ihr Code, wie er dort liegt, ohne Repository',
-    browseCatalog: 'Katalog durchsuchen',
+    browseCatalog: 'Alle Apps durchsuchen',
     chooseApp: { title: 'App auswählen', subtitle: 'Apps aus dem Store. Die gewählte App kommt zurück zu „App bereitstellen“.', search: 'Apps durchsuchen', use: ({ name }) => `${name} verwenden` },
     auto: {
       entryTitle: "Beschreibe deine App",
@@ -1064,7 +1064,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: 'Pégalo; Happier lo guarda con la app',
     builtFolder: 'Una carpeta en una Machine',
     builtFolderSubtitle: 'Tu código tal como está allí, sin repositorio',
-    browseCatalog: 'Explorar el catálogo',
+    browseCatalog: 'Ver todas las apps',
     chooseApp: { title: 'Elige una app', subtitle: 'Apps de la Tienda. La que elijas vuelve a Desplegar una app.', search: 'Buscar apps', use: ({ name }) => `Usar ${name}` },
     auto: {
       entryTitle: "Describe tu app",
@@ -1317,7 +1317,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: 'Collez-le ; Happier le garde avec l’app',
     builtFolder: 'Un dossier sur une Machine',
     builtFolderSubtitle: 'Votre code tel qu’il est, sans dépôt',
-    browseCatalog: 'Parcourir le catalogue',
+    browseCatalog: 'Parcourir toutes les apps',
     chooseApp: { title: 'Choisir une app', subtitle: 'Les apps du Store. Celle que vous choisissez revient dans Déployer une app.', search: 'Rechercher des apps', use: ({ name }) => `Utiliser ${name}` },
     auto: {
       entryTitle: "Décrivez votre app",
@@ -1570,7 +1570,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: 'Incollalo; Happier lo conserva con l’app',
     builtFolder: 'Una cartella su una Machine',
     builtFolderSubtitle: 'Il tuo codice così com’è, senza repository',
-    browseCatalog: 'Sfoglia il catalogo',
+    browseCatalog: 'Sfoglia tutte le app',
     chooseApp: { title: 'Scegli un’app', subtitle: 'App dallo Store. Quella che scegli torna in Distribuisci un’app.', search: 'Cerca app', use: ({ name }) => `Usa ${name}` },
     auto: {
       entryTitle: "Descrivi la tua app",
@@ -1823,7 +1823,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: '貼り付けると Happier がアプリと一緒に保存します',
     builtFolder: 'Machine 上のフォルダー',
     builtFolderSubtitle: 'そこにあるコードをそのまま、リポジトリ不要',
-    browseCatalog: 'カタログを見る',
+    browseCatalog: 'すべてのアプリを見る',
     chooseApp: { title: 'アプリを選ぶ', subtitle: 'ストアのアプリです。選んだアプリが「アプリをデプロイ」に戻ります。', search: 'アプリを検索', use: ({ name }) => `${name}を使う` },
     auto: {
       entryTitle: "アプリを説明する",
@@ -2076,7 +2076,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: 'Wklej go; Happier zachowa go z aplikacją',
     builtFolder: 'Folder na Machine',
     builtFolderSubtitle: 'Twój kod taki, jaki tam jest, bez repozytorium',
-    browseCatalog: 'Przeglądaj katalog',
+    browseCatalog: 'Przeglądaj wszystkie aplikacje',
     chooseApp: { title: 'Wybierz aplikację', subtitle: 'Aplikacje ze Sklepu. Wybrana wraca do Wdróż aplikację.', search: 'Szukaj aplikacji', use: ({ name }) => `Użyj ${name}` },
     auto: {
       entryTitle: "Opisz swoją aplikację",
@@ -2329,7 +2329,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: 'Cole-o; o Happier guarda com o app',
     builtFolder: 'Uma pasta numa Machine',
     builtFolderSubtitle: 'O seu código tal como está, sem repositório',
-    browseCatalog: 'Explorar o catálogo',
+    browseCatalog: 'Ver todos os apps',
     chooseApp: { title: 'Escolher um app', subtitle: 'Apps da Loja. O que você escolher volta para Implantar um app.', search: 'Pesquisar apps', use: ({ name }) => `Usar ${name}` },
     auto: {
       entryTitle: "Descreva seu app",
@@ -2582,7 +2582,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: 'Вставьте его — Happier сохранит его вместе с приложением',
     builtFolder: 'Папка на Machine',
     builtFolderSubtitle: 'Ваш код как есть, без репозитория',
-    browseCatalog: 'Открыть каталог',
+    browseCatalog: 'Все приложения',
     chooseApp: { title: 'Выберите приложение', subtitle: 'Приложения из Магазина. Выбранное вернётся в «Развернуть приложение».', search: 'Поиск приложений', use: ({ name }) => `Использовать ${name}` },
     auto: {
       entryTitle: "Опишите приложение",
@@ -2835,7 +2835,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: '粘贴即可，Happier 会随应用保存',
     builtFolder: 'Machine 上的文件夹',
     builtFolderSubtitle: '按原样使用那里的代码，无需仓库',
-    browseCatalog: '浏览目录',
+    browseCatalog: '浏览所有应用',
     chooseApp: { title: '选择应用', subtitle: '来自商店的应用。所选应用会回到“部署应用”。', search: '搜索应用', use: ({ name }) => `使用 ${name}` },
     auto: {
       entryTitle: "描述你的应用",
@@ -3084,7 +3084,7 @@ export const newAppTranslations: Readonly<
     builtComposeSubtitle: '貼上即可，Happier 會隨應用程式保存',
     builtFolder: 'Machine 上的資料夾',
     builtFolderSubtitle: '按原樣使用那裡的程式碼，無需儲存庫',
-    browseCatalog: '瀏覽目錄',
+    browseCatalog: '瀏覽所有應用程式',
     chooseApp: { title: '選擇應用程式', subtitle: '來自商店的應用程式。所選的會回到「部署應用程式」。', search: '搜尋應用程式', use: ({ name }) => `使用 ${name}` },
     auto: {
       entryTitle: "描述你的應用程式",

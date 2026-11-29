@@ -452,6 +452,9 @@ export function previewSourceSections<Row extends Readonly<{ group: string }>>(i
 }
 
 const SOURCE_GROUP_PREFIX = 'source:';
+/** Whether a row stands in its own catalog's section ("From Data services"), which already names that catalog. */
+export const isStoreOwnSourceGroup = (row: Readonly<{ group: string; item?: RegistryCatalogItemSummary }>) =>
+  row.item !== undefined && row.group === `${SOURCE_GROUP_PREFIX}${row.item.sourceId}`;
 const EMPTY_CURATED: readonly RegistryCatalogItemSummary[] = [];
 const curatedIdentity = (item: RegistryCatalogItemSummary) => JSON.stringify([item.sourceId, item.itemId]);
 
@@ -631,7 +634,7 @@ function curatedSummaries(curation: RegistryList['curation'], kind: RegistryCata
   }));
 }
 
-/** Native App catalogs lead; within each tier, picks and curated categories precede other catalogs. */
+/** Happier picks lead, then native App catalogs; within each tier, curated categories precede other catalogs. */
 export function useRegistryRows(
   list: Readonly<{ items: readonly RegistryCatalogItemSummary[]; curation: RegistryList['curation'];
     sources?: readonly Pick<RegistrySourceDescriptorV1, 'id' | 'format' | 'kinds'>[];
@@ -746,17 +749,18 @@ export function useRegistryRows(
           kind: item.kind, title: item.title, description: null,
           reference: { type: 'registryItem', kind: item.kind, sourceId: item.sourceId, itemId: item.itemId,
             ...(item.version === undefined ? {} : { version: item.version }) } }} />
-          : <StoreItemMark facts={{ kind: item.kind, title: item.title, brand: item.brandMark }} size={ROW_MARK_PX} />,
+          : <StoreItemMark facts={{ kind: item.kind, title: item.title, brand: item.brandMark, listing: true }} size={ROW_MARK_PX} />,
       };
       next.set(key, { item, group: group.key, added, addable, row });
       return row;
     });
     held.current = next;
-    // Native App catalogs precede imported tools; editorial order within each tier is independent of arrival order.
+    // Happier picks lead (lab siaCatalog m1, DR4 D10); then native App catalogs precede imported tools. Editorial order
+    // within each tier is independent of arrival order.
     const editorialOrder = new Map(['picks', ...[...categories.keys()].map(key => `category:${key}`)]
       .map((key, index) => [key, index]));
-    const orderedGroups = [...groups.values()].sort((left, right) =>
-      Number(nativeAppGroups.has(right.key)) - Number(nativeAppGroups.has(left.key))
+    const tier = (key: string) => key === 'picks' ? 0 : nativeAppGroups.has(key) ? 1 : 2;
+    const orderedGroups = [...groups.values()].sort((left, right) => tier(left.key) - tier(right.key)
       || (editorialOrder.get(left.key) ?? editorialOrder.size) - (editorialOrder.get(right.key) ?? editorialOrder.size));
     const before = published.current;
     const same = before !== null && before.rows.length === rows.length && before.rows.every((row, index) => row === rows[index])

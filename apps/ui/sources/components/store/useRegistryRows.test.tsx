@@ -149,6 +149,18 @@ it('places native App catalog groups before imported database tools regardless o
     for (const row of hook.getCurrent().rows) expect(row).toBe(before.get(row.key));
 });
 
+it('leads an App chooser with Happier picks, ahead of native App catalogs (DR4 D10)', async () => {
+    const native: RegistryCatalogItemSummary = { sourceId: 'native-templates', kind: 'app', itemId: 'postgres', title: 'PostgreSQL' };
+    const sources = [{ id: native.sourceId, format: 'happier-catalog' as const, kinds: ['app' as const] }];
+    const curation = [{ sourceId: 'editorial', discovery: {
+        items: [{ id: 'kuma', title: 'Uptime Kuma', reference: { type: 'registryItem' as const, kind: 'app' as const,
+            sourceId: 'imported-apps', itemId: 'uptime-kuma' } }],
+        categories: [], jobs: [],
+    } }];
+    const hook = await renderHook(() => useRegistryRows({ items: [native], curation, sources, curatedKind: 'app' }, () => {}, id => id));
+    expect(hook.getCurrent().groups.map(group => group.key)).toEqual(['picks', 'source:native-templates']);
+});
+
 describe('previewSourceSections', () => {
   const row = (group: string, index: number) => ({ key: `${group}:${index}`, title: `${group} ${index}`, description: null, mark: null, group, open: () => {} });
   const many = (group: string, count: number) => Array.from({ length: count }, (_, index) => row(group, index));

@@ -314,7 +314,8 @@ const noDismiss = (_enabled: boolean, _onDismiss: () => void) => {};
 const PassThrough = ({ children }: Readonly<{ children: React.ReactNode }>) => (
   <>{children}</>
 );
-type AddSelection = Readonly<{ key: string | null; explicit: boolean }>;
+/** `chosen`: the person picked this row (it may since have closed); an automatic landing is not chosen. */
+type AddSelection = Readonly<{ key: string | null; explicit: boolean; chosen?: boolean }>;
 type AddOperation = Readonly<{ busy: boolean; error: string | null }>;
 const IDLE_OPERATION: AddOperation = Object.freeze({
   busy: false,
@@ -359,8 +360,9 @@ export function HappierCapabilityAddBody<Item, Icon extends string = string>(
         const next = {
           key: key ?? current?.key ?? null,
           explicit: key !== null && explicit,
+          chosen: (key !== null && explicit) || (key === null && current?.chosen === true),
         };
-        if (current?.key === next.key && current.explicit === next.explicit)
+        if (current?.key === next.key && current.explicit === next.explicit && current.chosen === next.chosen)
           return previous;
         return new Map(previous).set(modeKey, next);
       });
@@ -725,9 +727,11 @@ function AddCollection<Item>(
       }).flatMap((section) => section.items.map(itemKey)),
     [groups, itemKey, items],
   );
+  // Only a row the person chose holds its place; an automatic landing follows the list's first displayed row, so a
+  // later catalog page that brings an earlier group never leaves the detail on a row below the fold (DR4 D8).
   const openKey = resolveHappierCollectionInitialKey({
     keys,
-    lastVisited: props.selection.key ?? props.initialItemKey ?? null,
+    lastVisited: (props.selection.chosen ? props.selection.key : null) ?? props.initialItemKey ?? null,
   });
   const explicit = props.selection.explicit && props.selection.key === openKey;
   // Completion follows deliberate selection, not automatic landing when an

@@ -58,6 +58,8 @@ export type StoreMarkFacts = Readonly<{
   bundledPluginId?: string | null;
   /** The item's own declared glyph (a software descriptor's `icon`), drawn when it has no artwork, before its kind glyph. */
   iconToken?: string | null;
+  /** A catalog listing (a registry item), as opposed to something installed without a catalog origin. */
+  listing?: boolean;
 }>;
 
 const hasArtwork = (
@@ -96,7 +98,7 @@ export function storeMarkFactsOfReference(
           'pluginId' in reference.value ? reference.value.pluginId : null,
       };
     case 'registryItem':
-      return { kind, title };
+      return { kind, title, listing: true };
   }
 }
 
@@ -147,7 +149,9 @@ export function StoreItemMark(
       />
     );
   const art = hasArtwork(facts.brand) ? facts.brand : bundled;
-  if (art || facts.kind === 'plugin')
+  // A plugin, or an App listing without artwork, stands on its name's initial: in a list of apps the kind glyph
+  // repeated on every row says nothing about which app it is (DR4 D9). An App with no catalog origin keeps its glyph.
+  if (art || facts.kind === 'plugin' || (facts.kind === 'app' && facts.listing === true))
     return <HappierBrandMark brand={art ?? { displayName: facts.title }} pixelSize={size} externallyLabelled />;
   if (facts.kind === 'skill')
     return <SkillKindGlyph size={Math.min(size, GLYPH_PX)} />;

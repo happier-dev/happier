@@ -97,3 +97,14 @@ it('counts only real artwork as a mark for job strips', () => {
     ),
   ).toBe(true);
 });
+
+it('names an App listing without artwork by its initial, and keeps the App glyph for an App with no catalog origin (DR4 D9)', async () => {
+  const { StoreItemMark } = await import('./StoreItemMark');
+  const listing = await renderScreen(<StoreItemMark size={26} facts={storeMarkFactsOfReference('app', 'Uptime Kuma', {
+    type: 'registryItem', kind: 'app', sourceId: 'curated', itemId: 'uptime-kuma' })} />);
+  expect(drawn(listing)).toEqual({ glyphs: [], text: 'U' });
+  await listing.unmount();
+  const installed = await renderScreen(<StoreItemMark size={26} facts={{ kind: 'app', title: 'Hand-written compose' }} />);
+  expect(drawn(installed)).toEqual({ glyphs: [STORE_KIND_GLYPHS.app], text: '' });
+  await installed.unmount();
+});
