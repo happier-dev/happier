@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createServer } from 'node:http';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -95,6 +95,7 @@ import {
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionModelMutationReversalV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { emptyMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowMutationV1Schema, PromptLibraryRowMutationResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -119,6 +120,16 @@ const { loggerDebugMock } = vi.hoisted(() => ({
 const { readAgentCatalogSnapshotOverride } = vi.hoisted(() => ({
   readAgentCatalogSnapshotOverride: vi.fn(),
 }));
+
+const nativeReturnFileRead = vi.hoisted((): { beforeRead?: (path: string) => Promise<void> | undefined } => ({}));
+
+vi.mock('@/utils/fs/protectedLocalState', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/utils/fs/protectedLocalState')>();
+  return { ...actual, readProtectedLocalStateFile: (...args: Parameters<typeof actual.readProtectedLocalStateFile>) => {
+    const beforeRead = nativeReturnFileRead.beforeRead?.(args[0]);
+    return beforeRead ? beforeRead.then(() => actual.readProtectedLocalStateFile(...args)) : actual.readProtectedLocalStateFile(...args);
+  } };
+});
 
 vi.mock('@/ui/logger', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/ui/logger')>();
@@ -1486,7 +1497,7 @@ describe('runHostSessionRuntime', () => {
     await pluginReloadController.shutdown({ timeoutMs: 5_000 });
   });
 
-  it.each(['create', 'resume', 'attached-empty-path', 'missing-skill', 'admitted-route', 'retired-during-skills', 'parallel-capabilities', 'parallel-capabilities-retired', 'capabilities-timing', 'selected-role', 'selected-role-account-wake', 'selected-role-later-turn', 'selected-role-loading', 'selected-role-loading-unavailable', 'selected-role-settings-refresh'] as const)(
+  it.each(['create', 'resume', 'attached-empty-path', 'missing-skill', 'admitted-route', 'retired-during-skills', 'parallel-capabilities', 'parallel-capabilities-retired', 'capabilities-timing', 'parallel-startup-catalog', 'selected-role', 'selected-role-account-wake', 'selected-role-later-turn', 'selected-role-loading', 'selected-role-loading-unavailable', 'selected-role-parallel-return', 'selected-role-settings-refresh'] as const)(
     'starts the real host runner with a skipped optional MCP server once for %s', async scenario => {
       const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
       if (!runtimeRegistryLease) throw new Error('Missing runtime fixture');
@@ -1554,10 +1565,32 @@ describe('runHostSessionRuntime', () => {
       const selectedRole = scenario.startsWith('selected-role');
       const loadingRole = scenario.startsWith('selected-role-loading');
       const settingsRefresh = scenario === 'selected-role-settings-refresh';
+      const coldMcpCatalog = scenario === 'parallel-startup-catalog';
+      const parallelNativeReturn = scenario === 'selected-role-parallel-return';
+      const selectedRoleId = parallelNativeReturn ? 'cold-start-role' : 'builder';
+      if (coldMcpCatalog || parallelNativeReturn) {
+        harness.opts.credentials = { ...harness.opts.credentials, credentialProvenance: 'stored_session' };
+        harness.config.localWorkflow = true;
+        delete harness.deps.createPermissionModeQueueStateFn;
+      }
+      const home = await mkdtemp(join(tmpdir(), 'happier-fix1-composed-'));
+      const nativeReturnHome = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      onTestFinished(async () => {
+        if (parallelNativeReturn) {
+          delete nativeReturnFileRead.beforeRead;
+          nativeReturnHome.restore();
+          reloadConfiguration();
+        }
+        await rm(home, { recursive: true, force: true });
+      });
+      if (parallelNativeReturn) {
+        nativeReturnHome.patch({ HAPPIER_HOME_DIR: home });
+        reloadConfiguration();
+      }
       if (selectedRole) {
         const initialMetadata = harness.session.getMetadataSnapshot();
         harness.session.getMetadataSnapshot = () => ({ ...initialMetadata, work: { sessionRolesV1: {
-          roleId: 'builder', overrides: loadingRole
+          roleId: selectedRoleId, overrides: loadingRole
             ? { builder: { roleId: 'builder', secondOpinion: 'encouraged' } } : {},
           sessionRoles: {}, notes: loadingRole ? 'ROLE_SESSION_CONTEXT' : '',
         } } });
@@ -1572,18 +1605,21 @@ describe('runHostSessionRuntime', () => {
       const scopeKey = resolveAccountSettingsScopeKey(harness.opts.credentials);
       harness.opts.accountSettingsContext = { source: 'network', settings, scopeKey,
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], whenRefreshed: null };
-      const rules = scenario === 'missing-skill' ? [{ id: 'everywhere', skillId: 'missing-skill',
+      const rules = scenario === 'missing-skill' || coldMcpCatalog ? [{ id: 'everywhere', skillId: 'missing-skill',
         target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 }] : [];
+      const mcpCatalog: McpServerCatalogV1 = { v: 1,
+        servers: [{ id: 'optional-linear', name: 'optional-linear', transport: 'stdio', stdio: { command: 'echo', args: [] },
+          env: { HAPPIER_FIX1_MISSING_KEY: { t: 'literal', v: '${HAPPIER_FIX1_MISSING_KEY}' } }, createdAt: 1, updatedAt: 1 }],
+        bindings: [{ id: 'everywhere-linear', serverId: 'optional-linear', target: { t: 'allMachines' },
+          enabled: true, createdAt: 1, updatedAt: 1 }] };
       setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, scopeKey,
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
         ...(selectedRole ? {} : { promptLibraryCatalog: { status: 'ready' as const, rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
           record: key === 'skill-rules' ? { key, value: { v: 1, rules } } : emptyPromptLibraryRecordV1(key) })),
           tombstones: [], diagnostics: [] } }),
-        mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1,
-          servers: [{ id: 'optional-linear', name: 'optional-linear', transport: 'stdio', stdio: { command: 'echo', args: [] },
-            env: { HAPPIER_FIX1_MISSING_KEY: { t: 'literal', v: '${HAPPIER_FIX1_MISSING_KEY}' } }, createdAt: 1, updatedAt: 1 }],
-          bindings: [{ id: 'everywhere-linear', serverId: 'optional-linear', target: { t: 'allMachines' },
-            enabled: true, createdAt: 1, updatedAt: 1 }] } },
+        ...(coldMcpCatalog ? {} : { mcpServerCatalog: {
+          status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: mcpCatalog,
+        } }),
       });
       vi.stubEnv('HAPPIER_FIX1_MISSING_KEY', undefined);
       vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
@@ -1596,7 +1632,10 @@ describe('runHostSessionRuntime', () => {
       const parallelCapabilities = scenario.startsWith('parallel-capabilities');
       const mcpNoticeIssued = createDeferred<void>();
       const releaseMcpNotice = createDeferred<void>();
+      const mcpCatalogIssued = createDeferred<void>();
+      const releaseMcpCatalog = createDeferred<void>();
       let skillInventoryStarted = false;
+      let selectedSkillReadStarted = false;
       let boundaryActive = 0;
       let boundaryPeak = 0;
       let boundaryStartedAt: number | undefined;
@@ -1622,6 +1661,10 @@ describe('runHostSessionRuntime', () => {
         records: [], diagnostics: [], referenceGuardRevision: 1, control: null, controlRevision: 'absent' as const };
       const roleRowsIssued = createDeferred<void>();
       const releaseRoleRows = createDeferred<void>();
+      const releaseNativeReturnRead = createDeferred<void>();
+      const releaseRoleArtifact = createDeferred<void>();
+      let nativeReturnReadStarted = false;
+      let roleArtifactsRequested = false;
       let settledTurns = 0;
       let recaptureAccount: HostSessionRuntimeFactoryParams['resolveAccountSettingsSnapshot'];
       let refreshedAccount: Awaited<ReturnType<NonNullable<HostSessionRuntimeFactoryParams['resolveAccountSettingsSnapshot']>>> | undefined;
@@ -1657,6 +1700,13 @@ describe('runHostSessionRuntime', () => {
         if (path === '/v2/account/settings' && settingsRefresh) {
           return { status: 200, data: AccountSettingsV2GetResponseSchema.parse({ version: 2,
             content: { t: 'plain', v: { mcpServersStrictMode: false, preferredLanguage: 'fr' } } }) };
+        }
+        if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1 && coldMcpCatalog) {
+          mcpCatalogIssued.resolve();
+          await releaseMcpCatalog.promise;
+          return { status: 200, data: McpServerCatalogRowReadResponseV1Schema.parse({
+            status: 'present', revision: 1, content: { t: 'plain', v: mcpCatalog },
+          }) };
         }
         if (path === '/v1/account/entity-rows/prompt-library') {
           inventoryReads += 1;
@@ -1700,7 +1750,22 @@ describe('runHostSessionRuntime', () => {
           }
           return { status: 200, data: scenario === 'missing-skill' ? [missing] : [] };
         }
-        if (path === '/v1/artifacts/missing-skill') return { status: 404, data: { error: 'not_found' } };
+        if (parallelNativeReturn && path === `/v1/artifacts/${selectedRoleId}`) {
+          roleArtifactsRequested = true;
+          await releaseRoleArtifact.promise;
+          return { status: 200, data: {
+            id: selectedRoleId, ownerAccountId: 'optional-account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+            header: encodePlainArtifactStoredContent({ kind: 'role.v1' }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify({
+              ...BUILT_IN_ROLES_V1.builder, instructions: 'CM_B3_ARTIFACT_ROLE',
+            }) }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+          } };
+        }
+        if (path === '/v1/artifacts/missing-skill') {
+          selectedSkillReadStarted = true;
+          return coldMcpCatalog ? { status: 503, data: {} } : { status: 404, data: { error: 'not_found' } };
+        }
         throw new Error(`Unexpected optional-capability HTTP path: ${path}`);
       });
       const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -1720,7 +1785,6 @@ describe('runHostSessionRuntime', () => {
         return { status: 200, data: PromptLibraryRowMutationResponseV1Schema.parse({ status: 'updated', revision: 1, cursor: 1 }) };
       });
       const catalog = vi.spyOn(daemonControl, 'readDaemonPluginCatalog').mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
-      const home = await mkdtemp(join(tmpdir(), 'happier-fix1-composed-'));
       const store = createSkillStore({ happyHomeDir: home });
       const ensure = vi.spyOn(daemonControl, 'ensureSkillSessionDirHttp').mockImplementation(input => store.ensureSkillSessionDir(input));
       delete harness.deps.resolveRunnerMcpServersFn;
@@ -1730,8 +1794,9 @@ describe('runHostSessionRuntime', () => {
       const constructionDiagnostic = vi.spyOn(logger, 'infoFile');
       setSessionRuntimeFactory(harness.config, async params => {
         recaptureAccount = params.resolveAccountSettingsSnapshot;
-        expect(params.mcpServers?.['optional-linear']).toBeUndefined();
+        expect(params.mcpServers?.['optional_linear']).toBeUndefined();
         expect(params.mcpServers?.happier).toBeDefined();
+        if (parallelNativeReturn) expect(params.strictNativeResumeIdentity).toBe(true);
         if (settingsRefresh) {
           refreshedAccount = await params.resolveAccountSettingsSnapshot?.();
         }
@@ -1739,6 +1804,7 @@ describe('runHostSessionRuntime', () => {
         const prompt = await params.resolveFreshSessionSystemPrompt({ baseOverride: 'Base instructions' });
         expect(prompt).toContain('Base instructions');
         if (selectedRole) expect(prompt).toContain('Builder');
+        if (parallelNativeReturn) expect(prompt).toContain('CM_B3_ARTIFACT_ROLE');
         if (loadingRole) {
           expect(prompt).toContain('ROLE_ACCOUNT_CONTEXT');
           expect(prompt).toContain('ROLE_SESSION_CONTEXT');
@@ -1755,6 +1821,21 @@ describe('runHostSessionRuntime', () => {
       });
       let capabilityRun: Promise<void> | undefined;
       try {
+        if (parallelNativeReturn) {
+          const { createLocalAgentNativeResumeRecordStore } = await import('@/session/agentTransition/agentNativeReturn');
+          harness.opts.resume = 'vendor-optional-session';
+          const key = { happierSessionId: harness.session.sessionId, agentId };
+          const record = { identity: { v: 1 as const, vendorResumeId: harness.opts.resume }, departureSeqInclusive: 12 };
+          const store = createLocalAgentNativeResumeRecordStore();
+          await store.writeAgentNativeResumeRecord({ ...key, ...record });
+          await expect(store.readAgentNativeResumeRecord(key)).resolves.toEqual(record);
+          const nativeReturnDir = join(configuration.activeServerDir, 'session-handoff', 'agent-native-resume');
+          nativeReturnFileRead.beforeRead = path => {
+            if (dirname(path) !== nativeReturnDir) return undefined;
+            nativeReturnReadStarted = true;
+            return releaseNativeReturnRead.promise;
+          };
+        }
         if (scenario === 'retired-during-skills') {
           await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).resolves.toBeUndefined();
           expect(opened).toBe(false);
@@ -1772,6 +1853,14 @@ describe('runHostSessionRuntime', () => {
         }
         const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
         capabilityRun = running;
+        void running.catch(() => undefined);
+        if (coldMcpCatalog) {
+          await Promise.race([mcpCatalogIssued.promise, running]);
+          await vi.waitFor(() => expect(selectedSkillReadStarted, 'selected skill read while the MCP catalog was pending').toBe(true));
+          expect(harness.handlers.has(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1)).toBe(false);
+          expect(opened).toBe(false);
+          releaseMcpCatalog.resolve();
+        }
         if (parallelCapabilities) {
           await Promise.race([mcpNoticeIssued.promise, running]);
           // Home inventory must progress while the independent MCP notice's
@@ -1784,6 +1873,13 @@ describe('runHostSessionRuntime', () => {
             setActiveAccountSettingsSnapshot(snapshot);
           }
           releaseMcpNotice.resolve();
+        }
+        if (parallelNativeReturn) {
+          await vi.waitFor(() => expect(nativeReturnReadStarted, 'native return record read started').toBe(true));
+          await vi.waitFor(() => expect(roleArtifactsRequested, 'selected Role source read while the native return read was pending').toBe(true));
+          expect(opened).toBe(false);
+          releaseNativeReturnRead.resolve();
+          releaseRoleArtifact.resolve();
         }
         if (loadingRole) {
           // The real Role source read crosses a Home boundary after its initial
@@ -1834,17 +1930,20 @@ describe('runHostSessionRuntime', () => {
           .map((call: readonly unknown[]) => call[0]);
         const notices = events.map(readSessionCapabilityNoticeV1).filter(notice => notice !== null);
         expect(notices.flatMap(notice => notice?.items ?? []).filter(item => item.kind === 'mcp_server')).toEqual([
-          { kind: 'mcp_server', name: 'optional-linear', itemId: 'optional-linear', code: 'missing_value_ref', detail: 'env:HAPPIER_FIX1_MISSING_KEY' },
+          { kind: 'mcp_server', name: 'optional_linear', itemId: 'optional-linear', code: 'missing_value_ref', detail: 'env:HAPPIER_FIX1_MISSING_KEY' },
         ]);
         const skills = notices.flatMap(notice => notice?.items ?? []).filter(item => item.kind === 'skill');
-        expect(skills).toEqual(scenario === 'missing-skill' ? [expect.objectContaining({ itemId: 'missing-skill', detail: 'content_unreadable' })] : []);
+        expect(skills).toEqual(scenario === 'missing-skill' || coldMcpCatalog
+          ? [expect.objectContaining({ itemId: 'missing-skill', detail: 'content_unreadable' })] : []);
       } finally {
         releaseMcpNotice.resolve();
+        releaseMcpCatalog.resolve();
         releaseRoleRows.resolve();
+        releaseNativeReturnRead.resolve();
+        releaseRoleArtifact.resolve();
         await capabilityRun?.catch(() => undefined);
         get.mockRestore(); post?.mockRestore(); catalog.mockRestore(); ensure.mockRestore(); constructionDiagnostic.mockRestore();
         await store.releaseSkillSessionDirs('session-1'); await store.collectSkillCache({ libraryDigests: [] });
-        await rm(home, { recursive: true, force: true });
         vi.unstubAllEnvs(); resetActiveAccountSettingsSnapshotForTests();
       }
     },

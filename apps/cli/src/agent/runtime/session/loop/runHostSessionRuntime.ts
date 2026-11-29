@@ -2919,76 +2919,8 @@ async function runHostedSessionRuntime(
       isolationEnabled: config.machineMetadata.agentIsolation?.enabled === true };
     },
   } satisfies Pick<AccountSettingsSnapshotResolver, 'readOperationContext' | 'readAgentExecutionContext'>);
-  const activeRunnerMcpAccountSnapshot = receivesUserMcpServers && !managedMcpExplicitlyEmpty
-    ? await resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true }) : null;
-  const runnerMcpSavedSecretResources = activeRunnerMcpAccountSnapshot?.savedSecretResources;
   let runnerSkills: RunnerSkillsResult | null = null;
   let activeAgentCompositionToolSelection: AgentCompositionToolSelection | null = null;
-  const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
-    ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
-    getSessionRoleContext: () => sessionRoleContext,
-    getCurrentSessionSkillItems: () => runnerSkills && !runnerSkills.unavailable
-      ? runnerSkills.plan.items.filter(item => item.state === 'delivered')
-        .map(({ skillId, name, digest }) => ({ skillId, name, digest }))
-      : null,
-    getCurrentResolvedRoles: sessionRoleContext.readResolvedRoles,
-    getPluginMcpRuntimeRegistry: () => config.pluginMcpRuntimeRegistry ?? config.pluginRuntimeRegistryLease?.registry ?? null,
-    getPluginMcpPort: () => daemonTurnContributionsBridge?.pluginMcp ?? null,
-    readRoleSources,
-    getCurrentWorkspaceWrites: sessionRoleContext.readWorkspaceWrites,
-    prepareWorkspaceWritesPolicy,
-    getPermissionMode: () => permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode,
-    // The Session tool bridge is registered before the native runtime. This closure is
-    // intentionally read at tool-call time: it is null before construction and
-    // after the canonical active-turn witness is cleared.
-    getActiveTurnPermissionWitness: () => {
-      const witness = runtimeForInFlightSteer?.readActiveTurnPermissionWitness?.() ?? null;
-      if (!witness) return null;
-      const workDepth = currentLifecycleSession.getHostTurnWorkDepth?.(witness.turnId);
-      const inputId = runtimeForInFlightSteer?.readActiveTurnInputId?.() ?? null;
-      return {
-        turnId: witness.turnId,
-        ...(inputId ? { inputId } : {}),
-        ...(witness.causalPermissionAuthority ? { causalPermissionAuthority: witness.causalPermissionAuthority } : {}),
-        ...(workDepth === undefined ? {} : { workDepth }),
-      };
-    },
-    getActiveTurnAdmissionWitness: () => runtimeForInFlightSteer?.readActiveTurnAdmissionWitness?.() ?? null,
-    getRuntimeLifetimeSignal: () => runtimeForInFlightSteer?.getRuntimeLifetimeSignal?.() ?? null,
-    getHostTurnAbortSignal: () => readHostTurnAbortSignal?.() ?? null,
-    getBackendTarget: () => runtimeOpts.backendTarget ?? null,
-    getCurrentSessionLocation: () => ({
-      path: runtimeDirectory,
-      host: config.machineMetadata.host,
-      machineId,
-    }),
-    getActiveAgentCompositionToolSelection: () => activeAgentCompositionToolSelection,
-  });
-  if (agentToolsDelivery !== 'unsupported') {
-    const accountOperation = readSessionOpenAccountOperation();
-    registerHappierSessionAgentToolRpc(runnerMcpSession, {
-      sessionCredentials: runtimeAuthority.sessionCredentials,
-      credentials: runtimeAuthority.accountCredentials,
-      isCredentialCurrent: accountOperation?.isCurrent,
-      authorityScope: runtimeAuthority.scope,
-      accountSettings: effectiveRunnerMcpAccountSettings,
-      // An explicit Session-scoped authority is also the live settings
-      // authority. Do not let the getter fall back to the ambient Account
-      // snapshot after construction; that would make a later tool call regain
-      // Account policy even though the Runner was admitted only for its
-      // Session. Ordinary Account runtimes retain the existing snapshot path.
-      getAccountSettings: runtimeAuthority.scope === 'session'
-        ? () => effectiveRunnerMcpAccountSettings
-        : () => getActiveAccountSettingsSnapshot()?.settings ?? runnerMcpAccountSettings,
-      ...(config.runtimeActionSettingsProvider
-        ? { actionsSettingsProvider: config.runtimeActionSettingsProvider }
-        : {}),
-      ...(sessionPluginRuntimeRegistryLease
-        ? { pluginRuntimeRegistryLease: sessionPluginRuntimeRegistryLease }
-        : {}),
-    });
-  }
-  currentLifecycleSession.bindMcpRequestAuthPort(daemonTurnContributionsBridge?.mcpRequestAuth);
   const traceCapabilityPreparation = async <T>(phase: string, work: () => Promise<T>): Promise<T> => {
     const startedAt = performance.now();
     try { return await work(); }
@@ -3020,6 +2952,74 @@ async function runHostedSessionRuntime(
   let nativeAttachmentRequester: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentRequester | undefined;
   let nativeMcpLaunchMaterial: HostSessionRuntimeFactoryParams['mcpLaunchMaterial'];
   const mcpPreparation = traceCapabilityPreparation('mcp_preparation', async () => {
+    const activeRunnerMcpAccountSnapshot = receivesUserMcpServers && !managedMcpExplicitlyEmpty
+      ? await resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true }) : null;
+    const runnerMcpSavedSecretResources = activeRunnerMcpAccountSnapshot?.savedSecretResources;
+    const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
+      ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
+      getSessionRoleContext: () => sessionRoleContext,
+      getCurrentSessionSkillItems: () => runnerSkills && !runnerSkills.unavailable
+        ? runnerSkills.plan.items.filter(item => item.state === 'delivered')
+          .map(({ skillId, name, digest }) => ({ skillId, name, digest }))
+        : null,
+      getCurrentResolvedRoles: sessionRoleContext.readResolvedRoles,
+      getPluginMcpRuntimeRegistry: () => config.pluginMcpRuntimeRegistry ?? config.pluginRuntimeRegistryLease?.registry ?? null,
+      getPluginMcpPort: () => daemonTurnContributionsBridge?.pluginMcp ?? null,
+      readRoleSources,
+      getCurrentWorkspaceWrites: sessionRoleContext.readWorkspaceWrites,
+      prepareWorkspaceWritesPolicy,
+      getPermissionMode: () => permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode,
+      // The Session tool bridge is registered before the native runtime. This closure is
+      // intentionally read at tool-call time: it is null before construction and
+      // after the canonical active-turn witness is cleared.
+      getActiveTurnPermissionWitness: () => {
+        const witness = runtimeForInFlightSteer?.readActiveTurnPermissionWitness?.() ?? null;
+        if (!witness) return null;
+        const workDepth = currentLifecycleSession.getHostTurnWorkDepth?.(witness.turnId);
+        const inputId = runtimeForInFlightSteer?.readActiveTurnInputId?.() ?? null;
+        return {
+          turnId: witness.turnId,
+          ...(inputId ? { inputId } : {}),
+          ...(witness.causalPermissionAuthority ? { causalPermissionAuthority: witness.causalPermissionAuthority } : {}),
+          ...(workDepth === undefined ? {} : { workDepth }),
+        };
+      },
+      getActiveTurnAdmissionWitness: () => runtimeForInFlightSteer?.readActiveTurnAdmissionWitness?.() ?? null,
+      getRuntimeLifetimeSignal: () => runtimeForInFlightSteer?.getRuntimeLifetimeSignal?.() ?? null,
+      getHostTurnAbortSignal: () => readHostTurnAbortSignal?.() ?? null,
+      getBackendTarget: () => runtimeOpts.backendTarget ?? null,
+      getCurrentSessionLocation: () => ({
+        path: runtimeDirectory,
+        host: config.machineMetadata.host,
+        machineId,
+      }),
+      getActiveAgentCompositionToolSelection: () => activeAgentCompositionToolSelection,
+    });
+    if (agentToolsDelivery !== 'unsupported') {
+      const accountOperation = readSessionOpenAccountOperation();
+      registerHappierSessionAgentToolRpc(runnerMcpSession, {
+        sessionCredentials: runtimeAuthority.sessionCredentials,
+        credentials: runtimeAuthority.accountCredentials,
+        isCredentialCurrent: accountOperation?.isCurrent,
+        authorityScope: runtimeAuthority.scope,
+        accountSettings: effectiveRunnerMcpAccountSettings,
+        // An explicit Session-scoped authority is also the live settings
+        // authority. Do not let the getter fall back to the ambient Account
+        // snapshot after construction; that would make a later tool call regain
+        // Account policy even though the Runner was admitted only for its
+        // Session. Ordinary Account runtimes retain the existing snapshot path.
+        getAccountSettings: runtimeAuthority.scope === 'session'
+          ? () => effectiveRunnerMcpAccountSettings
+          : () => getActiveAccountSettingsSnapshot()?.settings ?? runnerMcpAccountSettings,
+        ...(config.runtimeActionSettingsProvider
+          ? { actionsSettingsProvider: config.runtimeActionSettingsProvider }
+          : {}),
+        ...(sessionPluginRuntimeRegistryLease
+          ? { pluginRuntimeRegistryLease: sessionPluginRuntimeRegistryLease }
+          : {}),
+      });
+    }
+    currentLifecycleSession.bindMcpRequestAuthPort(daemonTurnContributionsBridge?.mcpRequestAuth);
     const bootstrapFile = sessionEnvironment[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY];
     const launch = bootstrapFile
       ? (await readRunnerAgentSessionBootstrap(bootstrapFile)).launch
@@ -3129,7 +3129,6 @@ async function runHostedSessionRuntime(
       logger.warn('[HOST RUNTIME] MCP tool policy configuration update failed');
     });
   };
-  const memoryRecallGuidanceEnabled = await resolveCliMemoryRecallGuidanceEnabled();
   const messageBuffer = new MessageBuffer();
   const sessionStateBridge = createCliRuntimeSessionStateBridge({
     credentials: runtimeOpts.credentials,
@@ -3154,13 +3153,32 @@ async function runHostedSessionRuntime(
   const nativeReturnRecordStore = initialResumeId
     ? createLocalAgentNativeResumeRecordStore()
     : null;
-  const isTrackedNativeReturn = nativeReturnRecordStore !== null
-    && await hasMatchingAgentNativeReturnIdentity({
-      store: nativeReturnRecordStore,
-      sessionId: currentLifecycleSession.sessionId,
-      targetAgentId: policyAgentId,
-      vendorResumeId: initialResumeId,
-    });
+  const readStartupRoleId = () => readSessionRolesV1(currentLifecycleSession.getMetadataSnapshot?.() ?? runtimeMetadata)?.roleId;
+  const startupRoleId = readStartupRoleId();
+  const prepareStartupRole = () => traceCapabilityPreparation('role_preparation',
+    () => sessionRoleContext.resolvePromptContext(startupRegistrationLifetime.signal));
+  const [memoryRecall, nativeReturn, role] = await Promise.allSettled([
+    traceCapabilityPreparation('memory_recall_guidance', resolveCliMemoryRecallGuidanceEnabled),
+    nativeReturnRecordStore ? traceCapabilityPreparation('native_return_identity',
+      () => hasMatchingAgentNativeReturnIdentity({
+        store: nativeReturnRecordStore,
+        sessionId: currentLifecycleSession.sessionId,
+        targetAgentId: policyAgentId,
+        vendorResumeId: initialResumeId,
+      })) : false,
+    startupRoleId ? prepareStartupRole() : null,
+  ]);
+  if (memoryRecall.status === 'rejected') throw memoryRecall.reason;
+  if (nativeReturn.status === 'rejected') throw nativeReturn.reason;
+  const memoryRecallGuidanceEnabled = memoryRecall.value;
+  const isTrackedNativeReturn = nativeReturn.value;
+  // The selected Role supplies a launch-only policy. Recheck the selection
+  // after the other reads in case it changed while its source was being read.
+  const launchRoleId = readStartupRoleId();
+  if (role.status === 'rejected' && launchRoleId === startupRoleId) throw role.reason;
+  if (launchRoleId && (role.status === 'rejected' || role.value?.role?.roleId !== launchRoleId)) {
+    await prepareStartupRole();
+  }
   const strictInitialResumeMetadataKey = typeof config.providerSessionMetadataKey === 'string'
     && config.providerSessionMetadataKey.trim().length > 0
     ? config.providerSessionMetadataKey.trim()
@@ -3189,11 +3207,6 @@ async function runHostedSessionRuntime(
     });
     await clearTrackedNativeReturnIdentity();
   };
-  // Resolve an Artifact-backed selected role before the native process captures
-  // its launch-only ceiling; unknown sources must not launch with a guessed policy.
-  if (readSessionRolesV1(currentLifecycleSession.getMetadataSnapshot?.() ?? runtimeMetadata)?.roleId) {
-    await sessionRoleContext.resolvePromptContext(startupRegistrationLifetime.signal);
-  }
   resolveFreshSessionSystemPrompt = createSessionPromptPlanResolver({
     opts: runtimeOpts, session: currentLifecycleSession, agentId: policyAgentId,
     ...(sessionAgentCatalog ? { agentCatalog: sessionAgentCatalog } : {}),
