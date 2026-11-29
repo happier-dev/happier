@@ -112,6 +112,8 @@ describe('sendSessionMessage', () => {
         }));
 
         const { sendSessionMessage } = await import('./sendSessionMessage');
+        const { logger } = await import('@/ui/logger');
+        const infoFile = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
         const machineKey = new Uint8Array(32).fill(1);
 
         const result = await sendSessionMessage({
@@ -128,6 +130,7 @@ describe('sendSessionMessage', () => {
             fetchEncryptedTranscriptPageAfterSeq,
             waitForIdleViaSocket,
             fetchSessionTurnsProjection,
+            infoFile,
         };
     }
 
@@ -259,7 +262,8 @@ describe('sendSessionMessage', () => {
             return row(seq, localId, { role: 'user', content: { type: 'text', text }, meta: { providerObservedUserPrompt: true } });
         }
 
-        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number; lateDuplicate?: boolean } = {}) {
+        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number; lateDuplicate?: boolean; scanErrors?: unknown[] } = {}) {
+            const scanErrors = [...(options.scanErrors ?? [])];
             const exactRow = row(16, localId, { role: 'user' });
             const rows = [
                 observed(10, 'stale', 'hello\nworld'),
@@ -274,6 +278,7 @@ describe('sendSessionMessage', () => {
             ];
             const fetchEncryptedTranscriptPageAfterSeq = vi.fn(async ({ afterSeq, limit }: { afterSeq: number; limit: number }) => {
                 if (afterSeq === 13 && limit === 100) options.onCompletionRead?.();
+                if (afterSeq === 10 && limit === 100 && scanErrors.length > 0) throw scanErrors.shift();
                 return rows.filter((row) => row.seq > afterSeq);
             });
             const readPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => options.pending ? { status: 'queued' } : null);
@@ -303,6 +308,8 @@ describe('sendSessionMessage', () => {
             vi.doUnmock('./resolveSessionTransportContext');
 
             const { sendSessionMessage } = await import('./sendSessionMessage');
+            const { logger } = await import('@/ui/logger');
+            const infoFile = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
             const machineKey = new Uint8Array(32).fill(1);
             const result = await sendSessionMessage({
                 credentials: { token: 'token', encryption: { type: 'dataKey', publicKey: machineKey, machineKey } },
@@ -312,8 +319,28 @@ describe('sendSessionMessage', () => {
                 timeoutMs: options.pending || options.noMatch || options.unknownSeq || options.noCompletion ? 80 : 1_000,
                 localId,
             });
-            return { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, findTranscriptEncryptedMessageByLocalIdV2, waitForIdleViaSocket };
+            return { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, findTranscriptEncryptedMessageByLocalIdV2, waitForIdleViaSocket, infoFile };
         }
+
+        it('logs a failing observed-prompt scan read once and keeps retrying', async () => {
+            const readError = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+            const { result, fetchEncryptedTranscriptPageAfterSeq, infoFile } = await send({ scanErrors: [readError(), readError()] });
+            expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            expect(fetchEncryptedTranscriptPageAfterSeq.mock.calls.filter(([request]) => request.afterSeq === 10 && request.limit === 100)).toHaveLength(3);
+            expect(infoFile).toHaveBeenCalledOnce();
+            expect(infoFile).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ source: 'observed_prompt_scan', code: 'ECONNRESET' }));
+            const logged = JSON.stringify(infoFile.mock.calls);
+            expect(logged).not.toContain('hello');
+            expect(logged).not.toContain('world');
+        });
+
+        it('propagates an authentication failure from the observed-prompt scan without logging it', async () => {
+            const { HttpStatusError } = await import('@/api/client/httpStatusError');
+            const { result, infoFile, waitForIdleViaSocket } = await send({ scanErrors: [new HttpStatusError(401, 'Unauthorized (401)')] });
+            expect(result).toEqual({ ok: false, code: 'wait_failed', message: 'Unauthorized (401)' });
+            expect(infoFile).not.toHaveBeenCalled();
+            expect(waitForIdleViaSocket).not.toHaveBeenCalled();
+        });
 
         it('waits for the matching observed user turn after a handoff', async () => {
             const { result, fetchEncryptedTranscriptPageAfterSeq, waitForIdleViaSocket } = await send();
@@ -817,7 +844,7 @@ describe('sendSessionMessage', () => {
 
         it('retries projection read errors at most once per 500 ms', async () => {
             const readTimes: number[] = [];
-            const { result } = await sendAndWaitForRowsAfterCurrentUser(codexRows, {
+            const { result, infoFile } = await sendAndWaitForRowsAfterCurrentUser(codexRows, {
                 timeoutMs: 2_000,
                 fetchTurns: async () => {
                     readTimes.push(Date.now());
@@ -829,6 +856,8 @@ describe('sendSessionMessage', () => {
             expect(result).toMatchObject({ ok: true, waited: true });
             expect(readTimes).toHaveLength(2);
             expect(readTimes[1] - readTimes[0]).toBeGreaterThanOrEqual(500);
+            expect(infoFile).toHaveBeenCalledOnce();
+            expect(infoFile).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ source: 'turns_projection' }));
         });
     });
 

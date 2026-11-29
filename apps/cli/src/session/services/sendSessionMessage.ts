@@ -16,6 +16,8 @@ import {
 
 import { fetchEncryptedTranscriptPageAfterSeq } from '@/api/session/fetchEncryptedTranscriptWindow';
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import { logger } from '@/ui/logger';
 import {
   type PendingQueueDeliveryBlockedReason,
   readPendingQueueV2DeliveryByLocalIdFromServer,
@@ -292,6 +294,26 @@ async function readCurrentPromptPendingProjection(params: Readonly<{
   }
 }
 
+type WaitReadFailureSource = 'observed_prompt_scan' | 'exact_lookup' | 'turns_projection' | 'outcome_read';
+type ReportWaitReadFailure = (source: WaitReadFailureSource, error: unknown, outcome?: string) => void;
+
+/** Logs each distinct retried read failure once per wait. Never logs prompt text or decrypted content. */
+function createWaitReadFailureReporter(sessionId: string): ReportWaitReadFailure {
+  const reported = new Set<string>();
+  return (source, error, outcome) => {
+    const serialized = serializeAxiosErrorForLog(error);
+    const key = [source, outcome, serialized.status ?? serialized.code ?? serialized.name].join(':');
+    if (reported.has(key)) return;
+    reported.add(key);
+    logger.infoFile('[SESSION SEND WAIT] Read failed; retrying until the deadline', {
+      sessionId,
+      source,
+      ...(outcome ? { outcome } : {}),
+      ...serialized,
+    });
+  };
+}
+
 function normalizePromptText(text: string): string {
   return text.replace(/\r\n/g, '\n').trim();
 }
@@ -304,6 +326,7 @@ async function waitForObservedUserTurn(params: Readonly<{
   admittedAtMs: number | null;
   text: string;
   deadlineMs: number;
+  reportReadFailure: ReportWaitReadFailure;
 }>): Promise<CurrentUserTurn | null> {
   let afterSeq = params.afterSeq;
   const limit = 100;
@@ -322,6 +345,7 @@ async function waitForObservedUserTurn(params: Readonly<{
       deadlineAtMs: params.deadlineMs,
     }).catch((error: unknown) => {
       if (readAuthenticationStatus(error) !== null) throw error;
+      params.reportReadFailure('observed_prompt_scan', error);
       return [];
     });
     if (Date.now() >= params.deadlineMs) break;
@@ -355,6 +379,7 @@ async function waitForCurrentPromptDelivery(params: Readonly<{
   admittedAtMs: number | null;
   text: string;
   ctx: SessionEncryptionContext;
+  reportReadFailure: ReportWaitReadFailure;
 }>): Promise<CurrentPromptDeliveryOutcome> {
   const deadlineMs = Date.now() + Math.max(1, Math.trunc(params.maxWaitMs));
 
@@ -388,6 +413,8 @@ async function waitForCurrentPromptDelivery(params: Readonly<{
       return { kind: 'delivered', message: { ...exact.message, localId: params.localId } };
     }
     if (exact.type === 'auth_failed') throw exact.error;
+    if (exact.type === 'unhealthy') params.reportReadFailure('exact_lookup', exact.error, `unhealthy:${exact.reason}`);
+    if (exact.type === 'protocol_error') params.reportReadFailure('exact_lookup', exact.error, 'protocol_error');
     if (exact.type === 'not_found') {
       const observed = await waitForObservedUserTurn({ ...params, afterSeq: params.preAdmissionSeq, deadlineMs });
       return observed ? { kind: 'delivered', message: observed } : { kind: 'missing' };
@@ -468,6 +495,7 @@ async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Readonly<{
 async function waitForAssistantOutcomeAfterCurrentUserTurn(params: Readonly<{
   readOutcome: () => Promise<AssistantTurnOutcome>;
   deadlineMs: number;
+  reportReadFailure: ReportWaitReadFailure;
 }>): Promise<AssistantTurnOutcome> {
   // No read starts after the caller's deadline; each read is bounded by what remains of it.
   while (Date.now() < params.deadlineMs) {
@@ -476,8 +504,9 @@ async function waitForAssistantOutcomeAfterCurrentUserTurn(params: Readonly<{
       if (outcome.kind !== 'missing') {
         return outcome;
       }
-    } catch {
+    } catch (error) {
       // Missing proof is not success. Keep polling until the caller's wait budget expires.
+      params.reportReadFailure('outcome_read', error);
     }
 
     const remainingMs = params.deadlineMs - Date.now();
@@ -667,6 +696,7 @@ export async function sendSessionMessage(params: Readonly<{
   }
 
   const deadlineMs = Date.now() + params.timeoutMs;
+  const reportReadFailure = createWaitReadFailureReporter(sessionId);
   let waitSessionSnapshot = sessionTarget.rawSession;
   let currentTurnAfterSeqExclusive: number | null = null;
 
@@ -680,6 +710,7 @@ export async function sendSessionMessage(params: Readonly<{
       admittedAtMs: admission.pendingCreatedAt,
       text: params.message,
       ctx: sessionTarget.ctx,
+      reportReadFailure,
     });
     if (promptDelivery.kind === 'blocked') {
       return {
@@ -798,10 +829,15 @@ export async function sendSessionMessage(params: Readonly<{
         // interval before the deadline can be reported as a timeout: that is the caller's budget.
         if (now < nextTurnsProjectionReadAt || now >= deadlineMs) return null;
         nextTurnsProjectionReadAt = now + 500;
-        return fetchSessionTurnsProjection({ token: params.credentials.token, sessionId, timeoutMs: deadlineMs - now });
+        return fetchSessionTurnsProjection({ token: params.credentials.token, sessionId, timeoutMs: deadlineMs - now })
+          .catch((error: unknown) => {
+            if (readAuthenticationStatus(error) !== null) throw error;
+            reportReadFailure('turns_projection', error);
+            return null;
+          });
       },
     });
-    const assistantTurnOutcome = await waitForAssistantOutcomeAfterCurrentUserTurn({ readOutcome, deadlineMs });
+    const assistantTurnOutcome = await waitForAssistantOutcomeAfterCurrentUserTurn({ readOutcome, deadlineMs, reportReadFailure });
     if (assistantTurnOutcome.kind === 'failed') {
       return {
         ok: false,
