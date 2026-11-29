@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { act } from 'react-test-renderer';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createSessionFixture, standardCleanup } from '@/dev/testkit';
@@ -19,7 +20,9 @@ const { buildSessionContextFacts } = await import('@/sync/domains/session/presen
 const { createServerAccountScope } = await import('@/sync/domains/scope/serverAccountScope');
 const { createTeamAddress } = await import('@/sync/domains/teams/teamAddress');
 const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
-const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+const directoryEngine = await import('@/sync/engine/teams/teamsDirectoryEngine');
+const { resetTeamsDirectoryEngineForTests } = directoryEngine;
+const rowLookup = await import('@/sync/domains/session/listing/sessionListRowStateLookup');
 const {
     applyTeamGroupProjection,
     clearTeamsSnapshotsForServer,
@@ -210,6 +213,73 @@ describe('Session audience surface binding', () => {
             storage.setState(storage.getInitialState(), true);
         }
     });
+    it('reads only changed addresses and keeps observers for surviving audiences', async () => {
+        const serverId = await addHome('https://audience-delta.example', 'Audience delta');
+        const scope = { serverId, accountId: 'account' };
+        const address = { serverId, teamId: 'team-1' };
+        const addresses = Array.from({ length: 1_024 }, (_, index) => ({ serverId, sessionId: `delta-${index}` }));
+        const rows = addresses.map(({ sessionId }, index) => ({
+            ...createSessionFixture({ id: sessionId, serverId, access: {
+                role: 'recipient', level: 'view', capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'view' }),
+                audienceContext: { kind: 'group', teamId: address.teamId, groupId: index === 1 ? 'g2' : 'g1' },
+            } }),
+            presence: 'online' as const,
+        }));
+        storage.getState().mergeSessionListRowsForServerScope(serverId, rows);
+        for (const id of ['g1', 'g2', 'g3']) {
+            applyTeamGroupProjection({ scope, address, group: group(id), observedAt: Date.now() });
+        }
+        const observeTeam = vi.spyOn(directoryEngine, 'observeTeam');
+        const observeGroup = vi.spyOn(directoryEngine, 'observeTeamGroup');
+        const lookup = vi.spyOn(rowLookup, 'readSessionListRowForServerId');
+        const hook = await renderHook(() => useSessionAudienceContext(addresses));
+        try {
+            const firstKey = sessionAddressKey(addresses[0]!);
+            const secondKey = sessionAddressKey(addresses[1]!);
+            await waitForHomeGovernance(() => {
+                expect(hook.getCurrent().presentationsBySessionKey.get(firstKey)?.label).toBe('Group g1');
+                expect(hook.getCurrent().presentationsBySessionKey.get(secondKey)?.label).toBe('Group g2');
+            });
+            expect(observeTeam).toHaveBeenCalledTimes(1);
+            expect(observeGroup).toHaveBeenCalledTimes(2);
+            const before = hook.getCurrent().presentationsBySessionKey;
+            observeTeam.mockClear();
+            observeGroup.mockClear();
+            lookup.mockClear();
+            for (let index = 0; index < 4; index++) {
+                act(() => storage.getState().mergeSessionListRowsForServerScope(serverId, [{
+                    ...rows[0]!, thinking: index % 2 === 0, updatedAt: Date.now() + index,
+                }]));
+            }
+            const reads = lookup.mock.calls.length;
+            expect.soft(reads).toBe(4);
+            expect.soft([...new Set(lookup.mock.calls.map(call => call[2]))]).toEqual([addresses[0]!.sessionId]);
+            expect(hook.getCurrent().presentationsBySessionKey).toBe(before);
+
+            const moveFirstRow = (groupId: string) => act(() => storage.getState().mergeSessionListRowsForServerScope(serverId, [{
+                ...rows[0]!, updatedAt: Date.now() + 100,
+                access: { ...rows[0]!.access!, audienceContext: { kind: 'group', teamId: address.teamId, groupId } },
+            }]));
+            moveFirstRow('g2');
+            expect(hook.getCurrent().presentationsBySessionKey.get(firstKey)?.label).toBe('Group g2');
+            expect(hook.getCurrent().presentationsBySessionKey.get(secondKey)).toBe(before.get(secondKey));
+            console.info('[THU-08]', { rows: addresses.length, updates: 4, reads,
+                teamReplacements: observeTeam.mock.calls.length, groupReplacements: observeGroup.mock.calls.length });
+            expect.soft(observeTeam).toHaveBeenCalledTimes(0);
+            expect.soft(observeGroup).toHaveBeenCalledTimes(0);
+
+            observeGroup.mockClear();
+            moveFirstRow('g3');
+            await waitForHomeGovernance(() => expect(hook.getCurrent().presentationsBySessionKey.get(firstKey)?.label).toBe('Group g3'));
+            expect(observeGroup.mock.calls.map(call => call[2])).toEqual(['g3']);
+        } finally {
+            await hook.unmount();
+            observeTeam.mockRestore();
+            observeGroup.mockRestore();
+            lookup.mockRestore();
+            storage.setState(storage.getInitialState(), true);
+        }
+    });
     it('keeps same-ID Home labels separate and observes shared-cache renames without a card subscription', async () => {
         const homeA = await addHome('https://audience-a.example', 'A', 'viewer-a');
         const homeB = await addHome('https://audience-b.example', 'B', 'viewer-b');
@@ -251,7 +321,7 @@ describe('Session audience surface binding', () => {
             expect(hook.getCurrent().presentationsBySessionKey.get(sessionAddressKey(addresses[0]))?.label ?? null).toBe('A group');
             act(() => applyTeamGroupProjection({ scope: scopes[1], address: { serverId: homeB, teamId: 'team-1' },
                 group: teamGroupFixture({ id: 'g1', name: { kind: 'available', label: {
-                    content: { t: 'encrypted', c: 'opaque-private-group-ciphertext' }, recipientEnvelope: null,
+                    content: { t: 'encrypted', c: Buffer.alloc(48).toString('base64') }, recipientEnvelope: null,
                 } } }), observedAt: Date.now() }));
             await waitForHomeGovernance(() => expect(hook.getCurrent().presentationsBySessionKey.get(sessionAddressKey(addresses[1]))?.label ?? null).toBe(t('common.unavailable')));
             expect(hook.getCurrent().presentationsBySessionKey.get(sessionAddressKey(addresses[0]))?.label ?? null).toBe('A group');

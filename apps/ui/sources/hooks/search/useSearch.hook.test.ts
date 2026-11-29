@@ -12,6 +12,21 @@ describe('useSearch (hook)', () => {
         vi.useRealTimers();
     });
 
+    it.each(['replace', 'retry', 'unmount'] as const)('cancels the pending retry wait on %s', async (cleanup) => {
+        const search = vi.fn<() => Promise<string[]>>().mockRejectedValueOnce(new Error('offline'));
+        search.mockImplementation(() => new Promise(() => {}));
+        const { useSearch } = await import('./useSearch');
+        const hook = await renderHook(({ query }) => useSearch(query, search), { initialProps: { query: 'Ada' } });
+        await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+        expect(search).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(1);
+        if (cleanup === 'unmount') await hook.unmount();
+        else if (cleanup === 'replace') await hook.rerender({ query: '' });
+        else await act(async () => { hook.getCurrent().retry(); });
+        console.info('[THU-18 retry wait]', { cleanup, obsoleteTimers: vi.getTimerCount() });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('returns a stable error code when search fails after retries', async () => {
         const searchFn = vi.fn().mockRejectedValue(new Error('boom'));
         const { useSearch } = await import('./useSearch');

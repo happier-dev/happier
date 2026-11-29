@@ -71,8 +71,9 @@ function isAbortError(error: unknown): boolean {
 }
 
 /** Waits out a retry delay, settling at once with the abort when the caller cancels. */
-function delayUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<void> {
+export function delayUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<void> {
     if (!signal) return delay(ms).then(() => undefined);
+    if (signal.aborted) return Promise.reject(abortReason(signal));
     return new Promise<void>((resolve, reject) => {
         const onAbort = () => {
             clearTimeout(timer);

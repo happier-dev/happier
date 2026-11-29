@@ -53,7 +53,11 @@ export function useHomeAccountSearch(
             setRetryFailure(null);
             return [];
         }
-        const outcome = await searchHomeAccounts({ scope: { serverId, accountId }, query: trimmed });
+        const outcome = await searchHomeAccounts({
+            scope: { serverId, accountId },
+            query: trimmed,
+            signal: request.signal,
+        });
         if (!request.isCurrent()) return [];
         if (outcome.kind === 'failed') {
             // A Home that could not be reached is worth asking again, so the

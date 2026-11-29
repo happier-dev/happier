@@ -422,9 +422,11 @@ export function getHomeAccount(params: Readonly<{
 export function searchHomeAccounts(params: Readonly<{
     scope: ServerAccountScope;
     query: string;
+    signal?: AbortSignal;
 }>): Promise<HomeGovernanceQueryOutcome<HomeAccountSearchResultV1>> {
     return query({
         scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
         actionId: 'home.accounts.search',
         input: { query: params.query.trim(), scope: { kind: 'home' } },
         parse: (value) => HomeAccountSearchResultV1Schema.safeParse(value),
