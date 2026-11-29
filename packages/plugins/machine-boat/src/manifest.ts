@@ -155,7 +155,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
   ], optional: [] },
   systemTools: { 'ssh-keyscan': { title: 'OpenSSH host key scanner', executableNames: ['ssh-keyscan'] } },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Boat account', ui: { category: 'cloud-machines' }, authentication: {
+    declaration: { title: 'Boat account', ui: { category: 'cloud-machines', shortName: 'Boat' }, authentication: {
       account: defaults.execution.account, defaultModeId: 'token', modes: [{
       id: 'token', kind: 'manual', title: 'API key', apiKey: true, outcomeReconciliation: 'none',
       setup: { url: 'https://boat.dev/dashboard', createKeyTitle: 'Open Boat dashboard',

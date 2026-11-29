@@ -51,7 +51,7 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders', 'environment'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Railway account', ui: { category: 'cloud-machines' }, authentication: {
+    declaration: { title: 'Railway account', ui: { category: 'cloud-machines', shortName: 'Railway' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
         id: 'oauth', title: 'Sign in with Railway', kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
         browserReachability: 'unreachable',

@@ -2020,9 +2020,8 @@ const ConnectedAccountServiceController = React.memo(
             },
         } : null;
         // A browser sign-in leads with where it goes (lab journey-deploy A2b): the service's mark and name, then what
-        // happens there; the primary alone says "Continue on <service>" (DR4 D22: the row never repeats its label).
+        // happens there; the primary alone says "Continue on <site>" (DR4 D22: the row never repeats its label).
         // A code sign-in keeps its one line.
-        const continueOn = t('connectedServicesSettings.setupContinueOn', { service: title });
         const methodStart = startPrimary && startableMode ? startableMode.kind === 'oauthAuthorizationCode' ? (
             <>
                 <ConnectedServiceBrowserHandoff
@@ -2032,7 +2031,13 @@ const ConnectedAccountServiceController = React.memo(
                         ? 'connectedServicesSettings.setupStartBrowserPaste' : 'connectedServicesSettings.setupStartBrowser')}
                 />
                 <ConnectedServiceSetupFlowActions onCancel={panelCancel}
-                    primary={{ ...startPrimary, label: continueOn, opensOutside: true }} />
+                    primary={{
+                        ...startPrimary,
+                        label: t('connectedServicesSettings.setupContinueOn', {
+                            service: description?.descriptor.ui?.shortName ?? registryEntry?.shortName ?? title,
+                        }),
+                        opensOutside: true,
+                    }} />
             </>
         ) : (
             <ConnectedServiceSetupFlowActions

@@ -309,6 +309,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 id: next.service.localId, serviceId, pluginId: next.service.pluginId,
                 title: 'Acme Work', provenance: 'external', sourceKind: 'installed',
                 authentication: next.descriptor.authentication, capabilities: [],
+                ...(next.descriptor.ui ? { ui: next.descriptor.ui } : {}),
                 availability: { state: 'available', reason: 'resolved' }, diagnostics: [],
             }],
         }, captureActiveServerAccountScopeLifetime());
@@ -3129,14 +3130,18 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(authenticationCommands).toContainEqual({ operation: 'continueConnect', attemptId: 'attempt-1', expectedConfigurationRevision: 'config-2' });
     });
 
-    it('leads a browser sign-in with where it goes, and only the primary says Continue on', async () => {
-        installDescription({ ...described, descriptor: { ...described.descriptor, authentication: { defaultModeId: 'oauth', modes: [
+    it.each([
+        { shortName: 'Acme', expectedName: 'Acme' },
+        { shortName: undefined, expectedName: 'Acme Work' },
+    ])('names the browser sign-in destination $expectedName only on the primary action', async ({ shortName, expectedName }) => {
+        installDescription({ ...described, descriptor: { ...described.descriptor, ui: shortName ? { shortName } : undefined, authentication: { defaultModeId: 'oauth', modes: [
             { id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'http://127.0.0.1:4000/auth/callback', pkce: 'required', outcomeReconciliation: 'none' },
         ] } } });
         const screen = await renderScreen(element());
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:browser-handoff')).not.toBeNull());
         // The handoff row names the service; its label is said once, by the primary.
         expect(screen.getTextContent().split('connectedServicesSettings.setupContinueOn')).toHaveLength(2);
+        expect(screen.getTextContent()).toContain(`connectedServicesSettings.setupContinueOn(service=${expectedName})`);
         expect(screen.getTextContent()).toContain('connectedServicesSettings.setupStartBrowser');
         expect(authenticationCommands).toEqual([]);
         await screen.unmount();
