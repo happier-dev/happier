@@ -11,6 +11,26 @@ import {
   resolveWorkspaceBundlesFromPackageJson,
 } from '../dist/workspaces/index.js';
 
+test('CLI dist manifests validate closures beyond five thousand runtime modules', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-cli-large-dist-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const entrypoint = join(root, 'index.mjs');
+  const dependencies = Array.from({ length: 5_000 }, (_, index) => `chunk-${index}.mjs`);
+  for (const dependency of dependencies) {
+    writeFileSync(join(root, dependency), 'export {};\n');
+  }
+  writeFileSync(entrypoint, dependencies.map((dependency) => `import "./${dependency}";\n`).join(''));
+
+  const { manifest } = cliDistBuildManifest.writeCliDistBuildManifest(entrypoint);
+  assert.equal(manifest.fileCount, dependencies.length + 1);
+  const verified = cliDistBuildManifest.readCliDistBuildManifest(entrypoint);
+  assert.equal(verified.ok, true);
+  assert.deepEqual(verified.manifest, manifest);
+  assert.equal(cliDistBuildManifest.readCliDistClosure(entrypoint, { maxFiles: 5_000 }).reason,
+    'closure_limit_exceeded:5000');
+  assert.equal(cliDistBuildManifest.readCliDistClosure(entrypoint, { maxFiles: manifest.fileCount }).ok, true);
+});
+
 test('CLI dist dependency extraction ignores generated module source after a regular expression literal', () => {
   const emittedScaffoldChunk = String.raw`
 const quotePattern = /["']/;

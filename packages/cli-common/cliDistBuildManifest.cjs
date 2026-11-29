@@ -6,7 +6,6 @@ const { dirname, isAbsolute, join, relative, resolve, sep } = require('node:path
 
 const CLI_DIST_BUILD_MANIFEST = '.build-manifest.json';
 const CLI_DIST_BUILD_MANIFEST_TOOL_VERSION = '2';
-const DEFAULT_MAX_FILES = 5_000;
 
 function canStartRegularExpression(source, slashIndex) {
   let index = slashIndex - 1;
@@ -195,16 +194,15 @@ function resolveRelativeImport(rootDir, workspacePackageNames, fromFilePath, spe
 }
 
 function normalizeMaxFiles(value) {
-  const parsed = Number(value ?? DEFAULT_MAX_FILES);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_FILES;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 function collectRuntimeModuleFiles(rootDir) {
   const files = [];
   const directories = [rootDir];
 
-  while (directories.length > 0) {
-    const directoryPath = directories.shift();
+  for (const directoryPath of directories) {
     let entries;
     try {
       entries = readdirSync(directoryPath, { withFileTypes: true });
@@ -246,8 +244,9 @@ function readCliDistClosure(entrypoint, options = {}) {
   }
   if (!queue.includes(normalizedEntrypoint)) queue.unshift(normalizedEntrypoint);
 
-  while (queue.length > 0) {
-    if (files.length >= maxFiles) {
+  for (const filePath of queue) {
+    if (seen.has(filePath)) continue;
+    if (maxFiles !== null && files.length >= maxFiles) {
       return {
         ok: false,
         reason: `closure_limit_exceeded:${maxFiles}`,
@@ -257,8 +256,6 @@ function readCliDistClosure(entrypoint, options = {}) {
       };
     }
 
-    const filePath = queue.shift();
-    if (!filePath || seen.has(filePath)) continue;
     seen.add(filePath);
     files.push(filePath);
 
