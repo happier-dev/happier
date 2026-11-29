@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -26,7 +26,10 @@ function result(exitCode = 0): PluginProcessResult {
   return { termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } }, stdout: new Uint8Array(),
     stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
-async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' = 'success', preparedBundle = workerBundle) {
+async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
+  const extraAssets = Array.from({ length: missingAssetCount }, (_, index) => ({
+    path: `asset-${index}.txt`, hash: index.toString(16).padStart(32, '0'), contentType: 'text/plain',
+  }));
   const root = await mkdtemp(join(tmpdir(), 'pages-upload-'));
   const sourceRoot = join(root, 'approved');
   await mkdir(sourceRoot);
@@ -55,9 +58,14 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
       const outputDirectory = mode === 'monorepo' ? 'apps/web/public' : 'public';
       await mkdir(join(scratch, 'project', outputDirectory), { recursive: true });
       await writeFile(join(scratch, 'project', outputDirectory, 'binary.bin'), binary);
+      for (const asset of extraAssets) {
+        const path = join(scratch, 'project', outputDirectory, asset.path);
+        await writeFile(path, asset.path);
+        if (largeAssetBytes && asset !== extraAssets.at(-1)) await truncate(path, largeAssetBytes);
+      }
       await writeFile(join(scratch, '_worker.bundle'), preparedBundle);
       await writeFile(join(scratch, 'metadata.json'), JSON.stringify({ outputDirectory,
-        assets: [{ path: 'binary.bin', hash: 'pinned-vendor-hash', contentType: 'application/octet-stream' }],
+        assets: [{ path: 'binary.bin', hash: 'pinned-vendor-hash', contentType: 'application/octet-stream' }, ...extraAssets],
         multipartFiles: [{ name: '_worker.bundle', path: '_worker.bundle', contentType: 'multipart/form-data; boundary=vendor-bundle' }],
         multipartFields: { wrangler_config_hash: 'native-config-hash', pages_build_output_dir: 'public' } }));
       return result();
@@ -83,7 +91,7 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
     }
     let value: unknown = null;
     if (path.endsWith('/upload-token')) value = { jwt: 'private-upload-jwt' };
-    else if (path.endsWith('/check-missing')) value = mode === 'cached' ? [] : ['pinned-vendor-hash'];
+    else if (path.endsWith('/check-missing')) value = mode === 'cached' ? [] : extraAssets.length ? extraAssets.map(asset => asset.hash) : ['pinned-vendor-hash'];
     else if (path.endsWith('/deployments') || path.endsWith('/deployment-exact')) {
       if (mode === 'lostCreate' && request.method === 'POST') throw new Error('private-provider-detail');
       if (mode === 'observeLost' && request.method === 'GET') throw new Error('private-provider-detail');
@@ -135,6 +143,35 @@ it('uploads only pinned-container output with project JWT missing-assets/hash ma
     expect([...form.keys()]).not.toContain('env_vars');
     expect(new TextDecoder().decode(create.body)).not.toContain('PRIVATE');
     expect(h.disposeProcess).toHaveBeenCalledOnce();
+  } finally { await h.dispose(); }
+});
+
+it('uploads a cold set of small Pages assets in one request and keeps cached assets in the manifest', async () => {
+  const h = await fixture('success', workerBundle, 64);
+  try {
+    expect(await h.invoke()).toMatchObject({ state: 'succeeded', providerDeploymentId: 'deployment-exact' });
+    const uploads = h.requests.filter(request => request.url.endsWith('/assets/upload'));
+    expect(uploads).toHaveLength(1);
+    const items: unknown = JSON.parse(new TextDecoder().decode(uploads[0]?.body));
+    expect(items).toEqual(Array.from({ length: 64 }, (_, index) => ({
+      key: index.toString(16).padStart(32, '0'), value: Buffer.from(`asset-${index}.txt`).toString('base64'),
+      base64: true, metadata: { contentType: 'text/plain' },
+    })));
+    const deployment = h.requests.find(request => request.method === 'POST' && request.url.endsWith('/deployments'));
+    expect(new TextDecoder().decode(deployment?.body)).toContain('"/binary.bin":"pinned-vendor-hash"');
+  } finally { await h.dispose(); }
+});
+
+it('splits Pages uploads after a full byte bucket and publishes once', async () => {
+  const h = await fixture('success', workerBundle, 3, 20 * 1024 * 1024);
+  try {
+    expect(await h.invoke()).toMatchObject({ state: 'succeeded', providerDeploymentId: 'deployment-exact' });
+    const uploads = h.requests.filter(request => request.url.endsWith('/assets/upload'));
+    expect(uploads.map(request => {
+      const items = JSON.parse(new TextDecoder().decode(request.body)) as { key: string }[];
+      return items.map(item => item.key);
+    })).toEqual([[0, 1], [2]].map(bucket => bucket.map(index => index.toString(16).padStart(32, '0'))));
+    expect(h.requests.filter(request => request.method === 'POST' && request.url.endsWith('/deployments'))).toHaveLength(1);
   } finally { await h.dispose(); }
 });
 

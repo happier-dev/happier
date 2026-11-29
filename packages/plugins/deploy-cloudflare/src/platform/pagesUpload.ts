@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetRoleResultV1ProtocolSchema as output,
   PluginError, type DeploymentTargetUploadDeployInputV1, type JsonValue, type PluginInvocationContext,
@@ -11,6 +11,10 @@ import { observePagesDeployment } from './pages.js';
 import { createPagesDeployment, pagesBranch, pagesResult } from './pagesDeploy.js';
 import { preparePagesBuild } from './pagesBuild.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
+
+// Wrangler 4.156.0 bounds Pages buckets by raw asset bytes and file count.
+const maxBucketBytes = 40 * 1024 * 1024;
+const maxBucketFiles = 2000;
 
 async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInputV1, PagesSelection>, context: PluginInvocationContext): Promise<DeploymentTargetRoleResultV1> {
   const io = { http: context.services.http, signal: context.signal, now: () => Date.now() };
@@ -41,13 +45,24 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
     throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'send' } });
   }
   const needed = new Set(missing.value as string[]);
-  // One reconstructible hashed asset per request keeps memory proportional to the
-  // actual file, rather than buffering the complete build in an upload batch.
+  let batch: Array<{ key: string; value: string; base64: true; metadata: { contentType: string } }> = [];
+  let batchBytes = 0;
   for (const asset of prepared.assets) {
     if (!needed.delete(asset.hash)) continue;
-    const bytes = await readFile(join(prepared.outputPath, asset.path), { signal: context.signal });
-    const uploaded = await requestPagesAssets(io, 'upload', jwt, [{ key: asset.hash, value: bytes.toString('base64'),
-      base64: true, metadata: { contentType: asset.contentType } }]);
+    const path = join(prepared.outputPath, asset.path);
+    const { size } = await stat(path);
+    if (batch.length && (batchBytes + size > maxBucketBytes || batch.length === maxBucketFiles)) {
+      const uploaded = await requestPagesAssets(io, 'upload', jwt, batch);
+      if ('code' in uploaded) return pagesResult(uploaded);
+      batch = [];
+      batchBytes = 0;
+    }
+    const bytes = await readFile(path, { signal: context.signal });
+    batch.push({ key: asset.hash, value: bytes.toString('base64'), base64: true, metadata: { contentType: asset.contentType } });
+    batchBytes += bytes.byteLength;
+  }
+  if (batch.length) {
+    const uploaded = await requestPagesAssets(io, 'upload', jwt, batch);
     if ('code' in uploaded) return pagesResult(uploaded);
   }
   const registered = await requestPagesAssets(io, 'upsert-hashes', jwt, { hashes });

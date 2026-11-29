@@ -825,7 +825,8 @@ In 0.3 development, choosing the Cloudflare Workers or Pages target fixes the pr
 
 In 0.3 development, the Environment draft uses that same platform editor for Vercel, Cloudflare and other declared runtime targets before Save. Check reads the provider without requiring an Environment to exist. The UI and agents use the read-only Target Check Action to report whether another saved Environment is already linked to the same provider scope. Check uses the selected Source and reads matching target-link Artifacts under the requesting Account. A delegated Check uses the same target-link inventory admission as Create, scoped to the signed Source owner and selected contribution. Check carries only read authority. After the creation review, Create saves the Environment and passes the exact inspected provider content to the existing target-link Action. A refused link preserves the created Environment and opens its Settings for recovery. The draft and saved Permissions page share the existing deployer controls: managers, members, or chosen people and Groups from the Source's owner and shared audience. Shared Teams use the existing member and Group picker; a directly shared Account or Group can be chosen without expanding its access. Production protection remains a separate choice; Source audience admission still owns which principals can be selected.
 
-Cloudflare Pages Direct Upload accepts the provider's `success: true` asset-upload
+In unreleased 0.3 source, Cloudflare Pages Direct Upload sends missing assets in
+size-bounded batches before registering hashes and creating the deployment. It accepts the provider's `success: true` asset-upload
 and hash-registration acknowledgements without a `result` field. Data-bearing
 responses still require `result`. An explicit provider rejection remains
 `provider_request_failed`; a lost or malformed mutation response remains
