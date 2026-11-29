@@ -58,6 +58,7 @@ import { WorkbenchProvider } from '../hooks.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
 import { databaseTargetKey, useWorkbenchMount } from './mount.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
+import { RowFilters } from './RowFilters.js';
 import { renderSurface as renderRail } from './DatabaseRailTab.js';
 import { WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { encodeWorkbenchRootSubPath } from './subPath.js';
@@ -481,6 +482,34 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('invoices')).toBeTruthy();
       const reads = executeAction.mock.calls.filter(([request]) => request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)).length;
       expect({ reads, subscriptions: subscriptions?.() }).toEqual({ reads: 1, subscriptions: 1 });
+    } finally { await fixture.dispose(); }
+  });
+
+  it('prepares filter operators only when the grid opens its Filter control', async () => {
+    const prepareOperator = vi.fn();
+    function Filters(context: RenderContext) {
+      const environment = projectHappierUiEnvironment(context.surface);
+      return <HappierUiEnvironmentProvider environment={{ ...environment, localization: {
+        ...environment.localization,
+        translate: ((key, fallback, values) => {
+          if (key === 'plugins.database.filter.is') prepareOperator();
+          return environment.localization.translate(key, fallback, values);
+        }) satisfies typeof environment.localization.translate,
+      } }}>
+        <RowFilters columns={[{ name: 'total', typeLabel: 'numeric', kind: 'number' }]} conditions={undefined} onChange={() => {}} />
+      </HappierUiEnvironmentProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'filters-cost', mountNonce: 'filters-cost' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: defineUiSurface(Filters),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    });
+    try {
+      const trigger = await fixture.getByRole('button', { name: 'Filter' });
+      const closedPreparations = prepareOperator.mock.calls.length;
+      expect(closedPreparations).toBe(0);
+      await fixture.press(trigger);
+      expect(prepareOperator.mock.calls.length).toBeGreaterThan(closedPreparations);
     } finally { await fixture.dispose(); }
   });
 

@@ -152,7 +152,7 @@ export function RowFilters(
   }>,
 ) {
   const translate = usePluginTranslation();
-  const leaves = filterLeaves(props.conditions);
+  const leaves = React.useMemo(() => filterLeaves(props.conditions), [props.conditions]);
   const tokens = React.useMemo(
     () =>
       leaves.map((leaf, index) => ({
@@ -202,9 +202,9 @@ function FilterAdder(
   const translate = usePluginTranslation();
   const [open, setOpen] = React.useState(false);
   const [columnName, setColumnName] = React.useState<string | null>(null);
-  const column =
-    props.columns.find((candidate) => candidate.name === columnName) ??
-    props.columns[0];
+  const column = open
+    ? (props.columns.find((candidate) => candidate.name === columnName) ?? props.columns[0])
+    : undefined;
   const operators = column ? operatorsFor(column.kind, translate) : [];
   const [operator, setOperator] = React.useState<Operator | null>(null);
   const chosen =
@@ -250,7 +250,7 @@ function FilterAdder(
       triggerAppearance="control"
       triggerSize="small"
     >
-      <Stack gap="small">
+      {open ? <Stack gap="small">
         <Select
           label={translate('plugins.database.filter.column', 'Column')}
           presentation="field"
@@ -295,7 +295,7 @@ function FilterAdder(
           disabled={!ready}
           onPress={add}
         />
-      </Stack>
+      </Stack> : null}
     </Popover>
   );
 }
