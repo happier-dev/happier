@@ -48,9 +48,9 @@ export type WorkspaceSyncRelationshipPreparation = Readonly<{
 export type WorkspaceSyncRequesterTarget = Readonly<{
   /** The admitted ingress context the prepare carries. */
   context: RpcHandlerContext;
-  admittedTarget: Readonly<{ machineId: string; rootPath: string; targetManaged?: Pick<ManagedWorkspaceRefV2, 'managedId' | 'controller'> }>;
+  admittedTarget?: Readonly<{ machineId: string; rootPath: string; targetManaged?: Pick<ManagedWorkspaceRefV2, 'managedId' | 'controller'> }>;
   /** Home-proven TARGET installation; both releases address it. */
-  physicalEndpoint: MachineInstallationPublicIdentityV1;
+  physicalEndpoint?: MachineInstallationPublicIdentityV1;
   /** The installed SOURCE writer's release context for that endpoint. */
   cleanupContext: RpcHandlerContext;
 }>;

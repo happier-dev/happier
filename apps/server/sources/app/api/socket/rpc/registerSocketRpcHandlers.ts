@@ -2081,11 +2081,19 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
             }
             const signedHandoff = verifiedExternalAction?.binding.handoffAdmission;
+            const handoffTarget = signedHandoff && machinePrefix === signedHandoff.targetMachineId
+                ? { machineId: signedHandoff.targetMachineId, installationId: signedHandoff.targetInstallationId } : undefined;
+            const isHandoffTargetRoot = Boolean(handoffTarget && verifiedExternalAction
+                && verifiedExternalAction.binding.actionId === 'session.handoff'
+                && !verifiedExternalAction.binding.handoffContinuation
+                && verifiedExternalAction.binding.machineId === signedHandoff.sourceMachineId
+                && verifiedExternalAction.binding.installationId === signedHandoff.sourceInstallationId);
             const isHandoffCurrent = machinePrefix && signedHandoff && verifiedExternalAction
-                && verifiedExternalAction.binding.machineId === machinePrefix
-                && resolveMachineRpcExternalActionEffectV1(method.slice(machinePrefix.length + 1), verifiedExternalAction.binding)
+                && (verifiedExternalAction.binding.machineId === machinePrefix || isHandoffTargetRoot)
+                && resolveMachineRpcExternalActionEffectV1(method.slice(machinePrefix.length + 1), verifiedExternalAction.binding,
+                    isHandoffTargetRoot ? handoffTarget : undefined)
                     === verifiedExternalAction.effectActionId
-                ? async () => Boolean(await readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding)) : undefined;
+                ? async () => Boolean(await readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding, machinePrefix)) : undefined;
             if (isHandoffCurrent && !await isHandoffCurrent()) {
                 callback?.(buildForbiddenRpcResponse());
                 return;
@@ -2379,7 +2387,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     const managedTarget = rpcMethod === MANAGED_ACTIVITY_READ_RPC_METHOD ? ManagedActivityReadRequestV1Schema.safeParse(callParams)
                         : rpcMethod === MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD ? ManagedAdmissionDrainConfirmRequestV1Schema.safeParse(callParams) : null;
                     const readScopedAdmission = isHandoffCurrent && verifiedExternalAction
-                        ? () => readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding)
+                        ? () => readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding, machinePrefix)
                         : managedTarget?.success ? () => inReadSnapshot(tx => resolveManagedGuestActivityAdmissionInTx(tx, {
                         actorAccountId, machineId: machinePrefix, rpcMethod, target: managedTarget.data, requireOnline,
                     })) : undefined;

@@ -1004,16 +1004,40 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       }
       return await runtime.openRootedAgent(request);
     },
-    callMachineRpc: async (request) => await factories.callMachineRpc({
-      credentials: input.credentials,
-      machineId: request.machineId,
-      method: request.method,
-      request: request.request,
-      ...(request.operationContext ? { operationContext: request.operationContext } : {}),
-      // Target phases follow Workspace Sync custody and caller cancellation.
-      timeoutMs: null,
-      ...(request.signal ? { signal: request.signal } : {}),
-    }),
+    callMachineRpc: async (request) => {
+      const handoffRoot = request.operationContext?.externalActionExecutionAuthorization;
+      const isBootstrapMethod = request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
+        || request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE;
+      const handoffInstallation = isBootstrapMethod && handoffRoot?.binding.actionId === 'session.handoff'
+        && !handoffRoot.binding.handoffContinuation
+        && handoffRoot.binding.handoffAdmission?.sourceMachineId === input.localMachineId
+        && handoffRoot.binding.handoffAdmission?.targetMachineId === request.machineId
+        ? readInstallationIdentityIfExistsSync() : null;
+      const externalAction = handoffInstallation && handoffRoot
+        && handoffInstallation.installationId === handoffRoot.binding.installationId
+        && handoffInstallation.installationId === handoffRoot.binding.handoffAdmission!.sourceInstallationId
+        ? {
+            context: {
+              ...request.operationContext,
+              externalActionExecutionAuthorization: handoffRoot,
+              externalActionTarget: handoffRoot.binding.target,
+            },
+            effectActionId: 'session.handoff.prepare_target',
+            installationId: handoffInstallation.installationId,
+            privateKey: handoffInstallation.privateKey,
+          } : undefined;
+      return await factories.callMachineRpc({
+        credentials: input.credentials,
+        machineId: request.machineId,
+        method: request.method,
+        request: request.request,
+        ...(request.operationContext ? { operationContext: request.operationContext } : {}),
+        ...(externalAction ? { externalAction } : {}),
+        // Target phases follow Workspace Sync custody and caller cancellation.
+        timeoutMs: null,
+        ...(request.signal ? { signal: request.signal } : {}),
+      });
+    },
   };
   const targetAuthority = factories.createTargetAuthority(targetAuthorityDependencies);
 
@@ -2047,7 +2071,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         targetMachineId: target.machineId, targetRootPath: target.rootPath,
         ...(target.targetManaged ? { targetManaged: target.targetManaged } : {}),
         reason,
-        ...(!holder && requesterTarget ? { physicalEndpoint: requesterTarget.physicalEndpoint, context: requesterTarget.cleanupContext } : {}),
+        ...(!holder && requesterTarget ? {
+          ...(requesterTarget.physicalEndpoint ? { physicalEndpoint: requesterTarget.physicalEndpoint } : {}),
+          context: requesterTarget.cleanupContext,
+        } : {}),
       });
     };
     let siblingCaptureChanged = false;
@@ -2095,8 +2122,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       ...(!retained ? {
         prepareRequesterTarget: async (relationship, requester) => {
           const target = resolveRelationshipBootstrapTarget(factories.getProjectSnapshot(), relationship, semanticServerId);
-          if (requester.context.callerInputAuthorization?.binding.actionId !== 'projects.open'
-            || target.machineId === input.localMachineId) return undefined;
+          if (target.machineId === input.localMachineId) return undefined;
+          const handoffRoot = requester.context.localActionContext?.externalActionExecutionAuthorization;
+          if (handoffRoot?.binding.actionId === 'session.handoff' && !handoffRoot.binding.handoffContinuation
+            && handoffRoot.binding.handoffAdmission?.targetMachineId === target.machineId) {
+            return { context: requester.context, cleanupContext: requester.context };
+          }
+          if (requester.context.callerInputAuthorization?.binding.actionId !== 'projects.open') return undefined;
           const admittedTarget = { machineId: target.machineId, rootPath: target.rootPath,
             ...(target.targetManaged ? { targetManaged: target.targetManaged } : {}) };
           const cleanup = await qualifyRequesterTargetCleanup(requester.context, admittedTarget, relationship.relationshipId,
@@ -2159,7 +2191,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       owner: { kind: 'relationship', relationshipId: relationship.relationshipId },
       ...(preparation?.transient || retained || admitted ? { transientRelationship: relationship } : {}),
       targetWorkspaceRefId: target.workspaceRefId, targetMachineId: target.machineId,
-      ...(requesterTarget ? { admittedTarget: requesterTarget.admittedTarget }
+      ...(requesterTarget?.admittedTarget ? { admittedTarget: requesterTarget.admittedTarget }
         : admitted && !retained ? { admittedTarget: { machineId: target.machineId, rootPath: target.rootPath, ...(target.targetManaged ? { targetManaged: target.targetManaged } : {}) } } : {}),
       endpointRole: target.endpointRole, policyDigest: relationship.contentPolicy.policyDigest, createIfMissing: true,
       ...(preparation ? { targetBootstrap: preparation.targetBootstrap } : {}),
@@ -2173,7 +2205,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     } satisfies Parameters<typeof targetAuthority.prepareBootstrapAtTarget>[0];
     const prepared = await selectWorkspaceSyncTargetDriver(targetDriverDeps(), retained, target.machineId).prepareBootstrap({
       prepare, relationship, target,
-      ...(requesterTarget ? { context: requesterTarget.context, expectedPhysicalEndpoint: requesterTarget.physicalEndpoint } : {}),
+      ...(requesterTarget ? { context: requesterTarget.context, ...(requesterTarget.physicalEndpoint ? { expectedPhysicalEndpoint: requesterTarget.physicalEndpoint } : {}) } : {}),
     });
     return prepared.ownershipHandles ? { ownershipHandles: prepared.ownershipHandles } : undefined;
   };

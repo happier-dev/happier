@@ -1402,11 +1402,17 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
     || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
     || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE) {
     const admission = binding?.handoffAdmission;
-    return binding?.actionId === 'session.handoff.prepare_target' && binding.handoffContinuation
+    const isContinuation = binding?.actionId === 'session.handoff.prepare_target' && binding.handoffContinuation
       && admission && binding.machineId === admission.targetMachineId
       && binding.installationId === admission.targetInstallationId
-      && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
-      ? 'session.handoff.prepare_target' : null;
+      && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId;
+    const isAcceptedRoot = method !== RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
+      && selectedTarget && binding?.actionId === 'session.handoff' && !binding.handoffContinuation
+      && admission && binding.machineId === admission.sourceMachineId
+      && binding.installationId === admission.sourceInstallationId
+      && selectedTarget.machineId === admission.targetMachineId
+      && selectedTarget.installationId === admission.targetInstallationId;
+    return isContinuation || isAcceptedRoot ? 'session.handoff.prepare_target' : null;
   }
   if (method !== RPC_METHODS.SPAWN_HAPPY_SESSION && method !== RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) return null;
   const admission = binding?.handoffAdmission;

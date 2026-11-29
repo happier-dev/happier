@@ -715,7 +715,12 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
             ? { verifyMachineAdmissionCurrent: hostInput.context.verifyMachineAdmissionCurrent } : {}),
           ...(Object.keys(localActionContext).length > 0 ? { localActionContext } : {}),
         };
-      })() } : {}),
+      })() } : root?.binding.actionId === 'session.handoff' && !root.binding.handoffContinuation
+        && root.binding.handoffAdmission?.targetMachineId === targetMachineId
+        ? { workspaceSyncContext: {
+            signal: hostInput.signal,
+            localActionContext: { externalActionExecutionAuthorization: root },
+          } } : {}),
       ...(hostInput.localPreparation && targetMachineId === hostInput.localPreparation.machineId
         && !hostInput.context?.externalActionExecutionAuthorization
         ? { wait: (signal: AbortSignal, status: SessionHandoffStatus) => hostInput.localPreparation!.waitForChange(status, signal) }

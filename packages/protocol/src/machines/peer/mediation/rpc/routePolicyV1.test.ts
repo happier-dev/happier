@@ -607,6 +607,39 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolveMachineRpcExternalActionEffectV1(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE, binding)).toBeNull();
   });
 
+  it('projects Home-minted session.handoff source roots onto target bootstrap prepare/release while keeping replacement preflight continuation-only and raw RPCs custodian_only', async () => {
+    const { resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    const sourceRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-handoff-root', binding: {
+      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: `srv_${'a'.repeat(32)}`,
+      machineId: 'original-source', installationId: 'source-installation', custodianAccountId: 'requester',
+      actionId: 'session.handoff', requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'original-source' },
+      handoffAdmission: { sessionId: 'moved-session', sourceMachineId: 'original-source', targetMachineId: 'shared-target-child',
+        sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
+    } }).binding;
+    const selectedTarget = { machineId: 'shared-target-child', installationId: 'target-installation' };
+    for (const method of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE]) {
+      expect(resolveMachineRpcRoutePolicy(method).sharedMachineAccess).toBe('custodian_only');
+      expect(resolveMachineRpcExternalActionEffectV1(method)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, sourceRoot, selectedTarget)).toBe('session.handoff.prepare_target');
+      expect(resolveMachineRpcExternalActionEffectV1(method, sourceRoot)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, sourceRoot, { ...selectedTarget, machineId: 'foreign-target' })).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, sourceRoot, { ...selectedTarget, installationId: 'wrong-target-installation' })).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, { ...sourceRoot, handoffAdmission: undefined }, selectedTarget)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, { ...sourceRoot, machineId: 'foreign-source' }, selectedTarget)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, { ...sourceRoot, installationId: 'wrong-source-installation' }, selectedTarget)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, {
+        ...sourceRoot,
+        handoffContinuation: { rootRequestId: 'original-request', rootRequestEnvelopeDigest: 'a'.repeat(43), handoffId: 'accepted-handoff' },
+      }, selectedTarget)).toBeNull();
+    }
+    expect(resolveMachineRpcExternalActionEffectV1(
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, sourceRoot, selectedTarget,
+    )).toBeNull();
+  });
+
   it('maps native approved replay only to the exact fresh reviewer decision root', async () => {
     const protocol = await import('./routePolicyV1');
     const resolve = Reflect.get(protocol, 'resolveMachineRpcExternalActionEffectV1') as (method: string, binding: unknown) => string | null;

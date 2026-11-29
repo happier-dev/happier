@@ -4063,6 +4063,7 @@ export function createWorkspaceSyncTargetAuthority(
         machineId: admittedMachineId,
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
         request: wireRequest,
+        ...(context?.localActionContext ? { operationContext: context.localActionContext } : {}),
         ...(request.signal ? { signal: request.signal } : {}),
       })));
     },
@@ -4109,6 +4110,7 @@ export function createWorkspaceSyncTargetAuthority(
         machineId: admittedMachineId,
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE,
         request: wireRequest,
+        ...(context?.localActionContext ? { operationContext: context.localActionContext } : {}),
         ...(request.signal ? { signal: request.signal } : {}),
       });
       assertResultOk(result);

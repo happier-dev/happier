@@ -664,8 +664,10 @@ function parseExternalActionEffectAction(binding: ExternalActionExecutionAuthori
     return (isDocDiscussionEffect(binding.actionId, actionId) || isDocReadEffect(binding.actionId, actionId)
         || isSecondOpinionEffect(binding.actionId, actionId))
         ? SignedRootActionIdSchema.safeParse(actionId)
-        : binding.handoffContinuation && binding.handoffAdmission && binding.actionId === actionId
-        && isOriginalAccountHandoffAction(actionId)
+        : (binding.handoffContinuation && binding.handoffAdmission && binding.actionId === actionId
+            && isOriginalAccountHandoffAction(actionId)
+            || binding.actionId === 'session.handoff' && !binding.handoffContinuation && !binding.handoffPreflight
+            && binding.handoffAdmission && actionId === 'session.handoff.prepare_target')
         ? ActionIdSchema.safeParse(actionId)
         : 'authentication' in binding && (binding.authentication.kind === 'account'
             || binding.authentication.kind === 'terminal' && isOriginalTerminalExecutionAction(actionId, binding)
@@ -6719,6 +6721,19 @@ export async function verifyExternalActionMachineRpcExecution(
     if (!('authentication' in binding) && isOrdinaryMachineSetupNativeActionIdV1(binding.actionId)
         && resolveMachineRpcExternalActionEffectV1(request.method.slice(separator + 1), binding,
             { machineId: binding.machineId, installationId: binding.installationId }) !== execution.effectActionId) return null;
+    const handoffTargetBootstrapMethod = separator > 0 && binding.actionId === 'session.handoff'
+        && !binding.handoffContinuation && !binding.handoffPreflight && binding.handoffAdmission
+        && request.method.slice(0, separator) === binding.handoffAdmission.targetMachineId
+        && (request.method.slice(separator + 1) === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
+            || request.method.slice(separator + 1) === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE)
+        && (request.event === undefined || request.event === SOCKET_RPC_EVENTS.CALL)
+        ? request.method.slice(separator + 1) : null;
+    const handoffTargetBootstrapPurpose = handoffTargetBootstrapMethod !== null
+        && execution.effectActionId === 'session.handoff.prepare_target'
+        && resolveMachineRpcExternalActionEffectV1(handoffTargetBootstrapMethod, binding, {
+            machineId: binding.handoffAdmission!.targetMachineId,
+            installationId: binding.handoffAdmission!.targetInstallationId,
+        }) === execution.effectActionId;
     if ('authentication' in binding || binding.handoffContinuation || binding.handoffPreflight) {
         const prefix = `${workflowSessionTarget?.sessionId ?? sessionRpcTarget?.sessionId ?? binding.machineId}:`;
         const method = managedGuestActivity && guestMethod ? guestMethod
@@ -6736,7 +6751,7 @@ export async function verifyExternalActionMachineRpcExecution(
                     machineId: request.method.slice(0, Math.max(separator, 0)), installationId: execution.installationId,
                 }, execution.reviewedChild)
                 : resolveMachineRpcExternalActionEffectV1(method, binding);
-        if (!transitionPurpose && !refineInputPurpose && !readinessPurpose && !prepareInputPurpose && !nestedRunStartPurpose && !projectPrepareReviewPurpose && !reviewScmPreparationPurpose && (binding.actionId !== execution.effectActionId
+        if (!transitionPurpose && !refineInputPurpose && !readinessPurpose && !prepareInputPurpose && !nestedRunStartPurpose && !projectPrepareReviewPurpose && !reviewScmPreparationPurpose && !handoffTargetBootstrapPurpose && (binding.actionId !== execution.effectActionId
                 && !isContributedActionRoot(binding.actionId)
                 && !isSessionArchiveStopEffect(binding.actionId, execution.effectActionId)
             || effectActionId !== execution.effectActionId)) return refuse('effect_family');

@@ -1,0 +1,410 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import nacl from 'tweetnacl';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
+import { createProductionDaemonWorkspaceSyncRuntime } from './createProductionDaemonWorkspaceSyncRuntime';
+import { createWorkspaceSyncTargetAuthority, type WorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+
+const SERVER_ID = 'srv_' + 'a'.repeat(32);
+
+function makeHandoffRoot(overrides?: Partial<{
+  sourceMachineId: string;
+  sourceInstallationId: string;
+  targetMachineId: string;
+  targetInstallationId: string;
+}>) {
+  const sourceMachineId = overrides?.sourceMachineId ?? 'source-own-local';
+  const sourceInstallationId = overrides?.sourceInstallationId ?? 'source-inst-1';
+  const targetMachineId = overrides?.targetMachineId ?? 'target-guest-1';
+  const targetInstallationId = overrides?.targetInstallationId ?? 'target-inst-1';
+  return ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1,
+    token: 'home-minted-session-handoff-root',
+    binding: {
+      accountId: 'requester-1',
+      authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: SERVER_ID,
+      machineId: sourceMachineId,
+      installationId: sourceInstallationId,
+      custodianAccountId: 'requester-1',
+      actionId: 'session.handoff',
+      requestId: 'handoff-req-1',
+      requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: sourceMachineId },
+      handoffAdmission: {
+        sessionId: 'sess-1',
+        sourceMachineId,
+        targetMachineId,
+        sourceInstallationId,
+        targetInstallationId,
+      },
+    },
+  });
+}
+
+describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', () => {
+  it('passes Home-minted session.handoff source root into workspaceSyncContext when ownLocal has no foreign requester', async () => {
+    const root = makeHandoffRoot();
+    const server = createServer((req, res) => {
+      if (req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', chunk => chunks.push(chunk));
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+              machineId?: string;
+              envelope?: { v: 1; requestId: string; target: { kind: 'machine'; machineId: string }; input: unknown };
+            };
+            if (!body.envelope || !body.machineId) {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ ok: true }));
+              return;
+            }
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({
+              v: 1,
+              token: 'home-preflight-child',
+              binding: {
+                ...root.binding,
+                machineId: body.machineId,
+                installationId: 'target-inst-1',
+                target: { kind: 'machine', machineId: body.machineId },
+                requestId: body.envelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
+                handoffPreflight: {
+                  rootRequestId: root.binding.requestId,
+                  rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+                },
+              },
+            }));
+          } catch (error) {
+            res.writeHead(500, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: String(error) }));
+          }
+        });
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (req.url?.includes('/v1/machines/')) {
+        const id = decodeURIComponent((req.url ?? '').split('/').pop() ?? 'machine');
+        res.end(JSON.stringify({
+          machine: {
+            id,
+            active: true,
+            activeAt: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            metadata: encodePlainMachineStoredContent({ host: 'h', platform: 'linux', happyCliVersion: 'test', homeDir: '/h', happyHomeDir: '/h/.happier' }),
+            metadataVersion: 1,
+            daemonState: null,
+            daemonStateVersion: 0,
+            dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+          },
+        }));
+        return;
+      }
+      if (req.url?.includes('/account/encryption')) {
+        res.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+        return;
+      }
+      res.end(JSON.stringify({ id: 'requester-1', encryptionMode: 'plain' }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => {
+      server.closeAllConnections();
+      return new Promise<void>(resolve => server.close(() => resolve()));
+    });
+    const homeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const observedContexts: Array<RpcHandlerContext | undefined> = [];
+    const workspaceSyncAdapter: WorkspaceSyncHandoffAdapter = {
+      prepare: vi.fn(async (_input, _authority, context) => {
+        observedContexts.push(context);
+        throw Object.assign(new Error('stop_after_context_check'), { code: 'workspace_sync_prepare_failed' });
+      }),
+      commit: vi.fn(async () => ({ ok: true })),
+      abort: vi.fn(async () => undefined),
+    };
+
+    const sourceKeyPair = nacl.sign.keyPair();
+    const run = async (targetMachineId: string, withRoot: boolean) => {
+      const coordinator = createTrackedSessionHandoffCoordinator({
+        expectedAccountServerId: SERVER_ID,
+        readCredentials: async () => ({ token: 'requester-token', encryption: null }),
+        resolveWorkspaceAccountServerId: async () => SERVER_ID,
+        resolveSource: async () => ({
+          ok: true,
+          sourceMachineId: targetMachineId,
+          sourceRootPath: '/src',
+          sessionStorageMode: 'persisted',
+        }),
+        resolveWorkspaceTransferRoot: async () => ({ repositoryRoot: '/src', sessionRelativeCwd: '' }),
+        refreshProjectSnapshot: async () => ({
+          v: 1,
+          scopeKey: SERVER_ID,
+          version: 1,
+          workspaceRefs: [
+            { id: 'ws-src', serverId: SERVER_ID, machineId: targetMachineId, rootPath: '/src', createdAtMs: 1 },
+            { id: 'ws-tgt', serverId: SERVER_ID, machineId: targetMachineId, rootPath: '/target', createdAtMs: 1 },
+          ],
+          relationships: [{
+            v: 1,
+            relationshipId: 'rel-1',
+            controllerMachineId: targetMachineId,
+            alphaWorkspaceRefId: 'ws-src',
+            betaWorkspaceRefId: 'ws-tgt',
+            mode: 'keep_synced',
+            enabled: true,
+            contentPolicy: createDefaultWorkspaceContentPolicyV1(),
+            createdAtMs: 1,
+            updatedAtMs: 1,
+          }],
+          projects: [],
+        }),
+        workspaceSyncAdapter,
+        callMachine: vi.fn(async ({ method }) => {
+          if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) {
+            return { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true };
+          }
+          if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) {
+            return { ok: true, capture: 'not_required' };
+          }
+          return { ok: true };
+        }),
+      });
+      return await runWithServerHttpBaseUrl(homeUrl, () => coordinator({
+        operationId: 'op-1',
+        actionInput: {
+          sessionId: 'sess-1',
+          targetMachineId,
+          accountServerId: SERVER_ID,
+          targetPath: '/target',
+          workspaceAction: {
+            kind: 'linked_workspace',
+          },
+        },
+        start: async () => { throw new Error('stop_before_start'); },
+        signal: new AbortController().signal,
+        publishOwnerUpdate: vi.fn(),
+        context: withRoot ? { externalActionExecutionAuthorization: root } : undefined,
+      }));
+    };
+
+    const r0 = await run('target-guest-1', true);
+    expect(observedContexts[0]?.localActionContext?.externalActionExecutionAuthorization, JSON.stringify(r0)).toEqual(root);
+
+    await run('foreign-guest-2', true);
+    expect(observedContexts[1]).toBeUndefined();
+
+    await run('target-guest-1', false);
+    expect(observedContexts[2]).toBeUndefined();
+  });
+
+  it('attaches signed session.handoff.prepare_target externalAction on ownLocal copy_once (P03) and create_relationship (P05) prepare/release RPCs', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bl221-cli-'));
+    onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+    const prevHome = process.env.HAPPIER_HOME_DIR;
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    onTestFinished(() => {
+      if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+      else process.env.HAPPIER_HOME_DIR = prevHome;
+    });
+
+    const sourceDir = join(happyHomeDir, 'src-repo');
+    await mkdir(sourceDir, { recursive: true });
+    await writeFile(join(sourceDir, 'hello.txt'), 'world', 'utf8');
+
+    const { installationId } = readOrCreateInstallationIdentitySync();
+    const root = makeHandoffRoot({ sourceInstallationId: installationId });
+    const policy = createDefaultWorkspaceContentPolicyV1();
+    const policyDigest = computeWorkspaceSyncPolicyDigest(policy);
+    const sourceRef: WorkspaceRefV1 = { id: 'ws-src', serverId: SERVER_ID, machineId: 'source-own-local', rootPath: sourceDir, createdAtMs: 1 };
+    const targetRef: WorkspaceRefV1 = { id: 'ws-tgt', serverId: SERVER_ID, machineId: 'target-guest-1', rootPath: '/srv/happier/members/u/tgt', createdAtMs: 1 };
+    const foreignRef: WorkspaceRefV1 = { id: 'ws-foreign', serverId: SERVER_ID, machineId: 'foreign-guest-2', rootPath: '/srv/happier/members/u/foreign', createdAtMs: 1 };
+
+    const snapshot = {
+      v: 1 as const,
+      scopeKey: SERVER_ID,
+      version: 1,
+      workspaceRefs: [sourceRef, targetRef, foreignRef],
+      relationships: [],
+      projects: [],
+    };
+
+    const rpcCalls: Array<{ machineId: string; method: string; externalAction?: unknown }> = [];
+    const callMachineRpc = vi.fn(async (params: { machineId: string; method: string; externalAction?: unknown }) => {
+      rpcCalls.push({ machineId: params.machineId, method: params.method, externalAction: params.externalAction });
+      if (params.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE) {
+        return {
+          v: 1,
+          state: 'ready',
+          bootstrapOperationId: 'op',
+          targetWorkspaceRefId: params.machineId === 'target-guest-1' ? targetRef.id : foreignRef.id,
+          policyDigest,
+          created: true,
+          rootFingerprint: '0'.repeat(64),
+          targetWorkspace: params.machineId === 'target-guest-1' ? targetRef : foreignRef,
+        };
+      }
+      if (params.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE) {
+        return { ok: true, released: true };
+      }
+      throw new Error(`unexpected rpc ${params.method}`);
+    });
+
+    let capturedTargetAuthority: WorkspaceSyncTargetAuthority | undefined;
+    let capturedOwnerOptions: Parameters<typeof import('@/workspaces/sync/workspaceSyncRelationshipOwner').createWorkspaceSyncRelationshipOwner>[0] | undefined;
+    const runtime = await createProductionDaemonWorkspaceSyncRuntime({
+      happyHomeDir,
+      activeServerDir: happyHomeDir,
+      activeServerId: SERVER_ID,
+      localMachineId: 'source-own-local',
+      credentials: { token: 'requester-token', encryption: null },
+    }, {
+      getProjectSnapshot: () => snapshot,
+      subscribeProjectSnapshot: () => () => undefined,
+      refreshProjectRows: async () => snapshot,
+      callMachineRpc: callMachineRpc as never,
+      createTargetAuthority: deps => {
+        capturedTargetAuthority = createWorkspaceSyncTargetAuthority(deps);
+        return capturedTargetAuthority;
+      },
+      createRelationshipOwner: (options => {
+        capturedOwnerOptions = options;
+        return {
+          prepareCreate: vi.fn(),
+          materializeEndpoints: vi.fn(),
+          retireRelationship: vi.fn(),
+        } as never;
+      }) as never,
+    });
+    onTestFinished(() => runtime.stop());
+    expect(capturedTargetAuthority).toBeDefined();
+
+    // 1. P03 copy_once via targetAuthority.prepareBootstrapAtTarget / releaseBootstrapAtTarget with ownLocal context
+    const ctx: RpcHandlerContext = {
+      signal: new AbortController().signal,
+      localActionContext: { externalActionExecutionAuthorization: root },
+    };
+    const copyOwner = (operationId: string, betaWorkspaceRefId: string) => ({
+      kind: 'copy_once' as const,
+      operation: {
+        v: 1 as const,
+        operationId,
+        controllerMachineId: 'source-own-local',
+        alphaWorkspaceRefId: sourceRef.id,
+        betaWorkspaceRefId,
+        contentPolicy: policy,
+      },
+    });
+    await capturedTargetAuthority!.prepareBootstrapAtTarget({
+      v: 1,
+      bootstrapOperationId: 'op-p03',
+      owner: copyOwner('op-p03', targetRef.id),
+      targetWorkspaceRefId: targetRef.id,
+      targetMachineId: targetRef.machineId,
+      endpointRole: 'beta',
+      policyDigest,
+      createIfMissing: true,
+      targetBootstrap: 'materialize_from_source_workspace',
+    }, ctx);
+    await capturedTargetAuthority!.releaseBootstrapAtTarget({
+      v: 1,
+      bootstrapOperationId: 'op-p03',
+      targetWorkspaceRefId: targetRef.id,
+      targetMachineId: targetRef.machineId,
+      reason: 'copy_committed',
+    }, ctx);
+
+    expect(rpcCalls).toHaveLength(2);
+    for (const expectedMethod of [
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE,
+    ]) {
+      expect(rpcCalls.find(c => c.method === expectedMethod)).toMatchObject({
+        machineId: 'target-guest-1',
+        method: expectedMethod,
+        externalAction: expect.objectContaining({
+          effectActionId: 'session.handoff.prepare_target',
+          installationId,
+          context: expect.objectContaining({
+            externalActionExecutionAuthorization: root,
+            externalActionTarget: root.binding.target,
+          }),
+        }),
+      });
+    }
+
+    // 2. Negative: foreign target machine must NOT attach externalAction from target-guest-1's root
+    rpcCalls.length = 0;
+    await capturedTargetAuthority!.prepareBootstrapAtTarget({
+      v: 1,
+      bootstrapOperationId: 'op-foreign',
+      owner: copyOwner('op-foreign', foreignRef.id),
+      targetWorkspaceRefId: foreignRef.id,
+      targetMachineId: foreignRef.machineId,
+      endpointRole: 'beta',
+      policyDigest,
+      createIfMissing: true,
+      targetBootstrap: 'materialize_from_source_workspace',
+    }, ctx);
+    expect(rpcCalls[0]?.externalAction).toBeUndefined();
+
+    // 3. P05 create_relationship: prepareRequesterTarget returns ownLocal handoff context and commitRelationshipTarget releases with signed externalAction
+    rpcCalls.length = 0;
+    const relationship = {
+      relationshipId: 'rel-p05',
+      serverId: SERVER_ID,
+      controllerMachineId: 'source-own-local',
+      alphaWorkspaceRefId: sourceRef.id,
+      betaWorkspaceRefId: targetRef.id,
+      mode: 'keep_synced' as const,
+      enabled: false,
+      contentPolicy: policy,
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    };
+    const requesterTarget = await capturedOwnerOptions?.prepareRequesterTarget?.(relationship, {
+      context: ctx,
+      targetBootstrap: 'materialize_from_source_workspace',
+    });
+    expect(requesterTarget).toEqual({ context: ctx, cleanupContext: ctx });
+    await capturedOwnerOptions?.commitRelationshipTarget?.(relationship, requesterTarget);
+    expect(rpcCalls[0]).toMatchObject({
+      machineId: 'target-guest-1',
+      method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE,
+      externalAction: expect.objectContaining({
+        effectActionId: 'session.handoff.prepare_target',
+        installationId,
+      }),
+    });
+
+    // 4. Negative: raw call without context must NOT attach externalAction
+    rpcCalls.length = 0;
+    await capturedTargetAuthority!.prepareBootstrapAtTarget({
+      v: 1,
+      bootstrapOperationId: 'op-raw',
+      owner: copyOwner('op-raw', targetRef.id),
+      targetWorkspaceRefId: targetRef.id,
+      targetMachineId: targetRef.machineId,
+      endpointRole: 'beta',
+      policyDigest,
+      createIfMissing: true,
+      targetBootstrap: 'materialize_from_source_workspace',
+    });
+    expect(rpcCalls[0]?.externalAction).toBeUndefined();
+  });
+});

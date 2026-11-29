@@ -200,4 +200,126 @@ describe('requester handoff placement and exact signed ingress', () => {
         expect(await listOperations()).toMatchObject({ kind: 'placement_error' });
         expect(effect).not.toHaveBeenCalled();
     });
+
+    it('admits target bootstrap prepare/release for Can use requester via Home session.handoff source root while refusing raw, preflight, foreign target, and installation mismatches', async () => {
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const sourceKeys = nacl.sign.keyPair();
+        const machineData = {
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
+            active: true,
+            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: {
+                externalActionExecutionAuthorization: { protocolVersions: [1] },
+                requesterExecutionIsolation: { protocolVersions: [1] },
+            },
+        };
+        const source = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: requester.id,
+            installationId: randomUUID(), installationPublicKey: new Uint8Array(sourceKeys.publicKey) } });
+        const target = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: custodian.id,
+            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+        const foreign = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: custodian.id,
+            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+        await db.machineGrant.create({ data: { machineId: target.id, accountId: requester.id, accessLevel: 'view',
+            createdByAccountId: custodian.id, principalKind: 'account' } });
+        await db.machineGrant.create({ data: { machineId: foreign.id, accountId: requester.id, accessLevel: 'view',
+            createdByAccountId: custodian.id, principalKind: 'account' } });
+        const session = await db.session.create({ data: { accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        await db.accessKey.create({ data: { accountId: requester.id, sessionId: session.id, machineId: source.id, data: 'opaque' } });
+        const envelope = { v: 1 as const, requestId: randomUUID(), target: { kind: 'machine' as const, machineId: source.id },
+            handoffAdmission: { sessionId: session.id, sourceMachineId: source.id, targetMachineId: target.id },
+            input: { sessionId: session.id, sourceMachineId: source.id, targetMachineId: target.id } };
+        const authorization = await auth.mintExternalActionExecutionAuthorization({
+            accountId: requester.id,
+            authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch },
+            serverIdentityId: await getOrCreateServerIdentityId(),
+            machineId: source.id,
+            actionId: 'session.handoff',
+            requestId: envelope.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            target: envelope.target,
+            handoffAdmission: { ...envelope.handoffAdmission,
+                sourceInstallationId: source.installationId!, targetInstallationId: target.installationId! },
+        }, { input: envelope.input });
+        const compatibility = evaluateAccountStoredContentSocketCompatibility(currentAccountStoredContentCompatibilitySocketAuth).evaluation;
+        const targetEffect = vi.fn(async () => ({ accepted: true }));
+        const targetDaemon = { id: 'bl221-target', data: { clientType: 'machine-scoped', userId: custodian.id,
+            machineId: target.id, verifiedMachineInstallationId: target.installationId, accountStoredContentCompatibility: compatibility },
+            timeout: () => ({ emitWithAck: targetEffect }) };
+        const foreignEffect = vi.fn(async () => ({ accepted: true }));
+        const foreignDaemon = { id: 'bl221-foreign', data: { clientType: 'machine-scoped', userId: custodian.id,
+            machineId: foreign.id, verifiedMachineInstallationId: foreign.installationId, accountStoredContentCompatibility: compatibility },
+            timeout: () => ({ emitWithAck: foreignEffect }) };
+        const io = createSocketRoomDiscoveryHarness(async room => {
+            if (room === targetDaemon.id || room.startsWith(`rpc:${custodian.id}:${target.id}:`)) return [targetDaemon];
+            if (room === foreignDaemon.id || room.startsWith(`rpc:${custodian.id}:${foreign.id}:`)) return [foreignDaemon];
+            return [];
+        });
+        const caller = createAuthenticatedFakeSocket({ id: 'bl221-caller', data: {
+            clientType: 'machine-scoped', userId: requester.id, machineId: source.id,
+            verifiedMachineInstallationId: source.installationId, accountStoredContentCompatibility: compatibility,
+        } });
+        registerSocketRpcHandlers({ userId: requester.id, socket: caller as unknown as Socket, io });
+
+        const callSigned = async (machineId: string, rpcMethod: string) => {
+            const method = `${machineId}:${rpcMethod}`;
+            const requestId = randomUUID();
+            const params = { v: 1 };
+            const callback = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method, params, requestId,
+                externalActionExecution: {
+                    v: 1 as const, authorization, effectActionId: 'session.handoff.prepare_target',
+                    target: envelope.target, installationId: source.installationId!,
+                    machineSignature: signExternalActionMachineRpcRequestV1({
+                        authorizationToken: authorization.token, effectActionId: 'session.handoff.prepare_target',
+                        target: envelope.target, installationId: source.installationId!,
+                        event: SOCKET_RPC_EVENTS.CALL, method, requestId, params, privateKey: sourceKeys.secretKey,
+                    }),
+                },
+            }, callback);
+            return callback;
+        };
+        const callRaw = async (machineId: string, rpcMethod: string) => {
+            const callback = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method: `${machineId}:${rpcMethod}`, params: { v: 1 }, requestId: randomUUID(),
+            }, callback);
+            return callback;
+        };
+
+        // Positive: Home-minted session.handoff source root admits target bootstrap prepare & release.
+        expect(await callSigned(target.id, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE))
+            .toHaveBeenCalledWith({ ok: true, result: { accepted: true } });
+        expect(await callSigned(target.id, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE))
+            .toHaveBeenCalledWith({ ok: true, result: { accepted: true } });
+        expect(targetEffect).toHaveBeenCalledTimes(2);
+        targetEffect.mockClear();
+
+        // Negative: raw unsigned RPCs still refuse custodian_only.
+        for (const rpcMethod of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
+            RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE]) {
+            expect(await callRaw(target.id, rpcMethod))
+                .toHaveBeenCalledWith(expect.objectContaining({
+                    ok: false, errorCode: 'RPC_FORBIDDEN',
+                    failureCause: expect.objectContaining({ errorCode: 'custodian_only' }),
+                }));
+        }
+        // Negative: replacement preflight remains continuation-only (not admitted by source root).
+        expect(await callSigned(target.id, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT))
+            .toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+        // Negative: foreign target machine refused even when requester has a Can use grant on it.
+        expect(await callSigned(foreign.id, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE))
+            .toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+        expect(targetEffect).not.toHaveBeenCalled();
+        expect(foreignEffect).not.toHaveBeenCalled();
+
+        // Negative: rotated target installationId refused.
+        await db.machine.update({ where: { id: target.id }, data: { installationId: randomUUID() } });
+        expect(await callSigned(target.id, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE))
+            .toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+        expect(targetEffect).not.toHaveBeenCalled();
+    });
 });
