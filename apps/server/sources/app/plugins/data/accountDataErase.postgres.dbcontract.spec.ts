@@ -123,6 +123,49 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         }
     });
 
+    it('resumes Home erasure of an active archived Session after Machine removal and preserves shared foreign history', async () => {
+        const admin = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+        const account = await db.account.create({ data: { encryptionMode: 'plain', status: 'disabled' } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const ownedId = randomUUID();
+        const foreignId = randomUUID();
+        try {
+            await db.machine.create({ data: { id: machineId, accountId: account.id, installationId, metadata: '{}' } });
+            await db.session.create({ data: {
+                id: ownedId, accountId: account.id, tag: randomUUID(), metadata: '{}', active: true,
+                runtimeMachineTarget: { homeId, sessionId: ownedId, accountId: account.id, machineId, installationId },
+            } });
+            await db.session.update({ where: { id: ownedId }, data: { archivedAt: new Date() } });
+            await db.machine.delete({ where: { id: machineId } });
+            await db.session.create({ data: { id: foreignId, accountId: admin.id, tag: randomUUID(), metadata: '{}' } });
+            await db.sessionGrant.createMany({ data: [
+                { principalKind: 'account', sessionId: ownedId, accountId: admin.id, accessLevel: 'view', createdByAccountId: account.id },
+                { principalKind: 'account', sessionId: foreignId, accountId: account.id, accessLevel: 'view', createdByAccountId: admin.id },
+            ] });
+            const ownedMessage = await db.sessionMessage.create({ data: { sessionId: ownedId, seq: 1, content: { t: 'encrypted', c: 'AA==' } } });
+            const foreignMessage = await db.sessionMessage.create({ data: { sessionId: foreignId, seq: 1, content: { t: 'encrypted', c: 'AQ==' } } });
+
+            await expect(deleteAccountForErasure({ accountId: account.id,
+                actor: { kind: 'home_administration', actorAccountId: admin.id } })).resolves.toEqual({ status: 'deleted' });
+
+            expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
+            expect(await db.session.findUnique({ where: { id: ownedId } })).toBeNull();
+            expect(await db.sessionMessage.findUnique({ where: { id: ownedMessage.id } })).toBeNull();
+            expect(await db.accountChange.findFirst({ where: { accountId: admin.id, kind: 'session', entityId: ownedId },
+                select: { hint: true } })).toEqual({ hint: { v: 1, lifecycle: 'deleted' } });
+            expect(await db.session.findUnique({ where: { id: foreignId }, select: { accountId: true } })).toEqual({ accountId: admin.id });
+            expect(await db.sessionMessage.findUnique({ where: { id: foreignMessage.id }, select: { content: true } }))
+                .toEqual({ content: foreignMessage.content });
+            expect(await db.sessionGrant.count({ where: { sessionId: foreignId, accountId: account.id } })).toBe(0);
+        } finally {
+            await db.sessionMessage.deleteMany({ where: { sessionId: { in: [ownedId, foreignId] } } });
+            await db.session.deleteMany({ where: { id: { in: [ownedId, foreignId] } } });
+            await db.machine.deleteMany({ where: { id: machineId } });
+            await db.account.deleteMany({ where: { id: { in: [account.id, admin.id] } } });
+        }
+    });
+
     it('keeps one active Home owner when both owners concurrently erase themselves', async () => {
         const owners = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } })));
         expect(await db.account.count({ where: { homeRole: 'owner', status: 'active' } })).toBe(2);

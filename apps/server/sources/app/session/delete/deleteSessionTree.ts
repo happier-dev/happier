@@ -28,7 +28,7 @@ export async function deleteSessionTree(
         sessionId: string;
         sessionUpdatedAt: Date;
         actorAccountId: string;
-        reason: 'user_request' | 'retention_policy';
+        reason: 'user_request' | 'retention_policy' | 'account_erasure';
         sessionDeleteWhere?: Prisma.SessionWhereInput;
         afterSessionWriteBoundary?: () => Promise<void>;
     },

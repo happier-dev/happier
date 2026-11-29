@@ -969,7 +969,7 @@ export async function deleteAccountForErasure(input: Readonly<{
             const deleted = await deleteSessionWithRecipientsInTx(tx, {
                 sessionId: session.id,
                 ownerAccountId: input.accountId,
-                reason: "user_request",
+                reason: "account_erasure",
             });
             if (!deleted.ok) throw new SessionDeleteConditionLostError();
         }

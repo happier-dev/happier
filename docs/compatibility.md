@@ -8904,7 +8904,9 @@ grant identity, access level, permission delegation, key envelope, and creation 
 This field is current compatibility provenance, not immutable audit history or access
 authority. Existing direct-share readers continue to receive a real Account profile.
 Received grants are removed, and owned Sessions use the ordinary recipient-aware
-deletion lifecycle. Direct and public access logs retain their existing policies:
+deletion lifecycle. After Account retirement, that lifecycle erases owned Sessions
+regardless of their active state, archival state, or Machine availability.
+Direct and public access logs retain their existing policies:
 erasure removes logs identifying the erased Account, and deleting a share cascades
 its logs; logs for surviving shares and other Accounts remain subject to normal
 retention.

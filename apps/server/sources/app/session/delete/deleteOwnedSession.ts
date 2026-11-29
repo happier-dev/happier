@@ -54,6 +54,12 @@ export type DeleteOwnedSessionParams =
         ownerAccountId?: string | null;
     }>);
 
+type DeleteSessionWithRecipientsParams = DeleteOwnedSessionParams
+    | (DeleteOwnedSessionCommonParams & Readonly<{
+        reason: 'account_erasure';
+        ownerAccountId: string;
+    }>);
+
 export async function deleteOwnedSession(
     params: DeleteOwnedSessionParams,
 ): Promise<DeleteOwnedSessionResult> {
@@ -82,11 +88,13 @@ export async function deleteOwnedSession(
  * The guarded Session-deletion lifecycle for an existing transaction. Account
  * erasure composes it before deleting the Account, so recipient capture, drafts,
  * durable changes, and after-commit events have the same owner as ordinary delete.
+ * Erasure of an already-retired Account uses ownership as its target guard,
+ * independent of Session liveness and placement.
  * A lost write condition must escape and roll back the caller's transaction.
  */
 export async function deleteSessionWithRecipientsInTx(
     tx: Tx,
-    params: DeleteOwnedSessionParams,
+    params: DeleteSessionWithRecipientsParams,
 ): Promise<DeleteOwnedSessionResult> {
     const session = await loadSessionDeleteRecipients(tx, {
         sessionId: params.sessionId,
@@ -102,8 +110,8 @@ export async function deleteSessionWithRecipientsInTx(
         return { ok: false, error: 'not-found' } as const;
     }
 
-    const isCallerInitiated = params.reason === 'user_request';
-    if (isCallerInitiated && session.active) {
+    const isIndividualDelete = params.reason === 'user_request';
+    if (isIndividualDelete && session.active) {
         // A stopped daemon cannot perform native cleanup. The Session's runner
         // may still publish as active; explicit owner deletion may retire that
         // history while its managed folder stays on the offline Machine.
@@ -142,7 +150,7 @@ export async function deleteSessionWithRecipientsInTx(
     const sessionDeleteWhere = {
         ...(params.sessionWhereGuard ?? {}),
         ...(params.ownerAccountId ? { accountId: params.ownerAccountId } : {}),
-        ...(isCallerInitiated
+        ...(isIndividualDelete
             ? {
                 active: session.active,
                 metadataLayoutVersion:
