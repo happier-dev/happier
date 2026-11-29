@@ -688,7 +688,7 @@ function ReleasesBody(
             downloads={downloads}
             onShowAll={() => { void detail.loadMoreAssets(); }}
             onDownload={(asset) => {
-              void download(release, asset);
+              return download(release, asset);
             }}
           />
         </Stack>
@@ -754,7 +754,7 @@ function ReleasesBody(
               compact={phone}
               downloads={downloads}
               onDownload={(asset) => {
-                void download(newest, asset);
+                return download(newest, asset);
               }}
             />
           </Stack>
@@ -841,7 +841,7 @@ function ReleasesBody(
                 downloads={downloads}
                 onShowAll={() => { void detail.loadMoreAssets(); }}
                 onDownload={(asset) => {
-                  void download(paneRelease, asset);
+                  return download(paneRelease, asset);
                 }}
               />
             </>

@@ -12,6 +12,12 @@ import {
 import type { ForgeCiRunV1 } from '@happier-dev/triage-protocol/ci/v1';
 import { createForgeCiConformanceVectorsV1 } from '@happier-dev/triage-protocol/ci/testing/v1';
 import { useGithubRunsCollectionV1 } from './runsCollectionModel.js';
+import { createForgeCiAdapterV1 } from '@happier-dev/forge-ci/runtime';
+import { GITHUB_CI_ACTION_REFS_V1 } from '../../actions/model.js';
+
+const ci = { adapter: createForgeCiAdapterV1({ actionRefs: GITHUB_CI_ACTION_REFS_V1,
+  invoke: async () => ({ kind: 'rejected', failure: { class: 'transient', code: 'not_under_test' } }) }),
+  reads: null, actionRefs: GITHUB_CI_ACTION_REFS_V1, about: { forgeName: 'GitHub' }, account: null };
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -74,6 +80,7 @@ describe('the Actions runs Collection under a live duration', () => {
     const translate = (_key: string, fallback: string) => fallback;
     function Body() {
       const { anatomy, model } = useGithubRunsCollectionV1({
+        ci, scopeKey: 'running-time-leaf',
         page,
         translate,
         openKey: null,
@@ -129,7 +136,7 @@ describe('the Actions run row facts', () => {
     const translate = (_key: string, fallback: string) => fallback;
     const workflowNames = new Map([['wf-deploy', 'Deploy']]);
     function Body() {
-      const { anatomy } = useGithubRunsCollectionV1({ page: { rows: [named, own, untitled], continuation: null, incomplete: null },
+      const { anatomy } = useGithubRunsCollectionV1({ ci, scopeKey: 'run-workflow-facts', page: { rows: [named, own, untitled], continuation: null, incomplete: null },
         translate, workflowNames, openKey: null, onOpenChange: () => {} });
       return (
         <Stack>

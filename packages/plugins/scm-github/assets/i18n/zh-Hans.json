@@ -1191,5 +1191,14 @@
   "plugins.github.ui.reviewSkip.authors.unsupported": "其他账号",
   "plugins.github.ui.reviewSkip.reviewAnyway": "仍然审查",
   "plugins.github.ui.reviewSkip.editAutomation": "编辑自动化",
-  "plugins.github.ui.overview.branchRulesUnavailable": "无法获取基准分支规则。"
+  "plugins.github.ui.overview.branchRulesUnavailable": "无法获取基准分支规则。",
+  "plugins.github.actions.bulk.accepted": "已接受",
+  "plugins.github.actions.bulk.confirmed": "已确认",
+  "plugins.github.actions.bulk.rerun": "重新运行所选项",
+  "plugins.github.actions.bulk.cancel": "取消所选项",
+  "plugins.github.actions.bulk.cancelConfirm": "取消所选的 {count} 次运行？",
+  "plugins.github.actions.bulk.enable": "启用所选项",
+  "plugins.github.actions.bulk.disable": "禁用所选项",
+  "plugins.github.actions.bulk.disableConfirm": "禁用所选的 {count} 个工作流？",
+  "plugins.github.releases.assets.downloadSelected": "下载所选项"
 }

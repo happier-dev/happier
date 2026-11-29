@@ -1191,5 +1191,14 @@
   "plugins.github.ui.reviewSkip.authors.unsupported": "altres comptes",
   "plugins.github.ui.reviewSkip.reviewAnyway": "Revisa igualment",
   "plugins.github.ui.reviewSkip.editAutomation": "Edita l’automatització",
-  "plugins.github.ui.overview.branchRulesUnavailable": "Les regles de la branca base no estan disponibles."
+  "plugins.github.ui.overview.branchRulesUnavailable": "Les regles de la branca base no estan disponibles.",
+  "plugins.github.actions.bulk.accepted": "Acceptat",
+  "plugins.github.actions.bulk.confirmed": "Confirmat",
+  "plugins.github.actions.bulk.rerun": "Torna a executar la selecció",
+  "plugins.github.actions.bulk.cancel": "Cancel·la la selecció",
+  "plugins.github.actions.bulk.cancelConfirm": "Vols cancel·lar les {count} execucions seleccionades?",
+  "plugins.github.actions.bulk.enable": "Activa la selecció",
+  "plugins.github.actions.bulk.disable": "Desactiva la selecció",
+  "plugins.github.actions.bulk.disableConfirm": "Vols desactivar els {count} fluxos seleccionats?",
+  "plugins.github.releases.assets.downloadSelected": "Baixa la selecció"
 }

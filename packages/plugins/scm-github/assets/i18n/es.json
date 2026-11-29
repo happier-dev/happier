@@ -1191,5 +1191,14 @@
   "plugins.github.ui.reviewSkip.authors.unsupported": "otras cuentas",
   "plugins.github.ui.reviewSkip.reviewAnyway": "Revisar de todos modos",
   "plugins.github.ui.reviewSkip.editAutomation": "Editar la automatización",
-  "plugins.github.ui.overview.branchRulesUnavailable": "Las reglas de la rama base no están disponibles."
+  "plugins.github.ui.overview.branchRulesUnavailable": "Las reglas de la rama base no están disponibles.",
+  "plugins.github.actions.bulk.accepted": "Aceptado",
+  "plugins.github.actions.bulk.confirmed": "Confirmado",
+  "plugins.github.actions.bulk.rerun": "Volver a ejecutar la selección",
+  "plugins.github.actions.bulk.cancel": "Cancelar la selección",
+  "plugins.github.actions.bulk.cancelConfirm": "¿Cancelar las {count} ejecuciones seleccionadas?",
+  "plugins.github.actions.bulk.enable": "Activar la selección",
+  "plugins.github.actions.bulk.disable": "Desactivar la selección",
+  "plugins.github.actions.bulk.disableConfirm": "¿Desactivar los {count} flujos seleccionados?",
+  "plugins.github.releases.assets.downloadSelected": "Descargar la selección"
 }

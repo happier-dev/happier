@@ -5,12 +5,14 @@ import {
   useForgeCiQueryV1, useForgeCiQueryValueV1, useForgeCiQueryStatusV1,
   readForgeOperationStateV1, presentForgeCiStatusV1, ForgeCiStateNotice,
   type ForgeCiBindingV1, type ForgeCiMountedViewV1,
+  useForgeCiMutationV1,
 } from '@happier-dev/forge-ci/ui';
 import {
   CheckStatusGlyph, Collection, Icon, LoadingState, Row, SurfaceState, Text,
   useHappierCollection, useSurfaceContext, type CollectionAnatomy,
+  ListSelectionActionBar, useListMultiSelectionController, usePluginHostApi,
 } from '@happier-dev/plugin-ui';
-import type { ForgeCiRunV1, ForgeCiWorkflowV1 } from '@happier-dev/triage-protocol/ci/v1';
+import type { ForgeCiRunV1, ForgeCiWorkflowV1, ForgeCiMutationResultV1 } from '@happier-dev/triage-protocol/ci/v1';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 import { replaceGithubActionsLocationV1, type GithubActionsLocationV1 } from '../../actions/model.js';
 import type { GithubLocalRunOpenV1 } from './localRun.js';
@@ -79,7 +81,16 @@ export function WorkflowsCollection({
   const { locale } = useSurfaceContext();
   // Read once per mount, like the runs list's ages; the list is not a clock.
   const [mountedAtMs] = React.useState(() => Date.now());
-  const anatomy = React.useMemo<CollectionAnatomy<ForgeCiWorkflowV1>>(
+  const host = usePluginHostApi();
+  const selection = useListMultiSelectionController({ scopeKey: JSON.stringify(repository), rows: 'collection' });
+  const [busy, setBusy] = React.useState(false);
+  const pendingKey = React.useRef<string | null>(null);
+  const [outcomes, setOutcomes] = React.useState<ReadonlyMap<string, ForgeCiMutationResultV1>>(new Map());
+  const mutation = useForgeCiMutationV1(ci, result => {
+    const key = pendingKey.current;
+    if (key !== null) setOutcomes(previous => new Map(previous).set(key, result));
+  });
+  const baseAnatomy = React.useMemo<CollectionAnatomy<ForgeCiWorkflowV1>>(
     () => ({
       glyph: () => <Icon name="workflow" tone="neutral" />,
       title: (workflow) => workflow.name,
@@ -123,6 +134,17 @@ export function WorkflowsCollection({
     }),
     [latest, translate, locale, mountedAtMs],
   );
+  const anatomy = React.useMemo<CollectionAnatomy<ForgeCiWorkflowV1>>(() => ({
+    ...baseAnatomy,
+    byline: workflow => {
+      const result = outcomes.get(workflow.id);
+      return <>{baseAnatomy.byline?.(workflow)}{result === undefined ? null
+        : result.kind === 'accepted' || result.kind === 'confirmed'
+          ? <Text tone="secondary" value={translate(`plugins.github.actions.bulk.${result.kind}`, result.kind === 'accepted' ? 'Accepted' : 'Confirmed')} />
+          : <ForgeCiStateNotice state={readForgeOperationStateV1({ mutation: result, account: ci.account, hasRetainedValue: true, targetUrl: workflow.webUrl ?? null })}
+              about={{ ...ci.about, subject: workflow.name }} presentation="banner" />}</>;
+    },
+  }), [baseAnatomy, outcomes, translate, ci]);
   const groups = React.useMemo(
     () => [
       {
@@ -170,6 +192,25 @@ export function WorkflowsCollection({
   return (
     <Collection
       testID="github.actions.workflows"
+      selection={{ multiple: { store: selection } }}
+      footer={<ListSelectionActionBar testID="github.actions.workflows.selection" actions={[
+        { id: 'enableWorkflow', label: translate('plugins.github.actions.bulk.enable', 'Enable selected'), emphasis: 'primary', disabled: busy, busy: mutation.state.pending === 'enableWorkflow' },
+        { id: 'disableWorkflow', label: translate('plugins.github.actions.bulk.disable', 'Disable selected'), emphasis: 'destructive', disabled: busy, busy: mutation.state.pending === 'disableWorkflow' },
+      ]} onAction={(operation, keys) => {
+        if (busy || (operation !== 'enableWorkflow' && operation !== 'disableWorkflow')) return;
+        const byKey = new Map((workflows ?? []).map(workflow => [workflow.id, workflow]));
+        const selected = keys.flatMap(key => { const workflow = byKey.get(key); return workflow === undefined ? [] : [workflow]; });
+        void (async () => {
+          setBusy(true);
+          try {
+            if (operation === 'disableWorkflow' && !await host.confirm(translate('plugins.github.actions.bulk.disableConfirm', 'Disable {count} selected workflows?', { count: selected.length }))) return;
+            for (const workflow of selected) {
+              pendingKey.current = workflow.id;
+              await mutation.run(operation, { repository, workflowId: workflow.id });
+            }
+          } finally { pendingKey.current = null; setBusy(false); }
+        })();
+      }} />}
       accessibilityLabel={translate(
         'plugins.github.actions.workflows.label',
         'Workflows',

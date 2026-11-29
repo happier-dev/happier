@@ -13,6 +13,8 @@ import {
   Stack,
   Text,
   useHappierCollection,
+  ListSelectionActionBar,
+  useListMultiSelectionController,
   usePluginTheme,
   usePluginTranslation,
   type CollectionAnatomy,
@@ -439,12 +441,14 @@ export function ReleaseAssets(
     locale: string;
     compact?: boolean;
     downloads: ReadonlyMap<string, ReleaseAssetDownloadV1>;
-    onDownload(asset: ForgeReleaseAssetV1): void;
+    onDownload(asset: ForgeReleaseAssetV1): void | Promise<void>;
     onShowAll?: () => void;
   }>,
 ): React.ReactElement {
   const t = usePluginTranslation();
   const rows = props.release.assets.rows;
+  const selection = useListMultiSelectionController({ scopeKey: JSON.stringify([props.release.repository, props.release.releaseId]), rows: 'collection' });
+  const [bulkBusy, setBulkBusy] = React.useState(false);
   const numbers = React.useMemo(
     () => new Intl.NumberFormat(props.locale),
     [props.locale],
@@ -520,6 +524,19 @@ export function ReleaseAssets(
   return (
     <Collection<ForgeReleaseAssetV1>
       testID="github-release-assets"
+      selection={{ multiple: { store: selection } }}
+      footer={<ListSelectionActionBar testID="github-release-assets-selection" actions={[{
+        id: 'download', label: t('plugins.github.releases.assets.downloadSelected', 'Download selected'), emphasis: 'primary', busy: bulkBusy,
+      }]} onAction={(_operation, keys) => {
+        if (bulkBusy) return;
+        const byKey = new Map(rows.map(asset => [asset.assetId, asset]));
+        const selected = keys.flatMap(key => { const asset = byKey.get(key); return asset === undefined ? [] : [asset]; });
+        void (async () => {
+          setBulkBusy(true);
+          try { for (const asset of selected) await onDownload(asset); }
+          finally { setBulkBusy(false); }
+        })();
+      }} />}
       accessibilityLabel={t('plugins.github.releases.assets.title', 'Assets')}
       model={model}
       anatomy={anatomy}

@@ -1191,5 +1191,14 @@
   "plugins.github.ui.reviewSkip.authors.unsupported": "других аккаунтов",
   "plugins.github.ui.reviewSkip.reviewAnyway": "Всё равно проверить",
   "plugins.github.ui.reviewSkip.editAutomation": "Изменить автоматизацию",
-  "plugins.github.ui.overview.branchRulesUnavailable": "Правила базовой ветки недоступны."
+  "plugins.github.ui.overview.branchRulesUnavailable": "Правила базовой ветки недоступны.",
+  "plugins.github.actions.bulk.accepted": "Принято",
+  "plugins.github.actions.bulk.confirmed": "Подтверждено",
+  "plugins.github.actions.bulk.rerun": "Повторить выбранные",
+  "plugins.github.actions.bulk.cancel": "Отменить выбранные",
+  "plugins.github.actions.bulk.cancelConfirm": "Отменить выбранные запуски ({count})?",
+  "plugins.github.actions.bulk.enable": "Включить выбранные",
+  "plugins.github.actions.bulk.disable": "Отключить выбранные",
+  "plugins.github.actions.bulk.disableConfirm": "Отключить выбранные рабочие процессы ({count})?",
+  "plugins.github.releases.assets.downloadSelected": "Скачать выбранные"
 }

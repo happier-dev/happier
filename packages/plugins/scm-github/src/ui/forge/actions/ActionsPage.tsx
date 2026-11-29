@@ -601,7 +601,7 @@ function RunsCollection({
     },
     [go],
   );
-  const { anatomy, model } = useGithubRunsCollectionV1({ page, translate, workflowNames, filter, openKey, onOpenChange, more });
+  const { anatomy, model, selection, selectionBar } = useGithubRunsCollectionV1({ page, ci, scopeKey: JSON.stringify(repository), translate, workflowNames, filter, openKey, onOpenChange, more });
   const rows = page?.rows ?? [];
   const failure = status.snapshot?.failure ?? null;
   const detailLocations =
@@ -675,6 +675,8 @@ function RunsCollection({
   return (
     <Collection
       testID="github.actions.runs"
+      selection={{ multiple: { store: selection } }}
+      footer={selectionBar}
       accessibilityLabel={translate(
         'plugins.github.actions.runs.label',
         'Workflow runs',

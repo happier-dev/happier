@@ -10172,6 +10172,18 @@ Headless Voice does not gain mounted-person or device-destination authority. Thi
 is a Developer Preview source contract; generated package and loaded-runtime gates
 still apply before claiming availability.
 
+In 0.3 development source, GitHub's Actions run lists (including a workflow's
+recent runs), workflows and release asset lists opt into the shared Collection
+multiple selection and one `ListSelectionActionBar`. With a row focused, x or
+Space toggles it, Shift+arrows extends the range, Mod+A selects the visible
+eligible rows and Escape clears the selection. Re-run/cancel and workflow
+enable/disable invoke the existing Forge CI mutation owner once per selected
+row; cancel and disable first confirm the selected count. Results remain beside
+their rows through the shared CI result presenter. Download selected invokes
+the existing release asset download owner in sequence, preserving each asset's
+receiver result, including failed or unknown transfers. These controls add no
+batch server API and never open several workflow input forms.
+
 Mounted target surfaces receive locale-resolved translation bundles from their admitted contributors through the existing `SurfaceContext.translations` projection. Contributor keys retain their authored namespaces; the mounted plugin's own bundle takes precedence on a collision, followed by framework-owned chrome. Unadmitted plugins' bundles are not included. Each bundle uses the same preferred-locale and English fallback owner.
 
 Plugin authors operate on widgets through qualified `widgets.*` Actions and

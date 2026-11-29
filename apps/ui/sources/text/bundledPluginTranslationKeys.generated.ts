@@ -1769,6 +1769,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.refresh'
     | 'plugins.database.retry'
     | 'plugins.database.settings.title'
+    | 'plugins.github.actions.bulk.accepted'
+    | 'plugins.github.actions.bulk.cancel'
+    | 'plugins.github.actions.bulk.cancelConfirm'
+    | 'plugins.github.actions.bulk.confirmed'
+    | 'plugins.github.actions.bulk.disable'
+    | 'plugins.github.actions.bulk.disableConfirm'
+    | 'plugins.github.actions.bulk.enable'
+    | 'plugins.github.actions.bulk.rerun'
     | 'plugins.github.actions.deploymentBanner.description'
     | 'plugins.github.actions.deploymentBanner.descriptionMany'
     | 'plugins.github.actions.deploymentBanner.many'
@@ -2075,6 +2083,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.releases.assets.download'
     | 'plugins.github.releases.assets.downloadFailed'
     | 'plugins.github.releases.assets.downloadFailedRetry'
+    | 'plugins.github.releases.assets.downloadSelected'
     | 'plugins.github.releases.assets.downloadUnknown'
     | 'plugins.github.releases.assets.downloadUnknownBody'
     | 'plugins.github.releases.assets.downloads'
@@ -6603,6 +6612,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.refresh",
   "plugins.database.retry",
   "plugins.database.settings.title",
+  "plugins.github.actions.bulk.accepted",
+  "plugins.github.actions.bulk.cancel",
+  "plugins.github.actions.bulk.cancelConfirm",
+  "plugins.github.actions.bulk.confirmed",
+  "plugins.github.actions.bulk.disable",
+  "plugins.github.actions.bulk.disableConfirm",
+  "plugins.github.actions.bulk.enable",
+  "plugins.github.actions.bulk.rerun",
   "plugins.github.actions.deploymentBanner.description",
   "plugins.github.actions.deploymentBanner.descriptionMany",
   "plugins.github.actions.deploymentBanner.many",
@@ -6909,6 +6926,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.releases.assets.download",
   "plugins.github.releases.assets.downloadFailed",
   "plugins.github.releases.assets.downloadFailedRetry",
+  "plugins.github.releases.assets.downloadSelected",
   "plugins.github.releases.assets.downloadUnknown",
   "plugins.github.releases.assets.downloadUnknownBody",
   "plugins.github.releases.assets.downloads",

@@ -127,7 +127,9 @@ export function GithubWorkflowDetail({
     () => (runsLease === null ? null : { loadMore: () => runsLease.loadMore(), busy: runsBusy }),
     [runsLease, runsBusy],
   );
-  const { anatomy, model } = useGithubRunsCollectionV1({
+  const { anatomy, model, selection, selectionBar } = useGithubRunsCollectionV1({
+    ci,
+    scopeKey: JSON.stringify([repository, workflow.id]),
     page: runs,
     translate,
     workflowNames,
@@ -232,6 +234,8 @@ export function GithubWorkflowDetail({
       )}
       <Collection
         testID={`github.actions.workflow.${workflow.id}.runs`}
+        selection={{ multiple: { store: selection } }}
+        footer={selectionBar}
         accessibilityLabel={translate(
           'plugins.github.actions.workflow.recent',
           'Recent runs',

@@ -1191,5 +1191,14 @@
   "plugins.github.ui.reviewSkip.authors.unsupported": "autres comptes",
   "plugins.github.ui.reviewSkip.reviewAnyway": "Examiner quand même",
   "plugins.github.ui.reviewSkip.editAutomation": "Modifier l’automatisation",
-  "plugins.github.ui.overview.branchRulesUnavailable": "Les règles de la branche de base ne sont pas disponibles."
+  "plugins.github.ui.overview.branchRulesUnavailable": "Les règles de la branche de base ne sont pas disponibles.",
+  "plugins.github.actions.bulk.accepted": "Accepté",
+  "plugins.github.actions.bulk.confirmed": "Confirmé",
+  "plugins.github.actions.bulk.rerun": "Relancer la sélection",
+  "plugins.github.actions.bulk.cancel": "Annuler la sélection",
+  "plugins.github.actions.bulk.cancelConfirm": "Annuler les {count} exécutions sélectionnées ?",
+  "plugins.github.actions.bulk.enable": "Activer la sélection",
+  "plugins.github.actions.bulk.disable": "Désactiver la sélection",
+  "plugins.github.actions.bulk.disableConfirm": "Désactiver les {count} workflows sélectionnés ?",
+  "plugins.github.releases.assets.downloadSelected": "Télécharger la sélection"
 }

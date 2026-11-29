@@ -1191,5 +1191,14 @@
   "plugins.github.ui.reviewSkip.authors.bot": "bots",
   "plugins.github.ui.reviewSkip.authors.unsupported": "other accounts",
   "plugins.github.ui.reviewSkip.reviewAnyway": "Review anyway",
-  "plugins.github.ui.reviewSkip.editAutomation": "Edit the automation"
+  "plugins.github.ui.reviewSkip.editAutomation": "Edit the automation",
+  "plugins.github.actions.bulk.accepted": "Accepted",
+  "plugins.github.actions.bulk.confirmed": "Confirmed",
+  "plugins.github.actions.bulk.rerun": "Re-run selected",
+  "plugins.github.actions.bulk.cancel": "Cancel selected",
+  "plugins.github.actions.bulk.cancelConfirm": "Cancel {count} selected runs?",
+  "plugins.github.actions.bulk.enable": "Enable selected",
+  "plugins.github.actions.bulk.disable": "Disable selected",
+  "plugins.github.actions.bulk.disableConfirm": "Disable {count} selected workflows?",
+  "plugins.github.releases.assets.downloadSelected": "Download selected"
 }

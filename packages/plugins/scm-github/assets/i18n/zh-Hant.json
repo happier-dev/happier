@@ -1191,5 +1191,14 @@
   "plugins.github.ui.reviewSkip.authors.unsupported": "其他帳號",
   "plugins.github.ui.reviewSkip.reviewAnyway": "仍然審查",
   "plugins.github.ui.reviewSkip.editAutomation": "編輯自動化",
-  "plugins.github.ui.overview.branchRulesUnavailable": "無法取得基底分支規則。"
+  "plugins.github.ui.overview.branchRulesUnavailable": "無法取得基底分支規則。",
+  "plugins.github.actions.bulk.accepted": "已接受",
+  "plugins.github.actions.bulk.confirmed": "已確認",
+  "plugins.github.actions.bulk.rerun": "重新執行所選項目",
+  "plugins.github.actions.bulk.cancel": "取消所選項目",
+  "plugins.github.actions.bulk.cancelConfirm": "取消所選的 {count} 次執行？",
+  "plugins.github.actions.bulk.enable": "啟用所選項目",
+  "plugins.github.actions.bulk.disable": "停用所選項目",
+  "plugins.github.actions.bulk.disableConfirm": "停用所選的 {count} 個工作流程？",
+  "plugins.github.releases.assets.downloadSelected": "下載所選項目"
 }

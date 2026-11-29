@@ -1191,5 +1191,14 @@
   "plugins.github.ui.reviewSkip.authors.unsupported": "innych kont",
   "plugins.github.ui.reviewSkip.reviewAnyway": "Przejrzyj mimo to",
   "plugins.github.ui.reviewSkip.editAutomation": "Edytuj automatyzację",
-  "plugins.github.ui.overview.branchRulesUnavailable": "Reguły gałęzi bazowej są niedostępne."
+  "plugins.github.ui.overview.branchRulesUnavailable": "Reguły gałęzi bazowej są niedostępne.",
+  "plugins.github.actions.bulk.accepted": "Przyjęto",
+  "plugins.github.actions.bulk.confirmed": "Potwierdzono",
+  "plugins.github.actions.bulk.rerun": "Uruchom wybrane ponownie",
+  "plugins.github.actions.bulk.cancel": "Anuluj wybrane",
+  "plugins.github.actions.bulk.cancelConfirm": "Anulować wybrane uruchomienia ({count})?",
+  "plugins.github.actions.bulk.enable": "Włącz wybrane",
+  "plugins.github.actions.bulk.disable": "Wyłącz wybrane",
+  "plugins.github.actions.bulk.disableConfirm": "Wyłączyć wybrane przepływy pracy ({count})?",
+  "plugins.github.releases.assets.downloadSelected": "Pobierz wybrane"
 }

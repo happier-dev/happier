@@ -1191,5 +1191,14 @@
   "plugins.github.ui.reviewSkip.authors.unsupported": "その他のアカウント",
   "plugins.github.ui.reviewSkip.reviewAnyway": "それでもレビュー",
   "plugins.github.ui.reviewSkip.editAutomation": "オートメーションを編集",
-  "plugins.github.ui.overview.branchRulesUnavailable": "ベースブランチのルールを取得できません。"
+  "plugins.github.ui.overview.branchRulesUnavailable": "ベースブランチのルールを取得できません。",
+  "plugins.github.actions.bulk.accepted": "受理済み",
+  "plugins.github.actions.bulk.confirmed": "確認済み",
+  "plugins.github.actions.bulk.rerun": "選択した実行を再実行",
+  "plugins.github.actions.bulk.cancel": "選択した実行をキャンセル",
+  "plugins.github.actions.bulk.cancelConfirm": "選択した {count} 件の実行をキャンセルしますか？",
+  "plugins.github.actions.bulk.enable": "選択したワークフローを有効化",
+  "plugins.github.actions.bulk.disable": "選択したワークフローを無効化",
+  "plugins.github.actions.bulk.disableConfirm": "選択した {count} 件のワークフローを無効にしますか？",
+  "plugins.github.releases.assets.downloadSelected": "選択した項目をダウンロード"
 }

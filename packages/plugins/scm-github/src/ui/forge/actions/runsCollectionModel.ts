@@ -1,10 +1,11 @@
 import * as React from 'react';
-import { useForgeCiRunAnatomyV1 } from '@happier-dev/forge-ci/ui';
+import { ForgeCiStateNotice, readForgeOperationStateV1, useForgeCiMutationV1, useForgeCiRunAnatomyV1, type ForgeCiBindingV1 } from '@happier-dev/forge-ci/ui';
 import {
   useHappierCollection,
+  ListSelectionActionBar, useListMultiSelectionController, usePluginHostApi, Text,
   type HappierCollectionKey,
 } from '@happier-dev/plugin-ui';
-import type { ForgeCiRunV1 } from '@happier-dev/triage-protocol/ci/v1';
+import type { ForgeCiRunV1, ForgeCiMutationResultV1 } from '@happier-dev/triage-protocol/ci/v1';
 import {
   githubActionsRunGroupKeyV1,
   githubActionsRunGroupsV1,
@@ -12,7 +13,7 @@ import {
   useGithubLocalDayStartMsV1,
 } from './runGroups.js';
 
-type Translate = (key: string, fallback: string) => string;
+type Translate = (key: string, fallback: string, values?: Readonly<Record<string, string | number>>) => string;
 type RunsPage = Readonly<{
   rows: readonly ForgeCiRunV1[];
   continuation: string | null;
@@ -25,7 +26,6 @@ const NO_RUNS: readonly ForgeCiRunV1[] = [];
 export function githubRunCollectionKeyV1(run: ForgeCiRunV1): string {
   return `${run.ref.runId}/${run.currentAttempt?.attemptId ?? '1'}`;
 }
-
 /**
  * The one runs Collection model for every runs list on the Actions page (all runs, and the selected workflow's
  * runs): the shared run anatomy, calendar groups that advance at local midnight, the window's honesty line and
@@ -34,6 +34,8 @@ export function githubRunCollectionKeyV1(run: ForgeCiRunV1): string {
 export function useGithubRunsCollectionV1(
   input: Readonly<{
     page: RunsPage | null;
+    ci: ForgeCiBindingV1;
+    scopeKey: string;
     translate: Translate;
     workflowNames?: ReadonlyMap<string, string>;
     filter?: (run: ForgeCiRunV1) => boolean;
@@ -44,11 +46,52 @@ export function useGithubRunsCollectionV1(
   }>,
 ) {
   const { page, translate } = input;
-  const anatomy = useForgeCiRunAnatomyV1(
+  const baseAnatomy = useForgeCiRunAnatomyV1(
     input.workflowNames === undefined
       ? {}
       : { workflowNames: input.workflowNames },
   );
+  const host = usePluginHostApi();
+  const selection = useListMultiSelectionController({ scopeKey: input.scopeKey, rows: 'collection' });
+  const [busy, setBusy] = React.useState(false);
+  const pendingKey = React.useRef<string | null>(null);
+  const [outcomes, setOutcomes] = React.useState<ReadonlyMap<string, ForgeCiMutationResultV1>>(new Map());
+  const mutation = useForgeCiMutationV1(input.ci, result => {
+    const key = pendingKey.current;
+    if (key !== null) setOutcomes(previous => new Map(previous).set(key, result));
+  });
+  const anatomy = React.useMemo(() => ({
+    ...baseAnatomy,
+    reason: (run: ForgeCiRunV1) => {
+      const result = outcomes.get(githubRunCollectionKeyV1(run));
+      return React.createElement(React.Fragment, null, baseAnatomy.reason?.(run), result === undefined ? null
+        : result.kind === 'accepted' || result.kind === 'confirmed'
+          ? React.createElement(Text, { value: translate(`plugins.github.actions.bulk.${result.kind}`, result.kind === 'accepted' ? 'Accepted' : 'Confirmed'), tone: 'secondary' })
+          : React.createElement(ForgeCiStateNotice, { state: readForgeOperationStateV1({ mutation: result, account: input.ci.account, hasRetainedValue: true, targetUrl: run.webUrl ?? null }), about: { ...input.ci.about, subject: run.title ?? run.ref.runId }, presentation: 'banner' }));
+    },
+  }), [baseAnatomy, input.ci, outcomes, translate]);
+  const selectionBar = React.createElement(ListSelectionActionBar, {
+    testID: 'github.actions.runs.selection',
+    actions: [
+      { id: 'rerunAll', label: translate('plugins.github.actions.bulk.rerun', 'Re-run selected'), emphasis: 'primary', disabled: busy, busy: mutation.state.pending === 'rerunAll' },
+      { id: 'cancelRun', label: translate('plugins.github.actions.bulk.cancel', 'Cancel selected'), emphasis: 'destructive', disabled: busy, busy: mutation.state.pending === 'cancelRun' },
+    ],
+    onAction: (operation, keys) => {
+      if (busy || (operation !== 'rerunAll' && operation !== 'cancelRun')) return;
+      const byKey = new Map((page?.rows ?? []).map(run => [githubRunCollectionKeyV1(run), run]));
+      const selected = keys.flatMap(key => { const run = byKey.get(key); return run === undefined ? [] : [run]; });
+      void (async () => {
+        setBusy(true);
+        try {
+          if (operation === 'cancelRun' && !await host.confirm(translate('plugins.github.actions.bulk.cancelConfirm', 'Cancel {count} selected runs?', { count: selected.length }))) return;
+          for (const run of selected) {
+            pendingKey.current = githubRunCollectionKeyV1(run);
+            await mutation.run(operation, { repository: run.ref.repository, runId: run.ref.runId, ...(run.currentAttempt === undefined ? {} : { attempt: run.currentAttempt.attemptId }) });
+          }
+        } finally { pendingKey.current = null; setBusy(false); }
+      })();
+    },
+  });
   const dayStartMs = useGithubLocalDayStartMsV1();
   const groups = React.useMemo(
     () => ({
@@ -59,10 +102,10 @@ export function useGithubRunsCollectionV1(
     [translate, dayStartMs],
   );
   const loadMore = input.more?.loadMore;
-  const busy = input.more?.busy === true;
+  const readingMore = input.more?.busy === true;
   const window = React.useMemo(
-    () => githubActionsRunsWindowV1(page, translate, loadMore === undefined ? null : { loadMore, busy }),
-    [page, translate, loadMore, busy],
+    () => githubActionsRunsWindowV1(page, translate, loadMore === undefined ? null : { loadMore, busy: readingMore }),
+    [page, translate, loadMore, readingMore],
   );
   const model = useHappierCollection({
     items: page?.rows ?? NO_RUNS,
@@ -73,5 +116,5 @@ export function useGithubRunsCollectionV1(
     openKey: input.openKey,
     onOpenChange: input.onOpenChange,
   });
-  return { anatomy, model };
+  return { anatomy, model, selection, selectionBar };
 }
