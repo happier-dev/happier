@@ -1767,11 +1767,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ? input.patch.project ?? project(row, current.context) : authorized.project } }, caller,
         { sessionId: row.scopeSessionId, onComplete: input.patch.onComplete, project: authorized.project, authority: authorized.authority });
       try {
-        if (input.triggerId !== undefined && row.triggers.some(item => item.id === input.triggerId
-          && (item.kind === 'prComment' || item.kind === 'ciFailed'))
+        if (input.triggerId !== undefined
           && (input.patch.enabled === false || (input.patch.trigger && input.patch.trigger.kind !== 'prComment'
             && input.patch.trigger.kind !== 'ciFailed'))) {
-          await deps.pullRequests?.removeTrigger({ sessionId: row.scopeSessionId, triggerId: input.triggerId }, caller);
+          await detachPullRequests(row, caller, input.triggerId);
         } else {
           await attachPullRequest(row.scopeSessionId, result, caller);
         }

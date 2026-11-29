@@ -11187,13 +11187,12 @@ arms, not generic plugin Events. Their private PR selection uses the existing
 revision-bound Automation definition envelope. Channels owns the Session↔PR link
 and the trigger-specific binding; list and attachment therefore need the Session's
 authorized Machine even when the Session is closed. An unavailable binding reader
-must not fabricate an empty link list. Removing a trigger or its set disables
-scoped conversation ingress for bindings created automatically by Save while
-preserving the Session's PR link. Explicit attachments and older bindings
-without a recorded origin keep their existing state. Channels uses the current
-Session-scoped Workflow trigger list to verify that each automatic binding's
-creating trigger is gone before disabling it. A failed detach after deletion
-appears in the committed receipt's `postWriteFailure`.
+must not fabricate an empty link list. Disabling a PR trigger uses the same
+exact Automation and trigger cleanup path as removal. Channels checks the
+committed trigger state before disabling its scoped bindings, including
+explicit attachments. Removing a trigger or its set disables bindings
+created automatically by Save. Both operations preserve the Session's
+PR link. A failed detach appears in the committed receipt's `postWriteFailure`.
 
 The GitHub checks source projects one rollup into `checksCompleted`, `checksFailed`
 and `checksPassed` events. The scoped `ciFailed` adapter consumes that same

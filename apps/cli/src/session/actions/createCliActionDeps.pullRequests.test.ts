@@ -252,15 +252,17 @@ describe('CLI session pull request binding', () => {
 
   it.each(['current', 'first poll settles', 'first poll wins the binding CAS', 'provider retired', 'connection changed', 'comments permission denied',
     'connected workflow trigger', 'unconnected workflow trigger', 'workflow attachment transport exception',
-    'remove a single workflow trigger', 'preserve an originless workflow trigger binding'] as const)(
+    'remove a single workflow trigger', 'preserve an originless workflow trigger binding',
+    'disable a workflow trigger with an explicit binding'] as const)(
     'composes PR attachment in a Team Session with a fresh repository (%s)', async (authority) => {
     const pollWinsBindingCas = authority === 'first poll wins the binding CAS';
     const reopenAfterTriggerDeletion = authority === 'connected workflow trigger';
     const unexpectedAttachmentFailure = authority === 'workflow attachment transport exception';
     const removeSingleTrigger = authority === 'remove a single workflow trigger';
     const originless = authority === 'preserve an originless workflow trigger binding';
+    const disableTrigger = authority === 'disable a workflow trigger with an explicit binding';
     const workflowTrigger = authority === 'connected workflow trigger' || authority === 'unconnected workflow trigger'
-      || unexpectedAttachmentFailure || removeSingleTrigger || originless;
+      || unexpectedAttachmentFailure || removeSingleTrigger || originless || disableTrigger;
     const accountId = 'original-account';
     const token = workflowTrigger ? `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` : 'token';
     const ordinaryRead = boundary.get.getMockImplementation()!;
@@ -499,10 +501,10 @@ describe('CLI session pull request binding', () => {
         && input && typeof input === 'object' && 'kind' in input && input.kind === 'removeTrigger' && 'automationId' in input;
       const result = await registry.invoke({ pluginId: CHANNELS_MANIFEST.id, localId, input, surface: 'cli',
         invocationAuthority: 'present_user', signal: controller.signal, requestId: linkRequestId,
-        requestCurrentIntent: async ({ fingerprint }) => {
+        ...(!disableTrigger && { requestCurrentIntent: async ({ fingerprint }: { fingerprint: string }) => {
           if (exactDetach) throw new Error('A committed trigger deletion must not ask again to detach its own binding');
-          return { status: 'approved', fingerprint };
-        } });
+          return { status: 'approved' as const, fingerprint };
+        } }) });
       if (result.status === 'deferred') throw new Error(`deferred:${result.artifactId}`);
       if (result.status !== 'executed') return projectContributedActionFailure({
         errorCode: result.code, error: result.message, data: result.data,
@@ -547,7 +549,7 @@ describe('CLI session pull request binding', () => {
           expect(savedRow).toBeDefined();
           expect(binding).not.toHaveProperty('credentialRef');
           if (unexpectedAttachmentFailure) throw new Error('Attachment transport failed with Bearer fixture-secret_123+/=');
-          if (originless && 'target' in binding && binding.target) {
+          if ((originless || disableTrigger) && 'target' in binding && binding.target) {
             const { origin: _origin, ...target } = binding.target;
             expect(await invokeCore(action.localId, { ...binding, target })).toMatchObject({ kind: 'attached' });
           }
@@ -590,6 +592,22 @@ describe('CLI session pull request binding', () => {
           }
           if (method === 'PUT' && savedRow && url.endsWith(`/v3/automations/${savedRow.id}`)) {
             const removal = AutomationDefinitionReconcileRequestSchema.parse(data);
+            if (disableTrigger) {
+              expect(removal.removedTriggers).toEqual([]);
+              const [previous] = savedRow.triggers;
+              expect(removal.triggers).toMatchObject([{ triggerId: previous!.id, expectedRevision: 0, enabled: false }]);
+              const revision = previous!.revision + 1;
+              savedRow = AutomationDefinitionDetailSchema.parse({ ...savedRow, templateVersion: 2,
+                triggers: [{ ...previous, enabled: false, revision,
+                  triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                    mode: 'plain', binding: { v: 1, automationId: savedRow.id, triggerId: previous!.id,
+                      triggerRevision: revision, triggerKind: 'prComment' },
+                    definition: { kind: 'prComment', pullRequest: qualified.pullRequest },
+                  })),
+                }],
+              });
+              return { status: 200, data: structuredClone(savedRow) };
+            }
             expect(removal.removedTriggers).toEqual([{ triggerId: savedRow.triggers[0]?.id, expectedRevision: 0 }]);
             expect(removal.triggers).toMatchObject(savedRow.triggers.slice(1).map(item => ({ triggerId: item.id })));
             savedRow = { ...savedRow, triggers: savedRow.triggers.filter(item =>
@@ -676,6 +694,23 @@ describe('CLI session pull request binding', () => {
           const before = readBindings();
           expect(before).toContainEqual(expect.objectContaining({ enabled: true, deletionState: 'none',
             target: expect.objectContaining({ kind: 'automation', automationId: savedRow.id }) }));
+          if (disableTrigger) {
+            expect(await invokeCore(SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1, { ...cleanup, triggerId })).toEqual({ kind: 'removed' });
+            expect(readBindings()).toEqual(before);
+            const receipt = await deps.workflowAction!({
+              actionId: 'workflow.trigger.update', input: { automationId, triggerId, expectedRevision: 1, patch: { enabled: false } },
+              context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: linkRequestId },
+            });
+            expect(receipt).toMatchObject({ set: { automationId, revision: 2, triggers: [{ id: triggerId, enabled: false }] } });
+            expect(receipt).not.toHaveProperty('postWriteFailure');
+            const after = readBindings();
+            expect(after.filter(binding => binding.target.kind === 'session'))
+              .toEqual(before.filter(binding => binding.target.kind === 'session'));
+            expect(after.filter(binding => binding.target.kind === 'automation'))
+              .toEqual(before.filter(binding => binding.target.kind === 'automation')
+                .map(({ id, target }) => expect.objectContaining({ id, target, enabled: false })));
+            return;
+          }
           if (!removeSingleTrigger && !originless) {
             for (const input of [cleanup, { ...cleanup, triggerId }]) {
               expect(await invokeCore(SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1, input)).toEqual({ kind: 'removed' });
