@@ -38,6 +38,16 @@ const searchDenied = [
   'rg "needle" > /tmp/search-hook-output',
   'rg "needle"\nrg "needle" apps/cli',
   './apps/stack/bin/hstack-exec --local -- rg "needle" .',
+  'bfs -S dfs . -iname "*telemetry*"',
+  'bfs . -name package.json',
+  'bfs',
+  'ugrep --hidden "needle"',
+  'ugrep -r "needle" .',
+  'fd "telemetry"',
+  'fd "telemetry" .',
+  'fdfind "telemetry" .',
+  'ag "needle"',
+  'ag "needle" .',
 ];
 const allowed = [
   'git update-ref HEAD abc old',
@@ -67,6 +77,14 @@ const searchAllowed = [
   'rg -e "needle" apps/cli',
   'rg "needle" apps/cli > /tmp/search-hook-output',
   'cat README.md',
+  'bfs -S dfs apps/ui -iname "*telemetry*"',
+  'ugrep --hidden "needle" apps/cli',
+  'fd "telemetry" apps/ui',
+  'fdfind "telemetry" apps/ui',
+  'ag "needle" apps/cli',
+  './apps/stack/bin/hstack-exec -- bfs -S dfs . -iname "*telemetry*"',
+  './apps/stack/bin/hstack-exec -- ugrep --hidden "needle"',
+  './apps/stack/bin/hstack-exec -- fd "telemetry" .',
 ];
 
 for (const ingress of ['claude', 'codex']) {

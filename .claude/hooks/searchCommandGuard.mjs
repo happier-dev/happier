@@ -10,7 +10,7 @@ export function evaluateSearchCommandGuard(command) {
 
   const tokenPattern = /"(?:\\.|[^"\\])*"|'[^']*'|&&|\|\||[\n;&|()<>`]|[^\s;&|()<>`]+/g;
   const separators = /^(?:&&|\|\||[\n;&|()<>`])$/;
-  const searchCommands = new Set(['rg', 'grep', 'find', 'du']);
+  const searchCommands = new Set(['rg', 'grep', 'find', 'bfs', 'du', 'ugrep', 'fd', 'fdfind', 'ag']);
 
   const unquote = (value) => {
     if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
@@ -45,9 +45,12 @@ export function evaluateSearchCommandGuard(command) {
     '-m', '--max-count', '-A', '--after-context', '-B', '--before-context', '-C', '--context',
     '-j', '--threads', '--encoding', '--color', '--colors', '--sort', '--sortr',
     '--max-depth', '--max-filesize', '--exclude', '--include', '--exclude-dir',
+    '-E', '-d', '--extension', '--base-directory', '--changed-within', '--changed-before',
+    '--size', '--owner',
   ]);
   const searchPaths = (args) => {
     const operands = [];
+    const explicitPaths = [];
     let hasPattern = false;
     let options = true;
     for (let index = 0; index < args.length; index++) {
@@ -55,13 +58,37 @@ export function evaluateSearchCommandGuard(command) {
       if (options && arg === '--') { options = false; continue; }
       if (options && arg.startsWith('-')) {
         const option = arg.split('=')[0];
+        if (option === '--search-path') {
+          const explicit = arg.includes('=') ? arg.slice(option.length + 1) : args[++index];
+          if (explicit) explicitPaths.push(explicit);
+          continue;
+        }
         if (patternOptions.has(option) || /^-[ef].+/.test(arg)) hasPattern = true;
         if (valueOptions.has(option) && !arg.includes('=')) index++;
         continue;
       }
       operands.push(arg);
     }
-    return hasPattern ? operands : operands.slice(1);
+    return [...explicitPaths, ...(hasPattern ? operands : operands.slice(1))];
+  };
+  const findLeadingFlags = new Set(['-H', '-L', '-P', '-E', '-X', '-d', '-s', '-x']);
+  const findLeadingValueFlags = new Set(['-S', '-D', '-f', '-j']);
+  const findStartPaths = (args) => {
+    const paths = [];
+    let index = 0;
+    while (index < args.length) {
+      const arg = args[index];
+      if (findLeadingFlags.has(arg) || /^-O\d*$/.test(arg)) { index++; continue; }
+      if (findLeadingValueFlags.has(arg)) { index += 2; continue; }
+      break;
+    }
+    while (index < args.length) {
+      const arg = args[index];
+      if (arg.startsWith('-') || arg === '(' || arg === '!') break;
+      paths.push(arg);
+      index++;
+    }
+    return paths;
   };
 
   const wordsForCommand = (segment) => segment.filter((token) => !separators.test(token));
@@ -89,9 +116,8 @@ export function evaluateSearchCommandGuard(command) {
 
     const rawArgs = words.slice(executableIndex + 1);
     if (executable === 'grep' && !rawArgs.some((arg) => arg === '--recursive' || /^-[^-]*[rR]/.test(arg))) return false;
-    if (executable === 'find') {
-      const expressionIndex = rawArgs.findIndex((arg) => arg.startsWith('-') || arg === '(' || arg === '!');
-      return searchesWholeTree(expressionIndex === -1 ? rawArgs : rawArgs.slice(0, expressionIndex), cwd);
+    if (executable === 'find' || executable === 'bfs') {
+      return searchesWholeTree(findStartPaths(rawArgs), cwd);
     }
     if (executable === 'du') return searchesWholeTree(rawArgs.filter((arg) => !arg.startsWith('-')), cwd);
     return searchesWholeTree(searchPaths(rawArgs), cwd);
