@@ -287,7 +287,9 @@ export function useDatabaseInsights(targetKey: string, request: Exclude<Database
     const snapshot = useResource(resource);
     return useMemo(() => ({ observation: snapshot.data, status: projectWorkbenchStatus(snapshot), error: snapshot.error,
         refresh: () => {
-            if (request.group === 'statements') instance.client.releaseReadDemand?.(instance.target(targetKey).target);
+            if (request.group === 'statements' && snapshot.data?.status !== 'available') {
+                instance.client.releaseReadDemand?.(instance.target(targetKey).target);
+            }
             resource.invalidate();
         } }), [snapshot, resource, instance, targetKey, request.group]);
 }

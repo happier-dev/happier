@@ -110,24 +110,25 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
             if (!signal.aborted) setState({ kind: 'failed', error });
           } finally { reading = false; }
         };
-        let invalidated = false;
-        readCurrent.current = () => { void read(); };
-        void host.watchResource(source.changeResource, event => {
+        try {
+          // Subscribe before the baseline so changes during watch setup are included in one read.
+          subscription = await host.watchResource(source.changeResource, event => {
+            if (signal.aborted) return;
+            if (event.kind === 'invalidated') {
+              if (subscription) void read();
+            } else if (event.kind === 'error') {
+              retire(new PluginError({
+                code: event.code,
+                diagnostics: event.diagnostics.map(code => ({ code, severity: 'error' })),
+              }));
+            }
+          }, { signal, input: draft, selectedActionInput });
+          if (signal.aborted) { subscription.dispose(); return; }
+        } catch (error) {
+          if (!signal.aborted && isPluginError(error)) retire(error);
           if (signal.aborted) return;
-          if (event.kind === 'invalidated') {
-            invalidated = true;
-            void read();
-          } else if (event.kind === 'error') {
-            retire(new PluginError({
-              code: event.code,
-              diagnostics: event.diagnostics.map(code => ({ code, severity: 'error' })),
-            }));
-          }
-        }, { signal, input: draft, selectedActionInput }).then(opened => {
-          subscription = opened;
-          if (signal.aborted) opened.dispose();
-          else if (!invalidated) void read();
-        }).catch(error => { if (!signal.aborted && isPluginError(error)) retire(error); });
+        }
+        readCurrent.current = () => { void read(); };
         await read();
       } catch (error) {
         if (!signal.aborted) setState({ kind: 'failed', error });

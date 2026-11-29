@@ -681,17 +681,13 @@ describe('Database Insights surfaces', () => {
       await settle();
       const selectedList = pick.mock.results.at(-1)?.value;
       expect(selectedList).toBeDefined();
-      expect(sourceRead.mock.calls[0]?.[0].input).toEqual({
-        target: descriptor.target, role: 'list', sourceSelection: (await selectedList)?.selection,
-      });
       expect(sourceWatches.mock.calls.some(([call]) => typeof call.resource === 'object'
         && 'pluginId' in call.resource && call.resource.pluginId === contributorPluginId && call.resource.localId === 'changes')).toBe(true);
       expect(sourceWatches.mock.calls.find(([call]) => typeof call.resource === 'object'
         && 'pluginId' in call.resource && call.resource.pluginId === contributorPluginId && call.resource.localId === 'changes')?.[0]).toMatchObject({
-          input: { target: descriptor.target }, selectedActionInput: sourceRead.mock.calls[0]?.[0].selectedActionInput,
+          input: { target: descriptor.target }, selectedActionInput: expect.objectContaining({ result: await selectedList }),
         });
       if (watchKind === 'withdrawn') {
-        expect(await page.getByRole('button', { name: findingTitle })).toBeTruthy();
         rejectWatch(new PluginError({ code: 'unavailable',
           diagnostics: [{ code: 'plugin_generation_stale', severity: 'error' }] }));
         await settle();
@@ -701,13 +697,19 @@ describe('Database Insights surfaces', () => {
         return;
       }
       if (watchKind === 'delayed') {
+        expect(sourceRead).not.toHaveBeenCalled();
         findingTitle = 'Changed before observing';
         openWatch({ digest: `sha256:${'b'.repeat(64)}` });
         await settle();
         expect(await page.queryByRole('button', { name: findingTitle })).toBeTruthy();
       }
+      expect(sourceRead).toHaveBeenCalledTimes(1);
+      expect(sourceRead.mock.calls[0]?.[0].input).toEqual({
+        target: descriptor.target, role: 'list', sourceSelection: (await selectedList)?.selection,
+      });
       await page.press(await page.getByRole('button', { name: findingTitle }));
       await settle();
+      expect(sourceRead).toHaveBeenCalledTimes(2);
       const selectedDetail = await pick.mock.results.at(-1)?.value;
       expect(sourceRead.mock.calls.find(([call]) => call.selectedActionInput?.operation.role === 'detail')?.[0].input).toEqual({
         target: descriptor.target, role: 'detail', recordKey: 'n-plus-one-17', sourceSelection: selectedDetail?.selection,
@@ -1034,6 +1036,8 @@ describe('Database Insights surfaces', () => {
       key: `q-lower-${index + 1}`, shape: `select * from lower_ranked_${index + 1}` }));
     sample.data.push(...lowerRanked);
     const executeAction = daemon(() => sample);
+    const resources = resourceHandlers();
+    const watchResource = vi.fn(resources.watchResource);
     const rail = await createPluginUiTestkit({
       identity: { instanceId: 'rail', mountNonce: 'rail' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -1054,7 +1058,8 @@ describe('Database Insights surfaces', () => {
       }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
-        ...resourceHandlers(),
+        ...resources,
+        watchResource,
         executeAction,
         openSurface,
       },
@@ -1070,6 +1075,12 @@ describe('Database Insights surfaces', () => {
       ]);
       expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
         .toHaveLength(1);
+      const watchesBeforeRefresh = watchResource.mock.calls.length;
+      await rail.press(await rail.getByRole('button', { name: 'Refresh' }));
+      await settle();
+      expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh);
+      expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
+        .toHaveLength(2);
       await act(async () => {
         await rail.press(controls[1]!);
       });
