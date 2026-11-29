@@ -776,6 +776,27 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
       ).toBeGreaterThan(0);
   }, 240_000);
 
+  it('accepts the checkout CLI declaration for the separately acquired memory runtime', async () => {
+    const root = await makeTempRepo();
+    await createSupportIdentityFixture(root);
+    const realManifest = JSON.parse(
+      await readFile(new URL('../../../../apps/cli/package.json', import.meta.url), 'utf8'),
+    );
+    const manifestPath = join(root, 'apps/cli/package.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    const memoryRuntime = '@huggingface/transformers';
+    delete manifest.dependencies[memoryRuntime];
+    manifest.devDependencies = { [memoryRuntime]: realManifest.devDependencies[memoryRuntime] };
+    await writeFixtureFile(manifestPath, JSON.stringify(manifest));
+
+    const identity = readCliBinaryArtifactSupportIdentity({
+      repoRoot: root,
+      target: targetForHost(),
+      goVersion: 'go version go1.fixture',
+    });
+    expect(identity.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  });
+
   it('changes for support dependencies and tools, while code-owned scripts remain independent', async () => {
     const root = await makeTempRepo();
     await createSupportIdentityFixture(root);

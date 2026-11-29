@@ -544,6 +544,22 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+// The managed memory runtime is optional for CLI builds. The npm manifest
+// keeps it dev-only so publishing the CLI does not activate ONNX's installer.
+export function projectCliRuntimeDependencyManifest(manifest) {
+  const packageName = '@huggingface/transformers';
+  const declaredSpec = manifest?.devDependencies?.[packageName];
+  if (!declaredSpec) return manifest;
+
+  const devDependencies = { ...manifest.devDependencies };
+  delete devDependencies[packageName];
+  return {
+    ...manifest,
+    devDependencies,
+    optionalDependencies: { ...manifest.optionalDependencies, [packageName]: declaredSpec },
+  };
+}
+
 export function collectExternalRuntimeDependencies(packageJson) {
   const dependencies = packageJson?.dependencies && typeof packageJson.dependencies === 'object'
     ? packageJson.dependencies

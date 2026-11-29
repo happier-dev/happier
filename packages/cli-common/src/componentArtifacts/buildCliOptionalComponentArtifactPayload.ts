@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { collectExternalRuntimeDependencies } from '../../workspaceRuntimeDependencies.mjs';
+import { collectExternalRuntimeDependencies, projectCliRuntimeDependencyManifest } from '../../workspaceRuntimeDependencies.mjs';
 import { getFirstPartyComponentCatalogEntry } from '../firstPartyRuntime/componentCatalog.js';
 import { bundleInstalledPackageWithRuntimeDependencies } from '../workspaces/index.js';
 import { finalizeRuntimeArtifactPayload } from './finalizeRuntimeArtifactPayload.js';
@@ -40,7 +40,7 @@ export async function buildCliOptionalComponentArtifactPayload(params: Readonly<
     const packageName = componentId === 'happier-memory-runtime'
       ? '@huggingface/transformers'
       : 'sherpa-onnx-node';
-    const dependency = collectExternalRuntimeDependencies(cliPackageJson)
+    const dependency = collectExternalRuntimeDependencies(projectCliRuntimeDependencyManifest(cliPackageJson))
       .find((entry) => entry.name === packageName);
     if (!dependency?.declaredSpec) {
       throw new Error(`[component-artifacts] missing CLI runtime dependency declaration for ${packageName}`);

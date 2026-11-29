@@ -42,6 +42,10 @@ export function collectBundledPrepublicationAuthorPackageNames(packageJson: unkn
 
 export function omitWorkspaceSourceCondition(value: unknown): unknown;
 
+export function projectCliRuntimeDependencyManifest<T>(manifest: T): T & Readonly<{
+  optionalDependencies?: Readonly<Record<string, unknown>>;
+}>;
+
 export function collectExternalRuntimeDependencies(packageJson: any): ReadonlyArray<RuntimeDependency>;
 
 export function collectRuntimeDependencyEdges(params: Readonly<{

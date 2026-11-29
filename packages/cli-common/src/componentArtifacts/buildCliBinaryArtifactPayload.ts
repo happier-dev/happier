@@ -38,6 +38,7 @@ import {
 import {
   assertResolvedRuntimeDependencyMatchesDeclaration,
   collectExternalRuntimeDependencies,
+  projectCliRuntimeDependencyManifest,
   resolveInstalledRuntimePackage,
 } from '../../workspaceRuntimeDependencies.mjs';
 import {
@@ -254,7 +255,7 @@ function readRequiredCliRuntimePackageSpecs(repoRoot: string): ReadonlyArray<
     declaredSpec: string;
   }>
 > {
-  const cliPackageJson = readCliPackageJson(repoRoot);
+  const cliPackageJson = projectCliRuntimeDependencyManifest(readCliPackageJson(repoRoot));
   return CLI_RUNTIME_EXTERNAL_PACKAGES.map((packageName) => {
     const declaredSpec =
       cliPackageJson.dependencies?.[packageName] ??
