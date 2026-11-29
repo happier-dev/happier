@@ -960,7 +960,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     const otherMachine = new RuntimeAuthRecoveryScheduler({ nowMs: () => nowMs, recover: async () => ({ status: 'daemon_lifecycle_unavailable' }) });
     const failure = classificationFor({ groupId: 'main', groupGeneration: 2, resetsAtMs: 60_000, sourceProviderAccountId: 'acct-1', sourceProviderOrganizationId: 'org-1' });
     try {
-      for (const [sessionId, classification] of Object.entries({
+      for (const [sessionId, classification] of Object.entries<ConnectedServiceRuntimeFailureClassification>({
         'local-a': failure,
         'local-a-sibling': failure,
         'unprobed-profile': { ...failure, groupId: null, groupGeneration: null },
