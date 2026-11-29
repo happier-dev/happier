@@ -59,6 +59,120 @@ function fakeMediaWriter(): BrowserContextScreenshotMediaWriter & { writes: unkn
 }
 
 describe('cdp browser context source', () => {
+    it('reads the favicon while navigation history is pending', async () => {
+        let release!: (value: unknown) => void;
+        const history = new Promise(resolve => { release = resolve; });
+        const { transport, calls } = fakeTransport(method => method === 'Page.getNavigationHistory'
+            ? history : { result: { type: 'string', value: 'https://example.test/icon.png' } });
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() });
+        const capture = source.capturePage(VIEW);
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(calls.map(call => call.method)).toEqual(['Page.getNavigationHistory', 'Runtime.evaluate']);
+        } finally { release({ currentIndex: 0, entries: [{ url: 'https://example.test' }] }); }
+        expect(await capture).toMatchObject({ ok: true, url: 'https://example.test', faviconUrl: 'https://example.test/icon.png' });
+    });
+
+    it('describes the resolved node while geometry is pending and preserves the failing phase', async () => {
+        let release!: () => void;
+        const geometry = new Promise((_resolve, reject) => { release = () => reject(new Error('geometry unavailable')); });
+        const { transport, calls } = fakeTransport(method => {
+            if (method === 'Runtime.evaluate') return { result: { type: 'string', value: '#selected' } };
+            if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+            if (method === 'DOM.querySelector') return { nodeId: 2 };
+            if (method === 'DOM.getBoxModel') return geometry;
+            return { node: { attributes: ['aria-label', 'Selected'] } };
+        });
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() });
+        const capture = source.captureSelectedElement(VIEW);
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(calls.map(call => call.method)).toEqual(['Runtime.evaluate', 'DOM.getDocument', 'DOM.querySelector', 'DOM.getBoxModel', 'DOM.describeNode']);
+        } finally { release(); }
+        expect(await capture).toMatchObject({ ok: false, failure: { failureCause: { phase: 'browser.context.selected_element.geometry' } } });
+    });
+
+    it('overlaps rich reads after the initial census and waits for AX enable and the late census before publishing', async () => {
+        let releaseHistory!: (value: unknown) => void;
+        let releaseEnable!: (value: unknown) => void;
+        const history = new Promise(resolve => { releaseHistory = resolve; });
+        const enable = new Promise(resolve => { releaseEnable = resolve; });
+        let censuses = 0;
+        const writer = fakeMediaWriter();
+        const credential = vi.fn(async () => undefined);
+        const { transport, calls } = fakeTransport(method => {
+            if (method === 'DOMSnapshot.captureSnapshot') return maskingSnapshot(++censuses === 1 ? [] : [{ type: 'password', value: 'late-secret' }]);
+            if (method === 'Page.getNavigationHistory') return history;
+            if (method === 'Accessibility.enable') return enable;
+            if (method === 'Page.captureScreenshot') return { data: 'private-pixels' };
+            return {};
+        });
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE,
+            readFocusedCredentialTarget: credential, screenshotMediaWriter: writer });
+        const capture = source.captureSnapshot!(VIEW);
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(calls.filter(call => call.method === 'Runtime.evaluate')).toHaveLength(2);
+            expect(credential).toHaveBeenCalledWith(VIEW);
+            expect(calls.some(call => call.method === 'Accessibility.enable')).toBe(true);
+            expect(calls.some(call => call.method === 'Accessibility.getFullAXTree')).toBe(false);
+            expect(censuses).toBe(1);
+            expect(writer.writes).toEqual([]);
+        } finally {
+            releaseHistory({ currentIndex: 0, entries: [{ url: 'https://example.test' }] });
+            releaseEnable({});
+        }
+        expect(await capture).toEqual({ ok: false, reason: 'capture_failed' });
+        expect(censuses).toBe(2);
+        expect(writer.writes).toEqual([]);
+    });
+
+    it('keeps failed parallel reads inside the observation until their sibling settles', async () => {
+        let release!: (value: unknown) => void;
+        const favicon = new Promise(resolve => { release = resolve; });
+        const { transport } = fakeTransport(method => {
+            if (method === 'Page.getNavigationHistory') throw new Error('history unavailable');
+            return favicon;
+        });
+        const control = createSurfaceInputControl();
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE,
+            resolveInputControl: () => control, screenshotMediaWriter: fakeMediaWriter() });
+        const capture = source.capturePage(VIEW);
+        await new Promise(resolve => setImmediate(resolve));
+        let drained = false;
+        const hold = control.beginConfidentialityHold().then(() => { drained = true; });
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(drained).toBe(false);
+        } finally { release({}); }
+        expect(await capture).toEqual({ ok: false, reason: 'capture_failed' });
+        await hold;
+    });
+
+    it('cancels pending rich reads on navigation without reading or persisting pixels', async () => {
+        const controller = new AbortController();
+        const writer = fakeMediaWriter();
+        let historyStarted = false;
+        const { transport, calls } = fakeTransport((method, _params, scope) => {
+            if (scope.signal?.aborted) throw new DOMException('Navigation changed', 'AbortError');
+            if (method === 'Page.getNavigationHistory') {
+                historyStarted = true;
+                return new Promise((_resolve, reject) => scope.signal?.addEventListener('abort',
+                    () => reject(new DOMException('Navigation changed', 'AbortError')), { once: true }));
+            }
+            return {};
+        });
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: writer });
+        const capture = source.captureSnapshot!({ ...VIEW, signal: controller.signal });
+        await new Promise(resolve => setImmediate(resolve));
+        expect(historyStarted).toBe(true);
+        // The external navigation owner cancels the containing capture scope.
+        controller.abort('navigation');
+        expect(await capture).toEqual({ ok: false, reason: 'capture_failed' });
+        expect(calls.some(call => call.method === 'Page.captureScreenshot')).toBe(false);
+        expect(writer.writes).toEqual([]);
+    });
+
     it('redacts query values and fragments from token URLs through snapshot capture', async () => {
         const { transport } = fakeTransport(method => method === 'Page.getNavigationHistory'
             ? { currentIndex: 0, entries: [{ url: 'https://example.test/reset-password?token=query-canary#access_token=fragment-canary' }] }

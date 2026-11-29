@@ -79,6 +79,11 @@ function evaluateValue(result: unknown): unknown {
     return evalResult ? evalResult.value : undefined;
 }
 
+function readSettled<T>(result: PromiseSettledResult<T>): T {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+}
+
 function collapseWhitespace(value: string): string {
     return value.replace(/\s+/gu, ' ').trim();
 }
@@ -197,11 +202,15 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
             if (!handle) return ADAPTER_UNAVAILABLE;
 
             try {
-                const history = await dispatch(handle, 'Page.getNavigationHistory');
-                const entry = readCurrentHistoryEntry(history);
+                // Drain every started read before releasing the admitted observation, even on failure.
+                const [history, favicon] = await Promise.allSettled([
+                    dispatch(handle, 'Page.getNavigationHistory'),
+                    evaluate(handle, FAVICON_EXPRESSION),
+                ]);
+                const entry = readCurrentHistoryEntry(readSettled(history));
                 const url = stringField(entry, 'url');
                 const title = stringField(entry, 'title');
-                const faviconUrl = evaluateString(await evaluate(handle, FAVICON_EXPRESSION));
+                const faviconUrl = evaluateString(readSettled(favicon));
                 return {
                     ok: true,
                     ...(handle.profileId ? { profileId: handle.profileId } : {}),
@@ -313,12 +322,14 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                     'The selected browser element is no longer available. Pick it again.', phase);
 
                 phase = 'browser.context.selected_element.geometry';
-                const boxModel = await dispatch(handle, 'DOM.getBoxModel', { nodeId });
-                const rect = readBoxModelRect(boxModel);
+                const [boxModel, described] = await Promise.allSettled([
+                    dispatch(handle, 'DOM.getBoxModel', { nodeId }),
+                    dispatch(handle, 'DOM.describeNode', { nodeId }),
+                ]);
+                const rect = readBoxModelRect(readSettled(boxModel));
 
                 phase = 'browser.context.selected_element.describe';
-                const described = await dispatch(handle, 'DOM.describeNode', { nodeId });
-                const accessibleName = readAccessibleName(described);
+                const accessibleName = readAccessibleName(readSettled(described));
 
                 return {
                     ok: true,
@@ -340,25 +351,34 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
             try {
                 const masking = await readMasking(handle, view);
                 const mask = snapshotTextMasker(masking);
+                const [history, credentialTarget, text, controls, tree] = await Promise.allSettled([
+                    dispatch(handle, 'Page.getNavigationHistory', undefined, view),
+                    input.readFocusedCredentialTarget?.(view),
+                    evaluate(handle, DOM_TEXT_EXPRESSION, view),
+                    evaluate(handle, interactiveElementsExpression(), view),
+                    (async () => {
+                        await dispatch(handle, 'Accessibility.enable', undefined, view);
+                        return dispatch(handle, 'Accessibility.getFullAXTree', undefined, view);
+                    })(),
+                ]);
                 // URL/title from navigation history (metadata).
-                const entry = readCurrentHistoryEntry(await dispatch(handle, 'Page.getNavigationHistory', undefined, view));
+                const entry = readCurrentHistoryEntry(readSettled(history));
                 const url = redactSidecarContextUrl(stringField(entry, 'url'));
                 const title = stringField(entry, 'title');
-                const focusedCredentialTarget = await input.readFocusedCredentialTarget?.(view);
+                const focusedCredentialTarget = readSettled(credentialTarget);
 
                 // Preserve the full page text after whitespace normalization.
-                const rawText = evaluateString(await evaluate(handle, DOM_TEXT_EXPRESSION, view)) ?? '';
+                const rawText = evaluateString(readSettled(text)) ?? '';
                 const visibleText = collapseWhitespace(mask(rawText));
 
                 // Interactive elements with complete synthesized selectors + layout rects.
                 const interactive = parseInteractiveElements(
-                    evaluateValue(await evaluate(handle, interactiveElementsExpression(), view)),
+                    evaluateValue(readSettled(controls)),
                 );
 
                 // AX owns current values; the privacy census owns field classification.
-                await dispatch(handle, 'Accessibility.enable', undefined, view);
                 const ax = parseAxNodes(
-                    await dispatch(handle, 'Accessibility.getFullAXTree', undefined, view),
+                    readSettled(tree),
                     masking,
                 );
 
