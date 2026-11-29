@@ -17,6 +17,7 @@ type ProjectOwner = Readonly<{
     actions: ReturnType<typeof createDeploymentActions> | null;
     start(): void;
     acquireDemand(): () => void;
+    subscribeActivityWake(listener: () => void): () => void;
 }>;
 const projects = new WeakMap<ServerAccountScopeLifetime, Map<string | undefined, ProjectOwner>>();
 
@@ -48,11 +49,13 @@ function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, project
     let retired = false;
     let stopChanges: (() => void) | undefined;
     let presentedBorrowers = 0;
+    const activityObservers = new Set<() => void>();
     function retire() {
         if (retired) return;
         retired = true;
         stopChanges?.();
         controller.retire();
+        activityObservers.clear();
         if (sources?.get(projectSourceId) === owner) sources.delete(projectSourceId);
     }
     const owner: ProjectOwner = {
@@ -71,6 +74,10 @@ function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, project
                 if (!retired && presentedBorrowers === 0) replaceChangeSubscription(false);
             };
         },
+        subscribeActivityWake(listener) {
+            activityObservers.add(listener);
+            return () => { activityObservers.delete(listener); };
+        },
     };
     // Keep the content-free invalidation owner across navigation. The controller
     // records stale retained pages; only presented borrowers demand its Home transport.
@@ -80,6 +87,9 @@ function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, project
         const wake = readDeploymentHomeWake(event);
         if (wake === 'all') void controller.refreshDemanded();
         else if (wake) controller.invalidate(wake);
+        if (wake === 'all' || wake?.some(hint => hint.activityChanged === true)) {
+            for (const observer of activityObservers) observer();
+        }
     };
     // The focused Home's changes feed carries Deploy revisions and grant changes.
     // Runtime health has its own Machine watch and recovery.

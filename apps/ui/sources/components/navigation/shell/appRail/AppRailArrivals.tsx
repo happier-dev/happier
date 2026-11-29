@@ -120,12 +120,8 @@ function useArriveWhen(
 const DeploymentsArrivalFact = React.memo(function DeploymentsArrivalFact(
   props: Readonly<{ onArrive: ArriveCallback }>,
 ) {
-  const { environmentCount } = useDeploymentDestinationSignal(true);
-  useArriveWhen(
-    'deployments',
-    environmentCount !== null && environmentCount > 0,
-    props.onArrive,
-  );
+  const { onArrive } = props;
+  useDeploymentDestinationSignal(React.useCallback(() => onArrive('deployments'), [onArrive]));
   return null;
 });
 

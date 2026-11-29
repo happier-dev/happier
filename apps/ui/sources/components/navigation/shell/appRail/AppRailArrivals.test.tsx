@@ -18,6 +18,10 @@ import {
 } from '@/components/sessions/presentation/presentationNotices';
 import { useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentProjectOwner } from '@/components/projects/deployments/useDeploymentProject';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { readNavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
@@ -94,9 +98,13 @@ function Rail(props: Readonly<{ scope: ServerAccountScope }>) {
   );
 }
 
-async function withAccount(run: (scope: ServerAccountScope) => Promise<void>) {
+async function withAccount(
+  run: (scope: ServerAccountScope) => Promise<void>,
+  options: Parameters<typeof createSecretSettingsTestHarness>[0] = {},
+) {
   const locks = installWebLockManagerMock();
   const account = await createSecretSettingsTestHarness({
+    ...options,
     settings: settingsParse({
       actionsSettingsV1: normalizeActionsSettingsV1({
         v: 1,
@@ -133,6 +141,49 @@ const savedRail = () =>
     storage.getState().localSettings.navigationSurfacePlacementsV1,
     'appRail',
   );
+
+it('reads deployment activity once on a fresh rail, releases idle demand, and pins the first deployment from a Home change', async () => {
+  const requests: string[] = [];
+  let environmentCount = 0;
+  await withAccount(async (scope) => {
+    const screen = await renderScreen(<Rail scope={scope} />);
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    expect(lifetime?.scope).toEqual(scope);
+    const { controller } = readDeploymentProjectOwner(lifetime!, undefined);
+    const snapshot = controller.acquireActivity({ mounted: false, visible: false, focused: false });
+    try {
+      await vi.waitFor(() => expect(snapshot.getSnapshot().value?.environmentCount).toBe(0));
+    } finally {
+      snapshot.release();
+    }
+    expect(requests).toEqual(['activity']);
+    expect(arrivedText(screen)).toBe('');
+
+    // A controller revalidation starts transport only while a borrower is active.
+    await act(async () => { await controller.refreshDemanded(); });
+    expect(requests, 'the settled rail still borrows deployment activity').toEqual(['activity']);
+
+    const environment = { projectSourceId: 'application', environmentId: 'production' };
+    await act(async () => publishHomeAccountChange(scope.serverId,
+      [buildDeploymentAccountChangeV1({ ...environment, revision: 1 }).entityId], { changeKinds: ['account'] }));
+    expect(requests).toEqual(['activity']);
+    environmentCount = 1;
+    await act(async () => publishHomeAccountChange(scope.serverId,
+      [buildDeploymentAccountChangeV1({ ...environment, revision: 2, activityChanged: true }).entityId], { changeKinds: ['account'] }));
+    await vi.waitFor(() => expect(arrivedText(screen)).toBe('deployments'));
+    expect(requests).toEqual(['activity', 'activity']);
+    expect(readPresentationNotices().find(notice => notice.key === 'app-rail-arrival:deployments')?.action?.label)
+      .toBe('navigationPlacement.moveToMore');
+    await act(async () => { await controller.refreshDemanded(); });
+    expect(requests).toEqual(['activity', 'activity']);
+  }, { mode: 'e2ee', async handleRequest(path) {
+    const url = new URL(path, 'https://arrival.test');
+    if (url.pathname !== '/v1/deployments/environments') return null;
+    requests.push(url.searchParams.get('projection') ?? 'collection');
+    return Response.json({ ok: true, items: [], nextCursor: null,
+      activity: { environmentCount, running: false, failed: false, attentionCount: 0 } });
+  } });
+});
 
 it('brings Machines onto the rail once there is a Machine besides this computer, offers Move to More once, and moves it through the placement Action', async () => {
   await withAccount(async (scope) => {
