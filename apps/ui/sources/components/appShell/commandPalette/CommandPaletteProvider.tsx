@@ -383,9 +383,6 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             ...(scriptCheckout ? { projectScripts: {
                 open: () => openScripts(scriptCheckout), runLast: () => openScripts(scriptCheckout, true),
             } } : {}),
-            savedWorkflowCommands: exactSessionContext && workflowsEnabled ? savedWorkflows.build(requestedActiveSessionId && askHappierLifetime
-                ? { serverId: requestedScope?.serverId ?? commandContextServerId ?? askHappierLifetime.scope.serverId, sessionId: requestedActiveSessionId }
-                : undefined) : [],
             shortcutLabels,
             keyboardCommandId,
             ...(keyboardCommandsRef.current ? { keyboardCommands: keyboardCommandsRef.current } : {}),

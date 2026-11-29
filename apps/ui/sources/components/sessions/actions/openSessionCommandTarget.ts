@@ -86,7 +86,8 @@ function waitForTargetSessionCommand(reader: CurrentUiContextReader, commandId: 
                 serverId: hydration.serverId, sessionId: hydration.sessionId,
             }, target) ? hydration : null;
             if (targetHydration?.kind === 'missing') {
-                finish({ ok: false, errorCode: targetHydration.cause, details: { sessionId: target.sessionId, serverId: target.serverId } });
+                finish({ ok: false, errorCode: targetHydration.cause, error: targetHydration.cause,
+                    details: { sessionId: target.sessionId, serverId: target.serverId } });
                 return;
             }
             if (!areSessionAddressesEqual(reader.readCurrentSessionAddress?.(), target)) {

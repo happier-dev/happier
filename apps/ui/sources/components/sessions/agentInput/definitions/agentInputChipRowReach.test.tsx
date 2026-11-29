@@ -51,7 +51,7 @@ describe('AgentInputChipRowReach', () => {
 
     it('names an unbound command without a key', async () => {
         // The tooltip host carries the same label its bubble shows.
-        const screen = await renderScreen(permissionChip());
+        const screen = await renderScreen(<>{permissionChip()}</>);
         expect(screen.findByTestId('agent-input-permission-chip-help')?.props.accessibilityLabel).toBe('Permissions');
     });
     // A wrapping rail's chips are 6 px apart in a line and 1 px apart between lines and rails: each chip takes

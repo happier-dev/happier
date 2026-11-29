@@ -533,7 +533,7 @@ describe('workflow library page anatomy', () => {
         const { HostCollection } = await import('@happier-dev/plugin-ui');
         const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
         const { WorkflowCollectionSelection } = await import('./WorkflowCollectionSelection');
-        const screen = await renderScreen(surface === 'page' ? <WorkflowsLibraryHome /> : <WorkflowsColumn surface="column" />, { wrapper: Wrapper });
+        const screen = await renderScreen(surface === 'page' ? <WorkflowsLibraryHome /> : <WorkflowsColumn surface="plane" />, { wrapper: Wrapper });
         try {
             const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
             await vi.waitFor(() => expect(surface === 'page' ? collection()?.props.model.keys.length : screen.findHostByTestId(`workflows-column:library:${ids[0]}`) !== null).toBe(surface === 'page' ? 2 : true));
@@ -571,13 +571,23 @@ describe('workflow library page anatomy', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['page', 'column'] as const)('bulk cancels Runs with each observed revision (%s)', async surface => {
+    it.each([['page', false], ['column', false], ['page', true], ['column', true]] as const)('bulk cancels Runs with each observed revision and names failures (%s, partial=%s)', async (surface, partial) => {
         const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { Alert } = await import('react-native');
+        // The native alert is the platform presentation boundary; cancellation and failure naming stay real.
+        const alert = vi.spyOn(Alert, 'alert');
         const runs = [3, 9].map((revision, index) => createWorkflowRunSummaryFixture({ id: `bulk-run-${index}`, revision, ownerAccountId: 'account-a', origin: { kind: 'direct' } }));
+        const metadataByRunId = Object.fromEntries(runs.map((run, index) => [run.id, {
+            kind: 'available', value: { title: `Dependency check ${index + 1}` },
+        } satisfies import('@happier-dev/protocol/workflows/actionsV1').WorkflowRunPrivateMetadataV1]));
         const cancelled: unknown[] = [];
         execute.mockImplementation(async (actionId: string, input: Record<string, unknown>) => {
-            if (actionId === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId: {} } };
-            if (actionId === 'workflow.run.cancel') { cancelled.push(input); return { ok: true, result: { run: runs.find(run => run.id === input.runId), intent: 'cancel_requested' } }; }
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId } };
+            if (actionId === 'workflow.run.cancel') {
+                cancelled.push(input);
+                if (partial && input.runId === runs[1]!.id) return { ok: false, errorCode: 'run_not_found', error: 'Run not found' };
+                return { ok: true, result: { run: runs.find(run => run.id === input.runId), intent: 'cancel_requested' } };
+            }
             if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
             return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
@@ -600,8 +610,10 @@ describe('workflow library page anatomy', () => {
             await act(async () => { store.selectAllVisible(); });
             await screen.pressByTestIdAsync('workflow-runs:selection:cancel');
             await vi.waitFor(() => expect(cancelled).toEqual(runs.map(run => ({ runId: run.id, expectedRevision: run.revision }))));
-            await vi.waitFor(() => expect(store.getSnapshot().count).toBe(0));
-        } finally { await screen.unmount(); }
+            await vi.waitFor(() => expect([...store.getSnapshot().selectedKeys]).toEqual(partial ? [runs[1]!.id] : []));
+            if (partial) await vi.waitFor(() => expect(alert.mock.calls.map(([title]) => title))
+                .toContain(metadataByRunId[runs[1]!.id]!.value.title));
+        } finally { await screen.unmount(); alert.mockRestore(); }
     });
 
     it('returns focus to the moved New action after the last workflow is deleted on a wide page', async () => {

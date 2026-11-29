@@ -3,9 +3,9 @@ import { resolveSessionListActionEntries } from './sessionListActionTargets';
 import type { VisibleSessionNavigationEntry } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 
 const entries: VisibleSessionNavigationEntry[] = [
-    { sessionId: 'open', serverId: 'home', sessionKey: 'home:open', occurrenceKey: 'open-row' },
-    { sessionId: 'highlighted', serverId: 'other', sessionKey: 'other:highlighted', occurrenceKey: 'highlighted-row' },
-    { sessionId: 'open', serverId: 'home', sessionKey: 'home:open', occurrenceKey: 'open-again' },
+    { index: 0, sessionId: 'open', serverId: 'home', sessionKey: 'home:open', occurrenceKey: 'open-row' },
+    { index: 1, sessionId: 'highlighted', serverId: 'other', sessionKey: 'other:highlighted', occurrenceKey: 'highlighted-row' },
+    { index: 2, sessionId: 'open', serverId: 'home', sessionKey: 'home:open', occurrenceKey: 'open-again' },
 ];
 describe('Session list Action targets', () => {
     it('targets the highlighted occurrence rather than the open Session', () => {

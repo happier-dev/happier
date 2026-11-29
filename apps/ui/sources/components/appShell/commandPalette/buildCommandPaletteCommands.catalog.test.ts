@@ -19,7 +19,7 @@ it('labels the contextual Session and opens its editable target form without run
   vi.mocked(Modal.show).mockClear();
   mockedState = { settings: {} };
   const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
-  const commands = buildCommandPaletteCommands({ sessionsById: { s1: createSessionFixture({ id: 's1', metadata: { name: 'Session A' } }) },
+  const commands = buildCommandPaletteCommands({ sessionsById: { s1: createSessionFixture({ id: 's1', metadata: { path: '/repo', host: 'test.local', name: 'Session A' } }) },
     isDev: false, activeSessionId: 's1', features: { executionRunsEnabled: false, voiceEnabled: false },
     nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {} });
   const command = commands.find(command => command.id === 'action:session.open')!;
@@ -196,7 +196,7 @@ it('uses the list owner targets for catalog Actions on each selected Session and
   const chosen: string[] = [];
   const chooseTarget = async () => { chosen.push('session-picker'); };
   const targets = ['home-a', 'home-b'].map((serverId, index) => createSessionActionTarget({
-    session: createSessionFixture({ id: `selected-${index}`, serverId, metadata: { name: `Selected Session ${index}` } }), serverId,
+    session: createSessionFixture({ id: `selected-${index}`, serverId, metadata: { path: '/repo', host: 'test.local', name: `Selected Session ${index}` } }), serverId,
   }));
   const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: 'open-session',
     sessionActionTargets: targets,
@@ -263,7 +263,7 @@ it('binds selected Machines only to Actions accepting Machine contextual default
 
 it('lists each saved Workflow command once and omits it when Workflows are disabled', () => {
   mockedState = { settings: {} };
-  const saved = { id: 'workflow:saved-review', title: 'Saved review', action: vi.fn() };
+  const saved = { id: 'workflow:saved-review', title: 'Saved review', action: vi.fn() } satisfies import('./types').Command;
   const params = { sessionsById: {}, isDev: false, activeSessionId: null,
     savedWorkflowCommands: [saved],
     features: { executionRunsEnabled: false, voiceEnabled: false, workflowsEnabled: true },

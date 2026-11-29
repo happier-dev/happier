@@ -23,16 +23,16 @@ describe('command palette row lifetime', () => {
     it('offers target selection and shortcut assignment without activating the command', async () => {
         const onChooseTarget = vi.fn();
         const onAssignShortcut = vi.fn();
-        const command: Command = { id: 'action:session.readState.set', title: 'Mark read', action: vi.fn(), chooseTarget: vi.fn(), shortcutCommandId: 'action:session.readState.set' };
+        const command: Command = { id: 'action:session.read_state.set', title: 'Mark read', action: vi.fn(), chooseTarget: vi.fn(), shortcutCommandId: 'action:session.read_state.set' };
         const sections = buildCommandPaletteSelectionListSections([command], undefined, undefined, { onChooseTarget, onAssignShortcut });
         const screen = await renderScreen(<SelectionList rootStep={{ id: 'commands', sections }} onSelect={() => command.action()} onRequestClose={() => {}} disableTransitions testID="commands" />);
         const menu = screen.findByType(DropdownMenu);
         expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['choose-target', 'assign-shortcut']);
         const { act } = await import('react-test-renderer');
         await act(async () => { menu.props.onSelect('choose-target'); });
-        expect(onChooseTarget).toHaveBeenCalledWith('command:action:session.readState.set', expect.objectContaining({ label: 'Mark read' }));
+        expect(onChooseTarget).toHaveBeenCalledWith('command:action:session.read_state.set', expect.objectContaining({ label: 'Mark read' }));
         await act(async () => { menu.props.onSelect('assign-shortcut'); });
-        expect(onAssignShortcut).toHaveBeenCalledWith('command:action:session.readState.set', expect.objectContaining({ label: 'Mark read' }));
+        expect(onAssignShortcut).toHaveBeenCalledWith('command:action:session.read_state.set', expect.objectContaining({ label: 'Mark read' }));
         expect(command.action).not.toHaveBeenCalled();
     });
     it('puts current Session commands first only before a query, preserving ordinary search grouping', () => {

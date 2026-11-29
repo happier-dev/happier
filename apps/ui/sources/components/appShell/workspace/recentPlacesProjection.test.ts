@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { sessionMruState, rememberSessionVisit } from '@/sync/domains/session/navigation/recentSessions';
@@ -53,7 +53,7 @@ describe('workspace recent places projection', () => {
     });
 
     it('names the Session Home and Machine using their display owners', () => {
-        const machine = createMachineFixture({ id: 'machine-a', metadata: { host: 'devbox', displayName: 'Development' } });
+        const machine = createMachineFixture({ id: 'machine-a', metadata: createMachineMetadataFixture({ host: 'devbox', displayName: 'Development' }) });
         storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { 'home-a': [machine] },
             sessionListRowsByServerId: { 'home-a': { a: createSessionListRenderableSessionFixture({ id: 'a', metadata: { path: '/repo', machineId: machine.id } }) } } });
         expect(readRecentPlaces(createWorkspaceState(tab('a')), catalog)[0].subtitle).toContain('This Home');

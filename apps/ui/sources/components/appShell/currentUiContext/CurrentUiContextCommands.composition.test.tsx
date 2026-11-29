@@ -288,7 +288,7 @@ describe('mounted current-context descendant commands', () => {
         if (origin !== 'missing' && origin !== 'unavailable' && origin !== 'header') expect(reader!.readCurrentUiContext()?.commands.map(descriptor =>
             reader!.resolveCurrentUiCommand(descriptor.id)?.command).filter(command => command?.kind === 'hostLocal')
             .map(command => command?.kind === 'hostLocal' ? command.key : null)).toContain(
-            origin === 'unavailable' ? 'session.action:ui.session.rename' : origin === 'info' ? 'session.info.session-log' : commandId);
+            origin === 'info' ? 'session.info.session-log' : commandId);
         await vi.waitFor(() => expect(settled).toBe(true));
         await act(async () => { await pending; });
         if (origin === 'info') {

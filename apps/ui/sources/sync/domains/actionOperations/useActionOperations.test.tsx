@@ -154,12 +154,12 @@ describe('useActionOperations', () => {
         }
         tree = (await renderScreen(<ScriptObserver />)).tree;
         expect(observed.at(-1)).toBeNull();
-        const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'named', revision: 1,
+        const snapshot = { version: 1, operationId: 'named', revision: 1,
             actionId: 'projects.script.run', state: 'succeeded', scope: { accountId: 'requester', machineId: 'source-machine' },
             title: 'Script', createdAt: 1, settledAt: 2, cancellation: 'supported',
             domainRef: { kind: 'projectCommand', purpose: 'script', serverId: 'worker-home', machineId: 'worker-machine',
                 workspaceRefId: 'worker-workspace', cwd: '/worker', sourceWorkspace: workspace,
-                script: { name: 'build', source: { kind: 'command', command: 'build' } } } };
+                script: { name: 'build', source: { kind: 'command', command: 'build' } } } } satisfies ActionOperationSnapshotV1;
         act(() => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [snapshot] }));
         expect(observed.at(-1)).toBe('named');
         const before = observed.length;

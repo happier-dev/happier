@@ -52,7 +52,8 @@ describe('admitted Inbox Artifact projection', () => {
             store.getState().applyArtifacts([update]);
             expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a'))
                 .toMatchObject({ count: 1, needsYouCount: 0 });
-            const decision = createAccountNoticeArtifactFixture({ id: 'decision', header: { type: 'decision', readAt: now - 1 } });
+            const bodyVersion = 2;
+            const decision = createAccountNoticeArtifactFixture({ id: 'decision', bodyVersion, header: { type: 'decision', readAt: now - 1 } });
             store.getState().applyArtifacts([
                 decision,
                 createAccountNoticeArtifactFixture({ id: 'scheduled', header: { type: 'blocked', remindAt: now + 100 } }),
@@ -64,7 +65,7 @@ describe('admitted Inbox Artifact projection', () => {
             expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a', before))
                 .toMatchObject({ count: 3, needsYouCount: 2 });
             store.getState().applyArtifacts([createAccountNoticeArtifactFixture({ id: decision.id,
-                headerVersion: decision.headerVersion + 1, bodyVersion: decision.bodyVersion + 1,
+                headerVersion: decision.headerVersion + 1, bodyVersion: bodyVersion + 1,
                 header: { type: 'update' } })]);
             expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a'))
                 .toMatchObject({ count: 3, needsYouCount: 1 });

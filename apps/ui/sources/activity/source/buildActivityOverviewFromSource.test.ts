@@ -46,7 +46,7 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
 }
 
 it('keeps manual standing Updates out of the summary of the Inbox Needs you rows', () => {
-    const session = createSessionFixture({ id: 'manual', serverId: 'server-a', needsAttention: true,
+    const session = createSessionFixture({ id: 'manual', serverId: 'server-a',
         viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['manual'], primary: 'manual', presentation: 'full' } }) });
     const summary = buildActivityOverviewSummaryFromSource({ source: createSource({ sessions: [session] }), nowMs: Date.now() });
     expect(summary.inboxContentCount).toBe(1);

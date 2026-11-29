@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { executeSessionTriage } from './sessionTriage';
 import { createSessionActionTarget } from './sessionActionContext';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 function readableTarget(id: string, read: boolean) {
     return createSessionActionTarget({ session: createSessionFixture({ id, seq: 4,
         latestTurnStatus: 'completed', latestReadyEventSeq: 4,
-        viewer: { readState: { state: 'tracking', lastViewedSessionSeq: read ? 4 : 0, unreadSince: null } },
+        viewer: createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq: read ? 4 : 0, unreadSince: null } }),
     }) });
 }
 

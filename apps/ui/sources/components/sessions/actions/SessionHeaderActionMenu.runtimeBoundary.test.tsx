@@ -63,7 +63,7 @@ vi.hoisted(async () => {
 const ioSpy = vi.hoisted(() => vi.fn());
 const modalShow = vi.hoisted(() => vi.fn((_config: unknown) => 'modal-id'));
 const modalAlert = vi.hoisted(() => vi.fn());
-const modalPrompt = vi.hoisted(() => vi.fn(async () => null));
+const modalPrompt = vi.hoisted(() => vi.fn<(...args: Parameters<typeof Modal.prompt>) => Promise<string | null>>(async () => null));
 let organizationEditorsEnabled = false;
 
 // Native UI adapters and HTTP/Socket.IO are external boundaries. The menu,
@@ -444,7 +444,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             sessionOrganizationLabelsByLabelKey: {},
         });
         const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
-        const menu = (): DropdownMenuProps => screen.findByType(DropdownMenu).props;
+        const menu = (): DropdownMenuProps => screen.findByType<typeof DropdownMenu>(DropdownMenu).props;
         const resetItem = () => menu().items.find(row => row.id === SESSION_ACTION_SET_APPEARANCE_COLOR_ID)
             ?.submenu?.items.find(row => row.id === resetId);
 

@@ -16,6 +16,7 @@ import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { WorkflowLibraryDefinition } from './workflowLibraryReads';
 import { formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
+import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
 
 type Props = Readonly<{
     store: ListMultiSelectionStore;
@@ -47,7 +48,7 @@ export function WorkflowCollectionSelection(props: Props) {
                 title: row.metadata?.title, accountLifetime: props.lifetime }); return true; },
         }))
         : props.rows.filter(row => selection.selectedKeys.has(row.id)).map(row => ({
-            id: row.id, label: row.metadata?.title ?? row.id, input: { runId: row.id, expectedRevision: row.revision }, available: row.summary?.availability.cancel === true,
+            id: row.id, label: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row.metadata), row.summary?.state), input: { runId: row.id, expectedRevision: row.revision }, available: row.summary?.availability.cancel === true,
             execute: () => executeOccurrenceRunAction('workflow.run.cancel', { runId: row.id, expectedRevision: row.revision }, props.lifetime),
         })), [props.kind, props.rows, props.lifetime, selection.selectedKeys]);
     const enrichment = React.useMemo(() => focused && presented && scope && selection.scopeKey === scopeKey ? {
@@ -81,7 +82,7 @@ export function WorkflowCollectionSelection(props: Props) {
     return <SelectionActionBar testID={prefix} visible={selection.count > 0}
         label={t('sessionsList.selectionSelectedCount', { count: selection.count })}
         actions={[{ id: props.kind === 'workflowDefinition' ? 'delete' : 'cancel',
-            label: props.kind === 'workflowDefinition' ? t('common.delete') : t('automations.cancelRunConfirmButton'),
+            label: props.kind === 'workflowDefinition' ? t('common.delete') : t('automations.detail.cancelRunConfirmButton'),
             testID: `${prefix}:${props.kind === 'workflowDefinition' ? 'delete' : 'cancel'}`, emphasis: 'destructive',
             disabled: running || !targets.some(target => target.available), busy: running,
             onPress: () => fireAndForget(run(), { tag: 'WorkflowCollectionSelection' }) }]}

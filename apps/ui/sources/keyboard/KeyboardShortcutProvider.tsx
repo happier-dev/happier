@@ -324,7 +324,7 @@ function getWebKeyboardDispatchOptions(
     const hiddenReviewTarget = captureEmbedded && isKeyboardTargetHidden(event.target);
     if (hiddenReviewTarget) {
         for (const id of Object.keys(currentOptions.handlers) as KeyboardCommandId[]) {
-            if (id.startsWith('review.')) capturedHandlers[id] = currentOptions.handlers[id];
+            if (id.startsWith('review.')) Object.assign(capturedHandlers, { [id]: currentOptions.handlers[id] });
         }
     }
     const ordinaryHandlers = { ...currentOptions.handlers };

@@ -1215,7 +1215,7 @@ it('keeps refused notices selected, removes successes, and presents the typed re
         source: { kind: 'account_notice', id: artifact.id, serverId: 'server-a' },
     }));
     const refusal = { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
-    const dismiss = vi.fn(async (entry: typeof notices[number]) => { if (entry.artifact.id === 'refused') throw refusal; });
+    const dismiss = vi.fn<NonNullable<InboxModel['dismissAccountNotice']>>(async entry => { if (entry.artifact.id === 'refused') throw refusal; });
     const screen = await renderScreen(<InboxContent model={{ ...createModel({ extraItems: items }), accountNotices: notices,
         dismissAccountNotice: dismiss }} />, { wrapper: PagePresentation });
     await screen.pressByTestIdAsync('inbox.select.notice:success');

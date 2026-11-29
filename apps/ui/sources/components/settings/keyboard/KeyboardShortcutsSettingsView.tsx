@@ -143,7 +143,7 @@ export const KeyboardShortcutsSettingsView = React.memo(function KeyboardShortcu
                 <Item testID="settings-keyboard-search-by-key" title={t('settingsKeyboard.searchByKey')}
                     rightElement={searchBinding ? <KeyCombinationHint label={searchBinding} /> : undefined}
                     onPress={() => { void searchByKey(); }} keepChevronWithRightElement />
-                {searchBinding !== null ? <Item title={t('common.clear')} testID="settings-keyboard-search-clear" onPress={() => setSearchBinding(null)} showChevron={false} /> : null}
+                {searchBinding !== null ? <Item title={t('common.clearSearch')} testID="settings-keyboard-search-clear" onPress={() => setSearchBinding(null)} showChevron={false} /> : null}
                 {inspectKey ? <Item title={t('settingsKeyboard.inspectKeyTitle')} testID="settings-keyboard-inspect-key" onPress={inspectKey} /> : null}
             </ItemGroup>
             <ItemGroup
