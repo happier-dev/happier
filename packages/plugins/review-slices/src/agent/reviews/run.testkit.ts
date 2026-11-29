@@ -1,8 +1,10 @@
 import { afterEach, expect } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ExecService, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { runClawpatchReview } from './run.js';
 
 const directories: string[] = [];
@@ -27,6 +29,27 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
   const directory = await mkdtemp(join(tmpdir(), 'happier-clawpatch-')); directories.push(directory);
   const controller = new AbortController();
   const state = join(directory, 'repository-a');
+  let stateRelativePath = 'repository-a';
+  const nativeStatePath = (relativePath: string) => {
+    expect(relativePath.startsWith(`${stateRelativePath}/`)).toBe(true);
+    return join(state, relativePath.slice(stateRelativePath.length + 1));
+  };
+  // OS boundary fixture: native process writes and rooted host reads share real files.
+  const fs: Pick<FileSystemService, 'getPluginDataDirectory' | 'readFile' | 'stat' | 'list'> = {
+    async getPluginDataDirectory(input) { stateRelativePath = input?.relativePath ?? ''; return state; },
+    async readFile(path) { expect(path.root).toBe('pluginData'); return readFile(nativeStatePath(path.relativePath)); },
+    async stat(path) { expect(path.root).toBe('pluginData'); const item = await stat(nativeStatePath(path.relativePath)).catch(error => {
+      if (error.code === 'ENOENT') throw new PluginError({ code: 'plugin_fs_not_found', message: 'Missing fixture state.' });
+      throw error;
+    });
+      return { kind: item.isDirectory() ? 'directory' : 'file', size: item.size, modifiedAtMs: item.mtimeMs }; },
+    async list(path, options) { expect(path.root).toBe('pluginData');
+      const entries = await readdir(nativeStatePath(path.relativePath), { withFileTypes: true });
+      const offset = Number(options?.cursor ?? 0);
+      return { items: entries.slice(offset, offset + 1).map(item => ({ name: item.name,
+        kind: item.isDirectory() ? 'directory' as const : 'file' as const })),
+        ...(offset + 1 < entries.length ? { nextCursor: String(offset + 1) } : {}) }; },
+  };
   const commands: string[][] = [];
   const environments: unknown[] = [];
   const configs: unknown[] = [];
@@ -94,7 +117,7 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
       },
     };
   } };
-  return { directory, state, commands, environments, configs, controller, exec, pauseNextReview, selected: () => selected,
-    run: () => runClawpatchReview({ exec, fs: { getPluginDataDirectory: async () => state }, cwd: directory,
+  return { directory, state, fs, commands, environments, configs, controller, exec, pauseNextReview, selected: () => selected,
+    run: () => runClawpatchReview({ exec, fs, cwd: directory,
       stateRelativePath: 'repository-a', signal: controller.signal }) };
 }

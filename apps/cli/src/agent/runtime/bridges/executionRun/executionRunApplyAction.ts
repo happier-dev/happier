@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { logger } from '@/ui/logger';
 
 import type { BackendTargetRefV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
@@ -214,7 +215,12 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         return { ok: true, result: { ...started, reviewRound: prepared.reviewRound,
           ...(prepared.comparisonId ? { comparisonId: prepared.comparisonId } : {}) } };
       } catch (error) {
-        await args.reviewComments.failUnstartedRound(prepared.reviewRound);
+        try { await args.reviewComments.failUnstartedRound(prepared.reviewRound); }
+        catch (cleanupError) {
+          logger.debug('[execution-run] Failed to settle an unstarted review round', {
+            errorCode: readExecutionRunErrorCode(cleanupError) ?? 'action_failed',
+          });
+        }
         return projectActionFailure(error, args.runId, 'action_failed');
       }
     }

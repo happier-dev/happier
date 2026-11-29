@@ -41,6 +41,9 @@ it.each([
   });
   const nativeModelRegistry = createResolvedContributionRegistry({ agents: [projectManifestAgentContribution({
     definition, pluginId: 'happier.agent.claude', admittedAgentId: 'claude', provenance: 'first_party', source: { kind: 'bundled' },
+  }), projectManifestAgentContribution({
+    definition: PluginAgentContributionV2Schema.parse({ ...definition, id: 'unrelated-reviewer', title: 'Unrelated reviewer' }),
+    pluginId: 'test.unrelated', admittedAgentId: 'unrelated-reviewer', provenance: 'first_party', source: { kind: 'bundled' },
   })] });
   // Git/disk and native runtime startup are system boundaries; admission/catalog/recovery remain real.
   const cwd = mkdtempSync(join(tmpdir(), 'happier-review-model-admission-'));
@@ -76,9 +79,13 @@ it.each([
     getNowMs: () => 3, budgetRegistry: null, writeActivityMarker: async () => {},
   };
   try {
+    const probedTargets: unknown[] = [];
     const result = await runWithScmAccountScope('folder-member', () => applyReviewWalkthroughAction({
       runId: run.runId, cwd, runs, controllers,
       nativeModelRegistry,
+      ...(narratorModelId ? { readNativeOfferedModel: async ({ backendTarget }: Parameters<NonNullable<Parameters<typeof applyReviewWalkthroughAction>[0]['readNativeOfferedModel']>>[0]) => {
+        probedTargets.push(backendTarget); return undefined;
+      } } : {}),
       input: { reviewRunIds: [run.runId], comparisonId: captured.comparison.id,
         ...(narratorModelId ? { narrator: { engineId: 'agent:happier.agent.claude/claude', modelId: narratorModelId } } : {}) },
       ensureRun: async runId => ensureExecutionRun({ ...shared, runId, params: { resume: true } }),
@@ -90,6 +97,7 @@ it.each([
       onStateUpdated: () => {}, failNarration: async () => {},
     }));
     expect(result).toMatchObject({ ok: false, errorCode: provider ? 'provider_connection_not_found' : 'model_structured_output_unsupported' });
+    if (narratorModelId) expect(probedTargets).toHaveLength(1);
     // A recovered Provider Run must reach its runtime preparation, where its
     // own binding can be admitted, rather than borrowing a native catalog fact.
     expect(nativeStartup).toBe(provider);

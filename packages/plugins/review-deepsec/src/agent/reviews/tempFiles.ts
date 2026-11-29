@@ -6,6 +6,8 @@ import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 import type { DeepSecTempFiles, DeepSecTempFileRequest } from './run.js';
 
 export async function createDeepSecTempFiles(): Promise<DeepSecTempFiles> {
+  // Secure temporary CLI inputs/outputs have absolute host paths; FileSystemService
+  // addresses only workspace, project and durable pluginData roots.
   const temporary = createSecureTempDirectorySync({ prefix: 'deepsec' });
   const directory = temporary.path;
   return {

@@ -425,7 +425,7 @@ describe('canonical review Run comments', () => {
     ]);
   });
 
-  it.each(['ephemeral', 'resumable', 'fresh', 'launch-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
+  it.each(['ephemeral', 'resumable', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });
     repositories.push(fixture.rootPath);
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'first round();\n');
@@ -433,9 +433,12 @@ describe('canonical review Run comments', () => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
     let creates = 0;
     let updates = 0;
+    let launchRefused = false;
     const records = createReviewRecordPortV1({ read: async () => row,
       create: async input => { creates++; row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
-      update: async input => { updates++; row = { ...input, revision: { headerVersion: updates + 1, bodyVersion: updates + 1 } }; return { ok: true, revision: row.revision }; },
+      update: async input => {
+        if (mode === 'launch-cleanup-failed' && launchRefused) throw new Error('Review store unavailable during cleanup');
+        updates++; row = { ...input, revision: { headerVersion: updates + 1, bodyVersion: updates + 1 } }; return { ok: true, revision: row.revision }; },
     });
     const reviewRound = await records.start({ reviewId: 'stable-review', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], comparisonId: first.comparison.id, startedAt: 1 });
@@ -444,7 +447,7 @@ describe('canonical review Run comments', () => {
       scope: { workspace: { machineId: 'machine-1', path: fixture.rootPath } }, execute: transport(), reviewRecords: records });
     const initial: ExecutionRunState = { ...run(), status: 'succeeded',
       requesterWorkAttributionV1: { serverId: 'home', accountId: 'new-native-round', machineId: 'machine-1', installationId: 'installation-1' },
-      retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode.startsWith('paid-') ? 'ephemeral' : 'resumable',
+      retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode === 'launch-cleanup-failed' || mode.startsWith('paid-') ? 'ephemeral' : 'resumable',
       ...(mode === 'resumable' ? { resumeHandle: { kind: 'provider_session.v1',
         backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'claude' }), providerSessionId: 'original-conversation' } } : {}),
       launch: { cwd: fixture.rootPath, modelId: 'selected-model', connectedServicesSelection: null, reviewOutputSelection: null,
@@ -477,6 +480,7 @@ describe('canonical review Run comments', () => {
       runs: new Map([[initial.runId, initial]]), controllers: new Map(), parentProvider: 'claude',
       voiceAgentManager: {} as import('@/agent/voice/agent/VoiceAgentManager').VoiceAgentManager,
       profileCatalog, reviewComments: comments, startRun: async input => { started.push(input);
+        if (mode === 'launch-cleanup-failed') { launchRefused = true; throw Object.assign(new Error('Selected model cannot write structured output'), { code: 'model_structured_output_unsupported' }); }
         if (mode === 'launch-failed') throw Object.assign(new Error('Provider unavailable'), { code: 'execution_run_failed' });
         return { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain' }; },
     }));
@@ -493,6 +497,11 @@ describe('canonical review Run comments', () => {
       expect(started[0]?.intentInput).toMatchObject({ acceptCharge: freshConsent,
         engines: { claude: { acceptCharge: freshConsent, effort: 'high' }, [reviewerEngineId]: { acceptCharge: freshConsent, effort: 'high' } },
         reviewers: [{ options: { acceptCharge: freshConsent, effort: 'high' } }] });
+    }
+    if (mode === 'launch-cleanup-failed') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported' });
+      expect(started).toHaveLength(1);
+      return;
     }
     if (mode === 'launch-failed') {
       expect(result).toMatchObject({ ok: false, errorCode: 'action_failed' });

@@ -133,7 +133,7 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
   transcriptMaterialization: 'full',
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText,
     Object.keys(ScmDiffSummaryModelOutputSchema.shape)),
-  prepareStartParams: async ({ request, cwd, sessionId, contextWindowTokens, captureScmCommitTarget }) => {
+  prepareStartParams: async ({ request, cwd, sessionId, contextWindowTokens, captureScmCommitTarget, capturedScmComparison }) => {
     const { scmAnalysis: _callerAnalysis, scmContextWindowTokens: _callerCapacity,
       scmMaxInputUnicodeCharacters: _callerInputCapacity,
       scmAnalysisPrompt: _callerAnalysisPrompt,
@@ -145,7 +145,7 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
       storedSettings: getActiveAccountSettingsSnapshot()?.settings ?? {}, catalogProfiles: [],
     }).outputLanguage;
     const input = { ...parsedInput, ...(outputLanguage ? { outputLanguage } : {}) };
-    const context = await loadScmDiffSummaryContext({
+    const context = capturedScmComparison ?? await loadScmDiffSummaryContext({
       ...(captureScmCommitTarget ? { captureCommitTarget: captureScmCommitTarget } : {}),
       input,
       workingDirectory: cwd,

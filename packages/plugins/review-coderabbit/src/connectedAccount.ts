@@ -79,7 +79,8 @@ export const CODERABBIT_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
         if (status.termination.observed.kind === 'failed') return { status: 'unavailable', diagnostic: status.termination.observed.diagnostic };
         if (status.termination.observed.kind !== 'exit' || status.termination.observed.exitCode !== 0
           || readCodeRabbitAuthStatus(new TextDecoder().decode(status.stdout)).state !== 'logged_in') return unavailable();
-        // No guessed vendor schema: import precisely the file the verified native login wrote.
+        // This vendor-owned temporary HOME is outside FileSystemService's workspace,
+        // project and pluginData roots. Read its opaque login file through native fs.
         let auth: Buffer;
         try { auth = await readFile(join(directory.path, CODERABBIT_AUTH_FILE), { signal }); }
         catch { signal.throwIfAborted(); return unavailable(); }

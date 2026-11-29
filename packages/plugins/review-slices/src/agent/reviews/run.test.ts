@@ -8,12 +8,19 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate, PLUGIN_MANIFEST } from '../../manifest.js';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ReviewFindingsV2Schema } from '@happier-dev/plugin-sdk/reviews';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 describe('native clawpatch review', () => {
+  it('preserves the host filesystem refusal when retained native state cannot be read', async () => {
+    const f = await fixture();
+    const failure = new PluginError({ code: 'plugin_path_unavailable', message: 'State is unavailable.' });
+    await expect(runClawpatchReview({ exec: f.exec, fs: { ...f.fs, readFile: async () => { throw failure; } },
+      cwd: f.directory, stateRelativePath: 'repository-a', signal: f.controller.signal })).rejects.toBe(failure);
+  });
   it('preserves native findings and reports process cleanup failure', async () => {
     const f = await fixture('success', undefined, true);
     const onCleanupFailure = vi.fn();
-    const result = await runClawpatchReview({ exec: f.exec, fs: { getPluginDataDirectory: async () => f.state },
+    const result = await runClawpatchReview({ exec: f.exec, fs: f.fs,
       cwd: f.directory, stateRelativePath: 'repository-a', signal: f.controller.signal, onCleanupFailure });
     expect(result).toMatchObject({ status: 'completed', findings: [expect.objectContaining({ id: expect.any(String) }), expect.objectContaining({ id: expect.any(String) })] });
     expect(onCleanupFailure).toHaveBeenCalledOnce();
@@ -25,7 +32,7 @@ describe('native clawpatch review', () => {
       runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       runnerConnectedAccountPurposes: ['openai-api-key'], launchEnvironment: { values: { CODEX_HOME: '/machine/codex' }, unset: [] },
       input: { text: 'Review', structuredInput: { scope: 'repository', engines: {}, scmReviewScope: { scope: 'repository', status: 'supported', worktreeRoot: f.directory } } },
-    }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: { getPluginDataDirectory: async () => f.state } } } as unknown as AgentExecutionRunRuntimeContextV1);
+    }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
     try {
       const terminal = await new Promise<AgentExecutionRunEvent>(resolve => { runtime.watch(event => {
         if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve(event);
@@ -44,7 +51,7 @@ describe('native clawpatch review', () => {
       } },
       modelSelection: { modelId: 'selected-model' }, launchEnvironment: { values: { SELECTED_KEY: 'selected-key', CODEX_HOME: '/machine/codex' }, unset: ['OPENAI_API_KEY'] },
       input: { text: 'Review', structuredInput: { scope: 'repository', engines: {}, scmReviewScope: { scope: 'repository', status: 'supported', worktreeRoot: f.directory } } },
-    }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: { getPluginDataDirectory: async () => f.state } } } as unknown as AgentExecutionRunRuntimeContextV1);
+    }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
     try {
       const terminal = await new Promise<AgentExecutionRunEvent>(resolve => { runtime.watch(event => {
         if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve(event);
@@ -80,7 +87,7 @@ describe('native clawpatch review', () => {
         HAPPIER_CODEX_PROVIDER_API_KEY: route === 'codex-provider' ? 'fixture-provider-token' : '',
         ANTHROPIC_BASE_URL: route === 'claude-kimi-account' ? 'https://api.kimi.com/coding' : route === 'claude-provider' ? 'https://example.com' : '', OPENAI_API_KEY: 'must-be-unset' };
       const context = { agent: { id: 'clawpatch' }, signal: f.controller.signal,
-        services: { exec: f.exec, fs: { getPluginDataDirectory: async () => f.state } } } as unknown as AgentExecutionRunRuntimeContextV1;
+        services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1;
       const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: route, cwd: f.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
         runnerAgentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${provider}`, localId: provider } },
@@ -129,7 +136,7 @@ describe('native clawpatch review', () => {
       const agent = await factory({ plugin: { id: PLUGIN_MANIFEST.id, version: '0.0.0' }, agent: { id: 'clawpatch' }, signal: f.controller.signal });
       // Host OS/process services are the boundary; registered factory and finite flow remain real.
       const context = { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: {
-        exec: f.exec, fs: { getPluginDataDirectory: async () => f.state },
+        exec: f.exec, fs: f.fs,
       } } as unknown as AgentExecutionRunRuntimeContextV1;
       const request: AgentExecutionRunOpenRequest = { kind: 'create', runId: 'native-write-policy', cwd: f.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
@@ -157,7 +164,7 @@ describe('native clawpatch review', () => {
     let releaseReview = () => {};
     const reviewCompletion = new Promise<void>(resolve => { releaseReview = resolve; });
     const f = await fixture('success', reviewCompletion);
-    const context = { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: { getPluginDataDirectory: async () => f.state } } } as unknown as AgentExecutionRunRuntimeContextV1;
+    const context = { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1;
     const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: 'live-progress', cwd: f.directory,
       profile: { pluginId: 'happier.review.clawpatch', localId: 'review' }, input: { text: 'Review the repository', structuredInput: {
         scope: 'repository', engines: { clawpatch: { provider: 'mock' } }, scmReviewScope: {
@@ -198,7 +205,7 @@ describe('native clawpatch review', () => {
     const agent = await factory({ plugin: { id: PLUGIN_MANIFEST.id, version: '0.0.0' }, agent: { id: 'clawpatch' }, signal: f.controller.signal });
     // Only host I/O services are substituted; the runtime, scope schema and adapter remain real.
     const context = { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: {
-      exec: f.exec, fs: { getPluginDataDirectory: async () => f.state },
+      exec: f.exec, fs: f.fs,
       managedServices: { dependencies: { ensure: async () => ({ state: 'ready', id: 'review-executable', version: '0.8.4', sourceId: 'test' }) } },
     } } as unknown as AgentExecutionRunRuntimeContextV1;
     const request: AgentExecutionRunOpenRequest = { kind: 'create', runId: 'host-run', cwd: f.directory,

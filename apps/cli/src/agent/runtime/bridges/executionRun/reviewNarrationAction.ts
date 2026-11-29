@@ -9,7 +9,7 @@ import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/ac
 import { resolveReviewNarratorPolicy } from '@happier-dev/protocol/reviews/reviewEngines';
 import { buildReviewEngineInventoryItems } from '@/session/actions/inventory/buildReviewEngineInventoryItems';
 import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
-import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
+import { readWorktreeChangeFingerprint, type WorktreeChangeFingerprintResult } from '@/scm/readWorktreeChangeFingerprint';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { prepareReviewWalkthroughTurn } from '@/agent/executionRuns/profiles/review/reviewWalkthroughTurn';
 import { presentReviewFindingCitations } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
@@ -112,8 +112,9 @@ function belongsToReview(scope: Readonly<{ sessionId?: string; sourceSessionId?:
 
 async function provenance(host: Host, runs: readonly ExecutionRunState[], comparisonId: string,
   narrationMode: ScmDiffSummaryReviewProvenance['narrationMode'],
-  launchFailures?: ReviewWalkthroughRequest['launchFailures']): Promise<ScmDiffSummaryReviewProvenance> {
-  const current = await readWorktreeChangeFingerprint(host.cwd);
+  launchFailures?: ReviewWalkthroughRequest['launchFailures'],
+  fingerprint?: WorktreeChangeFingerprintResult): Promise<ScmDiffSummaryReviewProvenance> {
+  const current = fingerprint ?? await readWorktreeChangeFingerprint(host.cwd);
   const reviews = runs.map(run => readReview(run, host.runs));
   const comparisonFreshness = runs.some(run => {
     const input = readScmDiffSummaryIntent(run.intentInput);
@@ -190,6 +191,7 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
     if (!scope || !belongsToReview(scope, first)) return failure('review_context_unavailable', 'The saved result does not belong to this review target.');
   }
   const inventory = await buildReviewEngineInventoryItems({ acpCatalogSnapshot: host.acpCatalogSnapshot,
+    ...(request.narrator ? { engineIds: [request.narrator.engineId] } : {}),
     registrySnapshot: host.nativeModelRegistry, accountSettings: first.runtimeSettings?.accountSettings
     ? AccountSettingsSchema.parse(first.runtimeSettings.accountSettings) : null,
     cwd: host.cwd, readNativeOfferedModel: host.readNativeOfferedModel });
@@ -239,6 +241,7 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
       const prepared = await prepareReviewWalkthroughTurn({ start: { ...buildExecutionRunProfileStartParams(current),
         intentInput: { ...readScmDiffSummaryIntent(first.intentInput), cwd: host.cwd, reviewNarration: { phase: 'writing', provenance: basis,
           reviewFindings: effectiveFindings ? [effectiveFindings] : [], reviewStatus: readReview(first, host.runs).status } } }, comparisonId: request.comparisonId,
+        capturedComparison: captured,
         provenance: basis, findingsContext: findingsContext(host, runs, request) });
       const controller = host.controllers.get(first.runId);
       const failed = await admitPrepared(host, first.runId, prepared,
@@ -259,7 +262,9 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
   if (!selected) return failure('review_narrator_required', 'Select an available structured narration engine.');
   const target = resolveExecutionRunRuntimeBackendTarget(selected.value);
   if (!target) return failure('review_narrator_unavailable', 'The selected narrator target is unavailable.');
-  const basis = await provenance(host, runs, request.comparisonId, 'seeded_narrator', request.launchFailures);
+  const settledFingerprint = runs.every(run => run.status !== 'running')
+    ? await readWorktreeChangeFingerprint(host.cwd) : undefined;
+  const basis = await provenance(host, runs, request.comparisonId, 'seeded_narrator', request.launchFailures, settledFingerprint);
   const selectedReviewer = runs.find(run => run.backendId === selected.backendId);
   const launch = resolveExecutionRunResumeBackendOptions({ run: selectedReviewer ?? null });
   const { start: _reviewStart, workspaceWrites: _oldWrites, ...selection } = launch;
@@ -298,10 +303,10 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
       if (!current()) return;
       const latestRuns = selectedRuns(host, request.reviewRunIds);
       if (!latestRuns) throw new Error('The selected review state is unavailable.');
-      const latestBasis = await provenance(host, latestRuns, request.comparisonId, 'seeded_narrator', request.launchFailures);
+      const latestBasis = await provenance(host, latestRuns, request.comparisonId, 'seeded_narrator', request.launchFailures, settledFingerprint);
       const narrator = host.runs.get(started.runId)!;
       const prepared = await prepareReviewWalkthroughTurn({ start: buildExecutionRunProfileStartParams(narrator),
-        comparisonId: request.comparisonId, provenance: latestBasis, findingsContext: findingsContext(host, latestRuns, request) });
+        comparisonId: request.comparisonId, capturedComparison: captured, provenance: latestBasis, findingsContext: findingsContext(host, latestRuns, request) });
       await admitPrepared(host, started.runId, prepared, current);
     } catch (error) {
       if (!current()) return;

@@ -2,7 +2,7 @@ import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import type { ScmDiffSummaryReviewProvenance } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExecutionRunProfileStartParams } from '../ExecutionRunIntentProfile';
-import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { readCapturedScmComparison, type CapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { buildDiffSummaryPrompt } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/buildDiffSummaryPrompt';
 import { planDiffSummaryAnalysis } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/advanceDiffSummaryAnalysis';
 import { ScmDiffSummaryProfile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/ScmDiffSummaryProfile';
@@ -17,19 +17,20 @@ export { readReviewNarration } from './reviewNarrationContext';
 export async function prepareReviewWalkthroughTurn(params: Readonly<{
   start: ExecutionRunProfileStartParams;
   comparisonId: string;
+  capturedComparison?: CapturedScmComparison;
   provenance: ScmDiffSummaryReviewProvenance;
   findingsContext: string;
 }>) {
   const original = readScmDiffSummaryIntent(params.start.intentInput);
   const cwd = typeof original.cwd === 'string' ? original.cwd : undefined;
   if (!cwd) throw new Error('The review has no captured repository scope');
-  const captured = await readCapturedScmComparison({ cwd, comparisonId: params.comparisonId,
+  const captured = params.capturedComparison ?? await readCapturedScmComparison({ cwd, comparisonId: params.comparisonId,
     ...(params.start.sessionId ? { sessionId: params.start.sessionId } : {}) });
   const current = typeof original.resultId === 'string' ? await scmDiffSummaryResultStore.read({
     cwd, ...(params.start.sessionId ? { sessionId: params.start.sessionId } : {}), resultId: original.resultId,
   }) : null;
   if (current && !current.success) throw createActionExecuteFailureError({ ...current, ok: false });
-  const patch = await ScmDiffSummaryProfile.prepareStartParams!({ cwd, sessionId: params.start.sessionId,
+  const patch = await ScmDiffSummaryProfile.prepareStartParams!({ cwd, sessionId: params.start.sessionId, capturedScmComparison: captured,
     request: { ...params.start, intent: 'scm_diff_summary', intentInput: {
       cwd, source: captured.comparison.source, comparisonId: captured.comparison.id, outputs: ['walkthrough'],
       ...(typeof original.outputLanguage === 'string' ? { outputLanguage: original.outputLanguage } : {}),

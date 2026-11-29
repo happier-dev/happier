@@ -1,7 +1,6 @@
 /** @moduleRealm any */
 export { readReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { createReviewFindingMessageHashV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 
 import type {
     ReviewCommentAnchorV1,
@@ -25,15 +24,14 @@ import type {
 } from '@happier-dev/protocol';
 import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { ReviewFindingSeveritySchema } from '@happier-dev/protocol/reviews/ReviewFinding';
-import { createReviewCommentLinkedIssueIdV1, ReviewCommentSnapshotV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
-import { buildReviewCommentPublicationEntryV1, createReviewCommentPublicationSettlementRequestV1, formatReviewCommentPublicationMarkerV1, hasReviewCommentPublicationMarkerV1, matchReviewCommentPublicationMarkerV1, parseReviewCommentPublicationPlanV1, preflightReviewCommentPublicationRoutingV1, reviewCommentPublicationEntryIsDiffLessV1, reviewCommentPublicationTargetMatchesV1 as canonicalReviewCommentPublicationTargetMatchesV1, validateReviewCommentPublicationClaimAgainstPlanV1, validateReviewCommentPublicationResultAgainstPlanV1 } from '@happier-dev/protocol/reviews/comments/actions';
+import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { ReviewCommentPublicationVerdictV1Schema, ReviewCommentPublicationTargetV1Schema, ReviewCommentPublicationEntryV1Schema, ReviewCommentPublicationResultV1Schema, ReviewCommentPublicationPlanV1Schema, buildReviewCommentPublicationEntryV1, createReviewCommentPublicationSettlementRequestV1, formatReviewCommentPublicationMarkerV1, hasReviewCommentPublicationMarkerV1, matchReviewCommentPublicationMarkerV1, parseReviewCommentPublicationPlanV1, preflightReviewCommentPublicationRoutingV1, reviewCommentPublicationEntryIsDiffLessV1, reviewCommentPublicationTargetMatchesV1 as canonicalReviewCommentPublicationTargetMatchesV1, validateReviewCommentPublicationClaimAgainstPlanV1, validateReviewCommentPublicationResultAgainstPlanV1 } from '@happier-dev/protocol/reviews/comments/actions';
 
 import { redactBugReportSensitiveText } from '../diagnostics.js';
-import { PluginContributionIdentityV1Schema, type PluginContributionIdentity } from '../manifest.js';
+import type { PluginContributionIdentity } from '../manifest.js';
 import {
     defineProtocolArray,
     defineProtocolLiteral,
-    defineProtocolNumber,
     defineProtocolObject,
     defineProtocolString,
     defineProtocolUnion,
@@ -55,96 +53,10 @@ export type ReviewCommentPublicationTargetExpectationV1 = (
 }>;
 
 const nonEmptyPublicationString = defineProtocolString({ minLength: 1 });
-const publicationAnchorSide = defineProtocolUnion([
-    defineProtocolLiteral('before'),
-    defineProtocolLiteral('after'),
-]);
-const publicationAnchor = defineProtocolUnion([
-    defineProtocolObject({
-        kind: defineProtocolLiteral('line'),
-        filePath: nonEmptyPublicationString,
-        line: defineProtocolNumber({ integer: true, minimum: 1 }),
-        side: publicationAnchorSide.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('range'),
-        filePath: nonEmptyPublicationString,
-        startLine: defineProtocolNumber({ integer: true, minimum: 1 }),
-        endLine: defineProtocolNumber({ integer: true, minimum: 1 }),
-        side: publicationAnchorSide.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('hunk'),
-        filePath: nonEmptyPublicationString,
-        hunkId: nonEmptyPublicationString,
-        side: publicationAnchorSide.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('file'), filePath: nonEmptyPublicationString }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('folder'), folderPath: nonEmptyPublicationString }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('workspace'), workspaceId: nonEmptyPublicationString }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('project'), projectId: nonEmptyPublicationString }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('run'), runId: nonEmptyPublicationString }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('finding'),
-        runId: nonEmptyPublicationString,
-        findingId: nonEmptyPublicationString,
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('binary'),
-        filePath: nonEmptyPublicationString,
-        sizeBytes: defineProtocolNumber({ integer: true, minimum: 0 }),
-        sha256: nonEmptyPublicationString,
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('submodule'),
-        filePath: nonEmptyPublicationString,
-        commitSha: nonEmptyPublicationString.optional(),
-        url: nonEmptyPublicationString.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('symlink'),
-        filePath: nonEmptyPublicationString,
-        targetPath: nonEmptyPublicationString,
-    }, { policy: 'closed' }),
-]);
-const publicationSnapshot = projectZodProtocolSchema(ReviewCommentSnapshotV1Schema);
-const publicationTargetFields = {
-    providerId: nonEmptyPublicationString,
-    entryRef: defineProtocolObject({
-        sourceId: nonEmptyPublicationString,
-        kindId: nonEmptyPublicationString,
-        collisionScope: nonEmptyPublicationString,
-        entryId: nonEmptyPublicationString,
-    }, { policy: 'closed' }),
-    subtarget: defineProtocolUnion([
-        defineProtocolLiteral(null),
-        defineProtocolObject({
-            kindId: defineProtocolUnion([
-                defineProtocolLiteral('review-thread'),
-                defineProtocolLiteral('review-comment'),
-            ]),
-            targetId: nonEmptyPublicationString,
-        }, { policy: 'closed' }),
-    ]),
-};
-const publicationTarget = defineProtocolUnion([
-    defineProtocolObject({ ...publicationTargetFields, configuredAccountId: nonEmptyPublicationString }, { policy: 'closed' }),
-    defineProtocolObject({ ...publicationTargetFields, nativeService: PluginContributionIdentityV1Schema }, { policy: 'closed' }),
-]);
+const publicationTarget = projectZodProtocolSchema(ReviewCommentPublicationTargetV1Schema);
 export const ReviewFindingSeverityProtocolSchema = projectZodProtocolSchema(ReviewFindingSeveritySchema);
-const publicationEntry = defineProtocolObject({
-    happierCommentId: nonEmptyPublicationString,
-    expectedServerRevision: defineProtocolNumber({ integer: true, minimum: 1 }),
-    anchor: publicationAnchor,
-    snapshot: publicationSnapshot,
-    body: nonEmptyPublicationString,
-    placement: defineProtocolLiteral('summary' satisfies NonNullable<ReviewCommentPublicationEntryV1['placement']>).optional(),
-}, { policy: 'closed' });
-const publicationVerdictKind = defineProtocolUnion([
-    defineProtocolLiteral('approve'),
-    defineProtocolLiteral('requestChanges'),
-    defineProtocolLiteral('comment'),
-]);
+const publicationEntry = projectZodProtocolSchema(ReviewCommentPublicationEntryV1Schema);
+const publicationVerdictKind = projectZodProtocolSchema(ReviewCommentPublicationVerdictV1Schema.shape.kind);
 const publicationPlanTarget = {
     target: publicationTarget,
 } as const;
@@ -223,59 +135,10 @@ export const ReviewCommentUnversionedSingleEntryPublicationPlanV1ProtocolSchema 
 }, { policy: 'closed' });
 
 /** Canonical union used by generic Reviews transport and storage owners. */
-export const ReviewCommentPublicationPlanV1ProtocolSchema = defineProtocolUnion([
-    ReviewCommentRevisionedPublicationPlanV1ProtocolSchema,
-    ReviewCommentUnversionedPublicationPlanV1ProtocolSchema,
-]);
-
-const publicationCorrelationId = defineProtocolString({ pattern: '^[A-Za-z0-9_-]{43}$' });
-const publicationOutcome = defineProtocolUnion([
-    defineProtocolObject({
-        kind: defineProtocolLiteral('published'),
-        externalRef: nonEmptyPublicationString,
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('failed'),
-        code: nonEmptyPublicationString,
-        message: nonEmptyPublicationString.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('uncertain') }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('skippedPriorFailure') }, { policy: 'closed' }),
-]);
-const publicationVerdictOutcome = defineProtocolUnion([
-    defineProtocolObject({
-        kind: defineProtocolLiteral('published'),
-        externalRef: nonEmptyPublicationString.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('failed'),
-        code: nonEmptyPublicationString,
-        message: nonEmptyPublicationString.optional(),
-        externalRef: nonEmptyPublicationString.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('uncertain'),
-        externalRef: nonEmptyPublicationString.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('skippedPriorFailure') }, { policy: 'closed' }),
-]);
+export const ReviewCommentPublicationPlanV1ProtocolSchema = projectZodProtocolSchema(ReviewCommentPublicationPlanV1Schema);
 
 /** Canonical manifest-authoring projection for exact-cardinality publication outcomes. */
-export const ReviewCommentPublicationResultV1ProtocolSchema = defineProtocolObject({
-    publicationPlanId: publicationCorrelationId,
-    entries: defineProtocolArray(defineProtocolObject({
-        happierCommentId: nonEmptyPublicationString,
-        publicationCorrelationId,
-        outcome: publicationOutcome,
-    }, { policy: 'closed' })),
-    verdict: defineProtocolUnion([
-        defineProtocolObject({ kind: defineProtocolLiteral('notRequested') }, { policy: 'closed' }),
-        defineProtocolObject({
-            publicationCorrelationId,
-            outcome: publicationVerdictOutcome,
-        }, { policy: 'closed' }),
-    ]),
-}, { policy: 'closed' });
+export const ReviewCommentPublicationResultV1ProtocolSchema = projectZodProtocolSchema(ReviewCommentPublicationResultV1Schema);
 
 export type ReviewCommentSensitiveTextRedactionOptions = Readonly<{
     redactedValues?: readonly (string | null | undefined)[];
@@ -296,96 +159,6 @@ function escapeRegExp(value: string): string {
 function normalizeOptionalText(value: string | null | undefined): string | undefined {
     const normalized = String(value ?? '').trim();
     return normalized ? normalized : undefined;
-}
-
-function normalizeFingerprintMessage(value: string): string {
-    return redactReviewCommentSensitiveText(value)
-        .replace(/\r\n?/g, '\n')
-        .trim()
-        .replace(/\s+/g, ' ')
-        .toLowerCase();
-}
-
-function normalizeFingerprintAnchor(anchor: ReviewCommentAnchorV1 | null | undefined): unknown {
-    if (!anchor) return undefined;
-    switch (anchor.kind) {
-        case 'line':
-            return {
-                kind: 'line',
-                filePath: anchor.filePath.trim(),
-                line: anchor.line,
-                ...(anchor.side ? { side: anchor.side } : {}),
-            };
-        case 'range':
-            return {
-                kind: 'range',
-                filePath: anchor.filePath.trim(),
-                startLine: anchor.startLine,
-                endLine: anchor.endLine,
-                ...(anchor.side ? { side: anchor.side } : {}),
-            };
-        case 'hunk':
-            return {
-                kind: 'hunk',
-                filePath: anchor.filePath.trim(),
-                hunkId: anchor.hunkId.trim(),
-                ...(anchor.side ? { side: anchor.side } : {}),
-            };
-        case 'file':
-            return {
-                kind: 'file',
-                filePath: anchor.filePath.trim(),
-            };
-        case 'folder':
-            return {
-                kind: 'folder',
-                folderPath: anchor.folderPath.trim(),
-            };
-        case 'workspace':
-            return {
-                kind: 'workspace',
-                workspaceId: anchor.workspaceId.trim(),
-            };
-        case 'project':
-            return {
-                kind: 'project',
-                projectId: anchor.projectId.trim(),
-            };
-        case 'run':
-            return {
-                kind: 'run',
-                runId: anchor.runId.trim(),
-            };
-        case 'finding':
-            return {
-                kind: 'finding',
-                runId: anchor.runId.trim(),
-                findingId: anchor.findingId.trim(),
-            };
-        case 'binary':
-            return {
-                kind: 'binary',
-                filePath: anchor.filePath.trim(),
-                sizeBytes: anchor.sizeBytes,
-                sha256: anchor.sha256.trim(),
-            };
-        case 'submodule': {
-            const commitSha = normalizeOptionalText(anchor.commitSha);
-            const url = normalizeOptionalText(anchor.url);
-            return {
-                kind: 'submodule',
-                filePath: anchor.filePath.trim(),
-                ...(commitSha ? { commitSha } : {}),
-                ...(url ? { url } : {}),
-            };
-        }
-        case 'symlink':
-            return {
-                kind: 'symlink',
-                filePath: anchor.filePath.trim(),
-                targetPath: anchor.targetPath.trim(),
-            };
-    }
 }
 
 function lineRangeFromAnchor(
@@ -422,19 +195,12 @@ export function createReviewCommentFingerprintV1(
     const ruleId = normalizeOptionalText(input.ruleId);
     const fileSha = normalizeOptionalText(input.fileSha);
     const engineId = normalizeOptionalText(input.engineId);
-    const anchor = normalizeFingerprintAnchor(input.anchor);
     const lineRange = lineRangeFromAnchor(input.anchor);
-    const payload = {
-        v: 1,
-        ...(ruleId ? { ruleId: ruleId.toLowerCase() } : {}),
-        ...(anchor ? { anchor } : {}),
-        message: normalizeFingerprintMessage(input.message),
-    };
     return {
         ...(ruleId ? { ruleId } : {}),
         ...(fileSha ? { fileSha } : {}),
         ...(lineRange ? { lineRange } : {}),
-        normalizedMessageHash: bytesToHex(sha256(utf8ToBytes(JSON.stringify(payload)))),
+        normalizedMessageHash: createReviewFindingMessageHashV1(redactReviewCommentSensitiveText(input.message)),
         ...(engineId ? { engineId } : {}),
     };
 }

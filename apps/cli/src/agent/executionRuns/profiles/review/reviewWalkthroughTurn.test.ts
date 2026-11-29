@@ -6,14 +6,14 @@ import { describe, expect, it } from 'vitest';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
 
 import { runWithScmAccountScope } from '@/scm/accountScope';
-import { captureScmComparison, deleteCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { captureScmComparison, deleteCapturedScmComparison, hostScmComparisonShelf, runWithScmComparisonShelf } from '@/scm/comparisons/captureScmComparison';
 import { buildExecutionRunProfileStartParams } from '@/agent/runtime/bridges/executionRun/profileStart';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { prepareReviewWalkthroughTurn } from './reviewWalkthroughTurn';
 
 describe('prepareReviewWalkthroughTurn', () => {
-  it('preserves the admitted subset when reloading a captured comparison for continued review', async () => runWithScmAccountScope('review-continuation-scope', async () => {
+  it.each([false, true])('preserves the admitted subset and loads comparison evidence once (already loaded=%s)', async loaded => runWithScmAccountScope('review-continuation-scope', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-continuation-scope-' });
     const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
     let comparisonId: string | undefined;
@@ -38,12 +38,18 @@ describe('prepareReviewWalkthroughTurn', () => {
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
         status: 'succeeded', startedAtMs: 1, launch: { modelId: modelSelection.modelId, modelSelection, connectedServicesSelection: null },
       };
-      const prepared = await prepareReviewWalkthroughTurn({ start: buildExecutionRunProfileStartParams(run),
+      let comparisonReads = 0;
+      const prepared = await runWithScmComparisonShelf({
+        get refNamespace() { return hostScmComparisonShelf.refNamespace; },
+        materializeEndpoints: hostScmComparisonShelf.materializeEndpoints, write: hostScmComparisonShelf.write, remove: hostScmComparisonShelf.remove,
+        withStored: (scope, consume) => { comparisonReads++; return hostScmComparisonShelf.withStored(scope, consume); },
+      }, () => prepareReviewWalkthroughTurn({ ...(loaded ? { capturedComparison: captured } : {}), start: buildExecutionRunProfileStartParams(run),
         comparisonId, findingsContext: 'Explain the selected review findings.', provenance: {
           reviewedRuns: [{ runId: run.runId, callId: run.callId, backendId: run.backendId, status: run.status,
             hasOutput: true, reviewOutcome: 'complete', comparisonId }],
           narrationMode: 'continued_review', comparisonFreshness: 'unchanged',
-        } });
+        } }));
+      expect(comparisonReads).toBe(loaded ? 0 : 1);
       expect(prepared.intentInput.comparison).toEqual(admitted);
     } finally {
       if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });

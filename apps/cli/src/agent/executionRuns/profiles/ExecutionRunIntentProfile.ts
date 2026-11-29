@@ -12,7 +12,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ScmCommitMessageContext, ScmCommitMessageContextInput } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
-import type { CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComparison';
+import type { CapturedScmComparison, CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComparison';
 
 /**
  * Bounds the complete raw task result retained in memory and returned by the
@@ -131,6 +131,8 @@ export type ExecutionRunProfileInvalidOutputRepairPromptParams = Readonly<{
 }>;
 
 export type ExecutionRunProfilePrepareStartParams = Readonly<{
+  /** Host-loaded evidence from this admission, never caller-authored intent input. */
+  capturedScmComparison?: CapturedScmComparison;
   /** Trusted host scope, independent of caller-authored intent input. */
   sessionId?: string | null;
   request: {

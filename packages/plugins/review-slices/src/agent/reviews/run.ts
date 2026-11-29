@@ -1,5 +1,6 @@
-import { access, readFile, readdir, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
@@ -16,7 +17,7 @@ export type ClawpatchReviewResult = Readonly<{
 
 export type RunClawpatchReviewInput = Readonly<{
   exec: Pick<ExecService, 'run' | 'spawn'>;
-  fs: Pick<FileSystemService, 'getPluginDataDirectory'>;
+  fs: Pick<FileSystemService, 'getPluginDataDirectory' | 'readFile' | 'stat' | 'list'>;
   cwd: string;
   /** Plugin-owned configuration/repository subdirectory beneath the SDK root. */
   stateRelativePath: string;
@@ -47,18 +48,13 @@ function decode(result: PluginProcessResult): unknown {
   return JSON.parse(Buffer.from(result.stdout).toString('utf8'));
 }
 
-async function exists(path: string): Promise<boolean> {
-  try { await access(path); return true; } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
-    throw error;
-  }
-}
-
 /** Native 0.8.4 owns mapping, scheduling and retained state. This adapter only
  * selects explicit slices and joins this invocation's run IDs to native records. */
 export async function runClawpatchReview(input: RunClawpatchReviewInput): Promise<ClawpatchReviewResult> {
   checkCancellation(input.signal);
   const directory = await input.fs.getPluginDataDirectory({ relativePath: input.stateRelativePath, signal: input.signal });
+  const statePath = (name: string) => ({ root: 'pluginData' as const, relativePath: `${input.stateRelativePath}/${name}` });
+  const readState = async (name: string) => new TextDecoder().decode(await input.fs.readFile(statePath(name), { signal: input.signal }));
   const common = ['--no-input', '--root', input.cwd, '--state-dir', directory, '--json'];
   const provider = [...(input.provider ? ['--provider', input.provider] : []), ...(input.model ? ['--model', input.model] : [])];
   const invoke = async (args: readonly string[]) => {
@@ -101,24 +97,39 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     if (result.termination.requestedBy.kind === 'abort') throw new DOMException('clawpatch cancelled', 'AbortError');
     return result;
   };
-  if (!await exists(join(directory, 'project.json'))) {
+  let initialized = true;
+  try { await input.fs.stat(statePath('project.json'), { signal: input.signal }); }
+  catch (error) {
+    if (error instanceof PluginError && error.code === 'plugin_fs_not_found') initialized = false;
+    else throw error;
+  }
+  if (!initialized) {
     if (!succeeded(await invoke(['init']))) throw new Error('Native slice initialization failed');
   }
+  // Invocation-only CLI files are absolute secure temp paths, outside the rooted
+  // FileSystemService contract; retained native state uses pluginData above.
   const selection = createSecureTempDirectorySync({ prefix: 'review-clawpatch-selection' });
   try {
     if (input.codexConfig) {
       // Init owns native defaults. Preserve those settings and override only the
       // admitted route in a trusted explicit file; never persist credentials.
       const config: Record<string, unknown> & { provider: Readonly<Record<string, unknown>> } = JSON.parse(
-        await readFile(join(directory, 'config.json'), 'utf8'));
+        await readState('config.json'));
       const configPath = join(selection.path, 'config.json');
       await writeFile(configPath, JSON.stringify({ ...config, provider: { ...config.provider, codexConfig: input.codexConfig } }));
       common.unshift('--config', configPath);
     }
     if (!succeeded(await invoke(['map', ...provider]))) throw new Error('Native slice mapping failed');
-    const names = (await readdir(join(directory, 'features'))).filter(name => name.endsWith('.json')).sort();
+    const names: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await input.fs.list(statePath('features'), { cursor, signal: input.signal });
+      names.push(...page.items.filter(item => item.kind === 'file' && item.name.endsWith('.json')).map(item => item.name));
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    names.sort();
     const activeIds = (await Promise.all(names.map(async name => readSliceSelection(JSON.parse(
-      await readFile(join(directory, 'features', name), 'utf8')))))).filter(item => item.status !== 'skipped').map(item => item.featureId);
+      await readState(`features/${name}`)))))).filter(item => item.status !== 'skipped').map(item => item.featureId);
     const featureIds = input.featureIds ?? activeIds;
     if (featureIds.length === 0) return { status: 'completed', nativeRunId: null, findings: [], findingEvidence: [], errors: [] };
     const selectionPath = join(selection.path, 'slices.txt');
@@ -134,9 +145,9 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
       ? response.run
       : !result.stderrTruncated ? /(?:^|\n)clawpatch review start run=([A-Za-z0-9_-]+)(?:\s|$)/u.exec(Buffer.from(result.stderr).toString('utf8'))?.[1] : undefined;
     if (!runId) throw new Error('Native clawpatch review did not identify its run');
-    const run = readSliceRun(JSON.parse(await readFile(join(directory, 'runs', `${safeRecordId(runId)}.json`), 'utf8')), runId);
+    const run = readSliceRun(JSON.parse(await readState(`runs/${safeRecordId(runId)}.json`)), runId);
     const mapped = await Promise.all(run.findingIds.map(async (id, index) => readSliceFinding(JSON.parse(
-      await readFile(join(directory, 'findings', `${safeRecordId(id)}.json`), 'utf8')), id, runId, index)));
+      await readState(`findings/${safeRecordId(id)}.json`)), id, runId, index)));
     return { status: !succeeded(result) || run.status !== 'completed' ? 'failed' : run.errors.length ? 'partial' : 'completed',
       nativeRunId: runId, findings: mapped.map(item => item.finding), findingEvidence: mapped.map(item => item.evidence), errors: run.errors };
   } finally {
