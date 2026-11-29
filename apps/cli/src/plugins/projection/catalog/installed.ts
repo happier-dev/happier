@@ -351,20 +351,16 @@ async function projectInstalledPluginCatalog(
   approvedAuthorityManifestsByPluginId: Readonly<Record<string, CanonicalPluginManifest>>,
   pluginIds?: readonly string[],
 ): Promise<readonly PluginCatalogEntry[]> {
-  const entries: PluginCatalogEntry[] = [];
-
-  for (const pluginId of pluginIds ? new Set(pluginIds) : Object.keys(state.plugins)) {
-    if (!Object.hasOwn(state.plugins, pluginId)) continue;
-    const record = state.plugins[pluginId]!;
-    entries.push(await resolvePluginCatalogEntryFromRecord(
-      pluginId,
-      record,
-      pluginOccurrenceIds[pluginId]?.immutableGenerationId ?? null,
-      rollbackAvailabilityByPluginId[pluginId] ?? 'unavailable',
-      admittedIntegrityByPluginId[pluginId] ?? null,
-      approvedAuthorityManifestsByPluginId[pluginId],
-    ));
-  }
+  const selectedPluginIds = (pluginIds ? [...new Set(pluginIds)] : Object.keys(state.plugins))
+    .filter((pluginId) => Object.hasOwn(state.plugins, pluginId));
+  const entries = await Promise.all(selectedPluginIds.map((pluginId) => resolvePluginCatalogEntryFromRecord(
+    pluginId,
+    state.plugins[pluginId]!,
+    pluginOccurrenceIds[pluginId]?.immutableGenerationId ?? null,
+    rollbackAvailabilityByPluginId[pluginId] ?? 'unavailable',
+    admittedIntegrityByPluginId[pluginId] ?? null,
+    approvedAuthorityManifestsByPluginId[pluginId],
+  )));
 
   return Object.freeze(entries.sort((a, b) => a.pluginId.localeCompare(b.pluginId)));
 }

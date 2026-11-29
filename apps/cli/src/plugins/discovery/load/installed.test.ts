@@ -160,7 +160,7 @@ async function writeStandaloneManifest(manifestPath: string, pluginId: string): 
 }
 
 describe('loadInstalledPlugins', () => {
-  it('starts independent source reads in one wave and retains plugin order', async () => {
+  it.each(['activation', 'catalog'] as const)('starts independent %s source reads in one wave', async (surface) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-installed-wave-'));
     const pluginIds = ['acme.first', 'acme.second', 'acme.disabled'];
     const roots = pluginIds.map(id => join(directory, id));
@@ -176,6 +176,9 @@ describe('loadInstalledPlugins', () => {
           state: { enabled: index < 2 },
         }];
       }));
+      const state: PluginStateFileV1 = { t: 'happier_plugin_state_v1', schemaVersion: 1, plugins };
+      const happyHomeDir = join(directory, 'home');
+      if (surface === 'catalog') await createPluginStateStore({ happyHomeDir }).write(state);
       const actualRealpath = fs.realpath;
       const requested = new Set<string>();
       const waveWidths: number[] = [];
@@ -189,10 +192,19 @@ describe('loadInstalledPlugins', () => {
         return actualRealpath(...args);
       });
       try {
-        const loaded = await loadPluginsFromState({ t: 'happier_plugin_state_v1', schemaVersion: 1, plugins });
-        expect(loaded.loadedPlugins.map(plugin => plugin.pluginId)).toEqual(pluginIds.slice(0, 2));
-        expect([...requested]).toEqual(roots.slice(0, 2));
-        expect(waveWidths).toEqual([2, 2]);
+        if (surface === 'catalog') {
+          const entries = await readInstalledPluginCatalog({ happyHomeDir });
+          expect(entries.map(({ pluginId, enabled }) => [pluginId, enabled])).toEqual([
+            ['acme.disabled', false], ['acme.first', true], ['acme.second', true],
+          ]);
+          expect(requested).toEqual(new Set(roots));
+          expect(waveWidths).toEqual([3, 3, 3]);
+        } else {
+          const loaded = await loadPluginsFromState(state);
+          expect(loaded.loadedPlugins.map(plugin => plugin.pluginId)).toEqual(pluginIds.slice(0, 2));
+          expect([...requested]).toEqual(roots.slice(0, 2));
+          expect(waveWidths).toEqual([2, 2]);
+        }
       } finally {
         observe.mockRestore();
       }
