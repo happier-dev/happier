@@ -650,6 +650,7 @@ it.each([
                         : { hostname: expect.stringMatching(/^[a-z0-9]+\.93-184-216-34\.sslip\.io$/u), ingressIpv4: '93.184.216.34' },
                 ] } });
             expect(resolveDns).not.toHaveBeenCalled();
+            expect((await docker.readInvocations()).map(call => call.args[0])).toEqual(['info']);
             expect(mutations).toEqual([]);
             expect(artifactReads).toBe(0);
             return;

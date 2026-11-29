@@ -176,12 +176,33 @@ export function createOwnServerDomainNative(host: Readonly<{
     readEnvironment: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readEnvironment'];
     readReceipt: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readReceipt'];
 }>) {
-    async function acquire(job: DomainJob, context: ActionExecutorContext) {
-        const signal = context.signal ?? new AbortController().signal;
+    function requireInstallation(job: DomainJob, signal: AbortSignal) {
         signal.throwIfAborted();
         const identity = readInstallationIdentityIfExistsSync();
         if (!identity || job.machineId !== host.machineId || job.installationId !== identity.installationId
             || job.input.serverId !== host.serverId) return refuse('target_mismatch');
+        return identity;
+    }
+    function requireDomainEngine(docker: Pick<ProjectNativeDockerPort, 'engineKind'>) {
+        if (presentMachineAuthorityV1({ engine: docker.engineKind }).deployment.domains === 'unavailableDockerDesktop') {
+            return refuse('unsupported_platform');
+        }
+    }
+    async function readInstalledDocker(custody: ReturnType<typeof createProjectNativeInvocationCustody>, signal: AbortSignal): Promise<ProjectNativeDockerPort> {
+        // The installed Machine profile selects Docker. The engine id is an admission key, never a URI.
+        const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+        const io = createProjectNativeIo().environmentIo.createInvocation({ signal, retainCapture: custody.retain });
+        const profile = { io, command: 'docker', prefix: [], cwd: homedir(), env, signal };
+        const engine = await readNativeComposeEngine(profile);
+        return { engineId: engine.id, engineKind: engine.kind, engineRootless: engine.rootless,
+            removeOwnedContainer: retainNativeDockerContainerRemoval(profile), run: (args, nativeSignal, inputBytes) => io.run({
+                command: profile.command, args, cwd: profile.cwd, env: profile.env, signal: nativeSignal ?? signal,
+                ...(inputBytes ? { stdin: inputBytes } : {}),
+            }) };
+    }
+    async function acquire(job: DomainJob, context: ActionExecutorContext) {
+        const signal = context.signal ?? new AbortController().signal;
+        const identity = requireInstallation(job, signal);
         const reviewing = job.kind === 'domainReview';
         const opened = job.kind === 'domainDns' || reviewing && 'content' in job.input
             ? { ok: true as const, content: job.input.content } : await (async () => {
@@ -253,19 +274,9 @@ export function createOwnServerDomainNative(host: Readonly<{
                 if (!service?.readNativeDocker) return serviceUnavailable(job, 'service_docker');
                 docker = await service.readNativeDocker({ signal });
             } else {
-                // The Machine setup owner selects Docker from this exact installed
-                // host profile. The engine id is an admission key, never a URI.
-                const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-                const io = createProjectNativeIo().environmentIo.createInvocation({ signal, retainCapture: custody.retain });
-                const profile = { io, command: 'docker', prefix: [], cwd: homedir(), env, signal };
-                const engine = await readNativeComposeEngine(profile);
-                docker = { engineId: engine.id, engineKind: engine.kind, engineRootless: engine.rootless, removeOwnedContainer: retainNativeDockerContainerRemoval(profile), run: (args, nativeSignal, inputBytes) => io.run({ command: profile.command,
-                    args, cwd: profile.cwd, env: profile.env, signal: nativeSignal ?? signal,
-                    ...(inputBytes ? { stdin: inputBytes } : {}) }) };
+                docker = await readInstalledDocker(custody, signal);
             }
-            if (presentMachineAuthorityV1({ engine: docker.engineKind }).deployment.domains === 'unavailableDockerDesktop') {
-                return refuse('unsupported_platform');
-            }
+            requireDomainEngine(docker);
             if (job.kind === 'domain' && job.capture.dockerEngineId !== docker.engineId) return refuse('target_mismatch');
             const run = async (command: MachineSetupNativeCommand): Promise<MachineSetupNativeCommandResult> => {
                 const result = await docker.run(command.args, command.signal ?? signal, command.inputBytes);
@@ -394,21 +405,30 @@ export function createOwnServerDomainNative(host: Readonly<{
         } finally { await acquired.release(); }
     }
     async function preview(job: DeploymentDomainDnsChildRpcV1, context: ActionExecutorContext) {
-        const acquired = await acquire(job, context);
-        try {
-            const { identity, caddy, domain, signal } = acquired;
-            if (domain.hostname === null) {
+        if (job.input.content.hostname === null) {
+            const signal = context.signal ?? new AbortController().signal;
+            requireInstallation(job, signal);
+            const custody = createProjectNativeInvocationCustody({ signal });
+            try {
+                requireDomainEngine(await readInstalledDocker(custody, signal));
                 const wildcardSuffix = 'wildcardSuffix' in job.input.content ? job.input.content.wildcardSuffix : undefined;
                 return { ok: true as const, environmentId: job.input.environmentId,
                     addressOffer: wildcardSuffix === undefined ? readCaddyGeneratedAddressOffer()
                         : await readCaddyWildcardAddressOffer(wildcardSuffix) };
+            } finally {
+                try { await custody.release(); } finally { custody.dispose(); }
             }
-            const expectedIpv4 = domain.addressKind === 'generatedCaddy' ? readCaddyExpectedIngressIpv4(domain.hostname) : null;
+        }
+        const acquired = await acquire(job, context);
+        try {
+            const { identity, caddy, domain, signal } = acquired;
+            const { hostname } = job.input.content;
+            const expectedIpv4 = domain.addressKind === 'generatedCaddy' ? readCaddyExpectedIngressIpv4(hostname) : null;
             const selection = selectDomainPublicCaddyServer({ machineId: host.machineId, caddy });
             if (selection.status !== 'ready' || caddy.status !== 'ready') {
                 const basis = { observer: { machineId: host.machineId, installationId: identity.installationId },
                     vantage: 'sameMachine' as const, signal, startedAt: Date.now() };
-                const health = await readNativeCaddyDnsReadiness(domain.hostname, basis, async () =>
+                const health = await readNativeCaddyDnsReadiness(hostname, basis, async () =>
                     nativeCaddyDnsResult(basis, 'unknown', 'dns_public_listener_unavailable'), expectedIpv4);
                 return { ok: true as const, environmentId: job.input.environmentId,
                     dnsComparison: health.dnsComparison,
