@@ -236,6 +236,13 @@ control route can approve.
 
 ## Revoke access
 
+In **unreleased 0.3 development source**, the API token and embed lists support
+multiple selection. Focus a row and press **x** or **Space**; **Shift+Arrow**
+extends the selection, **Cmd/Ctrl+A** selects eligible rows, and **Escape**
+clears it. Choose **Revoke** in the selection bar and confirm the count.
+Each token keeps its normal authorization checks. If only some revocations
+succeed, inspect the failure shown for each remaining row before retrying.
+
 Use the token's overflow menu to revoke one token, or **Revoke all API tokens**
 when you need to remove every automation credential. Revocation takes effect on
 the server's next verification.

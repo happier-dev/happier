@@ -49,6 +49,14 @@ and the visible traversal order. Review findings use one sectioned List across
 severity groups, so a range and select-all address the same visible inventory.
 Domain owners retain the decisions and effects offered in the selection bar.
 
+Settings administration lists use the same selection owner for API tokens,
+embeds, saved custom profiles, user roles and Team memberships. Their bulk bars
+confirm the selected count and invoke the existing single-record operation for
+each selected record. Authorization and revision refusals stay with those
+operation owners; successful records retire while failed records retain their
+individual causes. Built-in profiles and roles remain outside destructive
+selection. There is no generic collection delete authority.
+
 `useHappierCollectionRowFocus` in `presentation/collection/rowFocus.ts` owns
 physical focus for List, Collection cards and core `CollectionRowSelectionScope`
 adapters. A request survives virtualizer reveal until its target registers; a
