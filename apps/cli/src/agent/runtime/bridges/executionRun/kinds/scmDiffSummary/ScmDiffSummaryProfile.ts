@@ -6,7 +6,7 @@ import type { ScmDiffSummaryOutputs } from '@happier-dev/protocol';
 import { SessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunIntentProfile, ExecutionRunProfileTurnCompleteParams, ExecutionRunProfileBoundedCompleteResult } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
-import { stripTrailingJsonObjectFromText } from '@/agent/executionRuns/profiles/shared/stripTrailingJsonObjectFromText';
+import { createStructuredSidechainTextProjection, stripTrailingJsonObjectFromText } from '@/agent/executionRuns/profiles/shared/stripTrailingJsonObjectFromText';
 
 import { buildDiffSummaryPrompt, buildDiffSummaryRefinementTask, SCM_DIFF_SUMMARY_PR_DRAFT_TASK } from './buildDiffSummaryPrompt';
 import { loadScmDiffSummaryContext } from './loadScmDiffSummaryContext';
@@ -127,12 +127,14 @@ function completeScmDiffSummaryTurn({ start, previousStructuredMeta }: Pick<Exec
     structuredMeta: { kind: EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary, payload: result } };
 }
 
+const SCM_DIFF_SUMMARY_OUTPUT_KEYS = Object.keys(ScmDiffSummaryModelOutputSchema.shape);
+
 export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfileAccountScope({
   intent: 'scm_diff_summary',
   supportsDetached: true,
   transcriptMaterialization: 'full',
-  computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText,
-    Object.keys(ScmDiffSummaryModelOutputSchema.shape)),
+  createSidechainStreamText: () => createStructuredSidechainTextProjection(SCM_DIFF_SUMMARY_OUTPUT_KEYS),
+  computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, SCM_DIFF_SUMMARY_OUTPUT_KEYS),
   prepareStartParams: async ({ request, cwd, sessionId, contextWindowTokens, captureScmCommitTarget, capturedScmComparison }) => {
     const { scmAnalysis: _callerAnalysis, scmContextWindowTokens: _callerCapacity,
       scmMaxInputUnicodeCharacters: _callerInputCapacity,

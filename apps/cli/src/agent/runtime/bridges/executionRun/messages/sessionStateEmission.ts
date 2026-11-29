@@ -160,7 +160,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   runId: string;
   sidechainId: string;
   ioMode: ExecutionRunState['ioMode'];
-  computeSidechainStreamText: (fullText: string) => string | null;
+  computeSidechainStreamText: (fullText: string, appendedFrom?: number) => string | null;
   sendAcp: ExecutionRunTranscriptPublisher;
   parentProvider: ACPProvider;
   runs: Map<string, ExecutionRunState>;
@@ -193,6 +193,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   let completedAssistantPrefix = '';
   let currentAssistantText = '';
   let completedStreamPrefix = '';
+  let streamedSourceLength: number | undefined;
 
   function createFailClosedPermissionRequestError(
     reason: FailClosedPermissionReason,
@@ -467,6 +468,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       completedAssistantPrefix = '';
       currentAssistantText = '';
       completedStreamPrefix = '';
+      streamedSourceLength = undefined;
     }
     // Some native codecs learn the stable message id only at commit. That
     // commit replaces the current anonymous draft; it does not start a row.
@@ -513,10 +515,13 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         args.ctrl.sidechainStreamKey = streamKey;
         args.ctrl.sidechainStreamBuffer = '';
         completedStreamPrefix = '';
+        streamedSourceLength = undefined;
       }
 
-      const nextStreamText = args.computeSidechainStreamText(transcriptText);
-      if (typeof nextStreamText === 'string') {
+      const nextStreamText = args.computeSidechainStreamText(transcriptText,
+        typeof msg.fullText === 'string' ? undefined : streamedSourceLength);
+      streamedSourceLength = transcriptText.length;
+      if (typeof nextStreamText === 'string' && nextStreamText !== args.ctrl.sidechainStreamBuffer) {
         const prevStreamText = args.ctrl.sidechainStreamBuffer;
 
         if (nextStreamText.startsWith(prevStreamText)) {

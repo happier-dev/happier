@@ -10,6 +10,7 @@ import { resolveScmPullRequestReviewScope, ScmComparisonSchema, ScmDiffSummaryGe
 import { describe, expect, it, vi } from 'vitest';
 
 import { ReviewProfile } from './ReviewProfile';
+import { createExecutionRunSidechainStreamText } from '@/agent/runtime/bridges/executionRun/sidechainStreamText';
 import { prepareReviewWalkthroughTurn } from './reviewWalkthroughTurn';
 import { scmDiffSummaryResultStore } from '../../tasks/scmDiffSummary/results/resultStore';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
@@ -228,6 +229,32 @@ describe('ReviewProfile', () => {
     expect(ReviewProfile.computeSidechainStreamText?.({ fullText: 'The config uses {"allow":true} exactly.' }))
       .toBe('The config uses {"allow":true} exactly.');
     });
+  });
+  it('does not slice the growing structured suffix on Review stream appends', () => {
+    const project = createExecutionRunSidechainStreamText(ReviewProfile);
+    const prose = 'The config still uses {"allow":{"summary":"example"}} exactly.\n';
+    const suffixStart = prose.length;
+    const slice = String.prototype.slice;
+    let slicedSuffixCharacters = 0;
+    let fullText = prose + '{"summary":"';
+    const projected: Array<string | null> = [project(fullText)];
+    String.prototype.slice = function (start?: number, end?: number): string {
+      const result = slice.call(this, start, end);
+      if (this === fullText && start === suffixStart && end === undefined) slicedSuffixCharacters += result.length;
+      return result;
+    };
+    try {
+      for (let index = 0; index < 100; index++) {
+        const previousLength = fullText.length;
+        fullText += 'details ';
+        projected.push(project(fullText, previousLength));
+      }
+    } finally {
+      String.prototype.slice = slice;
+    }
+    expect([...new Set(projected)]).toEqual([prose.trimEnd()]);
+    expect(slicedSuffixCharacters).toBe(0);
+    expect(project('replacement text')).toBe('replacement text');
   });
   it.each([false, true])('does not accept model-authored persisted finding references (follow-up: %s)', (followUp) => {
     return runWithScmAccountScope('account', () => {

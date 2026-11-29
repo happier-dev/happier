@@ -191,6 +191,7 @@ export type ExecutionRunIntentProfile = Readonly<{
   onTurnFailed?: (params: ExecutionRunProfileTurnCompleteParams & Readonly<{
     diagnostic: Readonly<{ code: string; message?: string }>;
   }>) => ExecutionRunProfileBoundedCompleteResult | null | Promise<ExecutionRunProfileBoundedCompleteResult | null>;
+  createSidechainStreamText?: () => (fullText: string, appendedFrom?: number) => string;
   computeSidechainStreamText?: (params: ExecutionRunProfileSidechainTextParams) => string;
   buildInvalidOutputRepairPrompt?: (params: ExecutionRunProfileInvalidOutputRepairPromptParams) => string;
   /**

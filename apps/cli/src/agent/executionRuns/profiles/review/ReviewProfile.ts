@@ -11,7 +11,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 import { buildReviewGuidanceBlock, buildStandardReviewPrompt } from '../../../reviews/prompt/buildStandardReviewPrompt';
 import { normalizeReviewOutput } from '../../../reviews/normalize/normalizeReviewOutput';
-import { stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
+import { createStructuredSidechainTextProjection, stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
 import { resolveReviewScmScope } from '../../../reviews/scope/resolve';
 import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { ScmDiffSummaryProfile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/ScmDiffSummaryProfile';
@@ -36,6 +36,12 @@ function readIntentInputRecord(value: unknown): Record<string, unknown> {
     ? { ...(value as Record<string, unknown>) }
     : {};
 }
+
+const REVIEW_OUTPUT_KEYS = [
+  'reviewOutcome', 'status', 'summary', 'overviewMarkdown', 'findings', 'answerMarkdown',
+  'updatedFindings', 'questions', 'assumptions', 'proposedComments', 'limits',
+  ...Object.keys(ScmDiffSummaryModelOutputSchema.shape),
+];
 
 export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfileAccountScope({
   intent: 'review',
@@ -156,11 +162,8 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
   },
   onTurnFailed: (params) => requestsWalkthrough(params.start.intentInput) ? ScmDiffSummaryProfile.onTurnFailed!(params) : null,
   onTerminal: (params) => requestsWalkthrough(params.start.intentInput) ? ScmDiffSummaryProfile.onTerminal!(params) : null,
-  computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, [
-    'reviewOutcome', 'status', 'summary', 'overviewMarkdown', 'findings', 'answerMarkdown',
-    'updatedFindings', 'questions', 'assumptions', 'proposedComments', 'limits',
-    ...Object.keys(ScmDiffSummaryModelOutputSchema.shape),
-  ]),
+  createSidechainStreamText: () => createStructuredSidechainTextProjection(REVIEW_OUTPUT_KEYS),
+  computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, REVIEW_OUTPUT_KEYS),
   buildInvalidOutputRepairPrompt: ({ rawText }) => [
     'Your previous response did not include the required final JSON object.',
     'If you have already completed the review, convert your conclusions into the required JSON now.',
