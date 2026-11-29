@@ -1,10 +1,10 @@
 import { createLocalCaptureContribution, LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES, LOCAL_CAPTURE_ENVIRONMENT_NAMES } from './contribution.js';
-import { definePlugin, isDelegatedActionRequesterV1, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { definePlugin, isDelegatedActionRequesterV1, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
  DATABASE_CAPTURE_RESOURCE_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
-import { databaseActionLocalIdV1, DATABASE_ACCESS_READ_ACTION_ID_V1, DatabaseAccessReadResultV1Schema, type DatabaseActionIdV1, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1, DATABASE_ACCESS_READ_ACTION_ID_V1, DatabaseAccessReadResultV1Schema, type DatabaseActionIdV1, type DatabaseCaptureQueriesListInputV1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_REQUESTS_FIELD_ID_V1, TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1 } from '@happier-dev/database-protocol';
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
 import { localCaptureBackground } from './background.js';
@@ -26,6 +26,7 @@ import { TELEMETRY_WIDGET_RENDERERS, TELEMETRY_WIDGET_VIEWS } from './widgets.js
  * recorded them: the source must be on this executing Machine, and the requester's Account selects
  * its own partition. Environment telemetry uses host admission for the selected action. */
 type CapturePlacement = Pick<PluginInvocationContext, 'requesterAccount' | 'chosenMachine' | 'agentCaller' | 'authority'>;
+const workbenchAccessAction = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1) };
 
 function localCaptureOwner(machineId: string, context: CapturePlacement): string {
  const accountId = context.requesterAccount?.accountId;
@@ -33,17 +34,31 @@ function localCaptureOwner(machineId: string, context: CapturePlacement): string
  return accountId;
 }
 
-async function admitCaptureSource(source: DatabaseCaptureSourceV1, context: CapturePlacement,
- deployments: PluginInvocationContext['services']['deploymentDatabases'], actionId: DatabaseActionIdV1) {
+async function admitCaptureSource({ source, databaseTarget }: Pick<DatabaseCaptureQueriesListInputV1, 'source' | 'databaseTarget'>,
+ context: CapturePlacement, deployments: PluginInvocationContext['services']['deploymentDatabases'], actionId: DatabaseActionIdV1,
+ readWorkbenchAccess: (input: JsonValue) => Promise<unknown>) {
  if (source.kind === 'worktree') {
   const accountId = localCaptureOwner(source.machineId, context);
+  const partition = captureSourcePartition(source, accountId);
+  if (databaseTarget !== undefined) {
+   const { workspace, projectKey } = databaseTarget;
+   const machineId = workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId;
+   if (source.serverId !== workspace.serverId || source.machineId !== machineId
+    || source.workspaceId !== workspace.workspaceId || source.projectId !== projectKey) {
+    throw new PluginError({ code: 'capture_source_unavailable' });
+   }
+   const access = DatabaseAccessReadResultV1Schema.parse(await readWorkbenchAccess(projectNativeJsonValueForTransport({ target: databaseTarget })));
+   if (!access.access.canRead) throw new PluginError({ code: access.access.reason ?? 'capture_source_unavailable' });
+   return { source, partition, databaseMember: databaseTarget };
+  }
   const readsDatabaseEvidence = actionId === DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1
    || actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1 || actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1;
   if (readsDatabaseEvidence && isDelegatedActionRequesterV1(context)) {
    throw new PluginError({ code: 'database_target_required' });
   }
-  return { source, partition: captureSourcePartition(source, accountId) };
+  return { source, partition };
  }
+ if (databaseTarget !== undefined) throw new PluginError({ code: 'capture_source_unavailable' });
  const environment = { serverId: source.serverId, environmentId: source.environmentId };
  const partition = captureSourcePartition(source, undefined);
  if (actionId === DATABASE_CAPTURE_CLEAR_ACTION_ID_V1) {
@@ -59,21 +74,9 @@ async function admitCaptureSource(source: DatabaseCaptureSourceV1, context: Capt
 const capture = createCapturePublicActionProducers({
  acquireRuntime: localCaptureBackground.acquireRuntime,
  readWorktreeLaunchStatus: localCaptureBackground.readWorktreeLaunchStatus,
- async admitSource({ source, databaseTarget }, context, actionId) {
-  if (databaseTarget === undefined) return admitCaptureSource(source, context, context.services.deploymentDatabases, actionId);
-  const { workspace, projectKey } = databaseTarget;
-  const machineId = workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId;
-  if (source.kind !== 'worktree' || source.serverId !== workspace.serverId || source.machineId !== machineId
-   || source.workspaceId !== workspace.workspaceId || source.projectId !== projectKey) {
-   throw new PluginError({ code: 'capture_source_unavailable' });
-  }
-  const accountId = localCaptureOwner(source.machineId, context);
-  // Reuse Workbench's selected-target admission, including the initiating Agent and stored policy.
-  const access = DatabaseAccessReadResultV1Schema.parse(await context.services.actions.execute({
-   pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1),
-  }, projectNativeJsonValueForTransport({ target: databaseTarget }), { signal: context.signal }));
-  if (!access.access.canRead) throw new PluginError({ code: access.access.reason ?? 'capture_source_unavailable' });
-  return { source, partition: captureSourcePartition(source, accountId), databaseMember: databaseTarget };
+ admitSource(input, context, actionId) {
+  return admitCaptureSource(input, context, context.services.deploymentDatabases, actionId,
+   value => context.services.actions.execute(workbenchAccessAction, value, { signal: context.signal }));
  },
  async configureCapture({ project, enabled, retry }, context) {
   const ownerAccountId = localCaptureOwner(project.machineId, context);
@@ -105,8 +108,9 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
   source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
   runtime: createCaptureResourceRuntime({
    subscribe: localCaptureBackground.subscribe,
-   async acquireSelection(source, context, actionId) {
-    const scope = await admitCaptureSource(source, context, context.deploymentDatabases, actionId);
+   async acquireSelection(input, context, actionId, readAction) {
+    const scope = await admitCaptureSource(input, context, context.deploymentDatabases, actionId,
+     value => readAction(workbenchAccessAction, value));
     const database = context.daemonStorage?.database;
     if (!database) throw new PluginError({ code: 'plugin_service_unavailable' });
     const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal, services: { storage: { daemon: { database } } } });

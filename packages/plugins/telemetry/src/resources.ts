@@ -1,5 +1,6 @@
+import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PluginServiceListFieldResourceInputV1Schema, type PluginServiceListFieldResourceInputV1,
@@ -19,10 +20,9 @@ export const TELEMETRY_SERVICE_SUMMARY_FIELDS = {
 } as const;
 
 /** The finite Action owns source admission and the existing database lease for every demanded read. */
-async function readCaptureAction(context: ResourceContext, actionId: database.DatabaseActionIdV1, input: JsonValue,
+async function readResourceAction(context: ResourceContext, action: PluginContributionRef, input: JsonValue,
     signal: AbortSignal): Promise<unknown> {
-    const outcome = await context.readAction({ pluginId: database.DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId,
-        localId: database.databaseActionLocalIdV1(actionId) }, input, { signal });
+    const outcome = await context.readAction(action, input, { signal });
     if (!outcome.ok) throw new PluginError({
         code: outcome.errorCode,
         message: outcome.error,
@@ -70,7 +70,7 @@ async function createServiceColumnProducer(context: ResourceContext, input: Plug
     const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal,
         services: { storage: { daemon: { database: databaseService } } } });
     let invalidate: (() => void) | undefined;
-    const stop = subscribe(admitted.map(({ environmentId }) => telemetryPartition(environmentId)), () => invalidate?.(), ['metric', 'span']);
+    const stop = subscribe(admitted.map(({ environmentId }) => telemetryPartition(environmentId)), () => invalidate?.(), { kinds: ['metric', 'span'] });
     return {
         async read(invocation: Parameters<NonNullable<PluginDynamicResourceRuntime['read']>>[0]) {
             invocation.signal.throwIfAborted();
@@ -96,7 +96,9 @@ async function createServiceColumnProducer(context: ResourceContext, input: Plug
 async function readCaptureResourceSnapshot(context: ResourceContext, demand: Exclude<database.DatabaseCaptureResourceInputV1, { view: 'metrics' }>,
     signal: AbortSignal): Promise<Exclude<database.DatabaseCaptureResourceSnapshotV1, { view: 'metrics' }>> {
     const input = projectNativeJsonValueForTransport(demand.input);
-    const read = (actionId: database.DatabaseActionIdV1, input: JsonValue) => readCaptureAction(context, actionId, input, signal);
+    const read = (actionId: database.DatabaseActionIdV1, input: JsonValue) => readResourceAction(context, {
+        pluginId: database.DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: databaseActionLocalIdV1(actionId),
+    }, input, signal);
     switch (demand.view) {
         case 'costs': return { view: demand.view, result: database.DatabaseCaptureCostsReadResultV1Schema.parse(await read(database.TELEMETRY_COSTS_READ_ACTION_ID_V1, input)) };
         case 'status': return { view: demand.view, result: database.DatabaseCaptureStatusResultV1Schema.parse(await read(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1, input)) };
@@ -146,7 +148,9 @@ function unavailable(): never { throw new PluginError({ code: 'plugin_resource_p
 /** The Resource host owns bytes, refresh and disposal. No database service or second source admission is needed. */
 export function createCaptureResourceRuntime(options: Readonly<{
     subscribe: ReturnType<typeof createCaptureBackgroundOwner>['subscribe'];
-    acquireSelection?(source: database.DatabaseCaptureSourceV1, context: ResourceContext, actionId: database.DatabaseActionIdV1):
+    acquireSelection?(input: Pick<database.DatabaseCaptureQueriesListInputV1, 'source' | 'databaseTarget'>,
+        context: ResourceContext, actionId: database.DatabaseActionIdV1,
+        readAction: (action: PluginContributionRef, input: JsonValue) => Promise<unknown>):
         Promise<AdmittedCaptureSource & Readonly<{ release(): Promise<void> }>>;
 }>): PluginDynamicResourceRuntime {
     return {
@@ -164,7 +168,6 @@ export function createCaptureResourceRuntime(options: Readonly<{
                     : null;
             if (follow) {
                 const selected = follow.input;
-                if (selected.view === 'queries' && selected.input.databaseTarget !== undefined) return unavailable();
                 const acquire = options.acquireSelection;
                 if (!acquire) return unavailable();
                 let invalidate: (() => void) | undefined;
@@ -177,14 +180,16 @@ export function createCaptureResourceRuntime(options: Readonly<{
                     : selected.input.source;
                 const actionId = selected.view === 'status' ? database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1
                     : database.DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1[selected.view];
-                const binding = acquire(source, context, actionId)
+                const databaseTarget = selected.view === 'queries' ? selected.input.databaseTarget : undefined;
+                const binding = acquire({ source, databaseTarget }, context, actionId,
+                    (action, input) => readResourceAction(context, action, input, context.signal))
                     .then(async admission => {
                         if (disposed || context.signal.aborted) {
                             await admission.release();
                             throw new PluginError({ code: 'plugin_resource_aborted' });
                         }
                         stop = options.subscribe([admission.partition], () => invalidate?.(),
-                            follow.kind === 'rolling' ? rollingCaptureKinds[follow.input.view] : undefined);
+                            follow.kind === 'rolling' ? { kinds: rollingCaptureKinds[follow.input.view], databaseMember: admission.databaseMember } : undefined);
                         return { readers: createCaptureSelectedSourceReaders(admission), admission };
                     });
                 // The host calls observe before its baseline read. Keep the first typed failure for that read.

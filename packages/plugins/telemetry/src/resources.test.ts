@@ -1,7 +1,8 @@
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { describe, expect, it, vi } from 'vitest';
-import { definePlugin, PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, definePlugin, PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginDynamicResourceInvocationOptionsV1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginServiceListFieldResourceResultV1Schema } from '@happier-dev/plugin-sdk/ui';
 import { readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
@@ -370,6 +371,63 @@ describe('capture demanded Resource through real public Actions', () => {
             } finally { await watch.dispose(); await producer.dispose(); }
             await lease.runtime.store.write([occurrence('app', 7)]);
             expect(invalidations).toBe(1);
+        } finally { lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('follows the admitted Worktree database with one access read and excludes other database rows', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        // The daemon SQL handle and the Workbench Action transport are the host boundaries.
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const lifetime = new AbortController();
+        const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN });
+        const target = {
+            kind: 'worktree', accountId: 'requester', installationId: 'installation', projectKey: source.projectId,
+            workspace: { serverId: source.serverId, workspaceId: source.workspaceId, machineId: source.machineId, rootPath: '/project' },
+            source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' },
+        } as const;
+        const readAction: PluginDynamicResourceInvocationOptionsV1['readAction'] = async (ref, input) => {
+            expect(ref).toMatchObject({ localId: databaseActionLocalIdV1(database.DATABASE_ACCESS_READ_ACTION_ID_V1) });
+            expect(input).toEqual({ target });
+            return { ok: true, result: { setBy: 'machine', agentAccess: 'read', access: { canRead: true, canWrite: false } } };
+        };
+        const admit = vi.fn(readAction);
+        const options = createTestResourceInvocationContext({
+            signal: lifetime.signal, requesterAccount: { accountId: 'requester' },
+            chosenMachine: { machineId: source.machineId, installationId: 'installation' },
+            daemonStorage: storage.daemon, readAction: admit,
+            context: { kind: 'surface', mountInstanceKey: 'worktree-database', launchInput: {
+                view: 'queries', windowMs: 60_000, input: { source, databaseTarget: target, page: { limit: 20 } },
+            } },
+        });
+        const row = (id: string, member: DatabaseWorktreeTargetV1 = target) => ({ id, kind: 'query' as const, source: 'wire' as const,
+            worktree: captureSourcePartition(source, 'requester'), at: Date.now() - 1, shape: 'select ?',
+            databaseMemberKey: createCanonicalJsonSigningInput(member) });
+        const other = (id: string) => row(id, { ...target, source: { ...target.source, variable: 'OTHER_DATABASE_URL' } });
+        try {
+            await lease.runtime.store.write([row('selected'), other('other')]);
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Capture Resource is missing');
+            const producer = await resource.createProducer(options);
+            const notify = vi.fn();
+            const watch = await producer.observe(notify, options);
+            try {
+                const read = async () => database.DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(String(await producer.read(options))));
+                expect(await read()).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'selected' }] } });
+                await lease.runtime.store.write([other('other-arrival')]);
+                expect(notify).not.toHaveBeenCalled();
+                const next = row('next');
+                await lease.runtime.store.write([next]);
+                expect(notify).toHaveBeenCalledOnce();
+                expect(await read()).toMatchObject({ view: 'queries', result: { ok: true,
+                    items: expect.arrayContaining([expect.objectContaining({ id: 'next' }), expect.objectContaining({ id: 'selected' })]) } });
+                await lease.runtime.store.write([next]);
+                expect(notify).toHaveBeenCalledOnce();
+                expect(admit).toHaveBeenCalledOnce();
+            } finally { await watch.dispose(); await producer.dispose(); }
+            await lease.runtime.store.write([row('closed')]);
+            expect(notify).toHaveBeenCalledOnce();
         } finally { lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
     });
 

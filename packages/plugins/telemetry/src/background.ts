@@ -1,6 +1,6 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
 import type { BackgroundServiceContext, BackgroundServiceRunner } from '@happier-dev/plugin-sdk/background-services';
-import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
+import type { DatabaseCaptureSourceV1, DatabaseWorktreeTargetV1 } from '@happier-dev/database-protocol';
 import { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, type HostEvents } from '@happier-dev/plugin-sdk/events';
 import type { DaemonDatabase, DaemonDatabaseService, DaemonDatabaseRetentionChange, PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
@@ -21,6 +21,8 @@ type LocalCaptureBinding = LocalCaptureProject & {
  restartRequired?: true;
 };
 type PartitionListener = () => void;
+type CaptureSubscription = Readonly<{ kinds: readonly CaptureEvent['kind'][]; databaseMember?: DatabaseWorktreeTargetV1 }>;
+type CaptureListenerSelection = Readonly<{ kinds: readonly CaptureEvent['kind'][]; databaseMemberKey?: string }>;
 type CaptureRuntimeContext = { signal: AbortSignal; services: { storage: { daemon: Pick<DaemonDatabaseService, 'database'>; account?: PluginAccountStorageScope } } };
 type RunningCapture = {
  runtime: CaptureRuntime;
@@ -36,13 +38,18 @@ export function createCaptureBackgroundOwner() {
  let running: RunningCapture | null = null;
  type Binding = { database: DaemonDatabase; signal: AbortSignal };
  let shared: { runtime: CaptureRuntime; bindings: Set<Binding> } | null = null;
- const listeners = new Map<string, Map<PartitionListener, readonly CaptureEvent['kind'][] | undefined>>();
- const publish: CapturePublish = (partitions, kinds) => {
+ const listeners = new Map<string, Map<PartitionListener, CaptureListenerSelection | undefined>>();
+ const publish: CapturePublish = (partitions, changes) => {
   const affected = new Set<PartitionListener>();
   for (const partition of partitions) {
-   const changed = kinds?.get(partition);
-   for (const [listener, selectedKinds] of listeners.get(partition) ?? []) {
-    if (!changed || !selectedKinds || changed.has('coverage') || selectedKinds.some(kind => changed.has(kind))) affected.add(listener);
+   const changed = changes?.get(partition);
+   for (const [listener, selection] of listeners.get(partition) ?? []) {
+    if (!changed || !selection || changed.kinds.has('coverage') || selection.kinds.some(kind => {
+     if (!changed.kinds.has(kind)) return false;
+     const members = changed.queryDatabaseMembers;
+     return kind !== 'query' || selection.databaseMemberKey === undefined || !members
+      || members.has(undefined) || members.has(selection.databaseMemberKey);
+    })) affected.add(listener);
    }
   }
   for (const listener of affected) listener();
@@ -156,11 +163,13 @@ export function createCaptureBackgroundOwner() {
   },
   run: run satisfies BackgroundServiceRunner,
   readRuntime(): CaptureRuntime | null { return shared?.runtime ?? null; },
-  subscribe(partitions: readonly string[], listener: PartitionListener, kinds?: readonly CaptureEvent['kind'][]): () => void {
+  subscribe(partitions: readonly string[], listener: PartitionListener, selection?: CaptureSubscription): () => void {
+   const scope = selection && { kinds: selection.kinds,
+    databaseMemberKey: selection.databaseMember && createCanonicalJsonSigningInput(selection.databaseMember) };
    for (const partition of partitions) {
     const selected = listeners.get(partition) ?? new Map();
     listeners.set(partition, selected);
-    selected.set(listener, kinds);
+    selected.set(listener, scope);
    }
    return () => {
     for (const partition of partitions) {

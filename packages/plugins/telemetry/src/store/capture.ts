@@ -78,7 +78,11 @@ function detailBody(event: Pick<CaptureSummaryEvent, 'id' | 'worktree' | 'detail
  const result = JSON.stringify({ truncated: true, preview: points.slice(0, low).join('') });
  return result;
 }
-export type CapturePublish = (keys: readonly string[], kinds?: ReadonlyMap<string, ReadonlySet<CaptureEvent['kind']>>) => void;
+type CapturePartitionChange = {
+ kinds: Set<CaptureEvent['kind']>;
+ queryDatabaseMembers?: Set<string | undefined>;
+};
+export type CapturePublish = (keys: readonly string[], changes?: ReadonlyMap<string, Readonly<CapturePartitionChange>>) => void;
 
 export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) {
  const metricStore = createMetricStore(queryPage);
@@ -217,11 +221,15 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
   },
   async write(events: readonly CaptureEvent[], changedCoveragePartition?: string): Promise<readonly string[]> {
    if (!events.length) return [];
-   const changed = new Map<string, Set<CaptureEvent['kind']>>();
-   const markChanged = (partition: string, kind: CaptureEvent['kind']) => {
-    const kinds = changed.get(partition);
-    if (kinds) kinds.add(kind);
-    else changed.set(partition, new Set([kind]));
+   const changed = new Map<string, CapturePartitionChange>();
+   const markChanged = (partition: string, kind: CaptureEvent['kind'], databaseMemberKey?: string) => {
+    let change = changed.get(partition);
+    if (!change) {
+     change = { kinds: new Set() };
+     changed.set(partition, change);
+    }
+    change.kinds.add(kind);
+    if (kind === 'query') (change.queryDatabaseMembers ??= new Set()).add(databaseMemberKey);
    };
    if (changedCoveragePartition !== undefined) markChanged(changedCoveragePartition, 'coverage');
    let changedTraceIds: Set<string> | undefined;
@@ -254,7 +262,7 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
      // Coverage snapshots persist loss that was published by ingestion or is
      // already included in this write's changed partitions.
      if (event.kind !== 'coverage' && (result.changes || detailsChanged)) {
-      markChanged(event.worktree, event.kind);
+      markChanged(event.worktree, event.kind, event.databaseMemberKey);
       if (event.source === 'otlp' && (event.kind === 'query' || event.kind === 'span') && event.traceId) {
        (changedTraceIds ??= new Set()).add(event.traceId);
       }
