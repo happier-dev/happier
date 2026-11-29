@@ -12,13 +12,13 @@ import { postBoardEntry } from './postBoardEntry.mjs';
 const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));
 const run = promisify(execFile);
 const header = '# Coordination board\r\n\r\n';
-const oldPost = '### 2026-10-30 12:00 UTC — old\r\nOlder café.\r\n';
+const oldPost = '### 2026-10-30 12:00 UTC — Lane A → Lane B — RESULT — old\r\nOlder café.\r\n';
 const newPost = '### 2026-10-31 12:00 UTC — recent\r\nRecent body.\r\n';
 
 test('rejects forbidden NEW heading types and broadcasts without changing historical entries', async (t) => {
   const { board, entryFile } = await fixture(t);
   const before = await fs.readFile(board);
-  for (const [addressee, type] of [['Coordination', 'FYI'], ['Coordination', 'ACK'], ['ALL leads', 'RESULT'], ['Coordination, ALL leads', 'ASK']]) {
+  for (const [addressee, type] of [['Coordination', 'FYI'], ['Coordination', 'ACK'], ['LANE-A', 'RESULT'], ['ALL leads', 'RESULT'], ['Coordination, ALL leads', 'ASK']]) {
     await fs.writeFile(entryFile, `### 2026-11-02 12:00 UTC — Writer → ${addressee} — ${type} — subject\nBody\n`);
     await assert.rejects(run(process.execPath, [writer, board, entryFile]), (error) => {
       assert.equal(error.code, 1);
@@ -31,7 +31,7 @@ test('rejects forbidden NEW heading types and broadcasts without changing histor
 
 test('accepts every allowed type, unrestricted body length, and duplicate posts', async (t) => {
   const { board, entryFile } = await fixture(t);
-  for (const type of ['CLAIM', 'RESULT', 'ASK', 'URGENT', 'RULING', 'HOLD']) {
+  for (const type of ['CLAIM', 'ASK', 'URGENT', 'RULING', 'HOLD']) {
     const addressee = ['URGENT', 'RULING', 'HOLD'].includes(type) ? 'ALL leads' : 'LANE-A';
     const entry = `### 2026-11-02 12:00 UTC — Writer → ${addressee} — ${type} — ${'long subject '.repeat(20)}\n${addressee === 'ALL leads' ? 'affects: all\n' : ''}${'body '.repeat(10000)}\n`;
     await fs.writeFile(entryFile, entry);
@@ -50,7 +50,7 @@ async function fixture(t, contents = header + newPost + oldPost) {
   const board = path.join(directory, 'HANDOFF.md');
   const entryFile = path.join(directory, 'entry.md');
   await fs.writeFile(board, contents);
-  await fs.writeFile(entryFile, '### 2026-10-31 13:00 UTC — Writer → LANE-A — RESULT — added\nNew body.\n\n');
+  await fs.writeFile(entryFile, '### 2026-10-31 13:00 UTC — Writer → LANE-A — ASK — added\nNew body.\n\n');
   return { directory, board, entryFile };
 }
 
@@ -94,7 +94,7 @@ test('two concurrent processes reread under the lock and both entries land', asy
   const { directory, board, entryFile } = await fixture(t);
   const before = await fs.readFile(board);
   const secondEntry = path.join(directory, 'second.md');
-  await fs.writeFile(secondEntry, '### 2026-10-31 13:01 UTC — Writer → LANE-A — RESULT — second\nSecond body.\n\n');
+  await fs.writeFile(secondEntry, '### 2026-10-31 13:01 UTC — Writer → LANE-A — ASK — second\nSecond body.\n\n');
   const lock = `${board}.lock`;
   await fs.mkdir(lock);
   const holder = path.join(lock, 'test-holder.json');
@@ -134,7 +134,7 @@ for (const format of ['directory', 'legacy PID file']) {
       await fs.writeFile(lock, stdout);
     }
     const secondEntry = path.join(directory, 'second.md');
-    await fs.writeFile(secondEntry, '### 2026-10-31 13:01 UTC — Writer → LANE-A — RESULT — second\nSecond body.\n\n');
+    await fs.writeFile(secondEntry, '### 2026-10-31 13:01 UTC — Writer → LANE-A — ASK — second\nSecond body.\n\n');
     const writers = [startWriter(board, entryFile), startWriter(board, secondEntry)];
     t.after(() => { for (const { child } of writers) child.kill(); });
     await Promise.all(writers.map(({ done }) => done));
@@ -331,7 +331,7 @@ test('refuses posts to ended lanes, naming a fresh successor, and drops ended na
   assert.ok(board.includes('### 2026-11-18 08:00 UTC — ACTIVE → WAITING, NOT-A-REPORT, VOICE-QA (fresh) — ASK — route\nBody\n'));
 });
 
-test('refuses orchestrator-only RESULTs and keeps advisory warnings for other posts', async (t) => {
+test('keeps advisory warnings for reload HOLDs and accepts shared DB HOLDs', async (t) => {
   const f = await fixture(t);
   await seed(f.directory, {
     '.project/tmp/p03-perf-areas/P03-LANE.md': 'IN_PROGRESS\n',
@@ -340,7 +340,6 @@ test('refuses orchestrator-only RESULTs and keeps advisory warnings for other po
     '.project/tmp/Systemic/notes.txt': 'lane folder\n',
     '.project/plans/orch/briefs/P03 ORCH.md': 'brief\n',
   });
-  await refused(f, 'P03-LANE → P03 ORCH, Coordination — RESULT — done', /write this in your lane report/);
   for (const [heading, warning] of [
     ['Lane 12 Main → Lane 12 lanes — HOLD — reload 144 swap: c87aa975c7e7 prepared, short drop starting', /final READY/],
     ['Lane 12 Main → Lane 12 lanes — HOLD — LIFTED: agent-qa-l12-main on reload 144', /final READY/],
@@ -350,9 +349,7 @@ test('refuses orchestrator-only RESULTs and keeps advisory warnings for other po
     assert.ok((await fs.readFile(f.board, 'utf8')).includes(entry), 'the post still lands');
   }
   for (const heading of [
-    'P03-LANE → Lane 12 Main, P03 ORCH — RESULT — 1a2b3c4d5e6 committed; Lane 12 Main: reload',
     'Systemic → ALL leads — HOLD — repo-dev restart for migration 20261116',
-    'Lane 12 Main → Lane 12 lanes — RESULT — READY145: agent-qa-l12-main at c87aa975c7e7',
   ]) assert.equal((await post(f, heading)).stderr.trim(), '', heading);
 });
 

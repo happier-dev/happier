@@ -178,8 +178,8 @@ function validateEntry(entry) {
   // History is deliberately not validated or rewritten.
   const headings = entry.toString('utf8').match(/^### [^\r\n]*/gm) ?? [];
   for (const heading of headings) {
-    const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — .+? → (.+?) — (CLAIM|RESULT|ASK|URGENT|RULING|HOLD) — .+$/.exec(heading);
-    if (!match) throw new Error('Use a board heading: ### YYYY-MM-DD HH:MM UTC — SENDER → ADDRESSEE — CLAIM|RESULT|ASK|URGENT|RULING|HOLD — subject');
+    const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — .+? → (.+?) — (CLAIM|ASK|URGENT|RULING|HOLD) — .+$/.exec(heading);
+    if (!match) throw new Error('Use a board heading: ### YYYY-MM-DD HH:MM UTC — SENDER → ADDRESSEE — CLAIM|ASK|URGENT|RULING|HOLD — subject');
     const allLeads = match[1].split(',').some((name) => name.trim().toLowerCase() === 'all leads');
     if (allLeads && !['RULING', 'URGENT', 'HOLD'].includes(match[2])) {
       throw new Error('Address ALL leads only with RULING, URGENT or HOLD; name the intended lane for other posts.');
@@ -191,11 +191,8 @@ function validateEntry(entry) {
       throw new Error('Under an ALL leads heading add the line "affects: <host|resource>[, ...]" (or "affects: all" when every lead must act).');
     }
   }
-  if (headings.length === 0) throw new Error('Add a board heading with an allowed type: CLAIM, RESULT, ASK, URGENT, RULING or HOLD.');
+  if (headings.length === 0) throw new Error('Add a board heading with an allowed type: CLAIM, ASK, URGENT, RULING or HOLD.');
 }
-
-// Orchestrators read their lanes' reports; the board is for another lane's action.
-const isOrchestrator = (name) => /(^|[\s-])ORCH(?![a-z])|orchestrator|^Coordination$/i.test(name);
 
 /** OWNER-RULINGS 2026-11-18 "Board hygiene" (2)-(3) and 2026-10-31 (13): refuse posts nobody
  * live must act on, drop ended names from mixed lists, and flag names that match no known lane.
@@ -237,9 +234,6 @@ async function screenEntry(board, entry) {
         const closest = closestNames(name, names.suggestions);
         console.error(`Warning: ${role} ${name} matches no known lane or orchestrator${closest.length ? `; did you mean ${closest.join(', ')}?` : ''} Use the exact board name (session titles start with it). Post will still land.`);
       }
-    }
-    if (kind === 'RESULT' && entries.every((item) => isOrchestrator(item.raw))) {
-      throw new Error('Refusing a RESULT addressed only to orchestrators: write this in your lane report; post a RESULT only when another lane must act (OWNER-RULINGS 2026-10-31 (13)).');
     }
     // Shared-DB restarts (repo-dev, migrations) keep HOLD/LIFTED. A QA stack
     // reload prepares beside its incumbent, so its lanes need only the READY.
