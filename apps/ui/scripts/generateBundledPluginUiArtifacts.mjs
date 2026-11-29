@@ -399,7 +399,7 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
       || (candidateIndex === candidateRoots.length - 1 && !declarations.has(pluginId))) {
       const declaration = await projectBundledPluginUiDeclaration({ packageName, packageVersion,
         manifest: pluginManifest, artifactGraphs: parsedManifest?.success ? parsedManifest.data.entries : [] });
-      if (declaration) declarations.set(declaration.pluginId, declaration);
+      declarations.set(declaration.pluginId, declaration);
     }
     if (artifactManifestError) {
       if (artifactManifestError.code === 'ENOENT') {
@@ -433,12 +433,7 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     const pluginFiles = [];
     const pluginResources = [];
     const resourceFiles = new Map();
-    const rawResources = pluginManifest?.contributes?.resources ?? [];
     const declaration = declarations.get(pluginId);
-    if (rawResources.some(resource => resource.source !== 'dynamic' && resource.kind === 'asset'
-      && resource.contentType === 'application/json') && !declaration) {
-      throw new Error(`Invalid packaged Resource declaration for '${packageName}'`);
-    }
     for (const resource of declaration?.normalizedManifest?.contributes.resources ?? []) {
       if (resource.source === 'dynamic' || resource.kind !== 'asset' || resource.contentType !== 'application/json') continue;
       const relativePath = `${PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY}/${resource.path}.bundle`;
@@ -840,11 +835,7 @@ function readMode(argv) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  generateBundledPluginUiArtifacts({ mode: readMode(process.argv.slice(2)) }).then(({ diagnostics }) => {
-    for (const diagnostic of diagnostics) {
-      console.error(`[plugin:${diagnostic.pluginId}] ${diagnostic.code}: ${diagnostic.message}`);
-    }
-  }).catch((error) => {
+  generateBundledPluginUiArtifacts({ mode: readMode(process.argv.slice(2)), publicationMode: 'artifact' }).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   });

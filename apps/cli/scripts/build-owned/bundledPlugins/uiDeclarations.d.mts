@@ -26,13 +26,10 @@ interface ProjectionInput {
   artifactGraphs: readonly PluginUiArtifactsManifestEntryV2[];
 }
 
-/** Schema-admitted manifests produce a declaration; unknown inputs can be refused. */
-export declare function projectBundledPluginUiDeclaration(
-  input: ProjectionInput & { manifest: PluginPortableReleaseManifestV1 },
-): Promise<BundledPluginUiDeclaration>;
+/** Rejects invalid portable manifests with the corresponding validation issues. */
 export declare function projectBundledPluginUiDeclaration(
   input: ProjectionInput & { manifest: unknown },
-): Promise<BundledPluginUiDeclaration | undefined>;
+): Promise<BundledPluginUiDeclaration>;
 
 export declare function projectBundledPluginUiFirstPaintDeclaration(
   declaration: BundledPluginUiDeclaration,

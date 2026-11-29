@@ -20,6 +20,7 @@ import { withPatchedProcessEnv } from '../../stack/scripts/testkit/core/env_scop
 import { readBundledPluginUiDeclarationSource } from './bundledPluginUiDeclarationSource.mjs';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../../cli/scripts/build-owned/bundledPluginMembership.ts';
+import { readIndexedBundledDeclarationManifest } from '../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 
 import {
   computePluginUiArtifactFileSetSha256DigestV1,
@@ -172,9 +173,6 @@ test('cold declaration inventory defers full manifests and loads only the demand
   const fixture = await createFixture();
   try {
     await addSecondPlugin(fixture.repoRoot);
-    const secondManifest = join(fixture.repoRoot, 'packages/plugins/second/.happier-plugin/plugin.json');
-    await writeFile(secondManifest, JSON.stringify({ schemaVersion: 2, id: 'happier.second', version: '0.0.0',
-      displayName: 'Second', runtime: { apiVersion: 1 }, contributes: {} }));
     const result = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot });
     const output = await readFile(result.outputPath, 'utf8');
     const inventory = readEmittedPluginUiInventory(output);
@@ -405,7 +403,8 @@ async function addSecondPlugin(repoRoot) {
     name: '@happier-dev/plugins-second', version: '0.0.0',
   }));
   await writeFile(join(packageRoot, '.happier-plugin', 'plugin.json'), JSON.stringify({
-    id: 'happier.second',
+    schemaVersion: 2, id: 'happier.second', version: '0.0.0',
+    displayName: 'Second', runtime: { apiVersion: 1 }, contributes: {},
   }));
   await writeFile(join(artifactRoot, relativePath), bytes);
   await writeFile(join(artifactRoot, 'ui-artifacts.json'), JSON.stringify({
@@ -866,6 +865,24 @@ test('UI declaration text containing require syntax does not become an app asset
   } finally { await rm(fixture.repoRoot, { recursive: true, force: true }); }
 });
 
+test('strict declaration publication preserves the inventory and identifies an obsolete Railway deploy schema', async t => {
+  const fixture = await createFixture();
+  t.after(() => rm(fixture.repoRoot, { recursive: true, force: true }));
+  const railway = readIndexedBundledDeclarationManifest(new URL('../../cli/assets/bundled-plugin-manifests/deploy-railway.json', import.meta.url));
+  const sourceIntent = railway.contributes.actions.find(action => action.id === 'deploy').inputSchema.properties.sourceIntent;
+  // The stale packaged manifest predates the Railpack source intent.
+  assert.ok(sourceIntent.oneOf[0].properties.railpack);
+  delete sourceIntent.oneOf[0].properties.railpack;
+  const options = { repoRoot: fixture.repoRoot, publicationMode: 'artifact' };
+  const { outputPath } = await generateBundledPluginUiArtifacts(options);
+  const incumbent = await readFile(outputPath, 'utf8');
+  await writeFile(join(fixture.repoRoot, 'packages/plugins/fixture/.happier-plugin/plugin.json'), JSON.stringify(railway));
+
+  await assert.rejects(generateBundledPluginUiArtifacts(options),
+    /contributes\.deploymentTargets\.0\.actions\.deploy: Deployment lifecycle roles require/);
+  assert.equal(await readFile(outputPath, 'utf8'), incumbent);
+});
+
 test('semantic declaration publication refuses non-JSON schema data without repairing its meaning', async () => {
   const fixture = await createFixture();
   try {
@@ -955,7 +972,7 @@ test('all packaged brand marks retain exact runtime bytes without numeric-array 
     for (const name of readBundledPluginPackageNames(repoRoot, { requireManifestSource: true })) {
       const directory = pluginPackageNameToPackageId(name);
       const sourceRoot = join(repoRoot, 'packages/plugins', directory);
-      const manifest = JSON.parse(await readFile(join(sourceRoot, '.happier-plugin/plugin.json'), 'utf8'));
+      const manifest = readIndexedBundledDeclarationManifest(join(repoRoot, 'apps/cli/assets/bundled-plugin-manifests', `${directory}.json`));
       if (!manifest.brand) continue;
       const resource = manifest.contributes.resources.find(row => row.id === manifest.brand.iconResourceId);
       const bytes = await readFile(join(sourceRoot, resource.path));
@@ -1001,10 +1018,12 @@ test('source preparation projects private artifacts without touching package dis
     const uiPackagePath = join(fixture.repoRoot, 'apps', 'ui', 'package.json');
     await writeFile(uiPackagePath, JSON.stringify({ ...JSON.parse(await readFile(uiPackagePath, 'utf8')), dependencies: {} }));
     const outputPath = join(privateRoot, 'inventory.js');
+    const authored = { schemaVersion: 2, id: 'happier.authored-fixture', version: '0.0.0',
+      displayName: 'Authored fixture', runtime: { apiVersion: 1 }, contributes: {} };
     await generateBundledPluginUiArtifacts({
       repoRoot: fixture.repoRoot, publicationMode: 'artifact', outputPath,
       artifactRoots: { fixture: privateArtifacts },
-      pluginManifests: { fixture: { id: 'happier.authored-fixture' } },
+      pluginManifests: { fixture: authored },
     });
     const output = await readFile(outputPath, 'utf8');
     assert.match(output, /happier\.authored-fixture/);
@@ -1017,10 +1036,12 @@ test('source preparation projects private artifacts without touching package dis
     const empty = await generateBundledPluginUiArtifacts({
       repoRoot: fixture.repoRoot, publicationMode: 'artifact', outputPath,
       artifactRoots: { fixture: privateArtifacts },
-      pluginManifests: { fixture: { id: 'happier.authored-fixture' } },
+      pluginManifests: { fixture: authored },
     });
     assert.deepEqual(empty.pluginFailures, []);
-    assert.doesNotMatch(await readFile(outputPath, 'utf8'), /happier\.authored-fixture/);
+    const emitted = readEmittedPluginUiInventory(await readFile(outputPath, 'utf8'));
+    assert.equal(emitted.BUNDLED_PLUGIN_UI_APP_ARTIFACTS.length, 0);
+    assert.equal(emitted.BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0].pluginId, authored.id);
   } finally {
     await rm(fixture.repoRoot, { recursive: true, force: true });
   }
@@ -1154,7 +1175,8 @@ test('invalid plugin bytes retain semantic declarations while healthy byte sourc
       const result = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, mode: 'write' });
       const output = await readFile(resolveBundledPluginUiArtifactsOutputPath(fixture.repoRoot), 'utf8');
       const emitted = readEmittedPluginUiInventory(output);
-      assert.deepEqual(Array.from(emitted.BUNDLED_PLUGIN_UI_APP_DECLARATIONS, declaration => declaration.pluginId), ['happier.fixture']);
+      assert.deepEqual(Array.from(emitted.BUNDLED_PLUGIN_UI_APP_DECLARATIONS, declaration => declaration.pluginId),
+        ['happier.fixture', 'happier.second']);
       assert.deepEqual(Array.from(emitted.BUNDLED_PLUGIN_UI_APP_ARTIFACTS, artifact => artifact.pluginId), ['happier.second']);
       assert.deepEqual(result.diagnostics.map(({ pluginId, code }) => ({ pluginId, code })), [
         { pluginId: 'happier.fixture', code: 'plugin_ui_artifact_invalid' },

@@ -6,7 +6,11 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   const { normalizePluginAccountCollectionContractsV1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
   const { normalizeStrictJsonValue } = await import('@happier-dev/protocol/json/strictJsonValue');
   const declaration = PluginPortableReleaseManifestV1Schema.safeParse(manifest);
-  if (!declaration.success) return undefined;
+  if (!declaration.success) {
+    const issues = declaration.error.issues.map(({ path, message }) =>
+      path.length ? `${path.join('.')}: ${message}` : message);
+    throw new Error(`Invalid bundled plugin manifest for '${packageName}': ${issues.join('; ')}`);
+  }
   const normalizedManifest = { ...declaration.data, version: packageVersion };
   // JSON publication must not silently omit opaque schema members (for
   // example enum: undefined) and thereby change their authored meaning.
