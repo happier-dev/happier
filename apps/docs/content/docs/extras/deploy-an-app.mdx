@@ -96,6 +96,15 @@ read build and runtime log snapshots. Railway creates the service in each
 non-fork environment when you select a non-fork environment. Selecting a fork
 keeps the service in that fork.
 
+If Happier asks for a GitHub connection, run **Choose default connected account**
+(`connectedServices.purposes.default.set`). Select your GitHub connection
+for `happier.scm.github/overview-target-read` and purpose
+`github-connected-account`, then run Check again.
+
+If Railway refuses Deploy, check its GitHub app's repository access and confirm
+the reviewed commit is on the connected branch. If Happier couldn't confirm the
+outcome, check Railway's deployment history before trying again.
+
 If a Railway-assigned address stays pending after you add it, copy the assigned
 hostname from the linked service and environment in Railway. Open **Domains**,
 choose **Check again** on the pending address, and enter that hostname. Happier

@@ -754,8 +754,13 @@ repository and branch or link an existing service. Railway builds the latest
 commit on the connected branch at creation and redeploys when commits are
 pushed. For an explicit Deploy, Check confirms the service repository and
 Railway's access to it. The reviewed checkout must be clean and the commit must
-be on the published branch. Deploy submits that exact SHA. [Railway Manage
-Services](https://docs.railway.com/integrations/api/manage-services) · [Railway
+be on the published branch. Deploy submits that exact SHA. If Happier asks you
+to choose a default connected account, run **Choose default connected account**
+(`connectedServices.purposes.default.set`) for
+`happier.scm.github/overview-target-read`, purpose `github-connected-account`.
+Select your GitHub connection and repeat Check. This is the requesting
+Account's source read. Railway's own GitHub app also needs repository access.
+[Railway Manage Services](https://docs.railway.com/integrations/api/manage-services) · [Railway
 GitHub autodeploys](https://docs.railway.com/deployments/github-autodeploys)
 
 The Railway project picker offers **Create Railway project**. Choose a workspace,
@@ -859,6 +864,12 @@ cause. Vercel also records an unknown outcome when a dispatched write receives
 an HTTP 5xx, preserving the native error code and status when available. An
 exact read can settle a deployment once its provider ID is known. Recovery
 uses the existing receipt observation without replaying the write.
+
+In unreleased 0.3, Railway can return a GraphQL error with HTTP 200. A single
+documented permission denial or missing reviewed commit without response data
+records `provider_request_failed` and preserves the typed Railway cause in
+the receipt. An ambiguous response still records `outcome_unknown`. The
+transport excludes provider error text from the receipt.
 
 In 0.3 development, public terminal deployment settlements and failed, cancelled
 or unknown receipt-list rows use the shared failure-recovery projector. List
