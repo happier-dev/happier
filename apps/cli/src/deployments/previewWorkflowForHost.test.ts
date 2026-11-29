@@ -102,7 +102,7 @@ function fixture(manifest: typeof neon | typeof supabase) {
     const detail = { environment, content, targetLinks: [header] };
     let reads = 0;
     return { detail, provider, parsed, registry, input: { templateRef: saved.deploymentPreview!, event, occurrenceKey: 'delivery-1',
-        readEnvironment: async () => { reads++; return detail; }, readTargetLink: async () => ({ header, provider }),
+        readEnvironment: async () => { reads++; return detail; }, readTargetLink: async () => provider,
         readTargetDeclaration: async (source: Parameters<typeof readDeploymentTargetV1>[0]) => readDeploymentTargetV1(source, registry.deploymentTargets) },
         reads: () => reads };
 }
@@ -338,6 +338,32 @@ describe('saved deployment preview Workflow composition', () => {
         current.detail.content.previewTemplate!.data = [];
         const noData = await resolvePreviewWorkflowForHost(current.input);
         expect(noData.kind === 'available' && noData.definition.blocks.some(block => block.kind === 'action' && block.actionId === actions[1]!.actionId)).toBe(false);
+    });
+
+    it('overlaps the managed data artifact reads while retaining workflow dependency order', async () => {
+        const current = fixture(neon);
+        const policy = current.detail.content.previewTemplate!;
+        const first = policy.data[0]!;
+        if (first.kind !== 'managed') throw new Error('Expected managed data');
+        const secondHeader = { ...current.detail.targetLinks[0]!, id: 'second-database' };
+        current.detail.targetLinks.push(secondHeader);
+        policy.data.push({ ...first, dataTargetLinkId: secondHeader.id });
+        let opened = 0;
+        let peak = 0;
+        let inFlight = 0;
+        const workflow = await resolvePreviewWorkflowForHost({ ...current.input, readTargetLink: async () => {
+            opened++;
+            peak = Math.max(peak, ++inFlight);
+            await Promise.resolve();
+            inFlight--;
+            return current.provider;
+        } });
+        expect.soft({ opened, peak }).toEqual({ opened: 2, peak: 2 });
+        expect(workflow.kind).toBe('available');
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        expect(workflow.definition.blocks.find(block => block.id === 'preview-data-1')).toMatchObject({
+            input: { expectedRevision: { producer: { blockId: 'preview-data-link-0', scope: { kind: 'current' } } } },
+        });
     });
 
     it('refuses fork occurrences through canonical preview admission before data reads', async () => {

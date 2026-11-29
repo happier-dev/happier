@@ -141,16 +141,23 @@ it.each([
         return { ok: false as const, errorCode: failure, error: failure };
     };
     let environmentReads = 0;
+    let servingReads = 0;
+    let candidateReads = 0;
     const host: OwnServerDeploymentTargetHostInput = {
         credentials: { token: 'home-boundary', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
         async readEnvironment() {
-            if (advancePlacement && ++environmentReads === 2) {
+            environmentReads++;
+            if (advancePlacement && environmentReads === 1) {
                 environment.environment.buildMachineId = 'future-builder';
                 environment.environment.revision++;
             }
             return structuredClone(environment);
         },
-        async readReceipt({ deploymentId }) { return structuredClone(deploymentId === 'uniform' ? uniform : receipt); },
+        async readReceipt({ deploymentId }) {
+            if (deploymentId === 'uniform') servingReads++;
+            else candidateReads++;
+            return structuredClone(deploymentId === 'uniform' ? uniform : receipt);
+        },
         async writeTransition(input) {
             expect(input.expectedRevision).toBe(receipt.deployment.revision);
             receipt.content = DeploymentOwnServerContentV1Schema.parse(input.content);
@@ -164,6 +171,11 @@ it.each([
             domainId: 'domain', machineId: 'edge-c', installationId: 'edge-installation' }]; },
         // Only Home storage and the remote native response are substituted.
         async dispatchMember({ machineId, installationId, phase, selectedDeploymentId }) {
+            if (retryAfterEnvironmentEdit && phases.length === 0) {
+                expect.soft({ environmentReads, servingReads, candidateReads }).toEqual({
+                    environmentReads: 1, servingReads: 1, candidateReads: 1,
+                });
+            }
             phases.push(phase);
             if (expectedDown && (phase === 'activate' || phase === 'restore')) {
                 await new Promise<void>(resume => blocked.push({ machineId, resume }));
@@ -239,7 +251,8 @@ it.each([
     }
     let completed = false;
     const runRollout = (selected: OwnServerDeploymentRequest) => executeOwnServerRollout(host, selected,
-        { ...structuredClone({ environment, link, receipt }), signal: controller.signal });
+        { ...structuredClone({ environment, link, receipt, servingReceipt: baseline ? uniform : null }),
+            retainedSourceIntent: null, signal: controller.signal });
     const executed = (async () => {
         if (!expectedDown) return retryAfterEnvironmentEdit
             ? createOwnServerDeploymentTargetForHost(host).execute(executionRequest) : runRollout(request);
@@ -419,6 +432,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
     const hosts = new Map<string, OwnServerDeploymentTargetHostInput>();
     const saveCountsBeforeBuild = new Map<string, number>();
     const buildRequests: string[] = [];
+    let retentionTail = Promise.resolve();
     const noticeBoundary = createSettlementNoticeHttpBoundary('https://rollout-home.test');
     const { credentials, read: readSettlementNotice } = noticeBoundary;
     const onMachine = async <T>(machineId: string, run: () => Promise<T>) => {
@@ -507,7 +521,10 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
                 },
                 async reviewMember(input) { return onMachine(input.machineId, () => targets.get(input.machineId)!.reviewMember(input)); },
                 async dispatchRetention(input) {
-                    const result = await onMachine(input.machineId, () => targets.get(input.machineId)!.retain(input));
+                    // The fake Machines share process-global PATH and configuration.
+                    const completed = retentionTail.then(() => onMachine(input.machineId, () => targets.get(input.machineId)!.retain(input)));
+                    retentionTail = completed.then(() => {}, () => {});
+                    const result = await completed;
                     if (!result.ok) dispatchErrors.push(`retention:${input.machineId}:${result.errorCode}`);
                     return result;
                 },
@@ -904,7 +921,8 @@ it.each(['action_forbidden', 'outcome_unknown'] as const)(
         context: { surface: 'ui',
             operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
     const result = await executeOwnServerRollout(host, request,
-        { environment: structuredClone(environment), link: structuredClone(link), receipt: structuredClone(receipt), signal: new AbortController().signal });
+        { ...structuredClone({ environment, link, receipt, servingReceipt: uniform }),
+            retainedSourceIntent: null, signal: new AbortController().signal });
     expect(result).toEqual(refusal);
     if (errorCode === 'action_forbidden') {
         expect(receipt.deployment.state).toBe('failed');
@@ -1024,6 +1042,9 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
     const activationGate = new Promise<void>(resolve => { continueActivation = resolve; });
     const dispatched: string[] = [];
     let buildDispatches = 0;
+    const retentionMachines: string[] = [];
+    let retentionInFlight = 0;
+    let peakRetention = 0;
     const request: OwnServerDeploymentRequest = { actionId: 'deployments.deploy', input: {
         serverId: 'home', environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
         targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: 'transport-rollout',
@@ -1040,6 +1061,10 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
             if (mode === 'joiningWriteRejected') return { ok: false, errorCode: 'operation_unavailable', error: 'operation_unavailable' };
             receipt.content = DeploymentOwnServerContentV1Schema.parse(input.content);
             receipt.deployment = { ...receipt.deployment, revision: receipt.deployment.revision + 1, state: input.state };
+            if (mode === 'keepPartialBaselineObserve' && input.state === 'succeeded') {
+                link.activeDeploymentId = receipt.deployment.id;
+                link.revision++;
+            }
             return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: input.state };
         },
@@ -1077,6 +1102,14 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
             return mode === 'buildLostAck' ? { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }
                 : { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running' };
+        },
+        async dispatchRetention(input) {
+            retentionMachines.push(input.machineId);
+            peakRetention = Math.max(peakRetention, ++retentionInFlight);
+            await Promise.resolve();
+            retentionInFlight--;
+            return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state };
         },
         // Network/persistence boundary: remote signed rows are received here;
         // the actual ordered controller and receipt admission remain real.
@@ -1163,6 +1196,8 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
         expect(receipt.deployment.state).toBe(mode === 'baselineObserve' ? 'failed' : 'succeeded');
         expect(buildDispatches).toBe(mode === 'baselineObserve' ? 0 : 1);
         expect(dispatched.filter(phase => phase.startsWith('activate:'))).toHaveLength(mode === 'baselineObserve' ? 0 : 3);
+        expect(retentionMachines).toEqual(mode === 'baselineObserve' ? [] : [...link.machines, 'builder-c']);
+        expect(peakRetention).toBe(mode === 'baselineObserve' ? 0 : link.machines.length + 1);
         return;
     }
     if (mode === 'missingBaseline' || mode === 'missingPlatform' || mode === 'missingVariant') {

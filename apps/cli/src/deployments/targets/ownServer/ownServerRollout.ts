@@ -11,7 +11,6 @@ import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deploym
 import type { OwnServerDeploymentRequest, OwnServerDeploymentResult, OwnServerDeploymentTargetHostInput, OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
 import { isOwnServerBuildReceiptComplete, requiresOwnServerBuildReceipt } from './buildReceipt';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
-import { admitOwnServerDeploymentSource, selectOwnServerRetainedServingSource } from './ownServerTargetAdmission';
 import { MIGRATION_STEP } from './migration';
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -37,7 +36,8 @@ export function projectOwnServerCandidateCleanupFailure(result: ActionExecuteFai
  * settlement and signed row; this owner alone settles the Environment receipt. */
 export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHostInput, request: OwnServerDeploymentRequest,
     initial: Readonly<{ environment: DeploymentEnvironmentDetailV1; link: DeploymentTargetLinkHeaderV1;
-        receipt: OwnServerDeploymentReceipt; signal: AbortSignal }>): Promise<OwnServerDeploymentResult> {
+        receipt: OwnServerDeploymentReceipt; servingReceipt: OwnServerDeploymentReceipt | null;
+        retainedSourceIntent: OwnServerDeploymentReceipt['content']['sourceIntent'] | null; signal: AbortSignal }>): Promise<OwnServerDeploymentResult> {
     let receipt = initial.receipt;
     const backupRecovery = request.actionId === 'deployments.rollback' && 'restoreBackupId' in request.input
         && request.input.restoreBackupId !== undefined;
@@ -154,23 +154,18 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         await read();
         return receipt.deployment.state === 'failed' ? { ok: false, errorCode, error: errorCode } : result();
     };
-    const uniform = async (admitCandidate: boolean) => {
+    const readRecovery = async () => {
         const environment = await host.readEnvironment({ environmentId: receipt.deployment.environmentId, context });
         const link = environment.targetLinks.find(value => value.targetLink.id === receipt.deployment.targetLinkId)?.targetLink;
-        const approved = receipt.content.ownServer?.approvedInputBasis;
-        if (!link || admitCandidate && (!approved
-            || !isDeepStrictEqual(approved.bindings, environment.content.bindings)
-            || !isDeepStrictEqual(approved.ownServer, environment.content.ownServer))) {
+        if (!link) {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' });
         }
         const selected = link.activeDeploymentId ? await host.readReceipt({ environmentId: receipt.deployment.environmentId,
-            deploymentId: link.activeDeploymentId, context }) : undefined;
-        const retainedSourceIntent = selectOwnServerRetainedServingSource({ actionId: request.actionId,
-            environmentId: receipt.deployment.environmentId, link, sourceIntent: receipt.content.sourceIntent, servingReceipt: selected });
-        if (admitCandidate && request.actionId !== 'deployments.rollback' && !retainedSourceIntent
-            && !usesCapturedPromotionSource(request.actionId, environment.environment.protection)) {
-            admitOwnServerDeploymentSource(environment, receipt.content.sourceIntent);
-        }
+            deploymentId: link.activeDeploymentId, context }) : null;
+        assertRollbackAvailable(selected);
+        return { link: { ...link, machines: initial.link.machines, members: initial.link.members }, selected };
+    };
+    const assertRollbackAvailable = (selected: OwnServerDeploymentReceipt | null) => {
         if (selected && (!selected.content.images.length || selected.deployment.environmentId !== receipt.deployment.environmentId
             || !['succeeded', 'running_unverified'].includes(selected.deployment.state))) {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'rollback_image_unavailable', error: 'rollback_image_unavailable' });
@@ -189,13 +184,10 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                         selectedProjection.servicePlatforms?.find(value => value.service === service)?.platform ?? projection.platform)));
             })) throw createActionExecuteFailureError({ ok: false, errorCode: 'rollback_image_unavailable', error: 'rollback_image_unavailable' });
         }
-        return { environment, link: { ...link, machines: initial.link.machines, members: initial.link.members }, selected, retainedSourceIntent };
     };
-    // Read the existing pointer, never persist a second rollback target. The
-    // failure branch reads current U again, without re-admitting the failed
-    // candidate against edits that arrived while its rollout was running.
-    let admitted: Awaited<ReturnType<typeof uniform>>;
-    try { admitted = await uniform(true); }
+    const admitted = { environment: initial.environment, link: initial.link,
+        selected: initial.servingReceipt, retainedSourceIntent: initial.retainedSourceIntent };
+    try { assertRollbackAvailable(admitted.selected); }
     catch (error) {
         if (error instanceof Error && 'code' in error && error.code === 'rollback_image_unavailable') {
             return rejectBeforeEffects('rollback_image_unavailable');
@@ -224,7 +216,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     // owner are both mounted. Native success alone never commits membership.
     const desiredIngress = receipt.content.ingress;
     const servingIngress = admitted.selected?.content.ingress;
-    const reconcileTunnelConnectorsOnly = joining.length === 0 && admitted.selected !== undefined
+    const reconcileTunnelConnectorsOnly = joining.length === 0 && admitted.selected !== null
         && request.actionId !== 'deployments.rollback' && desiredIngress?.kind === 'cloudflareTunnel'
         && (desiredIngress.connectorsPerMachine !== undefined
             || servingIngress?.kind === 'cloudflareTunnel' && servingIngress.connectorsPerMachine !== undefined);
@@ -237,12 +229,14 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         && (versions ?? receipt.content.machineResults).some(row => row.currentDeploymentId !== undefined)) {
         return rejectBeforeEffects('rollback_image_unavailable');
     }
-    const started = await write('running', { ...receipt.content, ...(versions ? { machineResults: [...versions] } : {}),
+    const runningContent: OwnServerDeploymentReceipt['content'] = { ...receipt.content, ...(versions ? { machineResults: [...versions] } : {}),
         ownServer: { ...receipt.content.ownServer!, rollbackTarget: admitted.selected
             ? { deploymentId: admitted.selected.deployment.id, revision: projectDeploymentReviewRevisionV1(
-                admitted.selected.content.sourceIntent, admitted.selected.content.commitSubject) } : null } });
+                admitted.selected.content.sourceIntent, admitted.selected.content.commitSubject) } : null } };
+    const started = await write('running', runningContent);
     if (!started.ok) return started;
-    await read();
+    receipt = { ...receipt, content: runningContent, deployment: { ...receipt.deployment,
+        state: started.state, revision: started.deploymentRevision } };
     const settle = async (content = receipt.content) => {
         const delivered = content.machineResults.find(row => row.activation === 'succeeded'
             && row.currentDeploymentId === receipt.deployment.id && row.telemetryMachineId && row.telemetryTokenHash);
@@ -294,6 +288,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             if (joinOnly) return await settle({ ...receipt.content, images: admitted.selected.content.images,
                 ownServer: { ...receipt.content.ownServer!, imageArchives: admitted.selected.content.ownServer?.imageArchives } });
         }
+        // Observe can stage and write a signed member proof to this same receipt.
         if (admitted.selected) for (const target of admitted.link.members) {
             const observed = await dispatch(target, 'observe', admitted.selected.deployment.id);
             if (!current()) return finishChild(observed);
@@ -341,7 +336,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 // Post-migration policy is independent of the no-migration
                 // auto-restore setting. Ask/restore+code never become code-only.
                 if (!backupRecovery && (migrationRan ? migrationPolicy === 'rollbackCodeOnly' : receipt.content.onFailure === 'rollbackAll')) {
-                    const recovery = await uniform(false);
+                    const recovery = await readRecovery();
                     if (recovery.selected) {
                         // A single-runtime no-migration rollout honors its
                         // reviewed manual-recovery choice. Fleet rollbackAll

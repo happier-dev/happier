@@ -122,7 +122,12 @@ describe('teardown operation custody', () => {
         { machineCount: 1, resuming: false, change: 'cancelBetweenSteps' },
         { machineCount: 1, resuming: false, change: 'intentBeforeEffect' },
         { machineCount: 1, resuming: false, change: 'staleRevision' },
-    ] as const)('reads Home at each teardown effect boundary ($machineCount Machines, resuming=$resuming, change=$change)', async ({ machineCount, resuming, change }) => {
+        { machineCount: 3, resuming: false, change: undefined, noEffects: true },
+        { machineCount: 1, resuming: false, change: undefined, oneEffect: true },
+    ] as const)('commits Home teardown proofs with bounded receipt traffic ($machineCount Machines, resuming=$resuming, change=$change)', async scenario => {
+        const { machineCount, resuming, change } = scenario;
+        const noEffects = 'noEffects' in scenario;
+        const oneEffect = 'oneEffect' in scenario;
         const environment = createDeploymentEnvironmentDetailV1();
         const link = environment.targetLinks[0].targetLink;
         link.members = Array.from({ length: machineCount }, (_, index) => ({
@@ -140,6 +145,7 @@ describe('teardown operation custody', () => {
                     state: 'running', resources: [] }] : [] } } });
         let reads = 0;
         let effects = 0;
+        let writes = 0;
         let updateAfterWrite = false;
         let observations = 0;
         // Home receipt reads/writes and native effects are the system boundaries.
@@ -156,22 +162,27 @@ describe('teardown operation custody', () => {
                         receipt = { ...receipt, deployment: { ...receipt.deployment, cancelRequestedAtMs: 1000 } };
                     }
                 }
-                return receipt;
+                return structuredClone(receipt);
             },
             writeTransition: async transition => {
-                if (transition.expectedRevision !== receipt.deployment.revision) {
+                writes++;
+                if (receipt.deployment.cancelRequestedAtMs !== undefined
+                    || transition.expectedRevision !== receipt.deployment.revision) {
                     return { ok: false, errorCode: 'deployment_conflict', error: 'Home rejected stale revision' };
                 }
                 receipt = createDeploymentReceiptDetailV1({ deployment: { ...receipt.deployment,
                     revision: receipt.deployment.revision + 1, state: transition.state }, content: transition.content });
-                if (change === 'cancelBetweenSteps' && effects === 1) updateAfterWrite = true;
+                if (change === 'cancelBetweenSteps' && effects === 1) receipt.deployment.cancelRequestedAtMs = 1000;
                 return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state };
             },
             boundary: {
-                observe: async () => {
+                observe: async operation => {
                     observations++;
-                    if (change === 'cancelBeforeEffect' || change === 'intentBeforeEffect') updateAfterWrite = true;
+                    if (change === 'intentBeforeEffect' || change === 'cancelBeforeEffect' && resuming) updateAfterWrite = true;
+                    if (change === 'cancelBeforeEffect' && !resuming) receipt.deployment.cancelRequestedAtMs = 1000;
+                    if (change === 'intentBeforeEffect' && !resuming) receipt.deployment.revision++;
+                    if (noEffects || oneEffect && operation.step !== 'removeTarget') return { kind: 'proved', resources: [] };
                     if (change === 'staleRevision') receipt = { ...receipt, deployment: {
                         ...receipt.deployment, revision: receipt.deployment.revision + 1,
                     } };
@@ -194,12 +205,17 @@ describe('teardown operation custody', () => {
             expect(result).toMatchObject({ ok: true, state: 'succeeded' });
         }
         const steps = machineCount * DEPLOYMENT_TEARDOWN_STEPS_V1.length;
-        expect(effects).toBe(change === 'cancelBetweenSteps' ? 1 : change ? 0 : steps);
-        expect(observations).toBe(change ? 1 : steps);
+        expect(effects).toBe(change === 'cancelBetweenSteps' ? 1 : change || noEffects ? 0 : oneEffect ? 1 : steps);
+        expect(observations).toBe(change === 'cancelBetweenSteps' ? 2 : change ? 1 : steps);
+        if (change) {
+            expect(reads).toBe(2);
+        }
         if (!change) {
-            // Initial receipt and first step admission, then one read after
-            // each running and completed proof, including across Machines.
-            expect(reads).toBe(2 + 2 * steps);
+            expect(receipt.content.teardown?.proofs).toHaveLength(steps);
+            expect({ reads, writes }).toEqual({
+                reads: resuming ? 2 : 1,
+                writes: noEffects ? 1 : oneEffect ? 3 : 1 + 2 * steps - Number(resuming),
+            });
         }
     });
     it.each([true, false])('settles final Environment removal from the signed Home response (accepted=%s)', async accepted => {

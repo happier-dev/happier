@@ -1182,6 +1182,10 @@ describe('managed-services SVC09 owner', () => {
         });
         // HTTP and native process observations are the only substituted boundaries.
         // C1 storage, identity, mode admission and health subscriptions remain real.
+        let alertReads = 0;
+        let labelReads = 0;
+        let labelReadsWhileAlertsPending = 0;
+        let readingAlerts = false;
         const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
             const { pathname: path, searchParams } = new URL(url);
             if (path === '/v2/changes') {
@@ -1191,7 +1195,11 @@ describe('managed-services SVC09 owner', () => {
             }
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
-            if (path === '/v1/machines/machine-a') return { status: 200, data: { machine: namedMachine('machine-a', 'Production server') } };
+            if (path === '/v1/machines/machine-a') {
+                labelReads++;
+                if (readingAlerts) labelReadsWhileAlertsPending++;
+                return { status: 200, data: { machine: namedMachine('machine-a', 'Production server') } };
+            }
             if (path === '/v1/machines') return { status: 200, data: [namedMachine('machine-a', 'Production server'),
                 namedMachine('machine-edge', 'Ingress server')] };
             // C1 owns retained-id lookup across Account-mode conversion. Keep
@@ -1257,11 +1265,23 @@ describe('managed-services SVC09 owner', () => {
             const attach = () => attachDeploymentServiceHealthNotices({ credentials: { token, encryption: null }, serverId: 'home', homeServerIdentityId: 'home',
                 serverHttpBaseUrl, machineId: 'machine-a', environment, handles: aggregate ? [] : handles, readEnvironment,
                 recoveryReceipt: receipt, serviceRows: owner.machineServiceRows,
+                readHealthAlertSource: async () => {
+                    alertReads++;
+                    readingAlerts = true;
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    readingAlerts = false;
+                    return { kind: 'unconfigured' as const };
+                },
                 ...(aggregate ? { nativeWorkload: { installationId: 'installation-a', handles, rows: owner.machineServiceRows, edge,
                     async *receipts() { receiptReads++; yield receipt; yield previous; } } } : {}) });
             attachment = attach();
             await attachment.settled();
-            if (!aggregate && !joining) expect(readEnvironment, 'one Environment admission at attachment').toHaveBeenCalledTimes(1);
+            if (!aggregate && !joining) {
+                expect(readEnvironment, 'one Environment admission at attachment').toHaveBeenCalledTimes(1);
+                expect.soft({ alertReads, labelReads, labelReadsWhileAlertsPending }).toEqual({
+                    alertReads: 1, labelReads: 2, labelReadsWhileAlertsPending: 1,
+                });
+            }
             expect(stored.size, 'a healthy baseline is not an outage or recovery item').toBe(0);
             if (!joining) {
                 nativePhase = 'unknown';

@@ -203,7 +203,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     }
 
     async function read(request: OwnServerDeploymentRequest, phase: OwnServerDeploymentMemberRequest['phase'] = 'activate',
-        admitted?: OwnServerDeploymentMemberRequest['admitted']) {
+        admitted?: Partial<Readonly<{ environment: DeploymentEnvironmentDetailV1 | Promise<DeploymentEnvironmentDetailV1>;
+            receipt: OwnServerDeploymentReceipt }>>) {
         request.context.signal?.throwIfAborted();
         host.signal?.throwIfAborted();
         const [environment, receipt] = await Promise.all([
@@ -247,6 +248,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 return { ...member, state };
             }) } : snapshot.link;
         return { ...snapshot, link, retainedSourceIntent, servingReceipt,
+            admittedEnvironment: snapshot.environment, currentLinkRevision: snapshot.link.revision,
             environment: { ...snapshot.environment, targetLinks: snapshot.environment.targetLinks.map(item =>
                 item.targetLink.id === link.id ? { ...item, targetLink: link } : item) },
             receipt, content: receipt.content, deployment: receipt.deployment };
@@ -1670,12 +1672,22 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             }
         } catch (error) { return failure(failureCode(error, request.context.signal?.aborted === true), error); }
     }
-    async function execute(request: OwnServerDeploymentRequest): Promise<OwnServerDeploymentResult> {
+    async function execute(request: OwnServerDeploymentRequest, openEnvironment?: () => Promise<DeploymentEnvironmentDetailV1>): Promise<OwnServerDeploymentResult> {
         try {
-            const snapshot = await read(request);
-            const alertDelivery = await readEnvironmentAlertDeliveryForHost(host, request.input.environmentId,
+            const readAlertDelivery = () => readEnvironmentAlertDeliveryForHost(host, request.input.environmentId,
                 request.context.signal ?? host.signal ?? new AbortController().signal);
-            const result = await executeOwnServerRollout(host.dispatchMember ? host : { ...host, dispatchMember: executeMember }, request, snapshot);
+            const openedEnvironment = openEnvironment?.();
+            const reading = read(request, 'activate', { environment: openedEnvironment });
+            const [snapshot, alertDelivery] = await Promise.all([
+                reading,
+                // Start host-account alert I/O only once the requester has opened
+                // the Environment. The daemon's receipt read can overlap it.
+                (openedEnvironment ?? reading).then(readAlertDelivery),
+            ]);
+            const result = await executeOwnServerRollout(host.dispatchMember ? host : { ...host, dispatchMember: executeMember }, request, {
+                ...snapshot, environment: snapshot.admittedEnvironment,
+                link: { ...snapshot.link, revision: snapshot.currentLinkRevision },
+            });
             let settled: Parameters<typeof publishSettlementNotice>[2];
             const nativeCleanupWarnings: DeploymentNativeCleanupWarningV1[] = [];
             // Local success cannot authorize retention. Reopen the settled
@@ -1693,13 +1705,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         const placements = new Map(link.members.map(member => [member.machineId, member]));
                         const builder = receipt.deployment.acceptedExecution?.builder;
                         if (builder && !placements.has(builder.machineId)) placements.set(builder.machineId, { ...builder, state: 'active' });
-                        for (const member of placements.values()) {
+                        const activeDeploymentId = link.activeDeploymentId;
+                        const cleanedMembers = await Promise.allSettled([...placements.values()].map(async member => {
                             const child = { request, machineId: member.machineId, installationId: member.installationId,
                                 settledTargetLinkRevision: link.revision, settledDeploymentRevision: receipt.deployment.revision,
-                                activeDeploymentId: link.activeDeploymentId };
-                            const cleaned = host.dispatchRetention ? await host.dispatchRetention(child) : await retain(child);
-                            if (!cleaned.ok) logger.infoFile('[Deployment] Source retention did not complete', { code: cleaned.errorCode });
-                            else if (cleaned.nativeCleanupWarnings) nativeCleanupWarnings.push(...cleaned.nativeCleanupWarnings);
+                                activeDeploymentId };
+                            return host.dispatchRetention ? await host.dispatchRetention(child) : await retain(child);
+                        }));
+                        for (const cleaned of cleanedMembers) {
+                            if (cleaned.status === 'rejected') logger.infoFile('[Deployment] Source retention did not complete', { code: codeOf(cleaned.reason) });
+                            else if (!cleaned.value.ok) logger.infoFile('[Deployment] Source retention did not complete', { code: cleaned.value.errorCode });
+                            else if (cleaned.value.nativeCleanupWarnings) nativeCleanupWarnings.push(...cleaned.value.nativeCleanupWarnings);
                         }
                     }
                 } catch (error) { logger.infoFile('[Deployment] Source retention did not complete', { code: codeOf(error) }); }

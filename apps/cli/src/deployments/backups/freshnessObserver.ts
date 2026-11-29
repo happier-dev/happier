@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentBackupHistoryResultV1Schema, type DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import { DeploymentBackupHistoryResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { BackupNoticeHost } from '../deploymentSettlementNotices';
@@ -22,13 +22,11 @@ export function createBackupFreshnessObserver(host: BackupNoticeHost,
             if (!result.ok) throw createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode });
             const current = DeploymentEnvironmentGetResultV1Schema.parse(result.result);
             if (!current.ok) throw createActionExecuteFailureError({ ok: false, errorCode: current.error, error: current.error });
-            let backupHistory: DeploymentBackupHistoryResultV1 | undefined;
-            if (current.backupTarget) {
-                const history = await executor.execute(DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, current.backupTarget, context);
-                if (!history.ok) throw createActionExecuteFailureError({ ok: false, errorCode: history.errorCode, error: history.errorCode });
-                backupHistory = DeploymentBackupHistoryResultV1Schema.parse(history.result);
-            }
-            return { environment: current.environment, backupTarget: current.backupTarget, backupHistory };
+            return { environment: current.environment, backupTarget: current.backupTarget };
+        }, async readBackupHistory(target) {
+            const history = await executor.execute(DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, target, context);
+            if (!history.ok) throw createActionExecuteFailureError({ ok: false, errorCode: history.errorCode, error: history.errorCode });
+            return DeploymentBackupHistoryResultV1Schema.parse(history.result);
         } }, observation);
     };
 }

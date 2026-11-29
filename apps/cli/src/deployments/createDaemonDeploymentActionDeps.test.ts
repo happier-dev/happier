@@ -1314,9 +1314,10 @@ describe('installed deployment storage and target composition', () => {
         put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
         put(link.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
         put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content);
+        let environmentReads = 0;
         let receiptReadsAfterTransition = 0;
         const dispatchTrace: string[] = [];
-        const childLookups: Array<{ machineId: string; receiptReads: number }> = [];
+        const childLookups: Array<{ machineId: string; environmentReads: number; receiptReads: number }> = [];
         const result = () => DeploymentReceiptResultV1Schema.parse({ ok: true, environmentId: environment.environment.id,
             deploymentId: receipt.deployment.id, revision: environment.environment.revision,
             deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state });
@@ -1362,6 +1363,7 @@ describe('installed deployment storage and target composition', () => {
                 receiptReadsAfterTransition = 0;
                 return { status: 200, data: result() };
             }
+            if (request.method === 'GET' && path.endsWith(`/environments/${environment.environment.id}`)) environmentReads++;
             return { status: 200, data: DeploymentEnvironmentGetResultV1Schema.parse({ ok: true,
                 environment: environment.environment, secretScope: environment.secretScope, targetLinks: [link] }) };
         });
@@ -1373,7 +1375,7 @@ describe('installed deployment storage and target composition', () => {
                 // Only the signed child transport owns the dispatch cost contract.
                 if (config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]) {
                     dispatchTrace.push(`machine:${machineId}`);
-                    childLookups.push({ machineId, receiptReads: receiptReadsAfterTransition });
+                    childLookups.push({ machineId, environmentReads, receiptReads: receiptReadsAfterTransition });
                 }
                 // The actual transport owner refuses this server row before native acquisition.
                 return { status: 200, data: { machine: { id: machineId, revokedAt: 1 } } };
@@ -1480,7 +1482,9 @@ describe('installed deployment storage and target composition', () => {
                 return;
             }
             expect(settled, JSON.stringify({ settled, childLookups })).toMatchObject({ ok: false, errorCode: 'machine_target_not_current' });
-            expect(childLookups, JSON.stringify(dispatchTrace)).toEqual([{ machineId: kind === 'build' ? 'captured-builder' : 'machine-a', receiptReads: 1 }]);
+            expect(childLookups, JSON.stringify(dispatchTrace)).toEqual([{
+                machineId: kind === 'build' ? 'captured-builder' : 'machine-a', environmentReads: 1, receiptReads: 0,
+            }]);
         } finally { await requester.dispose(); }
     });
     it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(

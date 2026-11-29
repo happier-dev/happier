@@ -299,7 +299,7 @@ export type OwnServerDeploymentTargetForHost = Readonly<{
     backup(request: OwnServerBackupRequestForHost): Promise<DeploymentBackupActionResultV1>;
     restore(request: OwnServerRestoreRequestForHost): Promise<OwnServerRestoreResultForHost>;
     review(request: OwnServerDeploymentReviewRequest): Promise<OwnServerDeploymentReview>;
-    execute(request: OwnServerDeploymentRequest): Promise<OwnServerDeploymentResult>;
+    execute(request: OwnServerDeploymentRequest, openEnvironment?: () => Promise<DeploymentEnvironmentDetailV1>): Promise<OwnServerDeploymentResult>;
     reviewMember(request: OwnServerDeploymentMemberReviewRequest): Promise<OwnServerDeploymentReview>;
     executeMember(request: OwnServerDeploymentMemberRequest): Promise<OwnServerDeploymentResult>;
     retain(request: OwnServerDeploymentRetentionRequest): Promise<OwnServerDeploymentResult>;

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import type { ActionExecutorContext, DeploymentReceiptResultV1 } from '@happier-dev/protocol';
-import { type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1, DeploymentTeardownStepProofV1Schema, type DeploymentTeardownResourceV1, type DeploymentTeardownStepProofV1, type DeploymentTeardownStepV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -117,8 +117,11 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
             ...projectNativeCleanupWarnings(intent.proofs) });
         if (receipt.deployment.state === 'succeeded' || receipt.deployment.state === 'cancelled') return result();
         const resumed = await resumeDeploymentTeardownReceiptForHost({ request, receipt, writeTransition: host.writeTransition });
-        if (resumed && !resumed.ok) return resumed;
-        receipt = await read();
+        if (resumed) {
+            if (!resumed.ok) return resumed;
+            receipt = { ...receipt, deployment: { ...receipt.deployment, state: resumed.state, revision: resumed.deploymentRevision } };
+        }
+        let observedProofs: DeploymentTeardownStepProofV1[] = [];
         const intentBasis = { ...intent, proofs: [] };
         const checkCheckpoint = () => {
             if (receipt.deployment.cancelRequestedAtMs !== undefined || receipt.deployment.state === 'cancelled'
@@ -132,16 +135,18 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
         const write = async (state: OwnServerDeploymentTransition['state'], proof?: DeploymentTeardownStepProofV1,
             recordedFailure?: DeploymentReceiptDetailV1['content']['failure']) => {
             const current = receipt.content.teardown!;
-            const proofs = proof ? [...current.proofs.filter(item => item.step !== proof.step || item.machineId !== proof.machineId), proof] : current.proofs;
+            const updates = proof ? [...observedProofs, proof] : observedProofs;
+            const proofs = updates.length ? [...current.proofs.filter(item => !updates.some(update =>
+                update.step === item.step && update.machineId === item.machineId)), ...updates] : current.proofs;
             const { failure: _failure, ...withoutFailure } = receipt.content;
             // A new proof replaces the previous cause. Equal uncertainty passes
             // its retained failure explicitly, so replay stays quiet.
-            const currentContent = state === 'succeeded' || (proof && !recordedFailure) ? withoutFailure
+            const currentContent = state === 'succeeded' || (updates.length && !recordedFailure) ? withoutFailure
                 : recordedFailure ? { ...receipt.content, failure: recordedFailure } : receipt.content;
-            const content = proof ? { ...currentContent, teardown: { ...current, proofs } } : currentContent;
+            const content = updates.length ? { ...currentContent, teardown: { ...current, proofs } } : currentContent;
             if (state === receipt.deployment.state && isDeepStrictEqual(content, receipt.content)) {
-                // A resumed running proof still needs the same cancellation read
-                // as a newly persisted proof before its native effect.
+                // Reusing a checkpoint skips Home's revision check. Refresh
+                // the receipt before proceeding.
                 receipt = await read();
                 return null;
             }
@@ -160,6 +165,10 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
                 throw error;
             });
             if (!response.ok) {
+                if (response.errorCode === 'deployment_conflict') {
+                    const latest = await read().catch(() => undefined);
+                    if (latest?.deployment.cancelRequestedAtMs !== undefined) return failure('cancelled');
+                }
                 if (!finalRemoval) return response;
                 const details: DeploymentTeardownEnvironmentPartialDetailsV1 = {
                     environmentId: request.input.environmentId, step: 'removeEnvironment', partial: true,
@@ -171,13 +180,13 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
             // Committed removal makes the Environment unreadable. The signed
             // transition response is the final outcome, including its removal fact.
             if (state === 'succeeded') return { ...response, ...projectNativeCleanupWarnings(proofs) };
-            receipt = await read();
+            receipt = { ...receipt, content, deployment: { ...receipt.deployment,
+                state: response.state, revision: response.deploymentRevision } };
+            observedProofs = [];
             return null;
         };
         for (const member of intent.machines) {
             for (const step of DEPLOYMENT_TEARDOWN_STEPS_V1) {
-                // Each checkpoint write refreshes the receipt. Carry that
-                // read into the next step, including across Machines.
                 const invalidCheckpoint = checkCheckpoint();
                 if (invalidCheckpoint) return invalidCheckpoint;
                 const prior = receipt.content.teardown!.proofs.find(proof => proof.machineId === member.machineId && proof.step === step);
@@ -203,7 +212,8 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
                 if (observed.kind === 'needed' && prior?.state === 'outcome_unknown') {
                     observed = { kind: 'unknown', reason: prior.reason ?? 'removal_unproved' };
                 }
-                if (observed.kind === 'needed') {
+                const executesRemoval = observed.kind === 'needed';
+                if (executesRemoval) {
                     const started = await write('running', { step, ...member, state: 'running', resources: [] });
                     if (started) return started;
                     const interrupted = checkCheckpoint();
@@ -218,9 +228,14 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
                     if (!complete(observed.resources)) observed = { kind: 'unknown', reason: 'resource_proof_incomplete' };
                 }
                 if (observed.kind === 'proved') {
-                    const saved = await write('running', { step, ...member, state: 'succeeded', resources: observed.resources,
-                        ...(observed.reason ? { reason: observed.reason } : {}) });
-                    if (saved) return saved;
+                    const proof: DeploymentTeardownStepProofV1 = { step, ...member, state: 'succeeded',
+                        resources: observed.resources, ...(observed.reason ? { reason: observed.reason } : {}) };
+                    if (executesRemoval) {
+                        const saved = await write('running', proof);
+                        if (saved) return saved;
+                    } else {
+                        observedProofs.push(proof);
+                    }
                 } else {
                     const state = observed.kind === 'failed' ? 'failed' : 'outcome_unknown';
                     const reason = observed.kind === 'needed' ? 'removal_unproved' : observed.reason;
@@ -236,6 +251,13 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
                     return saved ?? { ...failureResult, details: { ...receiptDetails, step, reason } };
                 }
             }
+        }
+        const interrupted = checkCheckpoint();
+        if (interrupted) return interrupted;
+        // Home only permits reconciled teardown to leave outcome_unknown through running.
+        if (receipt.deployment.state === 'outcome_unknown') {
+            const resumed = await write('running');
+            if (resumed) return resumed;
         }
         return await write('succeeded') ?? result();
     };

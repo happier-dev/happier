@@ -75,13 +75,10 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Reado
     };
     return resolvePreviewWorkflowForHost({ templateRef: input.templateRef, event: input.event, occurrenceKey: input.occurrenceKey,
         readEnvironment: async reference => { selectedTemplate = await readEnvironment(reference); return selectedTemplate; },
-        readTargetLink: async reference => {
-            const environment = selectedTemplate?.environment.id === reference.environmentId ? selectedTemplate : await readEnvironment(reference);
-            const header = environment.targetLinks.find(link => link.id === reference.targetLinkId);
-            if (!header) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+        readTargetLink: async header => {
             const opened = readDeploymentTargetLinkArtifactV1(header, await open(header.contentArtifactId));
             if (!opened.ok) return refuseDeploymentArtifactRead(opened);
-            return { header, provider: DeploymentTargetLinkProviderContentV1Schema.parse(opened.content) };
+            return DeploymentTargetLinkProviderContentV1Schema.parse(opened.content);
         },
         readTargetDeclaration: async source => readDeploymentTargetV1(source, input.contributes.deploymentTargets),
         readPreviewDomain: request => readPreviewDomainForHost(request, {

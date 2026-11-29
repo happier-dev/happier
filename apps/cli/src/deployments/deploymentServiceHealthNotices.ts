@@ -239,7 +239,9 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         admittedEnvironment = fresh;
         // Attaching replays the retained service owner's last native state.
         // A stop observed while joining is therefore visible once serving.
-        for (const service of services) attachService(service);
+        let initialAlertDelivery: ReturnType<typeof readAlertDelivery> | undefined;
+        const readInitialAlertDelivery = () => initialAlertDelivery ??= readAlertDelivery();
+        for (const service of services) attachService(service, readInitialAlertDelivery);
         if (health) attachHealth(health, accountId);
         const native = input.nativeWorkload;
         if (!native || environment.controllerMachineId !== input.machineId) return;
@@ -275,10 +277,11 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                 const fresh = admittedEnvironment;
                 if (!fresh || aggregate.environmentId !== fresh.environment.id
                     || aggregate.targetLinkId !== fresh.environment.runtimeTargetLinkId) return;
-                const alertDelivery = await readAlertDelivery();
+                const [alertDelivery, labels] = await Promise.all([
+                    readAlertDelivery(), readMachineLabels(aggregate.members.map(member => member.machineId), signal),
+                ]);
                 const rows = readRows();
                 const affectedRows = rows.filter(row => row.health?.expectedDown !== 'stop' && (row.health?.status === 'down' || row.health?.status === 'degraded'));
-                const labels = await readMachineLabels(aggregate.members.map(member => member.machineId), signal);
                 if (!currentHealth()) return;
                 const committed = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => store.writeNotice({
                     accountId, source: { kind: 'host', topic: 'service_health', subject: { kind: 'environment',
@@ -317,11 +320,11 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         health.retirementSignal.addEventListener('abort', retire, { once: true });
         cleanups.push(() => { observation.dispose(); health.retirementSignal.removeEventListener('abort', retire); });
     }
-    function attachService({ handle, subject }: (typeof services)[number]) {
+    function attachService({ handle, subject }: (typeof services)[number], readInitialAlertDelivery: typeof readAlertDelivery) {
         const signal = AbortSignal.any([controller.signal, handle.retirementSignal]);
         const isCurrent = () => !signal.aborted && handle.isCurrent();
         if (!serviceRows) return;
-        const observe = (row: MachineServiceRowV1) => {
+        const observe = (row: MachineServiceRowV1, readDelivery = readAlertDelivery) => {
             const { health, native } = row;
             if (!isCurrent() || !health || health.status === 'unknown' || health.expectedDown === 'stop') return;
             const isObservationCurrent = () => isCurrent() && serviceRows.read(handle).health === health;
@@ -329,9 +332,8 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                 if (!isObservationCurrent()) return;
                 const fresh = admittedEnvironment;
                 if (!fresh) return;
-                const alertDelivery = await readAlertDelivery();
                 const recovered = health.status === 'up';
-                const labels = await readMachineLabels([subject.machineId], signal);
+                const [alertDelivery, labels] = await Promise.all([readDelivery(), readMachineLabels([subject.machineId], signal)]);
                 if (!isObservationCurrent()) return;
                 const committed = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => store.writeNotice({
                     accountId, source: { kind: 'host', topic: 'service_health', subject },
@@ -366,7 +368,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         const observation = serviceRows.subscribe(subject.machineId, [handle], change => {
             if (change.handle === handle && change.row) observe(change.row);
         });
-        observe(serviceRows.read(handle));
+        observe(serviceRows.read(handle), readInitialAlertDelivery);
         const retire = () => observation.dispose();
         handle.retirementSignal.addEventListener('abort', retire, { once: true });
         cleanups.push(() => { observation.dispose(); handle.retirementSignal.removeEventListener('abort', retire); });

@@ -381,7 +381,21 @@ describe('settlement notice admission and arrival cost', () => {
       backupEnvironments: [{ serverId: host.serverId, environmentId: environment.environment.id }] });
     const freshnessHost = { ...host, async readEnvironment() {
       return { ...environment, backupTarget: { ...retryTarget, expectedRevision: environment.environment.revision, configRevision: 1 } };
-    } };
+    }, async readBackupHistory() { return undefined; } };
+    const otherTargets = ['backup-environment-2', 'backup-environment-3'].map(environmentId => ({ serverId: host.serverId, environmentId }));
+    let reads = 0;
+    let pendingReads = 0;
+    let peakReads = 0;
+    await publishBackupFreshnessNotices({ ...freshnessHost, async readEnvironment({ environmentId }) {
+      reads++;
+      peakReads = Math.max(peakReads, ++pendingReads);
+      await Promise.resolve();
+      pendingReads--;
+      const detail = await freshnessHost.readEnvironment();
+      return { ...detail, environment: { ...detail.environment, id: environmentId, controllerMachineId: 'another-controller' } };
+    } }, { ...freshness, backupEnvironments: [...freshness.backupEnvironments!, ...otherTargets] },
+    { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } });
+    expect.soft({ reads, peakReads, notices: rows.size }).toEqual({ reads: 3, peakReads: 2, notices: 0 });
     await publishBackupFreshnessNotices(freshnessHost, freshness, { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } });
     expect(rows.size, 'a missed occurrence opens the backup/run condition without native settlement').toBe(1);
     const missedId = [...rows.keys()][0]!;
@@ -392,11 +406,11 @@ describe('settlement notice admission and arrival cost', () => {
     const afterMissed = mutations;
     await publishBackupFreshnessNotices(freshnessHost, freshness, { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } });
     expect(mutations, 'unchanged Automation wake publishes nothing').toBe(afterMissed);
-    const successfulHistoryHost = { ...freshnessHost, async readEnvironment() {
-      return { ...await freshnessHost.readEnvironment(), backupHistory: { kind: 'history' as const,
+    const successfulHistoryHost = { ...freshnessHost, async readBackupHistory() {
+      return { kind: 'history' as const,
         environmentId: environment.environment.id, configRevision: 1, history: { entries: [] },
         lastSuccessfulBackup: { operationId: 'actual-later-success', completedAt: 101,
-          configRevision: 1, snapshotIds: ['successful-snapshot'] } } };
+          configRevision: 1, snapshotIds: ['successful-snapshot'] } };
     } };
     await publishBackupFreshnessNotices(successfulHistoryHost, freshness, { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } });
     const historyRecovered = await runWithServerHttpBaseUrl(baseUrl,

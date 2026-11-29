@@ -1154,7 +1154,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 return { ...projectDeploymentException(error, { signal: context.signal }), effectAttempted: true as const };
             }
         }
-        if (request.actionId !== 'deployments.teardown') return target.execute(request);
+        if (request.actionId !== 'deployments.teardown') {
+            return target.execute(request, () => targetHostReaders.readEnvironment({
+                environmentId: request.input.environmentId, context: request.context,
+            }, environment));
+        }
         const openedEnvironment = await targetHostReaders.readEnvironment({ environmentId: request.input.environmentId,
             targetLinkId: request.input.targetLinkId, context: request.context }, environment);
         return host.teardownBoundary ? injectedTeardown(request, openedEnvironment) : ownServerTeardown.execute(request, openedEnvironment);
