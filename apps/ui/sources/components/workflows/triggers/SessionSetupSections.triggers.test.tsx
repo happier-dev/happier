@@ -346,6 +346,78 @@ it('saves and reuses one Session-lifetime weekly upkeep automation from the Sugg
   expect(rows[0]?.triggers[0]?.enabled).toBe(false);
 });
 
+it('shows an off Session-lifetime inline schedule in Automations and turns on the saved trigger', async () => {
+  const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+  const target = { kind: 'inline', definition: { ...definition,
+    defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } } } as const;
+  const schedule = { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC' } as const;
+  const write = await addWorkflowTrigger({ target, lifetimeSession: { sessionId: 'session-1' },
+    trigger: { kind: 'schedule', enabled: false, schedule } });
+  expect(write.set).toMatchObject({ scopeSessionId: 'session-1', enabled: true,
+    destinations: { usesOriginSession: true, targetSessionIds: ['session-1'] },
+    triggers: [{ id: write.triggerId, enabled: false }] });
+
+  const screen = await renderScreen(<SessionAutomationsTestPane />);
+  const switchId = `subject-triggers:${write.set.automationId}:${write.triggerId}-switch`;
+  const control = () => screen.findByTestId(switchId);
+  await vi.waitFor(() => expect(control()?.props).toMatchObject({ value: false, disabled: false }));
+  await act(async () => { control()!.props.onValueChange(true); });
+  await vi.waitFor(() => expect(rows).toMatchObject([{ id: write.set.automationId, scopeSessionId: 'session-1', enabled: true,
+    triggers: [{ id: write.triggerId, enabled: true, schedule }] }]));
+  await vi.waitFor(() => expect(control()?.props.value).toBe(true));
+});
+
+it('renders the saved off Automation card with Turn on for the approved Action result', async () => {
+  const { WORKFLOW_TRIGGER_ADD_ACTION_ID } = await import('@happier-dev/protocol/actions/workflowTriggerActionIds');
+  const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+  const { buildApprovalDecisionResult } = await import('@happier-dev/protocol/actions/executor/approvalResults');
+  const { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY, withSessionInputAuthorityV1 } =
+    await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+  const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+  const { MessageView } = await import('@/components/sessions/transcript/MessageView');
+  const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+  const sessionId = 'session-1';
+  const serverId = home.serverId;
+  const actionId = WORKFLOW_TRIGGER_ADD_ACTION_ID;
+  const artifactId = 'approve-qa-reminder';
+  const actionArgs = { lifetimeSession: { sessionId }, target: { kind: 'inline', definition: {
+    ...definition, defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } },
+  } }, trigger: { kind: 'schedule', enabled: false, schedule: {
+    kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC',
+  } } } as const;
+  const saved = await addWorkflowTrigger(actionArgs);
+  const settled = ApprovalRequestV2Schema.parse({
+    v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId },
+    requestedSurface: 'agent', actionId, summary: 'Add a QA reminder', actionArgs,
+    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId,
+      caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, serverId, requestId: artifactId },
+    decision: { kind: 'approve', decidedAtMs: 2 }, execution: { ok: true, executedAtMs: 3, result: saved },
+  });
+  const observed = buildApprovalDecisionResult(settled);
+  if (!observed.ok) throw new Error('Expected a delivered decision result');
+  const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
+  const message = {
+    kind: 'user-text' as const, id: 'automation-approval-result', localId: `approval-result:${artifactId}`, createdAt: 4,
+    text: JSON.stringify({ artifactId, actionId, ...observed.result as object }),
+    meta: {
+      ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'read-only' } }),
+      [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+    },
+  };
+  const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+    <AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+      <MessageView sessionId={sessionId} serverId={serverId} metadata={null} message={message} />
+    </AppSessionTranscriptSourceProvider></AppPaneProvider>
+  </InjectedAuthProvider>);
+  await vi.waitFor(() => expect(screen.findByTestId('transcript-automation-draft-enable')).not.toBeNull());
+  expect(screen.getTextContent()).toContain('botTemplates.automationDraftProposed');
+  expect(screen.getTextContent()).toContain('botTemplates.automationDraftOff');
+  expect(screen.getTextContent()).not.toContain('message.approvalResult');
+  await screen.pressByTestIdAsync('transcript-automation-draft-enable');
+  await vi.waitFor(() => expect(rows[0]?.triggers[0]).toMatchObject({ id: saved.triggerId, enabled: true }));
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.done'));
+});
+
 it('updates the Automations pause switch when another client pauses the Bot', async () => {
   const store = getStorage();
   const session = store.getState().sessions['session-1']!;
@@ -708,7 +780,6 @@ describe('the Session Info page Automations section', () => {
       && new Headers(init?.headers).get('Authorization')?.startsWith('Bearer '))).toBe(true);
     await vi.waitFor(() => expect(screen.findByTestId(`${ROW}-switch`)).not.toBeNull());
     const offSwitch = screen.findByTestId(`${ROW}-switch`);
-    const automationsBefore = getStorage().getState().automations;
     expect(offSwitch?.props.value).toBe(false);
     await act(async () => {
       offSwitch?.props.onValueChange(true);
@@ -727,7 +798,9 @@ describe('the Session Info page Automations section', () => {
     });
     expect(rows[0]?.assignments).toEqual([{ machineId: 'machine-a', enabled: true, priority: 0, updatedAt: 1 }]);
     expect(rows[0]?.enabled).toBe(true);
-    expect(getStorage().getState().automations).toBe(automationsBefore);
+    expect(getStorage().getState().automations['set-1']).toMatchObject({
+      enabled: true, triggers: [{ id: 'trig-1', enabled: true }, { id: 'trig-2', enabled: true }],
+    });
     expect(screen.findByTestId('subject-triggers:set-1:trig-2-switch')?.props.value).toBe(true);
   });
 

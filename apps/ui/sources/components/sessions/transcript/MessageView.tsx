@@ -23,6 +23,7 @@ import { selectDeliveredTranscriptApprovalRequest, selectToolApprovalRequestsFor
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
 import { presentsSettledPetImportApproval } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 import { readApprovalResultReceipt } from './references/approvalResultInput';
+import { readSavedAutomationDraft, SavedAutomationDraft } from './references/AutomationDraftActionResultReference';
 import { ApprovalCheckRunLink, readDeclinedApprovalCheckRunId } from '@/components/approvals/ApprovalAutomaticChecks';
 import { buildMessageRouteId } from "@happier-dev/session-core/messages";
 import { readUnsupportedContentMeta } from "@happier-dev/session-core/messages";
@@ -746,6 +747,10 @@ function RenderBlock(props: {
           </>;
         }
         const receipt = readApprovalResultReceipt(props.message);
+        if (receipt?.workflowTriggerResult !== undefined) {
+          const draft = readSavedAutomationDraft(receipt.workflowTriggerResult);
+          if (draft) return <SavedAutomationDraft draft={draft} serverId={props.serverId ?? undefined} />;
+        }
         const request = receipt ? selectDeliveredTranscriptApprovalRequest(props.approvalRequests, receipt.artifactId) : undefined;
         return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId}
           displayText={receipt?.text}

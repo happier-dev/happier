@@ -2361,6 +2361,29 @@ describe('createDefaultActionExecutor approvals', () => {
             reason: 'approved from UI', updatedPermissions: { allowedTools: ['shell'] },
         } });
     });
+    it('answers a delegated conversation question on the parent Session with its exact occurrence', async () => {
+        await connectPermissionTransport();
+        const { SessionUserActionAnswerRpcParamsV1Schema } = await import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1');
+        const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+        const method = 's1:' + RPC_METHODS.SESSION_USER_ACTION_ANSWER;
+        const expected = {
+            id: 'side-conversation-question', turnId: 'worker-turn', requestCreatedAt: 1_760_000_000_007,
+            approved: true, answers: { format: ['Plain text'] },
+        };
+        rpcResponder = ({ method: incomingMethod, params }) => {
+            const parsed = SessionUserActionAnswerRpcParamsV1Schema.safeParse(params);
+            return incomingMethod === method && parsed.success
+                ? { ok: true }
+                : { ok: false, errorCode: 'invalid_parameters' };
+        };
+
+        await expect(createAppSessionTranscriptActions('s1', homeId).answerUserAction({
+            id: expected.id, turnId: expected.turnId, requestCreatedAt: expected.requestCreatedAt, answers: expected.answers,
+        })).resolves.toBeUndefined();
+        expect(outgoing.filter(request => request.method === method)).toEqual([
+            expect.objectContaining({ params: expect.objectContaining(expected) }),
+        ]);
+    });
     it('refuses a Session-called Action with a typed result when its caller Session cannot be read', async () => {
         // The caller's approval-profile selection is unknown, so admission fails closed instead of rejecting.
         const unavailable = { status: 503, body: { error: 'unavailable' } };

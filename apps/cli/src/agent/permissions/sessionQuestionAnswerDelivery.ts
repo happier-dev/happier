@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { deliverSessionMessageReply } from '@/session/services/sessionMessageReply';
@@ -44,6 +45,7 @@ export function registerSessionQuestionAnswerDelivery(input: Readonly<{
         if (!question.success || !answers.success || (answerDetails && !answerDetails.success) || (actor && !actor.success)) return false;
         const credentials = await input.readCredentials();
         if (!credentials || input.signal.aborted) return false;
+        const run = readRunScopedExecutionPermissionRequestIdentity(dispatch.requestId);
         const result = await runWithServerHttpBaseUrl(input.serverUrl, async () => {
             const actionRequestAttributionV1 = target.data.sourceTurnId || target.data.sourceInputId
                 ? await input.readAdmittedCause(target.data) : undefined;
@@ -51,6 +53,7 @@ export function registerSessionQuestionAnswerDelivery(input: Readonly<{
             return deliverSessionMessageReply({
                 credentials, sessionId: input.sessionId, requestSessionId: input.sessionId,
                 requestLocalId: dispatch.requestId, mode: question.data.mode, outcome: 'answer',
+                ...(run ? { recipient: { kind: 'execution_run', runId: run.runId } } : {}),
                 ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
                 message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,
                     context: question.data, answers: answers.data,

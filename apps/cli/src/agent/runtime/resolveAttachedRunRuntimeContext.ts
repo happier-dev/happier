@@ -12,16 +12,19 @@ export function resolveAttachedRunRuntimeContext(params: Readonly<{
   metadata: Metadata;
   resolveRuntimeDirectory?: (params: { session: ApiSessionClient; metadata: Metadata }) => string;
   fallbackDirectory?: string;
+  preferStartupMetadata?: boolean;
 }>): AttachedRunRuntimeContext {
-  const sessionMetadataSnapshot = params.session.getMetadataSnapshot() ?? null;
+  const sessionMetadataSnapshot = params.preferStartupMetadata
+    ? params.metadata
+    : params.session.getMetadataSnapshot() ?? null;
   const resolvedMetadata = sessionMetadataSnapshot ?? params.metadata;
   const resolvedRuntimeDirectory = params.resolveRuntimeDirectory
     ? params.resolveRuntimeDirectory({
       session: params.session as ApiSessionClient,
       metadata: resolvedMetadata,
     })
-    // Attached compatibility metadata can omit the workspace. The launch
-    // metadata still holds this process's actual working directory.
+    // Deferred startup can omit the workspace from both metadata views.
+    // Fall back to the launch's admitted working directory.
     : resolvedMetadata.path || params.metadata.path || undefined;
 
   return {

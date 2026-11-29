@@ -17,7 +17,8 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { inTx } from '@/storage/inTx';
 import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
-import { markAutomationChangedTx } from './automationCrudService';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { createAutomation, markAutomationChangedTx } from './automationCrudService';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
 import { encodeAutomationRunCause } from './automationRunCauseCodec';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -29,6 +30,48 @@ describe('Team workflow schedule summaries', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-team-schedules-' }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('lists an off Session-lifetime inline schedule directly on its own Session', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted' } });
+        const otherSession = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted' } });
+        const machine = await db.machine.create({ data: { accountId: owner.id, id: randomUUID(), metadata: '{}' } });
+        const serverId = await getOrCreateServerIdentityId();
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const schedule = { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC' } as const;
+        const save = await createAutomation({ accountId: owner.id, input: { automationId, scopeSessionId: session.id,
+            name: 'Review QA spec', enabled: true,
+            executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo',
+                prompt: 'Review the QA spec', conversation: { kind: 'origin_session' } }),
+            assignments: [{ machineId: machine.id, enabled: true }],
+            triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: false, schedule } }],
+        } });
+        expect(save.triggers[0]).toMatchObject({ id: triggerId, enabled: false });
+
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        const subject = { kind: 'session', serverId, sessionId: session.id } as const;
+        const query = async (accountId: string, selected: typeof subject) => {
+            const response = await app.inject({ method: 'POST', url: '/v3/automations/query',
+                headers: { 'x-test-user-id': accountId }, payload: { subject: selected } });
+            expect(response.statusCode, response.body).toBe(200);
+            return AutomationDefinitionListResponseSchema.parse(response.json());
+        };
+        try {
+            expect(await query(owner.id, subject)).toMatchObject({ automations: [], nextCursor: null,
+                attached: [{ automationId, triggerId, relation: 'direct', enabled: false,
+                    summary: { kind: 'schedule', schedule } }] });
+            expect((await query(owner.id, { ...subject, sessionId: otherSession.id })).attached).toEqual([]);
+            expect((await query(owner.id, { ...subject, serverId: randomUUID() })).attached).toEqual([]);
+            expect((await query(viewer.id, subject)).attached).toEqual([]);
+        } finally {
+            await app.close();
+        }
+    });
 
     it('lists the configured Backup stream directly on its Environment and as context on the Machine', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

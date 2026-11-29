@@ -7571,6 +7571,25 @@ describe('runHostSessionRuntime', () => {
     }));
   });
 
+  it('uses the admitted no-folder workspace when the prepared Bot has no metadata path', async () => {
+    const harness = createHarness();
+    const directory = '/tmp/managed-bot-workspace';
+    Object.assign(harness.opts, { directory, existingSessionId: 'session-1' });
+    const metadata = createTestMetadata({ path: '' });
+    await harness.session.updateMetadata((current: Metadata) => ({ ...current, path: '' }));
+    harness.config.startupBootstrap = { create: async () => ({
+      api: { push: () => null }, session: harness.session, machineId: 'machine-1',
+      metadata, attachedToExistingSession: true, reconnectionHandle: null,
+    }) };
+    harness.deps.resolveRunnerMcpServersFn = vi.fn(async ({ directory: mcpDirectory }) => {
+      expect(mcpDirectory).toBe(directory);
+      return { happierMcpServer: { stop: () => undefined }, mcpServers: {} };
+    });
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(harness.deps.resolveRunnerMcpServersFn).toHaveBeenCalledOnce();
+  });
+
   it('forwards provider-specific initialize-session options into shared session setup', async () => {
     const harness = createHarness();
     harness.config.initializeSession = {

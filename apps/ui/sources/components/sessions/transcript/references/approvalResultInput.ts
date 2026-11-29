@@ -1,6 +1,7 @@
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ApprovalExecutionV2Schema, ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
@@ -26,8 +27,8 @@ export function readApprovalResultArtifactId(
 }
 
 /**
- * The Agent reads the result payload; a person reads one quiet receipt naming the decided Action.
- * The transcript row and the queued (pending) row both read it, so the payload shows nowhere a person reads.
+ * The Agent reads the result payload. The transcript and queued row use the receipt text, and a
+ * successful trigger add also carries its saved result for the transcript's Automation card.
  * Null for every other message, including a person's own words that happen to look like a payload.
  */
 export function readApprovalResultReceipt(
@@ -50,7 +51,9 @@ export function readApprovalResultReceipt(
     return { artifactId, status, text: [formatApprovalStatusLabel('failed'), action].join(' · ') };
   }
   if (status === 'approved' || status === 'executed') {
-    return { artifactId, status, text: t('message.approvalResult', { action }) };
+    return { artifactId, status, text: t('message.approvalResult', { action }),
+      ...(payload?.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && execution.success && execution.data.ok
+        ? { workflowTriggerResult: execution.data.result } : {}) };
   }
   const refusal = execution.success && !execution.data.ok
     ? readActionFailurePresentationV1(execution.data.errorCode, execution.data.details) : null;

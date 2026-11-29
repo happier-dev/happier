@@ -3,6 +3,7 @@ import * as React from 'react';
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { groupPendingSessionRequestsByRun } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useSession, useSessionMessages } from '@/sync/domains/state/storage';
 import { listPendingPermissionRequests, listPendingUserActionRequests } from '@/utils/sessions/sessionUtils';
 
@@ -10,16 +11,17 @@ import { listPendingPermissionRequests, listPendingUserActionRequests } from '@/
  * One exact session's waiting requests (permission and user-action prompts), through the canonical
  * request readers. `prompts` is null while there is nothing to decide.
  */
-export function useSessionPendingPrompts(address: SessionAddress) {
+export function useSessionPendingPrompts(address: SessionAddress, runId?: string) {
     const session = useSession(address.sessionId, address.serverId);
     // Waiting requests are request rows; streamed text never changes them.
-    const { messages } = useSessionMessages(address.sessionId, { textUpdates: false });
+    const { messages } = useSessionMessages(runId ? '' : address.sessionId, { textUpdates: false });
     const prompts = React.useMemo(() => {
         if (!session) return null;
-        const permissions = listPendingPermissionRequests(session, messages);
-        const userActions = listPendingUserActionRequests(session, messages);
+        const runRequests = runId ? groupPendingSessionRequestsByRun(session).get(runId) ?? [] : null;
+        const permissions = runRequests?.filter(request => request.kind === 'permission') ?? listPendingPermissionRequests(session, messages);
+        const userActions = runRequests?.filter(request => request.kind === 'user_action') ?? listPendingUserActionRequests(session, messages);
         return permissions.length + userActions.length > 0 ? { permissions, userActions } : null;
-    }, [messages, session]);
+    }, [messages, runId, session]);
     return { session, prompts };
 }
 

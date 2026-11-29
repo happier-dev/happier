@@ -6,8 +6,8 @@ import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken'
 import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 
-import { createDeferred, createMachineFixture, createRenderCommitCounter, createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
-import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { createDeferred, createMachineFixture, createRenderCommitCounter, createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
+import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { selectSessionReportSubtree } from './reportSubtree';
@@ -38,6 +38,10 @@ installSessionSubagentCommonModuleMocks({
             Dimensions: { get: () => deviceDimensions, addEventListener: () => ({ remove() {} }) },
         });
     },
+});
+vi.doMock('@/components/ui/text/Text', async () => {
+    const actual = await vi.importActual<typeof import('@/components/ui/text/Text')>('@/components/ui/text/Text');
+    return { ...actual, Text: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => React.createElement('Text', props, children) };
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -147,6 +151,134 @@ function workingTurn() {
 }
 
 describe('phone Work List → Map', () => {
+    it('submits a blocking Side Conversation question from the parent composer tray', async () => {
+        const { buildRunScopedExecutionPermissionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+        const { SessionUserActionAnswerRpcParamsV1Schema } = await import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1');
+        const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { listPendingUserActionRequests } = await import('@/utils/sessions/sessionUtils');
+        const answers: unknown[] = [];
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-run-answer.test', serverIdentityId: 'srv_work_run_answer', accountId: 'account',
+            configureSocket(socket) {
+                configureConnectedServerSocketBoundary(socket);
+                vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+                socket.emitWithAck = async (event, payload) => {
+                    if (event !== SOCKET_RPC_EVENTS.CALL) return { ok: true };
+                    if (payload.method !== 'lead:' + RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
+                        return { ok: true, result: { ok: false, errorCode: 'invalid_parameters' } };
+                    }
+                    const parsed = SessionUserActionAnswerRpcParamsV1Schema.safeParse(payload.params);
+                    if (!parsed.success) return { ok: true, result: { ok: false, errorCode: 'invalid_parameters' } };
+                    answers.push(parsed.data);
+                    return { ok: true, result: { ok: true } };
+                };
+            },
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        const requestId = buildRunScopedExecutionPermissionRequestId({
+            runId: 'run_side_conversation', controllerOccurrenceId: 'occurrence', providerRequestId: 'side-conversation-question',
+        });
+        const turnId = 'worker-turn';
+        const createdAt = Date.now();
+        const lead = createSessionFixture({ id: 'lead', serverId, ...workingTurn(), agentState: { requests: {
+            [requestId]: {
+                tool: 'AskUserQuestion', kind: 'user_action', source: 'session.needs_you.raise', turnId, createdAt,
+                questionV1: { mode: 'wait', type: 'decision', lasting: false },
+                currentHandler: { kind: 'person' },
+                arguments: { questions: [{
+                    id: 'format', question: 'Which format should the worker use?', selection: 'single', required: true,
+                    options: [{ id: 'plain', label: 'Plain text' }, { id: 'bullets', label: 'Bullets' }],
+                }] },
+            },
+        } } });
+        storage.setState({ sessions: { lead } });
+        const screen = await renderScreen(
+            <AppPaneProvider>
+                <AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
+                    <AgentInputPermissionRequests sessionId="lead" serverId={serverId}
+                        metadata={lead.metadata} permissionRequests={[]} questionRequests={listPendingUserActionRequests(lead, [])}
+                        permissionLocationsById={new Map()} canApprovePermissions maxHeightPx={300}
+                        onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />
+                </AppSessionTranscriptSourceProvider>
+            </AppPaneProvider>, {
+                wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+            });
+        try {
+            await waitForHomeGovernance(() => expect(storage.getState().socketStatus).toBe('connected'));
+            await pressTestInstanceAsync(findTestInstanceByTypeContainingText(screen, 'TouchableOpacity', 'Plain text'), 'Plain text');
+            await pressTestInstanceAsync(screen.findByTestId('ask-user-question.submit'), 'Submit');
+            expect(answers).toEqual([expect.objectContaining({
+                id: requestId, turnId, requestCreatedAt: createdAt, approved: true, answers: { format: ['plain'] },
+            })]);
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+        }
+    });
+    it('moves a Side Conversation with a pending Run question from Working into a Needs you card', async () => {
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-run-question.test', serverIdentityId: 'srv_work_run_question', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const { buildRunScopedExecutionPermissionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+        const runId = 'run_side_conversation';
+        const requestId = buildRunScopedExecutionPermissionRequestId({ runId, controllerOccurrenceId: 'occurrence', providerRequestId: 'format-question' });
+        const createdAt = Date.now();
+        const key = `agent:execution_run:${runId}`;
+        const lead = createSessionFixture({ id: 'lead', serverId, ...workingTurn() });
+        const run = createToolCallMessageFixture({ id: 'run-launch', createdAt, tool: {
+            id: 'run-launch', name: 'SubAgentRun', state: 'running', input: { runId, backendId: 'codex' },
+            createdAt, startedAt: createdAt, completedAt: null, description: null,
+        } });
+        storage.setState({ sessions: { lead }, sessionMessages: {
+            lead: createSessionMessagesFixture({ messageIdsOldestFirst: [run.id], messagesById: { [run.id]: run }, messagesVersion: 1 }),
+        } });
+        const screen = await renderScreen(<WorkHost serverId={serverId} />, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            expect(screen.findHostByTestId('session-work-state-working')).not.toBeNull();
+            await act(async () => {
+                storage.getState().applySessions([{ ...lead, agentState: { requests: {
+                    [requestId]: {
+                        tool: 'AskUserQuestion', kind: 'user_action', source: 'session.needs_you.raise', createdAt, turnId: 'side-turn',
+                        questionV1: { mode: 'wait', type: 'decision', lasting: false },
+                        currentHandler: { kind: 'person' },
+                        arguments: { questions: [{ id: 'format', question: 'Which format should the worker use?', selection: 'single',
+                            options: [{ id: 'text', label: 'Plain text' }, { id: 'bullets', label: 'Bullets' }] }] },
+                    },
+                } } }]);
+            });
+            expect(screen.findHostByTestId('session-work-state-working')).toBeNull();
+            expect(screen.findHostByTestId(`session-work-needs-you:${key}`)).not.toBeNull();
+            expect(screen.findHostByTestId(`session-work-needs-you-prompts:${key}`)).not.toBeNull();
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+        }
+    });
     it('settles Map and commits nothing for unrelated Session arrivals', async () => {
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-map-counts.test', serverIdentityId: 'srv_work_map_counts', accountId: 'account',

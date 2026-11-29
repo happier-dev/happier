@@ -62,7 +62,7 @@ import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
 import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkItemRow';
-import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { WorkNeedsYouCard } from './WorkNeedsYouCard';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
@@ -561,7 +561,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     ) : (<>
                     {phone && !nothingYet ? <View style={styles.phoneTabs}>{viewTabs}</View> : null}
                     {presented && session && sessionServerId ? <BotTemplateFinishSetup session={session} serverId={sessionServerId}
-                        onOpenConnections={props.onOpenConnections} onRevealComposer={props.onRevealComposer} /> : null}
+                        onOpenConnections={props.onOpenConnections} onRevealComposer={props.onRevealComposer}
+                        onOpenAutomations={props.onOpenAutomations} /> : null}
                     {/* The top value rows (Managed by, Goal; lab P1w) lie flat on the pane (INT r0.4 §6 I4):
                         page `Item` rows on the flat sheet, on the list's inset. */}
                     <WorkFlatSheet testID="session-work-top">
@@ -753,20 +754,31 @@ export type WorkRoster = Readonly<{
 
 type WorkStateSegment =
     | Readonly<{ kind: 'item'; item: WorkItem }>
+    | Readonly<{ kind: 'needs_you'; item: WorkItem; address: SessionAddress; runId?: string }>
     | Readonly<{ kind: 'roster'; key: string; rows: readonly SessionAgentActivityRow[] }>;
 
 /**
- * Sessions and workflow runs draw as Work rows; background runs and in-session agents keep their roster
- * rows (their controls — stop, open full, advanced — live on the row's menu, and a Claude team groups
- * its agents under one line). Consecutive roster items share one segment so a team stays together.
+ * Sessions and Runs that need a person draw prompt cards. Other background runs and in-session
+ * agents keep their roster menus, and consecutive roster items stay grouped under one team line.
  */
 function segmentWorkItems(
     items: readonly WorkItem[],
     rowByEntryId: ReadonlyMap<string, SessionAgentActivityRow>,
+    needsYouParent: SessionAddress | null,
 ): readonly WorkStateSegment[] {
     const segments: WorkStateSegment[] = [];
     let rosterRows: SessionAgentActivityRow[] | null = null;
     for (const item of items) {
+        if (needsYouParent && item.open.kind === 'session') {
+            rosterRows = null;
+            segments.push({ kind: 'needs_you', item, address: { ...needsYouParent, sessionId: item.open.sessionId } });
+            continue;
+        }
+        if (needsYouParent && item.kind === 'background_run' && item.open.kind === 'agent_activity' && item.open.runId) {
+            rosterRows = null;
+            segments.push({ kind: 'needs_you', item, address: needsYouParent, runId: item.open.runId });
+            continue;
+        }
         const row = item.open.kind === 'agent_activity' ? rowByEntryId.get(item.open.entryId) : undefined;
         if (row) {
             if (!rosterRows) {
@@ -806,12 +818,13 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
     const limit = section.collapsedRows;
     const hiddenCount = limit !== null && !expanded ? Math.max(0, items.length - limit) : 0;
     const visibleItems = hiddenCount > 0 && limit !== null ? items.slice(0, limit) : items;
+    const groupedQuestions = section.key === 'needsYou';
+    const { rowByEntryId, serverId, sessionId } = roster;
     const segments = React.useMemo(
-        () => segmentWorkItems(visibleItems, roster.rowByEntryId),
-        [roster.rowByEntryId, visibleItems],
+        () => segmentWorkItems(visibleItems, rowByEntryId, groupedQuestions && serverId ? { serverId, sessionId } : null),
+        [groupedQuestions, rowByEntryId, serverId, sessionId, visibleItems],
     );
     const showAll = React.useCallback(() => setExpanded(true), []);
-    const groupedQuestions = section.key === 'needsYou';
     const body = items.length > 0 || props.loading ? (
         <WorkSection
             testID={`session-work-state-${section.key}`}
@@ -822,28 +835,25 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
         >
             {props.loadArchivedRowContent ? <ArchivedWorkRowDemand items={visibleItems} serverId={roster.serverId} /> : null}
             {segments.map((segment) => (
-                segment.kind === 'item' ? (
-                    // A worker Session that needs the person is one card: what it asks, answered in place (lab W1).
-                    groupedQuestions && roster.serverId && segment.item.open.kind === 'session' ? (
-                        <WorkNeedsYouCard
-                            key={segment.item.key}
-                            item={segment.item}
-                            sessionId={segment.item.open.sessionId}
-                            serverId={roster.serverId}
-                            onOpen={roster.onOpenItem}
-                        />
-                    ) : (
-                        <WorkItemRow
-                            key={segment.item.key}
-                            item={segment.item}
-                            titleTailStart={props.titleTailStartByKey.get(segment.item.key)}
-                            trailingAccessory={section.key === 'archived' && segment.item.open.kind === 'session' ? (
-                                <WorkRowUnarchive sessionId={segment.item.open.sessionId} serverId={roster.serverId} title={segment.item.title} />
-                            ) : undefined}
-                            onOpen={roster.onOpenItem}
-                            onShowInTranscript={roster.onShowItemInTranscript}
-                        />
-                    )
+                segment.kind === 'needs_you' ? (
+                    <WorkNeedsYouCard
+                        key={segment.item.key}
+                        item={segment.item}
+                        {...segment.address}
+                        runId={segment.runId}
+                        onOpen={roster.onOpenItem}
+                    />
+                ) : segment.kind === 'item' ? (
+                    <WorkItemRow
+                        key={segment.item.key}
+                        item={segment.item}
+                        titleTailStart={props.titleTailStartByKey.get(segment.item.key)}
+                        trailingAccessory={section.key === 'archived' && segment.item.open.kind === 'session' ? (
+                            <WorkRowUnarchive sessionId={segment.item.open.sessionId} serverId={roster.serverId} title={segment.item.title} />
+                        ) : undefined}
+                        onOpen={roster.onOpenItem}
+                        onShowInTranscript={roster.onShowItemInTranscript}
+                    />
                 ) : groupSessionSubagents(segment.rows).map((group) => (
                     <SessionSubagentGroup
                         key={`${segment.key}:${group.key}`}

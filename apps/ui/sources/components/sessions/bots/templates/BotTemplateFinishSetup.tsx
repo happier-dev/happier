@@ -5,6 +5,9 @@ import type { BotTemplateInstanceV1 } from '@happier-dev/protocol/bots/templates
 import { readAppliedSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { readSessionCapabilityOverrideV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildSessionAutomationsRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
+import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { PluginContextualResourceState, PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { CONNECTED_SERVICES_AUTH_CHIP_KEY } from '@/components/sessions/agentInput/definitions/createConnectedServicesAuthActionChip';
 import { SESSION_CAPABILITIES_CHIP_KEY } from '@/components/sessions/capabilities/capabilitiesActionChipPlacement';
@@ -33,6 +36,7 @@ type Props = Readonly<{
     serverId: string;
     onRevealComposer?: () => void;
     onOpenConnections?: () => void;
+    onOpenAutomations?: () => void;
 }>;
 const channelsResource = { pluginId: CHANNELS_PLUGIN_ID, localId: CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID };
 
@@ -44,13 +48,15 @@ export function BotTemplateFinishSetup(props: Props) {
         {...props} instance={instance} metadata={metadata} /> : null;
 }
 
-function FinishSetupRows({ instance, session, serverId, metadata, onRevealComposer, onOpenConnections }: Props & Readonly<{
+function FinishSetupRows({ instance, session, serverId, metadata, onRevealComposer, onOpenConnections, onOpenAutomations }: Props & Readonly<{
     instance: BotTemplateInstanceV1;
     metadata: ReturnType<typeof readSessionOwnerMetadataView>;
 }>) {
     const [optionalDeferred, setOptionalDeferred] = React.useState(false);
     const { preview, execution } = useBotTemplateRecipient({ kind: 'artifact', ...instance.acceptedBase }, serverId);
-    const needs = preview?.release.version === instance.acceptedVersion ? preview.release.content.needs : null;
+    const accepted = preview?.release.version === instance.acceptedVersion ? preview.release.content : null;
+    const needs = accepted?.needs;
+    const hasStarterAutomations = accepted?.pausedWorkflows?.some(workflow => workflow.kind !== 'sourceBound') === true;
     const address = { serverId, sessionId: session.id };
     const revealControl = (key: string) => {
         onRevealComposer?.();
@@ -79,8 +85,8 @@ function FinishSetupRows({ instance, session, serverId, metadata, onRevealCompos
             ...mcp.map(need => ({ kind: 'mcp', need, open: openMcp })),
             ...unboundChannels.map(need => ({ kind: 'channel', need, open: onOpenConnections })),
         ];
-        if (rows.length === 0 && workflows.length === 0) return null;
-        const hasOptional = workflows.length > 0 || rows.some(row => row.need.requirement === 'optional');
+        if (rows.length === 0 && workflows.length === 0 && !hasStarterAutomations) return null;
+        const hasOptional = hasStarterAutomations || workflows.length > 0 || rows.some(row => row.need.requirement === 'optional');
         return <WorkSection testID="bot-template-finish-setup" title={t('botTemplates.finishSetup')} anatomy="page" count={0}
             action={hasOptional ? <TextLinkButton testID={optionalDeferred ? 'bot-template-setup-show-optional' : 'bot-template-setup-later'}
                 label={t(optionalDeferred ? 'botTemplateRecipient.optional' : 'bots.guide.notNow')}
@@ -89,6 +95,7 @@ function FinishSetupRows({ instance, session, serverId, metadata, onRevealCompos
                 <Item key={`${kind}:${need.key}`} testID={`bot-template-setup-${kind}:${need.key}`} title={need.name}
                     subtitle={`${t(need.requirement === 'required' ? 'botTemplateRecipient.required' : 'botTemplateRecipient.optional')} · ${need.purpose}`}
                     {...(open ? { onPress: open } : { mode: 'info' as const, showChevron: false })} />)}
+            {!optionalDeferred && hasStarterAutomations ? <StarterAutomationsRow {...address} onOpen={onOpenAutomations} /> : null}
             {optionalDeferred || workflows.length === 0 ? null :
                 <FinishWorkflowSetup {...address} workflows={workflows} accountLifetime={execution.binding ?? null} />}
         </WorkSection>;
@@ -96,6 +103,17 @@ function FinishSetupRows({ instance, session, serverId, metadata, onRevealCompos
     return channels.length > 0 ? <TemplateBoundChannels serverId={serverId} sessionId={session.id}>
         {render}
     </TemplateBoundChannels> : render([]);
+}
+
+function StarterAutomationsRow({ sessionId, serverId, onOpen }: Readonly<{
+    sessionId: string;
+    serverId: string;
+    onOpen?: () => void;
+}>) {
+    const router = useRouter();
+    const { cockpitEnabled } = useMobileWorkspaceExperienceState();
+    return <Item testID="bot-template-setup-automations" title={t('botTemplateRecipient.suggestedAutomations')}
+        onPress={onOpen ?? (() => router.push(buildSessionAutomationsRouteHref({ sessionId, serverId, cockpitEnabled }) as never))} />;
 }
 
 function FinishWorkflowSetup({ sessionId, serverId, workflows, accountLifetime }: Readonly<{

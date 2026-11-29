@@ -3,6 +3,7 @@ import { readStoredSessionMessagesFromStateLike } from '@happier-dev/session-cor
 import type { AgentState } from '@happier-dev/session-core/state';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { readAccountNameFromLegacyProfileV1, resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionFullPublicationUpdatedAt } from '../sessionRuntimeObservation';
@@ -146,6 +147,21 @@ export function listPendingRequestListsFromSession(session: Session, messages?: 
     const facts = readPendingRequestFactsFromSession(session);
     const readTranscript = shouldReadTranscriptForPendingRequestList(facts);
     return listPendingRequestLists(facts, messages, readTranscript ? readTranscriptRequestStates(session, messages) : undefined);
+}
+
+/** Pending prompts published in the owning Session by an exact Execution Run. */
+export function groupPendingSessionRequestsByRun(session: Session): ReadonlyMap<string, readonly SessionPendingRequest[]> {
+    const byRun = new Map<string, SessionPendingRequest[]>();
+    if (!session.agentState?.requests) return byRun;
+    // The durable Run prompt is already in AgentState, even before its sidechain is read.
+    for (const request of listPendingSessionRequests(session, [])) {
+        const identity = readRunScopedExecutionPermissionRequestIdentity(request.id);
+        if (!identity) continue;
+        const group = byRun.get(identity.runId);
+        if (group) group.push(request);
+        else byRun.set(identity.runId, [request]);
+    }
+    return byRun;
 }
 
 export function derivePendingRequestFlagsFromSession(

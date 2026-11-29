@@ -22,15 +22,20 @@ import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 import { isRecord, readHappierActionToolResultCandidates } from './happierActionToolResult';
 
+export function readSavedAutomationDraft(result: unknown) {
+    const parsed = WorkflowTriggerWriteResultV1Schema.safeParse(result);
+    if (!parsed.success) return null;
+    const { set, triggerId } = parsed.data;
+    const trigger = set.triggers.find(row => row.id === triggerId);
+    return trigger?.enabled === false ? { set, trigger } : null;
+}
+
 function readDraft(tool: ToolCall) {
     if (tool.state !== 'completed') return null;
     for (const candidate of readHappierActionToolResultCandidates(tool.result, tool.input)) {
         const result = isRecord(candidate) && candidate.ok === true && 'result' in candidate ? candidate.result : candidate;
-        const parsed = WorkflowTriggerWriteResultV1Schema.safeParse(result);
-        if (!parsed.success) continue;
-        const { set, triggerId } = parsed.data;
-        const trigger = set.triggers.find(row => row.id === triggerId);
-        if (trigger?.enabled === false) return { set, trigger };
+        const draft = readSavedAutomationDraft(result);
+        if (draft) return draft;
     }
     return null;
 }
@@ -43,10 +48,10 @@ export const AutomationDraftActionResultReference = React.memo(function Automati
     return draft ? <SavedAutomationDraft draft={draft} serverId={props.serverId} /> : null;
 });
 
-type Draft = NonNullable<ReturnType<typeof readDraft>>;
+type Draft = NonNullable<ReturnType<typeof readSavedAutomationDraft>>;
 type Activation = 'off' | 'pending' | 'on' | { message: string; canRetry: boolean };
 
-function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draft; serverId?: string }>) {
+export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draft; serverId?: string }>) {
     const source = useOptionalSessionTranscriptSource();
     const { binding } = useServerCredentialAccountScopeBinding(source?.kind === 'app' ? serverId ?? source.serverId : null);
     const theme = useWorkTheme();

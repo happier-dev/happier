@@ -61,6 +61,34 @@ describe('Template Info slot', () => {
             await screen.unmount();
         } finally { await home.dispose(); }
     });
+    it('offers the Spec drafter automation setup even when the template needs no connections', async () => {
+        const home = await createPlainArtifactHomeFixture('https://spec-drafter-setup.test', { currentAccount: true });
+        try {
+            const { source } = listBundledBotTemplates().find(entry => entry.identity.name === 'Spec drafter')!;
+            const { readBundledBotTemplate } = await import('@happier-dev/plugins-bot-templates/catalog');
+            const { release } = readBundledBotTemplate(source)!;
+            const acceptedBase = { serverId: home.home.id, artifactId: 'accepted-spec-drafter' };
+            home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id: acceptedBase.artifactId, isDecrypted: true,
+                title: 'Spec drafter', header: { v: 1, kind: BOT_TEMPLATE_ARTIFACT_KIND_V1, state: 'released',
+                    title: 'Spec drafter', description: '', version: release.version, changelog: '' }, headerVersion: 1, bodyVersion: 1,
+                body: JSON.stringify({ v: 1, state: 'released', release }), seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
+            const original = createSessionFixture();
+            const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
+                work: { templateInstance: { v: 1, source, acceptedVersion: release.version,
+                    acceptedBase, skillIds: {}, mcpServerIds: {}, follow: true } } } });
+            const openAutomations = vi.fn();
+            const screen = await renderScreen(<BotTemplateFinishSetup session={session} serverId={home.home.id}
+                onOpenAutomations={openAutomations} />);
+            await vi.waitFor(() => expect(screen.findByTestId('bot-template-finish-setup')).not.toBeNull());
+            await screen.pressByTestIdAsync('bot-template-setup-automations');
+            expect(openAutomations).toHaveBeenCalledOnce();
+            await screen.pressByTestIdAsync('bot-template-setup-later');
+            expect(screen.findByTestId('bot-template-setup-automations')).toBeNull();
+            await screen.pressByTestIdAsync('bot-template-setup-show-optional');
+            expect(screen.findByTestId('bot-template-setup-automations')).not.toBeNull();
+            await screen.unmount();
+        } finally { await home.dispose(); }
+    });
     it('defers optional setup, keeps required setup visible, and follows applied Account and MCP bindings', async () => {
         const home = await createPlainArtifactHomeFixture('https://template-finish-setup.test', { currentAccount: true });
         try {

@@ -2553,24 +2553,17 @@ async function runHostedSessionRuntime(
     pendingPermissionModeQueueSessionSwap = null;
   }
 
-  const runtimeContext = resolveAttachedRunRuntimeContext({
+  const {
+    resolvedMetadata: runtimeMetadata,
+    runtimeDirectory,
+    sessionMetadataSnapshot: runtimeSessionMetadataSnapshot,
+  } = resolveAttachedRunRuntimeContext({
     session,
     metadata,
     resolveRuntimeDirectory: config.resolveRuntimeDirectory,
+    fallbackDirectory: runtimeOpts.directory,
+    preferStartupMetadata: pendingAttachedProviderBindingMetadataUpdate,
   });
-  const runtimeMetadata = pendingAttachedProviderBindingMetadataUpdate
-    ? metadata
-    : runtimeContext.resolvedMetadata;
-  const runtimeDirectory = pendingAttachedProviderBindingMetadataUpdate
-    ? (
-        config.resolveRuntimeDirectory?.({
-          session,
-          metadata: runtimeMetadata,
-        })
-        ?? runtimeMetadata.path
-        ?? ''
-      )
-    : runtimeContext.runtimeDirectory;
   // Claude file tools can run from a shell cwd that differs from its opened Session workspace.
   const uploadWorkspace = areSameAgentRoutingIdentity(policyAgentId, 'claude') ? runtimeDirectory : undefined;
   if (runtimeDirectory) bindHostedSessionWorkingDirectory(runtimeDirectory);
@@ -2589,10 +2582,6 @@ async function runHostedSessionRuntime(
       checkpointCodeRollback,
     }),
   );
-  const runtimeSessionMetadataSnapshot =
-    pendingAttachedProviderBindingMetadataUpdate
-      ? runtimeMetadata
-      : runtimeContext.sessionMetadataSnapshot;
   const transcriptSession = createCurrentSessionTranscriptPort(() => session);
   const { messageQueue } = permissionModeState;
   const readPendingQueueDeliveryTiming = () => resolveSessionPendingQueueDeliveryTiming(

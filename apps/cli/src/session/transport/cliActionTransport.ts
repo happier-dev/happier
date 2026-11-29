@@ -19,7 +19,8 @@ import { type SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/cont
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callSessionRpc, resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -265,12 +266,17 @@ export function createCliSessionActionTransport(
   };
 
   const readSessionActionRpcOrigin = (method: string, context: ActionExecutorContext): SessionActionRpcOriginV1 => {
-    const questionMethod = method === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE
-      || method === 'session.user_action.answer';
+    const raisesQuestion = method === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE;
+    const questionMethod = raisesQuestion || method === RPC_METHODS.SESSION_USER_ACTION_ANSWER;
     const origin = questionMethod && context.readSessionActionRpcOrigin
       ? context.readSessionActionRpcOrigin()
       : resolveSessionRoleRpcOrigin(context);
     if (!origin) throw new RpcError('role_rpc_origin_unavailable', 'role_rpc_origin_unavailable');
+    if (raisesQuestion && context.runtimeRunId && context.runtimeRunOccurrenceId) {
+      return { ...origin, requestId: buildRunScopedExecutionPermissionRequestId({
+        runId: context.runtimeRunId, controllerOccurrenceId: context.runtimeRunOccurrenceId, providerRequestId: origin.requestId,
+      }) };
+    }
     return origin;
   };
 

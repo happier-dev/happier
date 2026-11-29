@@ -23,6 +23,7 @@ import type { AutomationTriggerSummarySource } from './automationTypes';
 import { canProjectSharedAutomationTriggerSummary } from './automationActionIndex';
 import { resolveAutomationActionSubjectAccessInTx } from './automationActionReachAdmission';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
 const { definitionEnvelope: _privateEnvelope, ...summaryTriggerSelect } = automationTriggerListItemSelect;
 
@@ -48,6 +49,9 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
     const { page, actorReferences } = await inTx(async tx => {
         // First stage is structural identity only. No body or audience census is loaded.
         // The aggregate necessarily visits matching references, never unrelated definitions.
+        const lifetimeSessionId = 'subject' in params && params.subject.kind === 'session'
+            && params.subject.serverId === await readCurrentServerIdentityId(process.env, tx)
+            ? params.subject.sessionId : null;
         const readSubjectCandidates = async (cursor: string | null) => {
             const common = {
                 deletedAt: null, consentForAutomationId: null,
@@ -69,11 +73,18 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 'subject' in params && params.subject.kind === 'session'
                     ? tx.automationTrigger.findMany({
                         where: { ...common, kind: 'sessionLifecycle', subjectKind: null, subjectKey: null,
-                            definitionEnvelope: { not: null }, automation: { accountId: params.accountId, deletedAt: null } },
+                            definitionEnvelope: { not: null },
+                            automation: { accountId: params.accountId, scopeSessionId: null, deletedAt: null } },
                         ...selection,
                     }) : [],
             ]);
-            return [...subjectsPage, ...accountPage].sort((left, right) => left.id.localeCompare(right.id))
+            // A trigger without a source subject (such as a schedule) attaches to its own Session lifetime.
+            const lifetimePage = lifetimeSessionId === null ? [] : await tx.automationTrigger.findMany({
+                where: { ...common, subjectKind: null, subjectKey: null,
+                    automation: { accountId: params.accountId, scopeSessionId: lifetimeSessionId, deletedAt: null } },
+                ...selection,
+            });
+            return [...subjectsPage, ...accountPage, ...lifetimePage].sort((left, right) => left.id.localeCompare(right.id))
                 .slice(0, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS);
         };
         const readCandidates = async (cursor: string | null): Promise<Awaited<ReturnType<typeof readSubjectCandidates>>> => {
@@ -198,6 +209,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 attached.push({ automationId: row.id, triggerId: trigger.id, workflowDefinitionId: row.workflowDefinitionId,
                     revision: trigger.revision, enabled: row.enabled && trigger.enabled,
                     relation: directKey === null || fact.subjectKey === directKey || (backupKey !== null && fact.subjectKey === backupKey)
+                        || (fact.subjectKey === null && lifetimeSessionId !== null && fact.automation.scopeSessionId === lifetimeSessionId)
                         ? 'direct' : 'context', summary: safeSummary,
                     ...(workflowAccess.has(trigger.id) ? { workflowAccess: workflowAccess.get(trigger.id)! } : {}),
                     ...(trigger.kind === 'pluginEvent' ? { sourceStatus: events.get(trigger.id)?.sourceStatus ?? null,

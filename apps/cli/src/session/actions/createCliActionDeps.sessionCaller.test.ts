@@ -652,6 +652,88 @@ describe('daemon Account Action Session caller context', () => {
     } finally { fixture.cleanup(); }
   });
 
+  it.each(['foreground', 'execution_run'] as const)('publishes a %s Needs you question and returns the person’s answer to its asker', async scope => {
+    const { createMutableApiSessionClientFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { BasePermissionHandler } = await import('@/agent/permissions/BasePermissionHandler');
+    const { registerSessionQuestionAnswerDelivery } = await import('@/agent/permissions/sessionQuestionAnswerDelivery');
+    const { readRunScopedExecutionPermissionRequestIdentity } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+    const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+    const fixture = callerSessionFixture();
+    const readHome = fixture.get.getMockImplementation()!;
+    fixture.get.mockImplementation(async (url, options) => String(url).endsWith('/delivery-mutes')
+      ? { status: 200, data: { scopes: [] } } : readHome(url, options));
+    const runId = 'run_side_conversation';
+    const occurrenceId = 'codex-side-occurrence';
+    const sourceTurnId = 'side-turn';
+    const recipient = scope === 'execution_run' ? { kind: 'execution_run' as const, runId } : undefined;
+    const deliverySignal = new AbortController();
+    const admitReturn = vi.fn<NonNullable<Parameters<typeof registerSessionQuestionAnswerDelivery>[0]['machineAdmissionTransport']>>(
+      async request => ({ status: 'accepted', localId: request.localId }),
+    );
+    const session = createMutableApiSessionClientFixture({
+      sessionId: fixture.sessionId, metadata: {}, agentState: { requests: {}, completedRequests: {} },
+      overrides: {
+        bindAgentStateRequestStore: store => {
+          registerSessionQuestionAnswerDelivery({ store, sessionId: fixture.sessionId, serverUrl: 'https://parent-home.test',
+            readCredentials: async () => fixture.params.credentials, readAdmittedCause: async () => undefined,
+            machineAdmissionTransport: admitReturn, signal: deliverySignal.signal });
+        },
+        yieldQuestionTurn: async () => true,
+        getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+          features: {}, capabilities: { accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2,
+            currentProtocolVersion: 4, declarationTransport: 'http-header-and-socket-auth-v1' } },
+        }) }),
+      },
+    });
+    class QuestionHandler extends BasePermissionHandler { protected getLogPrefix() { return '[Side Conversation]'; } }
+    new QuestionHandler(session);
+    const deps = createCliActionDeps({ ...fixture.params, sessionActionRpcTransport: request =>
+      session.rpcHandlerManager.handleRequest({
+        method: `${request.sessionId}:${request.method}`, requestId: 'raise-on-session', params: request.input,
+        callerAuthority: 'account_automation', sessionActionOrigin: request.origin,
+      }),
+    });
+    try {
+      const result = await createActionExecutor(deps).execute('session.needs_you.raise', {
+        mode: 'wait', type: 'decision',
+        questions: [{ id: 'format', type: 'singleChoice', prompt: 'Which format?', choices: [{ id: 'text', label: 'Plain text' }] }],
+      }, {
+        surface: 'agent', authority: 'account_automation', defaultSessionId: fixture.sessionId, actionRequestId: 'ask-format',
+        actionCaller: { kind: 'session', sessionId: fixture.sessionId, starterDepth: 0, turnDepth: 1 },
+        sessionInputSource: { sourceSessionId: fixture.sessionId, sourceTurnId, via: 'action' },
+        ...(recipient ? { runtimeRunId: runId, runtimeRunOccurrenceId: occurrenceId } : {}),
+      });
+      expect(result).toMatchObject({ ok: true, result: { ok: true, mode: 'wait' } });
+      const [[requestId, pending]] = Object.entries(session.getAgentStateSnapshot()?.requests ?? {});
+      expect.soft(readRunScopedExecutionPermissionRequestIdentity(requestId)).toEqual(recipient ? {
+        runId, controllerOccurrenceId: occurrenceId, providerRequestId: 'ask-format',
+      } : null);
+      expect(result).toMatchObject({ result: { requestId } });
+      expect(pending).toMatchObject({ turnId: sourceTurnId, kind: 'user_action', questionV1: { mode: 'wait' } });
+      const answers = { format: ['text'] };
+      await session.rpcHandlerManager.handleRequest({
+        method: `${fixture.sessionId}:session.user_action.answer`, requestId: 'person-answers-question',
+        params: { id: requestId, turnId: sourceTurnId, requestCreatedAt: pending.createdAt, approved: true, answers },
+        callerAuthority: 'present_user',
+        authorization: { kind: 'session.permission.respond', sessionId: fixture.sessionId,
+          actor: { kind: 'accountUser', accountId: 'account-owner', relationship: 'owner' } },
+      });
+      expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toBeUndefined();
+      expect(session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({ status: 'approved', structuredAnswersV1: answers });
+      await vi.waitFor(() => expect(admitReturn).toHaveBeenCalled());
+      const [[delivery]] = admitReturn.mock.calls;
+      expect('recipient' in delivery ? delivery.recipient : undefined).toEqual(recipient);
+      expect(delivery.sessionId).toBe(fixture.sessionId);
+      if (delivery.content.t !== 'plain') throw new Error('Expected a plain answer');
+      expect(delivery.content.v).toMatchObject({ meta: { happierInputRequestV1: { returnedAnswer: {
+        requestSessionId: fixture.sessionId, requestLocalId: requestId, outcome: 'answer',
+      } } } });
+    } finally {
+      deliverySignal.abort();
+      fixture.cleanup();
+    }
+  });
+
   it('carries question responses through authenticated Session transport and the strict receiver', async () => {
     const fixture = callerSessionFixture();
     const caller = { kind: 'session', sessionId: fixture.sessionId, starterDepth: 0, turnDepth: 1 } as const;

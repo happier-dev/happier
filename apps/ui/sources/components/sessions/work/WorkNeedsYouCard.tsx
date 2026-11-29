@@ -77,6 +77,7 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
   props: Readonly<{
     item: WorkItem;
     onOpen: (item: WorkItem) => void;
+    runId?: string;
   }> & SessionAddress,
 ) {
   const { theme } = useUnistyles();
@@ -86,7 +87,7 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
     () => ({ serverId: props.serverId, sessionId: props.sessionId }),
     [props.serverId, props.sessionId],
   );
-  const { session, prompts } = useSessionPendingPrompts(address);
+  const { session, prompts } = useSessionPendingPrompts(address, props.runId);
   const asks = prompts ? describeWorkerAsks(prompts) : '';
   const open = React.useCallback(() => onOpen(item), [item, onOpen]);
   const mark =
@@ -97,7 +98,7 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
       />
     ) : (
       <Icon
-        name={WORKER_KIND_GLYPHS.session}
+        name={WORKER_KIND_GLYPHS[props.runId ? 'execution_run' : 'session']}
         size={HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX}
         color={theme.colors.text.secondary}
       />

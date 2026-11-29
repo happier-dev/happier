@@ -358,8 +358,16 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Automation defi
         }
     });
 
-    it('includes only this Account lifecycle habits as Session context alongside an exact selection', async () => {
-        const subject = { kind: 'session' as const, serverId: randomUUID(), sessionId: randomUUID() };
+    it('includes this Session’s off schedule and only this Account’s inherited lifecycle habits', async () => {
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}' } });
+        const subject = { kind: 'session' as const, serverId: await getOrCreateServerIdentityId(), sessionId: session.id };
+        const scheduleAutomationId = randomUUID();
+        const scheduleTriggerId = randomUUID();
+        await db.automation.create({ data: { id: scheduleAutomationId, accountId, scopeSessionId: session.id,
+            name: 'Session schedule', templateCiphertext: '{}', triggers: { create: {
+                id: scheduleTriggerId, kind: 'schedule', enabled: false,
+                scheduleKind: 'cron', scheduleExpr: '0 9 * * 1', timezone: 'UTC',
+            } } } });
         const ids = [randomUUID(), randomUUID(), randomUUID()];
         const triggerIds = [randomUUID(), randomUUID(), randomUUID()];
         const definition = { kind: 'sessionLifecycle' as const, events: ['parentTurnCompleted'] as ['parentTurnCompleted'],
@@ -388,7 +396,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Automation defi
                     { triggerId: triggerIds[0], relation: 'context' },
                     { triggerId: triggerIds[1], relation: 'direct' },
                 ]));
-            expect(page.attached).toHaveLength(2);
+            expect(page.attached).toHaveLength(3);
+            expect(page.attached).toContainEqual(expect.objectContaining({
+                triggerId: scheduleTriggerId, relation: 'direct', enabled: false,
+            }));
             for (const query of queries.filter(query => query.sql.includes('"AutomationTrigger"') && query.sql.trimStart().startsWith('SELECT'))) {
                 const plan = await traced.$queryRawUnsafe<unknown[]>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${query.sql}`, ...query.bindings);
                 console.info('account-habit-selection-plan', JSON.stringify({ sql: query.sql, bindings: query.bindings, plan }));
@@ -396,7 +407,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Automation defi
         } finally {
             db.$transaction = originalTransaction;
             await traced.$disconnect();
-            await db.automation.deleteMany({ where: { id: { in: ids } } });
+            await db.automation.deleteMany({ where: { id: { in: [...ids, scheduleAutomationId] } } });
+            await db.session.delete({ where: { id: session.id } });
         }
     });
 
