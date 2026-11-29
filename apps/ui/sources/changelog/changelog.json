@@ -1,6 +1,12 @@
 {
   "entries": [
     {
+      "id": "2026-11-29.1",
+      "title": "Release 2026-11-29.1",
+      "date": "2026-11-29",
+      "markdown": "A server-only update. The apps, CLI and Stack are unchanged.\n\n### Server\n\n- **Queued messages that conflict with the conversation are held, not retried:** when a queued message can no longer be added because the session's transcript changed, the server marks it blocked once. The queued text and the existing transcript stay intact, and the runner stops retrying so you can resolve the item.\n- **Faster transcript checks:** the server can confirm which of many transcript messages already exist in one request instead of one request per message.\n- **Groundwork for upcoming app and CLI features:** the server accepts a per-service setting for reading connected-account usage, and supports opt-in native terminal sharing for Pi sessions. Nothing changes until a client uses them.\n- **Clearer Discord link diagnostics:** when Discord refuses an account link, the server log names the step that failed with Discord's HTTP status and error code. Tokens and authorization codes are never logged.\n\n### Updating and compatibility\n\n- **Versions:** server 0.2.24. App 0.2.24, CLI and Stack 0.2.23 are unchanged.\n- **No database migrations.** Existing apps and CLIs work with this server, and the server can be rolled back to 0.2.23."
+    },
+    {
       "id": "2026-11-28.1",
       "title": "Release 2026-11-28.1",
       "date": "2026-11-28",
@@ -103,5 +109,5 @@
       "markdown": "Welcome to Happier - your secure, encrypted mobile companion for Claude Code. This inaugural release establishes the foundation for private, powerful AI interactions on the go.\n\n- Implemented end-to-end encrypted session management ensuring complete privacy\n- Integrated intelligent voice assistant with natural conversation capabilities\n- Added experimental file manager with syntax highlighting and tree navigation\n- Built seamless real-time synchronization across all your devices\n- Established native support for iOS, Android, and responsive web interfaces"
     }
   ],
-  "latestReleaseId": "2026-11-28.1"
+  "latestReleaseId": "2026-11-29.1"
 }

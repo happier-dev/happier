@@ -1,5 +1,29 @@
 # Changelog
 
+## Release 2026-11-29.1 - 2026-11-29
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Server fixes: queued messages that conflict with the conversation are held for you to resolve instead of being retried, and clearer server diagnostics." },
+  "appStore": { "whatsNew": "Server fixes: queued messages that conflict with the conversation are held for you to resolve instead of being retried, and clearer server diagnostics." },
+  "playStore": { "whatsNew": "Server fixes: queued messages that conflict with the conversation are held for you to resolve instead of being retried, and clearer server diagnostics." }
+}
+-->
+
+A server-only update. The apps, CLI and Stack are unchanged.
+
+### Server
+
+- **Queued messages that conflict with the conversation are held, not retried:** when a queued message can no longer be added because the session's transcript changed, the server marks it blocked once. The queued text and the existing transcript stay intact, and the runner stops retrying so you can resolve the item.
+- **Faster transcript checks:** the server can confirm which of many transcript messages already exist in one request instead of one request per message.
+- **Groundwork for upcoming app and CLI features:** the server accepts a per-service setting for reading connected-account usage, and supports opt-in native terminal sharing for Pi sessions. Nothing changes until a client uses them.
+- **Clearer Discord link diagnostics:** when Discord refuses an account link, the server log names the step that failed with Discord's HTTP status and error code. Tokens and authorization codes are never logged.
+
+### Updating and compatibility
+
+- **Versions:** server 0.2.24. App 0.2.24, CLI and Stack 0.2.23 are unchanged.
+- **No database migrations.** Existing apps and CLIs work with this server, and the server can be rolled back to 0.2.23.
+
 ## Release 2026-11-28.1 - 2026-11-28
 
 <!-- happier-release-note-projections:v1
