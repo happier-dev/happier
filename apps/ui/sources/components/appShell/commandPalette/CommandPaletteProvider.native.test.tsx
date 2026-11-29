@@ -4,13 +4,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { UniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import type { WorkspaceSymbolSearchInput } from '@/components/appShell/search/workspaceSymbolSearchSource';
+import type { NativeHardwareKeyboardEvent } from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
 import { act } from 'react-test-renderer';
 
 const buildCommandPaletteCommands = vi.hoisted(() => vi.fn(() => []));
 
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const capturedNative = vi.hoisted(() => ({
-    handlers: null as Record<string, (() => void) | undefined> | null,
+    listeners: new Set<(event: NativeHardwareKeyboardEvent) => void>(),
 }));
 
 const testState = vi.hoisted(() => ({
@@ -59,15 +60,17 @@ vi.mock('@/sync/domains/state/storage', async () => {
     return createStorageModuleStub({ storage });
 });
 
-vi.mock('@/keyboard', () => ({
-    KeyboardShortcutProvider: ({ children, handlers }: React.PropsWithChildren<{
-        handlers: Record<string, (() => void) | undefined>;
-    }>) => {
-        capturedNative.handlers = handlers;
-        return React.createElement('KeyboardShortcutProvider', null, children);
-    },
-    buildKeyboardShortcutLabels: vi.fn(() => ({})),
-    resolveKeyboardPlatform: vi.fn(() => 'mac'),
+// Replace only OS delivery; the real keyboard provider and bridge own dispatch and lifetime.
+vi.mock('expo-modules-core', async (importOriginal) => ({
+    ...await importOriginal<typeof import('expo-modules-core')>(),
+    requireOptionalNativeModule: (name: string) => name === 'HappierHardwareKeyboardShortcuts' ? {
+        addListener: (event: string, listener: (event: NativeHardwareKeyboardEvent) => void) => {
+            if (event === 'hardwareKey') capturedNative.listeners.add(listener);
+            return { remove: () => capturedNative.listeners.delete(listener) };
+        },
+        setHardwareKeyEventsEnabled: () => {},
+        setHardwareKeyConsumableEventSignatures: () => {},
+    } : null,
 }));
 
 vi.mock('./buildCommandPaletteCommands', async () => {
@@ -118,16 +121,13 @@ vi.mock('@/components/settings/pets/petSettingsCommandEvents', () => ({
 }));
 
 describe('CommandPaletteProvider native', () => {
-    // Every case re-imports the provider after `vi.resetModules()`, and the provider's import graph
-    // is one of the largest in the app. Warming the transform cache once here keeps that cost out
-    // of whichever case happens to run first, which is what pushed it past the suite timeout on a
-    // loaded machine.
+    // Warm this large import graph outside the first case. Keep module identity stable so the
+    // testkit's afterEach cleanup unmounts every real keyboard provider and its native listener.
     beforeAll(async () => {
         await import('./CommandPaletteProvider');
     }, 180_000);
 
     beforeEach(() => {
-        vi.resetModules();
         vi.clearAllMocks();
         testState.segments.splice(0);
         testState.routeParams = {};
@@ -145,7 +145,7 @@ describe('CommandPaletteProvider native', () => {
 
         // Same persisted command identity as web — no `search.open` id, no migration, and no
         // empty handler that silently swallows a hardware keyboard shortcut.
-        capturedNative.handlers?.['commandPalette.open']?.();
+        await openFromNativeKeyboard();
         expect(routerPushSpy).toHaveBeenCalledWith({ pathname: '/search', params: {} });
     });
 
@@ -159,8 +159,8 @@ describe('CommandPaletteProvider native', () => {
             </CommandPaletteProvider>,
         );
 
-        capturedNative.handlers?.['commandPalette.open']?.();
-        capturedNative.handlers?.['commandPalette.open']?.();
+        await openFromNativeKeyboard();
+        await openFromNativeKeyboard();
 
         expect(routerPushSpy).toHaveBeenCalledTimes(1);
     });
@@ -293,7 +293,7 @@ describe('CommandPaletteProvider native', () => {
             </CommandPaletteProvider>,
         );
 
-        capturedNative.handlers?.['commandPalette.open']?.();
+        await openFromNativeKeyboard();
 
         expect(routerPushSpy).not.toHaveBeenCalled();
     });
@@ -309,7 +309,7 @@ describe('CommandPaletteProvider native', () => {
             </CommandPaletteProvider>,
         );
 
-        capturedNative.handlers?.['commandPalette.open']?.();
+        await openFromNativeKeyboard();
         expect(routerPushSpy).toHaveBeenCalledWith({ pathname: '/search', params: {} });
     });
 
@@ -329,4 +329,18 @@ describe('CommandPaletteProvider native', () => {
 
 function Child() {
     return React.createElement('Child');
+}
+
+async function openFromNativeKeyboard(): Promise<void> {
+    expect(capturedNative.listeners.size).toBe(1);
+    await act(async () => {
+        for (const listener of capturedNative.listeners) listener({
+            key: 'k',
+            code: 'KeyK',
+            modifiers: { shift: false, ctrl: false, meta: true, alt: false },
+            repeat: false,
+            target: 'native-search',
+            isEditableTarget: false,
+        });
+    });
 }
