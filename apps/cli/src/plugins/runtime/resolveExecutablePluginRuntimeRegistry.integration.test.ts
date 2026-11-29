@@ -1049,7 +1049,11 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
 
                 hubPolicyCurrent = false;
                 const revoked = await reconnect();
-                await expect(turn(revoked)).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+                await expect(turn(revoked)).resolves.toMatchObject({
+                    ok: false,
+                    reasonCode: 'resource_unavailable',
+                    failureCause: { phase: 'plugin_services.retained_reauthorization' },
+                });
                 expect(selectedHubMachines).toEqual(['hub-exact', 'hub-exact']);
                 expect(inference).toEqual(['/v1/responses']);
             } finally {
@@ -1372,8 +1376,8 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 operationClaimId:
                     retainedScope.operationClaimId,
             });
-            expect(revalidatePolicy).toHaveBeenCalledTimes(2);
-            expect(readAdoptedPublicOutcome).toHaveBeenCalledTimes(2);
+            expect(revalidatePolicy).toHaveBeenCalledOnce();
+            expect(readAdoptedPublicOutcome).toHaveBeenCalledOnce();
             await retained?.connectedAccounts.getBinding('upstream');
             expect(getBinding).toHaveBeenLastCalledWith(
                 expect.objectContaining({

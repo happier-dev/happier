@@ -47,7 +47,7 @@ import { materializeRunnerManagedProviderAgentBinding } from "@/daemon/agentRunt
 import { authorizeTrackedRunnerAgentDaemonServiceOperation } from "@/daemon/agentRuntime/authorizeTrackedRunnerAgentDaemonServiceOperation";
 import { readLeasedAgentProviderBindingAdapter } from "@/plugins/runtime/providerBindings/adapter";
 import { resolvePluginStorePaths } from "@/plugins/store/paths";
-import { readCurrentPluginHardRevocationRevision, readCurrentPluginImmutableGenerationIntegrityCurrentness } from "@/plugins/store/registry/generationStore";
+import { readCurrentPluginHardRevocationRevision, readCurrentPluginImmutableGenerationIntegrityCurrentness, readCurrentPluginRevocationAuthority } from "@/plugins/store/registry/generationStore";
 import { projectRunnerManagedProviderServerLaunchAuthority, type RunnerManagedProviderServerLaunchAuthority } from "@/plugins/runtime/invocation/services/runnerManagedServiceSupervisionAuthorization";
 import { PluginError } from "@happier-dev/plugin-sdk";
 import type { ManagedServiceSpec } from "@happier-dev/plugin-sdk/managed-services";
@@ -540,11 +540,12 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 runnerReportedNoProvider = outcome.outcome === null;
                 return outcome.outcome;
               };
-              const currentHardRevocationRevision =
-                await readCurrentPluginHardRevocationRevision({
-                  paths: storePaths,
-                  pluginId: scope.pluginId,
-                });
+              const { revision: currentHardRevocationRevision, installed } =
+                await readCurrentPluginRevocationAuthority({ paths: storePaths, pluginId: scope.pluginId });
+              if (currentHardRevocationRevision !== retained.providerPluginHardRevocationRevisionAtAdmission
+                || (scope.sourceCustody.kind === 'managed' && !installed)) {
+                throw createManagedProviderAuthorityError('retained_hard_revocation');
+              }
               const retainedBasis = scope.runtimeBindingBasis;
               if (retained.custody === 'daemonShared') {
                 // A fresh daemon has Account preferences before it has the
@@ -566,33 +567,16 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               if (retainedBasis.deployment.kind === 'managedLocal'
                 && isRemoteProviderGatewayPlacement(retainedBasis.deployment.gatewayPlacement, params.machineId)) {
                 const metadata = tracked.spawnOptions?.providerBindingMetadataV1;
-                if (retained.custody !== 'daemonShared' || !metadata?.runtimeBindingBasis
-                  || !sameProviderRuntimeBindingBasis(metadata.runtimeBindingBasis, retainedBasis)
-                  || currentHardRevocationRevision !== retained.providerPluginHardRevocationRevisionAtAdmission) {
+                if (retained.custody !== 'daemonShared' || !metadata || !readsRetainedAuthorityCurrent()) {
                   throw createManagedProviderAuthorityError('retained_remote_authority');
                 }
                 return await createRemoteManagedProjection(retainedBasis, metadata, currentHardRevocationRevision,
-                  async () => readsRetainedAuthorityCurrent() && await revalidateRetainedProviderPolicy(), readsRetainedAuthorityCurrent, {
+                  revalidateRetainedProviderPolicy, readsRetainedAuthorityCurrent, {
                     sessionId: scope.sessionId, runtimeBindingBasis: retainedBasis,
                     identity: { pluginId: scope.pluginId, localId: scope.providerLocalId }, occurrenceId: scope.occurrenceId,
                     sourceCustody: scope.sourceCustody, manifestAuthority: scope.manifestAuthority, operationClaimId: scope.operationClaimId,
                     runnerSnapshotIdentity: runner.snapshotIdentity,
                   });
-              }
-              if (
-                currentHardRevocationRevision !==
-                  retained.providerPluginHardRevocationRevisionAtAdmission ||
-                (scope.sourceCustody.kind === 'managed' &&
-                  !(await readCurrentPluginImmutableGenerationIntegrityCurrentness(
-                    {
-                      paths: storePaths,
-                      pluginId: scope.pluginId,
-                      immutableGenerationId:
-                        scope.sourceCustody.immutableGenerationId,
-                    },
-                  )))
-              ) {
-                throw createManagedProviderAuthorityError('retained_hard_revocation');
               }
               const created = await createRetainedInvocation({
                 accountAuthority: requireRequesterProviderAuthority(),
@@ -625,50 +609,13 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 throw createManagedProviderAuthorityError('retained_reauthorization');
               }
               const bootstrap = created.bootstrap;
-              if (
-                bootstrap.identity.pluginId !== scope.pluginId ||
-                bootstrap.identity.localId !== scope.providerLocalId ||
-                bootstrap.occurrenceId !== scope.occurrenceId ||
-                !pluginSourceCustodyV1Equal(
-                  bootstrap.sourceCustody,
-                  scope.sourceCustody,
-                ) ||
-                bootstrap.manifestAuthority !== scope.manifestAuthority ||
-                bootstrap.operationClaimId !== scope.operationClaimId ||
-                (await readCurrentPluginHardRevocationRevision({
-                  paths: storePaths,
-                  pluginId: scope.pluginId,
-                })) !== currentHardRevocationRevision ||
-                (scope.sourceCustody.kind === 'managed' &&
-                  !(await readCurrentPluginImmutableGenerationIntegrityCurrentness(
-                    {
-                      paths: storePaths,
-                      pluginId: scope.pluginId,
-                      immutableGenerationId:
-                        scope.sourceCustody.immutableGenerationId,
-                    },
-                  )))
-              ) {
-                throw new PluginError({
-                  code: 'plugin_services_managed_provider_retention_mismatch',
-                  message:
-                    'Replacement daemon reconstructed a different managed Provider authority',
-                });
-              }
               const isRetainedProviderCurrent = async () =>
                 await isRetainedManagedProviderInvocationCurrent({
                   readsRetainedAuthorityCurrent,
                 });
               const retainedSessionBindingMetadata =
                 tracked.spawnOptions?.providerBindingMetadataV1;
-              if (
-                !retainedSessionBindingMetadata ||
-                !retainedSessionBindingMetadata.runtimeBindingBasis ||
-                !sameProviderRuntimeBindingBasis(
-                  retainedSessionBindingMetadata.runtimeBindingBasis,
-                  scope.runtimeBindingBasis,
-                )
-              ) {
+              if (!retainedSessionBindingMetadata) {
                 throw new PluginError({
                   code: 'plugin_services_managed_provider_materialization_authority_changed',
                   message:

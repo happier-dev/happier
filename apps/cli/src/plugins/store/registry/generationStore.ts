@@ -1590,23 +1590,33 @@ export function resolvePluginHardRevocationRevision(
   return state.hardRevocationRevisions?.[canonicalPluginId] ?? 0;
 }
 
-export async function readCurrentPluginHardRevocationRevision(input: Readonly<{
+export async function readCurrentPluginRevocationAuthority(input: Readonly<{
   paths: PluginStorePaths;
   pluginId: string;
-}>): Promise<number> {
+}>): Promise<Readonly<{ revision: number; installed: boolean }>> {
   const pluginId = PluginIdSchema.parse(input.pluginId);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const before = await readPluginRegistryCommitRecord(input.paths);
-    if (!before) return 0;
+    if (!before) return { revision: 0, installed: false };
     const state = await readPluginRegistryCommitInstallationAuthority(input.paths, before);
     const after = await readPluginRegistryCommitRecord(input.paths);
     if (pluginRegistryCommitRecordsEqual(after, before)) {
-      return state ? resolvePluginHardRevocationRevision(state, pluginId) : 0;
+      return {
+        revision: state ? resolvePluginHardRevocationRevision(state, pluginId) : 0,
+        installed: state?.plugins[pluginId] !== undefined,
+      };
     }
   }
   throw new Error(
     `Plugin '${pluginId}' hard-revocation currentness changed during read`,
   );
+}
+
+export async function readCurrentPluginHardRevocationRevision(input: Readonly<{
+  paths: PluginStorePaths;
+  pluginId: string;
+}>): Promise<number> {
+  return (await readCurrentPluginRevocationAuthority(input)).revision;
 }
 
 export async function readCurrentPluginImmutableGenerationIntegrityCurrentness(

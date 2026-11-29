@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import axios from 'axios';
 
@@ -20,6 +22,9 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { attestRetainedManagedProvider } from '@/plugins/runtime/composition/retainedProviderAssembly';
 import { readRetainedFirstPartyDevelopmentManifest, resolveRetainedFirstPartyDevelopmentRoot } from '@/plugins/runtime/retainedPluginSourceAttestation';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { readPluginRegistryCommitRecord, replacePluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
+import { persistInstallationStateRevision, readInstallationStateRevision } from '@/plugins/store/registry/generationStore';
+import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { configuration } from '@/configuration';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -49,6 +54,8 @@ import { prepareRequesterSessionBootstrap, type RequesterSessionRuntimeContext }
 import { createRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/createRequesterSessionRuntimeContext';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
+
+vi.mock('node:fs/promises', { spy: true });
 
 const boundary = vi.hoisted(() => ({
   controlInput: null as Parameters<typeof startDaemonControlServer>[0] | null,
@@ -395,10 +402,23 @@ it.each([
           services.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({ ...request, operation }),
             { sessionId, runner, retainedAgent, invocationContext: tracked.runnerAgentInvocationContext!,
               trackedSession: tracked, isCurrent: async () => true });
+        const paths = resolvePluginStorePaths({ happyHomeDir: homeDir });
+        if (retained.scope.sourceCustody.kind !== 'managed') throw new Error('Expected an immutable Provider generation');
+        const generationRecord = join(paths.generationsDir, retained.scope.sourceCustody.immutableGenerationId,
+          'plugin-generation.v1.json');
+        const retainedPrepares: { generationReads: number; registryReads: number }[] = [];
         const invoke = async (operation: AgentRuntimeDaemonServiceRequestV1['operation']) => {
+          const start = vi.mocked(readFile).mock.calls.length;
           const reply = await dispatch(operation);
+          if (operation.kind === 'plugin_services.prepare_v1' && operation.managedProviderRetention) {
+            const reads = vi.mocked(readFile).mock.calls.slice(start);
+            retainedPrepares.push({
+              generationReads: reads.filter(([path]) => path === generationRecord).length,
+              registryReads: reads.filter(([path]) => path === paths.registryCurrentFilePath).length,
+            });
+          }
           if (!reply.ok) throw new PluginError({
-            code: reply.error.code, message: reply.error.code,
+            code: reply.error.code, message: reply.error.code, retryable: reply.error.retryable,
             details: { cause: reply.error.cause }, failureCause: reply.error.failureCause,
           });
           if (reply.result.kind !== 'plugin_services.result_v1') throw new Error('Expected runner Provider result');
@@ -465,6 +485,10 @@ it.each([
         };
         await invoke({ kind: 'plugin_services.close_v1', requestId: 'gateway-close', invocationId: 'gateway-invocation' });
         let refusedAccessCode: string | undefined;
+        let refusedAccessPhase: string | undefined;
+        const evidence = createSessionBrokerApplicationEvidence({
+          sessionId, pid: runner.pid, readActiveTurnId: () => 'gateway-turn', isCurrent: () => true,
+        });
         const local = createUnavailablePluginServices();
         let turn: (input: string) => Promise<Response>;
         await prepareRunnerDaemonPluginServices({
@@ -476,10 +500,14 @@ it.each([
           onManagedProviderStarted: async ({ readSharedGatewayAccess, materialize, registerLaunchEnvironmentTransformer }) => {
             const consumer = await createRunnerManagedProviderConsumerAccess({
               signal: new AbortController().signal, credentialTransport: basis.runtimeCredentialTransport,
+              beginRequest: evidence.beginManagedGatewayRequest,
               readAccess: async () => {
                 try { return await readSharedGatewayAccess(); }
                 catch (error) {
-                  if (error instanceof PluginError) refusedAccessCode = error.code;
+                  if (error instanceof PluginError) {
+                    refusedAccessCode = error.code;
+                    refusedAccessPhase = error.data.failureCause?.phase;
+                  }
                   throw error;
                 }
               },
@@ -500,9 +528,12 @@ it.each([
 
         await replaceDaemon();
         const second = await turn!('after daemon self-restart');
-        expect(second.status, JSON.stringify({ refusedAccessCode, requesterCatalogReads, diagnostic: warning.mock.calls.at(-1) })).toBe(200);
+        expect(second.status, JSON.stringify({
+          refusedAccessCode, refusedAccessPhase, requesterCatalogReads, retainedPrepares, diagnostic: warning.mock.calls.at(-1),
+        })).toBe(200);
         expect(await second.text()).toBe('ok');
         expect(requesterCatalogReads).toBe(1);
+        expect(retainedPrepares).toEqual([{ generationReads: 2, registryReads: 2 }]);
 
         // Fresh preparation still distinguishes wrong Home, an absent
         // connection, and a connection without the requester's grant.
@@ -536,13 +567,41 @@ it.each([
         requesterGrantRevoked = true;
         await replaceDaemon();
         const revokedTurn = await turn!('after grant revocation and daemon self-restart');
-        expect(revokedTurn.status).toBe(503);
-        expect(await revokedTurn.json()).toMatchObject({ error: { code: 'broker_unavailable' } });
+        expect.soft(revokedTurn.status).toBe(403);
+        expect.soft(await revokedTurn.json()).toMatchObject({
+          error: { code: 'resource_unavailable', failureCause: { phase: 'plugin_services.retained_reauthorization' } },
+        });
+        expect.soft(retainedPrepares.slice(1)).toEqual([{ generationReads: 0, registryReads: 2 }]);
+        expect.soft(await evidence.readFailureEvidence('gateway-turn')).toMatchObject({
+          managedGatewayFailure: { code: 'resource_unavailable', actionCause: { phase: 'plugin_services.retained_reauthorization' } },
+        });
         expect(refusedAccessCode).toBe('plugin_services_managed_provider_authority_unavailable');
         expect(warning).toHaveBeenCalledWith(expect.stringMatching(
           /"operation":"plugin_services.prepare_v1".*"refusalSite":"retained_reauthorization"/u,
         ));
         expect(requesterCatalogReads).toBe(2);
+
+        // Advance the stored hard-revocation revision while the surviving
+        // runner still holds the original claim.
+        const before = await readPluginRegistryCommitRecord(paths);
+        if (!before) throw new Error('Expected committed Provider registry');
+        const state = await readInstallationStateRevision({ paths, reference: before.installationState });
+        const revision = before.revision + 1;
+        const installationState = await persistInstallationStateRevision({
+          paths, state: { ...state, revisionId: `state-${randomUUID()}`,
+            hardRevocationRevisions: { ...state.hardRevocationRevisions, [retained.scope.pluginId]: revision } },
+        });
+        await replacePluginRegistryCommitRecord({
+          paths, expectedCurrent: before, next: { ...before, installationState, revision,
+            baseRevision: before.revision, transactionId: `revoke-${randomUUID()}` },
+        });
+        const beforeHardRevocation = retainedPrepares.length;
+        await expect.soft(invoke({ kind: 'plugin_services.prepare_v1', requestId: 'gateway-hard-revoked',
+          invocationId: 'gateway-hard-revoked', managedProviderRetention: retained,
+        })).rejects.toMatchObject({ retryable: false, data: {
+          failureCause: { phase: 'plugin_services.retained_hard_revocation' },
+        } });
+        expect.soft(retainedPrepares.slice(beforeHardRevocation)).toEqual([{ generationReads: 0, registryReads: 2 }]);
       }
       const providerRuntime = await fixture.lease.registry.acquireManagedProviderRuntime?.(basis.deployment.implementationIdentity);
       if (!providerRuntime) throw new Error('Expected admitted gateway runtime');
@@ -585,7 +644,6 @@ it.each([
         } satisfies Parameters<typeof attestRetainedManagedProvider>[0];
         const attested = await attestRetainedManagedProvider(bundled);
         expect(attested).toMatchObject({ identity, sourceCustody: bundled.sourceCustody, manifestAuthority: 'bundled_first_party' });
-        await expect(attested?.assertStillAvailable()).resolves.toBeUndefined();
         const differentRunner = { ...bundled, runnerSnapshotIdentity: `path:${join(homeDir, 'apps', 'cli')}` };
         await expect(attestRetainedManagedProvider(differentRunner)).resolves.toBeNull();
         await expect(attestRetainedManagedProvider({ ...bundled, manifestAuthority: 'external' })).resolves.toBeNull();

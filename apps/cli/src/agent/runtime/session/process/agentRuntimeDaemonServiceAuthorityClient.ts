@@ -719,6 +719,7 @@ export async function dispatchCurrentRunnerDaemonPluginService(
     throw new PluginError({
       code: response.error.code,
       message: response.error.message,
+      ...(response.error.retryable === undefined ? {} : { retryable: response.error.retryable }),
       ...(response.error.cause ? { details: { cause: response.error.cause } } : {}),
       ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
     });

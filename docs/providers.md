@@ -2447,8 +2447,11 @@ Account's existing catalog owner. For a Gateway on the Session's Machine,
 the daemon binds the retained claim to the current physical Gateway activation
 of that source. For a Gateway on a peer Machine, it opens a fresh private
 broker route. The claim keeps its original occurrence ID across daemon-local
-activations. A refused shared Gateway preparation returns a typed error to the
-runner. Transport failure never replays inference or substitutes another source.
+activations. Retained preparation checks the hard-revocation revision and
+attests the retained source once. A deterministic reauthorization or
+hard-revocation refusal returns HTTP 403 with its specific cause. The runner
+keeps that cause in the failed turn's Provider diagnostic. Transport failure
+never replays inference or substitutes another source.
 When the runner's managed Gateway proxy returns `broker_unavailable`, the
 affected turn reports `provider_endpoint_unavailable` and preserves the broker
 code in its failure cause.

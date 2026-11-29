@@ -84,7 +84,6 @@ import {
     RunnerDaemonExternalSessionsTakeoverResultV1Schema,
     RunnerDaemonExternalSessionsTranscriptResultV1Schema,
     RunnerDaemonManagedProviderBootstrapV1Schema,
-    RunnerDaemonManagedProviderRetentionV1Schema,
     RunnerDaemonSharedGatewayHttpBindingV1Schema,
     type RunnerDaemonSharedGatewayHttpBindingV1,
     RunnerDaemonPluginServiceSubscriptionEventV1Schema,
@@ -569,16 +568,8 @@ export async function prepareRunnerDaemonPluginServices(
         send: RunnerDaemonPluginServicesDispatchV1 = dispatchInInvocation,
     ) => {
         prepareInFlight ??= (async () => {
-            const recoveredRetention =
-                managedProviderRetention
-                ?? (input.readManagedProviderRetention
-                    ? await input.readManagedProviderRetention()
-                    : null);
-            const requestedRetention = recoveredRetention
-                ? RunnerDaemonManagedProviderRetentionV1Schema.parse(
-                    recoveredRetention,
-                )
-                : null;
+            const requestedRetention =
+                managedProviderRetention ?? await input.readManagedProviderRetention?.() ?? null;
             managedProviderRetention = requestedRetention;
             const snapshot = parsePreparedSnapshot(
                 await send({

@@ -31,11 +31,22 @@ export function createManagedProviderAuthorityError(
     refusalSite: RefusalSite,
     options: Pick<ConstructorParameters<typeof PluginError>[0], 'failureCause'> = {},
 ): PluginError {
+    const retainedRefusal = refusalSite === 'retained_hard_revocation' || refusalSite === 'retained_reauthorization';
+    const brokerCode = 'resource_unavailable';
     return new PluginError({
         code: 'plugin_services_managed_provider_authority_unavailable',
         message: refusalMessages[refusalSite],
+        ...(retainedRefusal ? {
+            retryable: false,
+            failureCause: {
+                phase: `plugin_services.${refusalSite}`, errorClass: 'Error', errorCode: brokerCode, httpStatus: null,
+            },
+        } : {}),
         ...options,
-        details: { refusalSite },
+        details: {
+            refusalSite,
+            ...(retainedRefusal ? { cause: { code: brokerCode, stage: 'managed_provider' } } : {}),
+        },
     });
 }
 

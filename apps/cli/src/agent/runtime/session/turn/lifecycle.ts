@@ -187,7 +187,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         provider: params.agentId, cause: 'session_error',
                         error: {
                             code: 'provider_endpoint_unavailable',
-                            failureCause: { code: evidence.managedGatewayFailure, phase: 'turn', failureReason: 'unknown' },
+                            failureCause: { ...evidence.managedGatewayFailure, phase: 'turn', failureReason: 'unknown' },
                         },
                         occurredAt: mutation.issue.occurredAt, agentTurnId: mutation.issue.agentTurnId,
                     }) };

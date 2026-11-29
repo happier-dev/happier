@@ -5746,11 +5746,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ))
             ) return null;
         }
-        const purposeBindings =
-            QualifiedConnectedAccountPurposeBindingsV1Schema.parse(
-                input.purposeBindings,
-            );
-        if (input.operationClaim?.kind === 'sessionDemand') {
+        const purposeBindings = input.retained
+            ? input.purposeBindings
+            : QualifiedConnectedAccountPurposeBindingsV1Schema.parse(input.purposeBindings);
+        if (!input.retained && input.operationClaim?.kind === 'sessionDemand') {
             const basis = ProviderRuntimeBindingBasisV1Schema.safeParse(input.operationClaim.runtimeBindingBasis);
             if (!basis.success || basis.data.deployment.kind !== 'managedLocal') return null;
             const deployment = basis.data.deployment;
@@ -5762,7 +5761,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     purposeBindings,
                 })
                 || !declaration.endpointTemplateIds.includes(basis.data.endpoint.endpointTemplateId)
-                || (!input.retained && endpoint?.protocol !== basis.data.endpoint.protocol)) return null;
+                || endpoint?.protocol !== basis.data.endpoint.protocol) return null;
         }
         const declarationsByPurpose = new Map(
             declaration.connectedAccounts.map((entry) => [
@@ -6189,17 +6188,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
     async function prepareManagedProviderSessionBootstrap(
         input: ManagedProviderSessionBootstrapPreparation,
     ): Promise<ResolvedManagedProviderRuntimeInvocationServices['bootstrap'] | null> {
-        const parsed = ProviderRuntimeBindingBasisV1Schema.safeParse(input.runtimeBindingBasis);
-        if (!parsed.success || parsed.data.deployment.kind !== 'managedLocal'
-            || input.sessionId.trim() !== input.sessionId || !input.sessionId
+        if (input.sessionId.trim() !== input.sessionId || !input.sessionId
             || input.signal.aborted || !input.isCurrent()) return null;
-        const basis = parsed.data;
+        const basis = input.retainedScope
+            ? input.runtimeBindingBasis
+            : ProviderRuntimeBindingBasisV1Schema.safeParse(input.runtimeBindingBasis).data;
+        if (!basis || basis.deployment.kind !== 'managedLocal') return null;
         const deployment = basis.deployment;
-        if (deployment.kind !== 'managedLocal') return null;
         const current = await acquireManagedProviderRuntime(deployment.implementationIdentity);
         if (!current || !current.isCurrent()) return null;
         let retained: ManagedProviderInvocationPreparation['retained'];
-        let retainedAvailable: (() => Promise<void>) | undefined;
         if (input.retainedScope) {
             const scope = input.retainedScope;
             // A replacement daemon has its own activation occurrence. Keep the
@@ -6220,7 +6218,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 runtimeBindingBasis: basis,
             });
             if (!attested) return null;
-            retainedAvailable = attested.assertStillAvailable;
             retained = Object.freeze({
                 declaration: attested.declaration,
                 pluginVersion: attested.pluginVersion,
@@ -6239,12 +6236,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             signal: input.signal,
             isCurrent: () => input.isCurrent() && current.isCurrent(),
         }, 'bootstrapOnly');
-        try {
-            await retainedAvailable?.();
-            return !input.signal.aborted && input.isCurrent() && current.isCurrent() ? bootstrap : null;
-        } catch {
-            return null;
-        }
+        return !input.signal.aborted && input.isCurrent() && current.isCurrent() ? bootstrap : null;
     }
 
     async function createRetainedManagedProviderRuntimeInvocationServices(
@@ -6341,28 +6333,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
             });
         if (!invocation) return null;
         try {
-            if (
-                input.signal.aborted
-                || !input.isCurrent()
-                || await retainedProvider.assertStillAvailable().then(
-                    () => false,
-                    () => true,
-                )
-                || (adoptedPublicOutcome && !isDeepStrictEqual(
-                    await input.readAdoptedPublicOutcome(),
-                    adoptedPublicOutcome,
-                ))
-                || await input.revalidatePolicy() !== true
-            ) {
-                await invocation.cleanup();
-                return null;
-            }
+            if (!input.signal.aborted && input.isCurrent()) return invocation;
+        } catch { /* An unavailable currentness check retires this invocation. */ }
+        try {
+            await invocation.cleanup();
         } catch {
-            await Promise.resolve(invocation.cleanup())
-                .catch(() => undefined);
-            return null;
+            try { logger.warn('[PLUGIN RUNTIME] Retained Provider invocation cleanup failed'); }
+            catch { /* Diagnostics cannot replace the preparation result. */ }
         }
-        return invocation;
+        return null;
     }
 
     const connectedAccountAssembly = assembleConnectedAccountRuntime({

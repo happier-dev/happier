@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import type { ProviderCredentialTransportV1 } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import { openPinnedHttpStream } from '@/network/pinnedHttp';
@@ -109,7 +110,10 @@ export function createRunnerManagedProviderHttpBindingRequest(
             const admission = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(
                 cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined,
             );
-            if (admission.success) return { ok: false, reasonCode: admission.data };
+            if (admission.success) return {
+                ok: false, reasonCode: admission.data,
+                ...(isPluginError(error) && error.data.failureCause ? { failureCause: projectActionFailureCauseV1(error) } : {}),
+            };
             return { ok: false, reasonCode: 'broker_unavailable' };
         }
     };
@@ -137,7 +141,9 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
         request: async request => {
             const record = input.beginRequest?.();
             const result = await forward(request);
-            record?.(!result.ok && result.reasonCode === 'broker_unavailable' ? result.reasonCode : null);
+            record?.(!result.ok && (result.reasonCode === 'broker_unavailable' || result.reasonCode === 'resource_unavailable')
+                ? { code: result.reasonCode, actionCause: result.failureCause }
+                : null);
             return result;
         },
     });

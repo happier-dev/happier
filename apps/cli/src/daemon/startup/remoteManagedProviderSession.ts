@@ -9,6 +9,7 @@ import type { AccountConnectionProviderBrokerAccess, OpenAccountConnectionProvid
 import type { TrackedSession } from '@/daemon/types';
 import { isRemoteProviderGatewayPlacement } from '@/providers/managed/gatewayPlacement';
 import { materializeRunnerManagedProviderAgentBinding } from '../agentRuntime/materializeRunnerManagedProviderAgentBinding';
+import { createManagedProviderAuthorityError } from '../agentRuntime/managedProviderAuthorityError';
 
 /** The existing runner bridge consumes one projection for either placement.
  * Remote placement attests the source locally, but never acquires a worker
@@ -47,7 +48,10 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
     ...(input.retainedScope ? { retainedScope: input.retainedScope } : {}),
     signal, isCurrent: input.isBootstrapCurrent,
   });
-  if (!bootstrap) throw unavailable('Remote managed gateway source attestation is unavailable');
+  if (!bootstrap) {
+    throw input.retainedScope ? createManagedProviderAuthorityError('retained_reauthorization')
+      : unavailable('Remote managed gateway source attestation is unavailable');
+  }
   const scope: RunnerManagedProviderCustodyScopeV1 = Object.freeze({
     v: 1, sessionId: input.sessionId, runtimeBindingBasis: basis,
     pluginId: bootstrap.identity.pluginId, providerLocalId: bootstrap.identity.localId,
@@ -61,7 +65,8 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
   const start = () => {
     startPromise ??= (async () => {
       if (!await isCurrent() || !await input.revalidateAdmission(scope)) {
-        throw unavailable('Remote managed gateway selection is not current');
+        throw input.retainedScope ? createManagedProviderAuthorityError('retained_reauthorization')
+          : unavailable('Remote managed gateway selection is not current');
       }
       opened = await input.openBroker!({ connectionId: basis.connectionId, targetMachineId,
         expectedConnectionSecurityFingerprint: basis.credentialAuthorization.connectionSecurityFingerprint,

@@ -1,7 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
-
-import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import type { PluginContributionIdentityV1, ProviderRuntimeBindingBasisV1 } from '@happier-dev/protocol';
 
@@ -24,7 +20,6 @@ export type RetainedManagedProviderAttestation = Readonly<{
     declaration: ReturnType<typeof resolveProviderManagedRuntimeFromContributionV1>;
     pluginVersion: string;
     requiredHostAccess: Awaited<ReturnType<typeof attestRetainedPluginSource>>['manifest']['hostAccess']['required'];
-    assertStillAvailable(): Promise<void>;
 }>;
 
 export async function attestRetainedManagedProvider(input: Readonly<{
@@ -37,18 +32,15 @@ export async function attestRetainedManagedProvider(input: Readonly<{
     runnerSnapshotIdentity?: string;
     runtimeBindingBasis: ProviderRuntimeBindingBasisV1;
 }>): Promise<RetainedManagedProviderAttestation | null> {
-    const identity = createPluginContributionIdentity(input.identity);
+    const { identity, runtimeBindingBasis } = input;
     const sessionId = input.sessionId.trim();
     const occurrenceId = input.occurrenceId.trim();
-    const runtimeBindingBasis = ProviderRuntimeBindingBasisV1Schema.parse(input.runtimeBindingBasis);
     if (
         !sessionId
         || !occurrenceId
         || runtimeBindingBasis.deployment.kind !== 'managedLocal'
-        || !isDeepStrictEqual(
-            runtimeBindingBasis.deployment.implementationIdentity,
-            identity,
-        )
+        || runtimeBindingBasis.deployment.implementationIdentity.pluginId !== identity.pluginId
+        || runtimeBindingBasis.deployment.implementationIdentity.localId !== identity.localId
     ) return null;
     const managedRuntimeBindingBasis = runtimeBindingBasis as
         RetainedManagedProviderAttestation['runtimeBindingBasis'];
@@ -97,6 +89,5 @@ export async function attestRetainedManagedProvider(input: Readonly<{
         declaration,
         pluginVersion: retainedSource.manifest.version,
         requiredHostAccess: retainedSource.manifest.hostAccess.required,
-        assertStillAvailable: retainedSource.assertStillAvailable,
     });
 }
