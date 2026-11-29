@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -37,6 +37,9 @@ describe('demanded SCM branch publication', () => {
             projectKey: 'controller-project', rootPath: '/workspace', createdAtMs: 1 } as const;
         const list = createPlainProjectAccountRowListFixture({ workspaceRefs: [controller, guest] });
         let rows: readonly ProjectAccountRowV1[] = list.rows;
+        let releaseWrite!: () => void;
+        const writePending = new Promise<void>(resolve => { releaseWrite = resolve; });
+        let writes = 0;
         const observedIdentity = { kind: 'github', deployment: 'https://github.com', repository: 'owner/guest-repo' };
         const snapshot = { ...fileViewSnapshot(), hostingProvider: {
             id: 'scm.github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
@@ -51,6 +54,8 @@ describe('demanded SCM branch publication', () => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/project-rows/list') return Response.json({ ...list, rows });
                 if (path !== '/v1/account/project-rows/mutate') return null;
+                writes++;
+                await writePending;
                 const decoded = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 const changed = decoded.mutations.map(mutation => ({ key: mutation.key, content: mutation.content, revision: 1 }));
                 rows = rows.map(row => changed.find(item => JSON.stringify(item.key) === JSON.stringify(row.key)) ?? row);
@@ -61,8 +66,21 @@ describe('demanded SCM branch publication', () => {
         expect(await createDefaultActionExecutor().execute('projects.list', { serverId })).toMatchObject({ ok: true });
         expect(fixture.storage.getState().projectAccountRows?.workspaceRefs.map(ref => ref.id)).toEqual([controller.id, guest.id]);
         const scope = workspaceScopeFromProject(guest, guest.rootPath);
-        await expect(new ScmRepositoryService().fetchSnapshotForMachinePath({ ...scope, path: scope.rootPath }))
-            .resolves.toMatchObject({ hostingProvider: { nameWithOwner: 'owner/guest-repo' } });
+        const service = new ScmRepositoryService();
+        let delivered = false;
+        const pending = service.fetchSnapshotForMachinePath({ ...scope, path: scope.rootPath }).then(snapshot => {
+            delivered = true;
+            return snapshot;
+        });
+        try {
+            await vi.waitFor(() => expect({ delivered, writes }).toEqual({ delivered: true, writes: 1 }));
+            expect(service.readCachedSnapshotForMachinePath({ ...scope, path: scope.rootPath }))
+                .toMatchObject({ hostingProvider: { nameWithOwner: 'owner/guest-repo' } });
+        } finally { releaseWrite(); await pending; }
+        await vi.waitFor(() => expect(fixture!.storage.getState().projectAccountRows?.workspaceRefs
+            .find(ref => ref.id === guest.id)?.repositoryIdentity).toEqual(observedIdentity));
+        await service.fetchSnapshotForMachinePath({ ...scope, path: scope.rootPath });
+        expect(writes).toBe(1);
         const persisted = (id: string) => rows.find(row => row.key.kind === 'workspace-ref' && row.key.id === id)?.content;
         expect(persisted(guest.id)).toMatchObject({ t: 'plain', v: { value: { kind: 'managed', repositoryIdentity: observedIdentity } } });
         expect(persisted(controller.id)).toMatchObject({ t: 'plain', v: { value: controller } });
@@ -76,6 +94,8 @@ describe('demanded SCM branch publication', () => {
         const metadataRequests: string[] = [];
         const listRequests: string[] = [];
         let snapshot = fileViewSnapshot();
+        let releaseWrite!: () => void;
+        const writePending = new Promise<void>(resolve => { releaseWrite = resolve; });
         fixture = await createSessionFilesViewFixture({ sessionId,
             rpc: request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT
                 ? { success: true, snapshot } : undefined,
@@ -87,6 +107,7 @@ describe('demanded SCM branch publication', () => {
                 metadataRequests.push(method);
                 if (method === 'GET') return Response.json({ session: record });
                 if (method !== 'PATCH') return null;
+                await writePending;
                 const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init?.body)));
                 if (patch.mode !== 'owner') throw new Error('Expected owner Branch publication');
                 expect(patch.sharedMetadata.expectedVersion).toBe(record.metadataVersion);
@@ -109,17 +130,28 @@ describe('demanded SCM branch publication', () => {
             return matchSessionListRowLocalFilter(row, scope.serverId, filter, { nowMs: 1 });
         };
         expect(currentMatch()).toBe('unavailable');
+        // Drain the fixture Account's initial list acquisition before measuring SCM-driven reads.
+        await vi.waitFor(() => expect(listRequests).toContain('/v2/sessions/active'));
         listRequests.length = 0;
         const service = new ScmRepositoryService();
-        await service.fetchSnapshotForSession(sessionId);
-        expect(currentMatch()).toBe('match');
+        let delivered = false;
+        const pending = service.fetchSnapshotForSession(sessionId).then(snapshot => {
+            delivered = true;
+            return snapshot;
+        });
+        try {
+            await vi.waitFor(() => expect({ delivered, writes: metadataRequests.filter(method => method === 'PATCH').length })
+                .toEqual({ delivered: true, writes: 1 }));
+            expect(currentMatch()).toBe('unavailable');
+        } finally { releaseWrite(); await pending; }
+        await vi.waitFor(() => expect(currentMatch()).toBe('match'));
         const writesAfterPublication = metadataRequests.filter(method => method === 'PATCH').length;
         expect(writesAfterPublication).toBe(1);
         await service.fetchSnapshotForSession(sessionId);
         expect(metadataRequests.filter(method => method === 'PATCH')).toHaveLength(writesAfterPublication);
         snapshot = { ...snapshot, branch: { ...snapshot.branch, head: 'feature/changed' } };
         await service.fetchSnapshotForSession(sessionId);
-        expect(currentMatch()).toBe('miss');
+        await vi.waitFor(() => expect(currentMatch()).toBe('miss'));
         expect(listRequests).toEqual([]);
     });
 
@@ -145,7 +177,8 @@ describe('demanded SCM branch publication', () => {
 
         // Publication stops at its denied external read, without writing or
         // retrying, while the demanded SCM snapshot remains usable.
-        expect(metadataRequests).toEqual(['GET']);
+        await vi.waitFor(() => expect(metadataRequests).toEqual(['GET']));
+        await vi.waitFor(() => expect(log.getLogs().slice(before).filter(line => line.includes('SCM branch observation'))).toHaveLength(1));
         const warnings = log.getLogs().slice(before).filter(line => line.includes('SCM branch observation'));
         expect(warnings).toHaveLength(1);
         expect(warnings[0]).not.toContain('private metadata transport detail');

@@ -4,7 +4,7 @@ import { Blob as NodeBlob } from 'node:buffer';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 import { createRecordingDocument, reduceRecordingDocument, type RecordingDocument } from '@/components/screenCapture/recording/recordingDocument';
 import { copyCaptureFromUi } from '@/components/screenCapture/window/copyCaptureFromUi';
-import type { NativeCaptureResult, NativePreparedRecording } from '@/desktop/capture/nativeCapture';
+import type { NativeCaptureResult, NativeCaptureWindowText, NativePreparedRecording } from '@/desktop/capture/nativeCapture';
 import { prepareNativeRecordingDelivery, prepareRecordingDelivery, readPreparedRecordingDelivery } from './prepareRecordingDelivery';
 import { readVideoFrame } from '@/components/workspaces/files/file/videoFrameAccess';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -76,6 +76,50 @@ function nativeAndDecoder(recordingDocument?: RecordingDocument) {
 }
 
 describe('recording outgoing preparation', () => {
+    it.each([
+        { included: true, imageOnly: false, cancel: false },
+        { included: true, imageOnly: false, cancel: true },
+        { included: false, imageOnly: false, cancel: false },
+        { included: true, imageOnly: true, cancel: false },
+    ])('overlaps independent prepared reads and preserves disclosure/cancellation: %j', async ({ included, imageOnly, cancel }) => {
+        const document = createRecordingDocument({ frameDurationMs: 40, sourceCaptureRef: 'source', durationMs: 5000,
+            includeWindowText: included });
+        const prepared: NativePreparedRecording = { captureRef: 'source', frames: [{ frameRef: 'frame', timeMs: 0,
+            note: null, pixelSize: result.pixelSize, byteSize: 3 }], videoRef: 'trimmed', includeVideo: true, byteSize: 53 };
+        let releaseFrame!: () => void;
+        let releaseMetadata!: () => void;
+        const framePending = new Promise<void>(resolve => { releaseFrame = resolve; });
+        const metadataPending = new Promise<void>(resolve => { releaseMetadata = resolve; });
+        const commands: string[] = [];
+        const text = { status: 'ready', text: 'permitted text', source: null } satisfies NativeCaptureWindowText;
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string) => {
+            commands.push(command);
+            if (command === 'desktop_capture_read_prepared_png') { await framePending; return [1, 2, 3]; }
+            if (command === 'desktop_capture_read_result') { await metadataPending; return { ...result, captureRef: 'trimmed' }; }
+            if (command === 'desktop_capture_read_source_png') return [20, 21];
+            if (command === 'desktop_capture_window_text') return text;
+            throw new Error(`Unexpected command ${command}`);
+        } });
+        const abort = new AbortController();
+        const pending = readPreparedRecordingDelivery({ result, document, prepared }, { imageOnly, signal: abort.signal });
+        try {
+            await vi.waitFor(() => expect(commands).toEqual([
+                'desktop_capture_read_prepared_png', 'desktop_capture_read_result',
+                ...(included && !imageOnly ? ['desktop_capture_window_text'] : []),
+            ]));
+            releaseMetadata();
+            await vi.waitFor(() => expect(commands.filter(command => command === 'desktop_capture_read_source_png')).toHaveLength(1));
+            if (cancel) abort.abort();
+        } finally { releaseMetadata(); releaseFrame(); await pending.catch(() => {}); }
+        if (cancel) await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        else {
+            const delivery = await pending;
+            expect(delivery).toMatchObject({ images: [{ bytes: new Uint8Array([1, 2, 3]) }],
+                video: { bytes: new Uint8Array([20, 21]), mimeType: 'video/mp4' } });
+            expect('windowText' in delivery ? delivery.windowText : undefined).toEqual(included && !imageOnly ? text : undefined);
+        }
+    });
+
     it.each(['screenCapture.addToDraft', 'screenCapture.send'] as const)('%s settles prepared Capture-window intake while main stays hidden, without a main decoder', async actionIdentifier => {
         const recordingDocument = createRecordingDocument({ frameDurationMs: 40, sourceCaptureRef: 'source', durationMs: 5000, includeWindowText: false });
         const boundary = nativeAndDecoder(recordingDocument);

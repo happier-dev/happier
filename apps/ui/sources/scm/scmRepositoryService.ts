@@ -645,8 +645,8 @@ export class ScmRepositoryService {
                 fetchedAt,
                 emptyRootPath: null,
             });
-            await publishObservedSessionBranch({ sessionId, lifetime, target, snapshot });
-            if (target && lifetime) await retainObservedWorkspaceRepositoryIdentity({ lifetime, snapshot,
+            void publishObservedSessionBranch({ sessionId, lifetime, target, snapshot });
+            if (target && lifetime) void retainObservedWorkspaceRepositoryIdentity({ lifetime, snapshot,
                 scope: { serverId: lifetime.scope.serverId, machineId: target.machineId, rootPath: request.resolvedPath } });
             return snapshot;
         }, {
@@ -713,7 +713,7 @@ export class ScmRepositoryService {
                 fetchedAt,
                 emptyRootPath: request.resolvedPath,
             });
-            if (lifetime) await retainObservedWorkspaceRepositoryIdentity({ lifetime, snapshot,
+            if (lifetime) void retainObservedWorkspaceRepositoryIdentity({ lifetime, snapshot,
                 scope: input.workspace ? workspaceScopeFromAddress(input.workspace)
                     : { serverId: serverId || lifetime.scope.serverId, machineId: request.machineId, rootPath: request.resolvedPath } });
             return snapshot;

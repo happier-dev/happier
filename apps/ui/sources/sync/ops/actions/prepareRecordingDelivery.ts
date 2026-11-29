@@ -104,18 +104,19 @@ export async function readPreparedRecordingDelivery(source: RecordingDeliverySou
     const prepared = source.prepared;
     if (!prepared) return { ok: false, errorCode: 'capture_not_prepared', error: 'capture_not_prepared' };
     const document = source.document ?? await loadNativeRecordingDocument(source.result.captureRef);
-    const images = await Promise.all(prepared.frames.map(async frame => ({
+    const imagesPromise = Promise.all(prepared.frames.map(async frame => ({
         name: `Frame-${frame.timeMs}.png`, bytes: await readPreparedCapturePng(frame.frameRef), note: frame.note ?? '',
         savedFile: { kind: 'capture' as const, captureRef: frame.frameRef, content: 'prepared' as const },
     })));
-    let outgoingVideo: PreparedRecordingDelivery['video'];
-    if (prepared.videoRef) {
+    const videoPromise = (async (): Promise<PreparedRecordingDelivery['video']> => {
+        if (!prepared.videoRef) return undefined;
         const video = prepared.videoRef === source.result.captureRef ? source.result : await readCaptureResult(prepared.videoRef);
-        outgoingVideo = { name: leafFolderName(video.path) ?? 'Recording.mp4', mimeType: video.mimeType,
+        return { name: leafFolderName(video.path) ?? 'Recording.mp4', mimeType: video.mimeType,
             bytes: await readCaptureSource(prepared.videoRef), savedFile: { kind: 'capture', captureRef: prepared.videoRef, content: 'source' } };
-    }
-    const windowText = !options.imageOnly && document.windowTextDisclosure.included
-        ? await readNativeCaptureWindowText(source.result.captureRef) : undefined;
+    })();
+    const windowTextPromise = !options.imageOnly && document.windowTextDisclosure.included
+        ? readNativeCaptureWindowText(source.result.captureRef) : undefined;
+    const [images, outgoingVideo, windowText] = await Promise.all([imagesPromise, videoPromise, windowTextPromise]);
     options.signal?.throwIfAborted();
     return { images, ...(outgoingVideo ? { video: outgoingVideo } : {}), ...(windowText ? { windowText } : {}),
         summary: { frameCount: prepared.frames.length, durationMs: document.trim.endMs - document.trim.startMs,
