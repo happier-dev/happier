@@ -120,7 +120,7 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
     }).map(ids => ({ id: { in: [...ids] } }));
     if (scope.runWhere) runFilters.push(...(Array.isArray(scope.runWhere) ? scope.runWhere : [scope.runWhere]));
     const runSelect = { ...automationRunCauseSelect, id: true, accountId: true, automationId: true,
-        originSessionId: true, producedSessionId: true, executionInputEnvelope: true,
+        originSessionId: true, producedSessionId: true,
         account: { select: { encryptionMode: true } },
         workflowCustodyState: true, sourceArtifactId: true, visibleTeamId: true,
         assignments: { select: { machineId: true } } } satisfies Prisma.AutomationRunSelect;
@@ -142,18 +142,31 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
         sourceWorkflowRunId: { in: [...ids] }, relation: 'follower',
     }, select: { destinationSessionId: true } })))).flat();
     const pendingTargetSessionIds: string[] = [];
-    for (const run of runs) {
-        if (!isAutomationCauseRow(run)) continue;
-        // This is a pure candidate census, not mode admission. The complete
-        // Account/Session cohort is fenced and reread by the caller afterward.
-        const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(run.account);
-        if (mode.status !== "ready") continue;
-        const sessionId = await resolveAutomationPendingInputSessionIdTx({
-            tx, accountId: run.accountId, automationId: run.automationId, runId: run.id,
-            executionInputEnvelope: run.executionInputEnvelope, accountEncryptionMode: mode.mode,
-            retainedV2OriginKind: retainedV2OriginKindForRun(run),
-        });
-        if (sessionId !== null) pendingTargetSessionIds.push(sessionId);
+    // Only legacy non-Workflow Automation runs carry an executionInputEnvelope
+    // targeting an existingSession/newSession; Workflow V2 runs store large
+    // definition envelopes here and never resolve legacy pending input targets.
+    const legacyPendingInputRuns = runs.filter(run => run.workflowCustodyState === null && isAutomationCauseRow(run));
+    if (legacyPendingInputRuns.length > 0) {
+        const envelopeByRunId = new Map<string, string | null>();
+        for (const ids of portableQueryChunks({ values: legacyPendingInputRuns.map(run => run.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.automationRun.findMany({
+                where: { id: { in: [...ids] } },
+                select: { id: true, executionInputEnvelope: true },
+            });
+            for (const row of rows) envelopeByRunId.set(row.id, row.executionInputEnvelope);
+        }
+        for (const run of legacyPendingInputRuns) {
+            // This is a pure candidate census, not mode admission. The complete
+            // Account/Session cohort is fenced and reread by the caller afterward.
+            const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(run.account);
+            if (mode.status !== "ready") continue;
+            const sessionId = await resolveAutomationPendingInputSessionIdTx({
+                tx, accountId: run.accountId, automationId: run.automationId, runId: run.id,
+                executionInputEnvelope: envelopeByRunId.get(run.id) ?? null, accountEncryptionMode: mode.mode,
+                retainedV2OriginKind: retainedV2OriginKindForRun(run),
+            });
+            if (sessionId !== null) pendingTargetSessionIds.push(sessionId);
+        }
     }
     const sessionIds = [...new Set([...(scope.sessionIds ?? []), ...automationAudience.sessionIds,
         ...sourceTriggers.flatMap(trigger => trigger.sourceSessionId ? [trigger.sourceSessionId] : []),

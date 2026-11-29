@@ -1172,19 +1172,18 @@ export async function heartbeatAutomationRun(params: {
     expectedTriggerKind?: AutomationTriggerKind;
 
 }): Promise<{ ok: boolean; leaseExpiresAt: Date | null }> {
+    const expectedAttempt = params.attempt;
+    if (expectedAttempt === undefined) {
+        return { ok: false, leaseExpiresAt: null };
+    }
     return await inTx(async (tx) => {
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
+        // Lease heartbeats publish zero AccountChanges and touch no encrypted content;
+        // only the Account encryption transition fence is required to fail closed during migration.
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return { ok: false, leaseExpiresAt: null };
 
         const now = new Date();
         const leaseExpiresAt = resolveClaimLeaseExpiresAt({ now, leaseDurationMs: params.leaseDurationMs });
-
-
-        const expectedAttempt = params.attempt;
-        if (expectedAttempt === undefined) {
-            return { ok: false, leaseExpiresAt: null };
-        }
 
         const updated = await tx.automationRun.updateMany({
             where: {
