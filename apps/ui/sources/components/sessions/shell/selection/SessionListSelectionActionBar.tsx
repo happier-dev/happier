@@ -232,10 +232,12 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         safeAreaBottom: safeAreaInsets.bottom,
         isWeb: Platform.OS === 'web',
     });
-    const visibleEligibleKeys = React.useMemo(() => selection.visibleOrderedKeys.filter((key) => (
-        selection.eligibleKeys.has(key) && props.targetsByKey?.has(key) === true
-    )), [props.targetsByKey, selection.eligibleKeys, selection.visibleOrderedKeys]);
-    const hasUnselectedVisibleTargets = visibleEligibleKeys.some((key) => !selection.selectedKeys.has(key));
+    // Select all is offered while it would add a row: the visible, eligible rows the selection owner's
+    // selectAllVisible takes. `targetsByKey` holds only the selected rows' targets, so it cannot decide this.
+    const hasUnselectedVisibleTargets = React.useMemo(() => selection.visibleOrderedKeys.some((key) => {
+        const entityKey = selection.entityKeysByOccurrenceKey?.get(key) ?? key;
+        return selection.eligibleKeys.has(entityKey) && !selection.selectedKeys.has(entityKey);
+    }), [selection.eligibleKeys, selection.entityKeysByOccurrenceKey, selection.selectedKeys, selection.visibleOrderedKeys]);
 
     const applyRemainingSelection = React.useCallback((nextResult: SessionBulkActionExecutionResult) => {
         selectionActions?.setSelectedKeys(nextResult.remainingSelectedKeys);

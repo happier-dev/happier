@@ -19,7 +19,7 @@ export function useSelectionBarPlacement(listType: SelectionBarListType, actions
     const customize = React.useCallback(() => {
         Modal.show({ component: NavigationPlacementCustomizer, props: {
             surfaceId: 'sessionHeader', address, items,
-            title: t('navigationPlacement.customizeBar'), description: t('navigationPlacement.selectionBarDescription'),
+            title: t('navigationPlacement.customizeBarTitle'), description: t('navigationPlacement.selectionBarDescription'),
             placementLabels: { pinned: t('navigationPlacement.inBar'), overflow: t('navigationPlacement.inMenu') },
         } });
     }, [address, items]);
@@ -34,6 +34,8 @@ export function useSelectionBarPlacement(listType: SelectionBarListType, actions
     const heldItem = items.find(item => item.id === heldId);
     const menu = heldItem ? <NavigationPlacementTabMenu testID="selection-bar-placement-menu" address={address}
         item={heldItem} preferences={preferences} open anchorRef={anchorRef}
-        onOpenChange={open => { if (!open) setHeldId(null); }} onCustomize={customize} /> : null;
+        onOpenChange={open => { if (!open) setHeldId(null); }} onCustomize={customize}
+        // The customizer's own word for the menu (In ⋯) and the menu row that opens it.
+        placementLabels={{ overflow: t('navigationPlacement.inMenu') }} customizeLabel={t('navigationPlacement.customizeBar')} /> : null;
     return { actions: resolvedActions, anchorRef, menu };
 }

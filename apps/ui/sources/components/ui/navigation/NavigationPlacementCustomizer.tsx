@@ -92,15 +92,30 @@ function useRevealActiveGroup(activeGroup: string | undefined) {
 
 const BASE_PLACEMENTS = ['pinned', 'overflow', 'hidden'] as const;
 
-/** The customizer and in-bar menu share the catalog's placement choices and policy. */
+type BasePlacement = typeof BASE_PLACEMENTS[number];
+
+function admittedPlacements(item: Readonly<{ allowedPlacements?: readonly string[] }>): readonly BasePlacement[] {
+    return BASE_PLACEMENTS.filter(id => item.allowedPlacements === undefined || item.allowedPlacements.includes(id));
+}
+
+/** The places a list offers at all: a place none of its items can take (Hidden on a selection bar) is not drawn. */
+function offeredPlacements(items: readonly NavigationPlacementItem[]): readonly BasePlacement[] {
+    return BASE_PLACEMENTS.filter(id => items.some(item => admittedPlacements(item).includes(id)));
+}
+
+/**
+ * The customizer and in-bar menu share the catalog's placement choices and policy. `offered` is the list's places
+ * (the customizer's rows line up on them, a place this item cannot take disabled); a menu for one item offers its own.
+ */
 export function buildNavigationPlacementOptions(item: NavigationPlacementItem,
-    labels?: Readonly<Partial<Record<NavigationDefaultPlacement, string>>>): readonly Readonly<{
+    labels?: Readonly<Partial<Record<NavigationDefaultPlacement, string>>>,
+    offered: readonly BasePlacement[] = admittedPlacements(item)): readonly Readonly<{
         id: NavigationDefaultPlacement; label: string; disabled: boolean;
     }>[] {
-    return ([...(item.defaultPlacement === 'auto' ? ['auto' as const] : []), ...BASE_PLACEMENTS]).map(id => ({
+    return ([...(item.defaultPlacement === 'auto' ? ['auto' as const] : []), ...offered]).map(id => ({
         id,
         label: labels?.[id] ?? t(`navigationPlacement.${id}`),
-        disabled: id !== 'auto' && item.allowedPlacements !== undefined && !item.allowedPlacements.includes(id),
+        disabled: id !== 'auto' && !admittedPlacements(item).includes(id),
     }));
 }
 
@@ -116,9 +131,13 @@ export function buildNavigationPlacementMenu(input: Readonly<{
     preferences: NavigationPlacementPreferences;
     onChange: (preferences: NavigationPlacementPreferences) => void | Promise<boolean>;
     onCustomize?: () => void;
+    /** The surface's own words for its places and its customizer (a selection bar says In ⋯ and Customize bar…). */
+    placementLabels?: Readonly<Partial<Record<NavigationDefaultPlacement, string>>>;
+    customizeLabel?: string;
 }>): Readonly<{ items: readonly DropdownMenuItem[]; onSelect: (id: string) => void | Promise<boolean> }> {
     const options = isReservedPrimary(input.item) ? [] : buildNavigationPlacementOptions(input.item, {
         pinned: t('navigationPlacement.keepInBar'), overflow: t('navigationPlacement.moveToMore'), hidden: t('navigationPlacement.hide'),
+        ...input.placementLabels,
     });
     const selected = selectedPlacement(input.item, input.preferences,
         resolveNavigationPlacements([input.item], input.preferences).effectivePlacements[input.item.id]);
@@ -126,7 +145,7 @@ export function buildNavigationPlacementMenu(input: Readonly<{
         items: [
             ...options.map(option => ({ id: option.id, title: option.label, disabled: option.disabled,
                 checked: selected === option.id, category: 'placement' })),
-            ...(input.onCustomize ? [{ id: 'customize', title: t('navigationPlacement.customize'), category: 'customize' }] : []),
+            ...(input.onCustomize ? [{ id: 'customize', title: input.customizeLabel ?? t('navigationPlacement.customize'), category: 'customize' }] : []),
         ],
         onSelect: id => {
             if (id === 'customize') { input.onCustomize?.(); return; }
@@ -206,6 +225,7 @@ function PlacementRows(props: PlacementRowsProps) {
     const activeGroupRef = useRevealActiveGroup(props.activeGroup);
     const placements = resolveNavigationPlacements(props.items, props.preferences);
     const sections = groupPlacementSections(props.items, placements.ordered);
+    const offered = offeredPlacements(props.items);
     // Reading order, one reorder list: a move stays inside its own group, so the page shows what the row does.
     const items = sections.flatMap(section => section.items);
     const groupIdsOf = (id: string) => (sections.find(section => section.items.some(item => item.id === id))?.items ?? []).map(item => item.id);
@@ -273,9 +293,9 @@ function PlacementRows(props: PlacementRowsProps) {
                         accessoryLayout="inline"
                         compact
                         titleLines={1}
-                        // Every row offers the same segments, so the columns line up; a placement this item
-                        // cannot take stays visible and disabled, explained by its note.
-                        options={buildNavigationPlacementOptions(item, props.placementLabels)}
+                        // Every row offers the list's places, so the columns line up; a place this item cannot
+                        // take stays visible and disabled, explained by its note.
+                        options={buildNavigationPlacementOptions(item, props.placementLabels, offered)}
                         testIDPrefix={`${testID}.placement:${item.id}`}
                         onChange={placement => props.onChange(updateNavigationPlacement(props.preferences, item.id, placement))} />}
                 </EntityFlatReorderRow>)}

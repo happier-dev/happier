@@ -65,6 +65,8 @@ it('opens selection customization from overflow and persists one list edit witho
         await act(async () => { menu.props.onSelect('customize-bar'); });
         const config = vi.mocked(Modal.show).mock.calls.at(-1)![0];
         expect(config.component).toBe(NavigationPlacementCustomizer);
+        // The sheet is titled as a place, not as the menu command that opened it.
+        expect(config.props.title).toBe('navigationPlacement.customizeBarTitle');
         const editor = await renderScreen(<NavigationPlacementCustomizer {...config.props} surfaceId="sessionHeader" onClose={() => {}} />);
         let publications = 0;
         const unsubscribe = storage.subscribe((next, previous) => {
@@ -75,8 +77,29 @@ it('opens selection customization from overflow and persists one list edit witho
             await vi.waitFor(() => expect(storage.getState().localSettings.navigationSurfacePlacementsV1.selectionBars?.transcript?.placements.copy).toBe('overflow'));
             expect(publications).toBe(1);
             expect(storage.getState().localSettings.navigationSurfacePlacementsV1.selectionBars?.inbox).toEqual(other);
-            expect(editor.findHostByTestId('navigation-placement-customizer.placement:copy:hidden')!.props.accessibilityState.disabled).toBe(true);
+            // No verb on a selection bar can be hidden, so the bar's rows offer only its two places.
+            expect(editor.findHostByTestId('navigation-placement-customizer.placement:copy:hidden')).toBeNull();
+            expect(editor.findHostByTestId('navigation-placement-customizer.placement:copy:pinned')).not.toBeNull();
         } finally { unsubscribe(); }
+    } finally { standardCleanup(); await account.dispose(); locks.restore(); }
+});
+it('holds a selection-bar verb into the same places and words as the bar customizer', async () => {
+    const locks = installWebLockManagerMock();
+    const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
+    try {
+        const screen = await renderScreen(<SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.transcript} visible
+            actions={[{ id: 'copy', label: 'Copy', renderIcon: () => null, onPress() {} }]} />);
+        const held = screen.root.findAll(node => Array.isArray(node.props.actions)
+            && node.props.actions.some((action: { id: string; onLongPress?: unknown }) => action.id === 'copy' && action.onLongPress))[0]!;
+        await act(async () => { held.props.actions.find((action: { id: string }) => action.id === 'copy').onLongPress(); });
+        const menu = screen.root.findAll(node => node.props.testID === 'selection-bar-placement-menu' && Array.isArray(node.props.items))[0]!;
+        expect(menu.props.items.map((item: { id: string; title: string }) => [item.id, item.title])).toEqual([
+            ['pinned', 'navigationPlacement.keepInBar'],
+            ['overflow', 'navigationPlacement.inMenu'],
+            ['customize', 'navigationPlacement.customizeBar'],
+        ]);
+        await act(async () => { await menu.props.onSelect('overflow'); });
+        await vi.waitFor(() => expect(storage.getState().localSettings.navigationSurfacePlacementsV1.selectionBars?.transcript?.placements.copy).toBe('overflow'));
     } finally { standardCleanup(); await account.dispose(); locks.restore(); }
 });
 async function mount() {
@@ -194,7 +217,9 @@ describe('navigation placement customization', () => {
         function Fixture() {
             const [value, setValue] = React.useState(preferences);
             return <NavigationPlacementCustomizerView surfaceId="composer" preferences={value} showHeader={false} scope={scope}
-                items={[{ id: 'permission', title: 'Permissions', defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'overflow'], placementNote: 'Always reachable' }]}
+                // A sibling the composer can hide, so the list offers Hidden and this row shows it disabled.
+                items={[{ id: 'permission', title: 'Permissions', defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'overflow'], placementNote: 'Always reachable' },
+                    { id: 'model', title: 'Model', defaultPlacement: 'pinned' }]}
                 fixedItems={[{ id: 'stop', title: 'Stop', placementNote: 'Shown while a turn runs' }]}
                 onChange={next => { preferences = next; setValue(next); }} />;
         }

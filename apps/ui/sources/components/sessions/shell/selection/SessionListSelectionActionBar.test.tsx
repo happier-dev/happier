@@ -16,6 +16,7 @@ import { clearTempData } from '@/utils/sessions/tempDataStore';
 import {
     SessionListSelectionProvider,
     useSessionListSelectionActions,
+    useSessionListSelectionState,
 } from './SessionListSelectionContext';
 import { SessionListSelectionActionBarHost, type SessionListSelectionActionBarHostProps } from './SessionListSelectionActionBar';
 import { SESSION_BULK_ACTION_IDS, type SessionBulkActionTarget } from '@/components/sessions/actions/sessionBulkActionTypes';
@@ -55,7 +56,18 @@ vi.mock('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry', ()
 }));
 
 function ActionBarHarness() {
-    const targetsByKey = React.useMemo(() => new Map<string, SessionBulkActionTarget>([
+    return (
+        <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={['session-a', 'session-b']}>
+            <SelectionControls />
+            <SelectedTargetsActionBar />
+        </SessionListSelectionProvider>
+    );
+}
+
+/** SessionsList's contract: `targetsByKey` carries the selected rows' targets only. */
+function SelectedTargetsActionBar() {
+    const selection = useSessionListSelectionState();
+    const allTargets = React.useMemo(() => new Map<string, SessionBulkActionTarget>([
         ['session-a', {
             key: 'session-a',
             sessionId: 'session-a',
@@ -75,9 +87,9 @@ function ActionBarHarness() {
             readState: 'unread',
         }],
     ]), []);
+    const targetsByKey = React.useMemo(() => new Map([...allTargets].filter(([key]) => selection.selectedKeys.has(key))),
+        [allTargets, selection.selectedKeys]);
     return (
-        <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={['session-a', 'session-b']}>
-            <SelectionControls />
             <SessionListSelectionActionBarHost
                 targetsByKey={targetsByKey}
                 bulkActionContext={{
@@ -90,7 +102,6 @@ function ActionBarHarness() {
                     stopSessionAndMaybeArchive: async () => undefined,
                 }}
             />
-        </SessionListSelectionProvider>
     );
 }
 
