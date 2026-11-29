@@ -44,8 +44,9 @@ describe('retained Project Open entrance', () => {
             installFileFindAccountBoundaryMocks('home', 'account');
         }
     });
-    it('persists an unfinished selection before navigation without materializing a checkout', async () => {
+    it('persists an unfinished selection before navigation with one local flush (no duplicate pre-write flush)', async () => {
         let persisted = false;
+        let flushCount = 0;
         let prepared = false;
         const values = new Map<string, string>();
         const repository = createSessionDraftRepository({ storage: { getString: key => {
@@ -55,14 +56,25 @@ describe('retained Project Open entrance', () => {
             if (!prepared) throw new Error('Storage not prepared');
             return [...values.keys()];
         }, set: (key, value) => values.set(key, value), prepare: async () => { prepared = true; },
-            delete: key => values.delete(key), flush: async () => { persisted = true; } }, syncEnabled: false,
+            delete: key => values.delete(key), flush: async () => { flushCount += 1; persisted = true; } }, syncEnabled: false,
             cipher: { seal: async () => { throw new Error('Not a network write'); }, open: async () => null },
             randomUUID: () => '00000000-0000-4000-8000-000000000011' });
         const lifetime = captureActiveServerAccountScopeLifetime()!;
         const routes: unknown[] = [];
-        await seedAndOpenProjectDraft({ selection: { serverId: 'home' }, lifetime, repository,
+        let flushLocalCalls = 0;
+        const trackedRepository = {
+            writeProjectOpenDraft: repository.writeProjectOpenDraft.bind(repository),
+            prepareLocalSessionDraftScope: repository.prepareLocalSessionDraftScope.bind(repository),
+            flushSessionDraftLocally: async (params: Parameters<typeof repository.flushSessionDraftLocally>[0]) => {
+                flushLocalCalls += 1;
+                return await repository.flushSessionDraftLocally(params);
+            },
+        };
+        await seedAndOpenProjectDraft({ selection: { serverId: 'home' }, lifetime, repository: trackedRepository,
             randomUUID: () => '00000000-0000-4000-8000-000000000010',
             navigate: route => { expect(persisted).toBe(true); routes.push(route); } });
+        expect(flushLocalCalls).toBe(1);
+        expect(flushCount).toBeLessThanOrEqual(2);
         expect(routes).toEqual([{ pathname: '/projects/open', params: { draftId: '00000000-0000-4000-8000-000000000010', serverId: 'home' } }]);
         expect(repository.getSessionDraftSnapshot(lifetime.scope, { kind: 'projectOpen', draftId: '00000000-0000-4000-8000-000000000010' })?.document)
             .toMatchObject({ target: { kind: 'projectOpen' }, selection: { value: { serverId: 'home' } } });

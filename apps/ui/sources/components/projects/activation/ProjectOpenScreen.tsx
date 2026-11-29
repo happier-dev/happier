@@ -9,7 +9,8 @@ import { resolveWorkspacePathBasenameV1, workspaceAddressFromRefV2 } from '@happ
 import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { ensureSessionDraftAddressesHydrated, flushSessionDraftLocally } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { ensureSessionDraftAddressesHydrated, flushSessionDraftLocally, prepareLocalSessionDraftScope } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { consumeFreshlySeededProjectOpenDraft } from './projectOpenDraftSeed';
 
 import {
   useLocalSearchParams,
@@ -130,11 +131,24 @@ export const ProjectOpenScreen = React.memo(function ProjectOpenScreen(
   const [newDraftId] = React.useState(randomUUID);
   const draftId = address?.success && address.data.kind === 'projectOpen' ? address.data.draftId : newDraftId;
   const draftKey = scope ? `${scope.serverId}:${scope.accountId}:${draftId}` : null;
-  const [hydration, setHydration] = React.useState<{ draftKey: string; ready: boolean } | null>(null);
+  const [hydration, setHydration] = React.useState<{ draftKey: string; ready: boolean } | null>(() => {
+    if (!scope || !draftKey || !requestedDraftId) return null;
+    return consumeFreshlySeededProjectOpenDraft(scope, draftId) ? { draftKey, ready: true } : null;
+  });
   React.useEffect(() => {
     if (!scope || !draftKey) return;
+    if (hydration?.draftKey === draftKey && hydration.ready) return;
+    if (requestedDraftId && consumeFreshlySeededProjectOpenDraft(scope, draftId)) {
+      setHydration({ draftKey, ready: true });
+      return;
+    }
     let mounted = true;
     void (async () => {
+      if (!requestedDraftId) {
+        // Brand-new local draft id cannot exist remotely; prepare local storage only.
+        await prepareLocalSessionDraftScope(scope);
+        return;
+      }
       await flushSessionDraftLocally({ scope });
       // Only this chooser's draft is required, never the Account's unrelated Session contexts.
       // Remote unavailability does not discard or hide locally retained chooser state.
@@ -143,7 +157,7 @@ export const ProjectOpenScreen = React.memo(function ProjectOpenScreen(
       if (mounted) setHydration({ draftKey, ready: true });
     }, () => { if (mounted) setHydration({ draftKey, ready: false }); });
     return () => { mounted = false; };
-  }, [scope?.serverId, scope?.accountId, draftKey, draftId]);
+  }, [scope?.serverId, scope?.accountId, draftKey, draftId, requestedDraftId]);
   if (!scope) return <ItemList testID="projects.open.signedOut">{null}</ItemList>;
   if (address && !address.success) return <AttentionBanner testID="projects.open.invalidDraftAddress" title={t('projects.open.unsupported')} details={['invalid_draft_address']} />;
   if (!hydration || hydration.draftKey !== draftKey) return <AttentionBanner testID="projects.open.resolving" tone="neutral" title={t('projects.open.resolving')} />;

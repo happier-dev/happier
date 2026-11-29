@@ -744,4 +744,45 @@ describe('exact target worker status Action', () => {
       }
     });
   });
+
+  it('starts host eligibility observation in parallel with workspace snapshot reads inside projects.worker.status (F3)', async () => {
+    await withTempDir('worker-parallel-status-', async rootPath => {
+      const credentials = { token: 'worker-parallel-owner', encryption: null };
+      const source = { id: 'source', serverId: 'home', machineId: 'target', rootPath, createdAtMs: 1 };
+      const key = { kind: 'workspace-ref', serverId: 'home', id: source.id };
+      let releaseProjectRows!: () => void;
+      const projectRowsHeld = new Promise<void>(resolve => { releaseProjectRows = resolve; });
+      let policyStarted = false;
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: workerHomeGetData(url) }));
+      vi.spyOn(axios, 'post').mockImplementation(async () => {
+        await projectRowsHeld;
+        return { status: 200, data: { status: 'listed', coverage: 'complete',
+          rows: [{ key, revision: 0, content: { t: 'plain', v: { key, value: source } } }] } };
+      });
+      const admission = createProjectWorkerAdmission({
+        machineId: 'target',
+        admissionDrain: createDaemonAdmissionDrain(),
+        readPolicy: async () => {
+          policyStarted = true;
+          return { status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'stored', metadataVersion: 1 };
+        },
+        readMemory: () => ({ totalBytes: 100, availableBytes: 100 }),
+      });
+      const producer = createProjectWorkerAction({
+        machineId: 'target', serverId: 'home', serverHttpBaseUrl: 'https://home.invalid',
+        credentials, admission, isFiniteExecutionLive: () => true,
+      });
+      const pending = producer({
+        actionId: 'projects.worker.status',
+        input: { workspace: { serverId: 'home', refId: source.id }, destination: { kind: 'machine', machineId: 'target' }, purpose: 'finite' },
+        context: { serverId: 'home' },
+      });
+      try {
+        await vi.waitFor(() => expect(policyStarted).toBe(true));
+      } finally {
+        releaseProjectRows();
+      }
+      expect(await pending).toMatchObject({ eligible: true, explanation: 'eligible' });
+    });
+  });
 });

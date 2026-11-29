@@ -74,6 +74,12 @@ export function createProjectWorkerAction(options: Readonly<{
         const admittedMoveStatus = move && child
           && sameStrictJsonValue(child.input, projectNativeJsonValueForTransport(request))
           && isAdmittedProjectServiceMoveChildInputV1(move, actionId, options.machineId, request);
+        // Host capacity/policy observation is independent of Account graph and sync status reads;
+        // start it concurrently after requester currentness succeeds, while retaining refusal precedence.
+        const eligibilityRead = service
+          ? trace('eligibility', () => options.admission.observeServiceEligibility(request.memoryDemand))
+          : trace('eligibility', () => options.admission.observeFiniteEligibility(request.memoryDemand));
+        void eligibilityRead.catch(() => {});
         // SOURCE already selected the exact copy before review. This admitted
         // child observes host capacity; the exact Start child owns its effect.
         if (!admittedMoveStatus) {
@@ -118,9 +124,7 @@ export function createProjectWorkerAction(options: Readonly<{
               && status.controllerMachineId === targetEdge.controllerMachineId)?.lastCleanSyncAtMs;
           }
         }
-        const observation = service
-          ? await trace('eligibility', () => options.admission.observeServiceEligibility(request.memoryDemand))
-          : await trace('eligibility', () => options.admission.observeFiniteEligibility(request.memoryDemand));
+        const observation = await eligibilityRead;
         if (requesterContext && !await trace('final_currentness', () => requesterContext.isCurrent())) return refused('unavailable');
         if (!observation.eligible) return refused(observation.reason ?? 'unavailable', observation.load, observation.observedMemory);
         return { eligible: true, candidate: { serverId: request.workspace.serverId, machineId: options.machineId },

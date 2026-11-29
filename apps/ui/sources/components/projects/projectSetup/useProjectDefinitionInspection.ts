@@ -29,19 +29,40 @@ export function projectDefinitionInspectionKey(workspace: WorkspaceAddressV1): s
 
 type InspectionStore = SharedSubscriptionStore<WorkspaceAddressV1, ProjectDefinitionInspectionRead | null,
     ProjectDefinitionInspectionRead | null, typeof createProjectManifestActionClient>;
-type InspectionReader = Readonly<{ workspace: WorkspaceAddressV1; store: InspectionStore; retained: boolean;
+type InspectionReader = Readonly<{ workspace: WorkspaceAddressV1; workspaceKey: string; read: ProjectDefinitionInspectRead;
+    serverId: string; accountId: string; store: InspectionStore; retained: boolean;
     bindings: Map<() => void, ServerCredentialAccountScopeBinding>;
     observeSourceSetupPublication(publication: string | null): void; release(): void }>;
 
 // Hook bindings have distinct object lifetimes. Share only their exact credential-backed
 // display identity while demanded; the last consumer or credential mutation evicts it.
-// The Scripts list is the exception: its narrow read (names and files, no author document or
-// per-row resolution) belongs to the Account, not its bearer. It stays as the last-good list
-// until that Account leaves the Home, and a revisit revalidates it by revision so an unchanged
-// checkout resends no body.
-const retainsLastGood = (read: ProjectDefinitionInspectRead) => read.kind === 'scripts';
+// Non-secret list/summary reads (`scripts`, `overview`, `rail`, `services`) belong to the Account,
+// not its bearer. They stay as the last-good view until that Account leaves the Home, and a revisit
+// revalidates by revision so an unchanged checkout resends no body.
+const retainsLastGood = (read: ProjectDefinitionInspectRead) => (
+    read.kind === 'scripts' || read.kind === 'overview' || read.kind === 'rail' || read.kind === 'services'
+);
+const sharesCheckoutSeed = (read: ProjectDefinitionInspectRead) => read.kind === 'scripts' || read.kind === 'overview';
 const readers = new Map<string, InspectionReader>();
 const unqualifiedReaders = new WeakMap<ServerCredentialAccountScopeBinding, Map<string, InspectionReader>>();
+
+function findPeerCheckoutInspection(
+    workspaceKey: string,
+    binding: ServerCredentialAccountScopeBinding,
+    read: ProjectDefinitionInspectRead,
+): ProjectDefinitionInspection | undefined {
+    if (!sharesCheckoutSeed(read)) return undefined;
+    const pool = binding.credentialKey ? readers.values() : unqualifiedReaders.get(binding)?.values();
+    if (!pool) return undefined;
+    for (const candidate of pool) {
+        if (candidate.workspaceKey !== workspaceKey) continue;
+        if (candidate.serverId !== binding.serverId || candidate.accountId !== binding.accountId) continue;
+        if (!sharesCheckoutSeed(candidate.read) || candidate.read.kind === read.kind) continue;
+        const state = candidate.store.getState(candidate.workspace);
+        if (state && 'value' in state) return state.value;
+    }
+    return undefined;
+}
 subscribeHomeCredentialChange((event, { accountLeft }) => {
     for (const [key, reader] of readers) {
         if (!areServerProfileIdentifiersEquivalent(event.serverId, reader.workspace.serverId)) continue;
@@ -52,12 +73,17 @@ subscribeHomeCredentialChange((event, { accountLeft }) => {
     }
 });
 
-function createInspectionStore(read: ProjectDefinitionInspectRead, currentBinding: () => ServerCredentialAccountScopeBinding | undefined): InspectionStore {
+function createInspectionStore(
+    read: ProjectDefinitionInspectRead,
+    currentBinding: () => ServerCredentialAccountScopeBinding | undefined,
+    peerSeed?: Readonly<{ key: string; value: ProjectDefinitionInspection }>,
+): InspectionStore {
     const retained = retainsLastGood(read);
+    let seededFromPeer = Boolean(peerSeed);
     const store: InspectionStore = createSharedSubscriptionStore<WorkspaceAddressV1, ProjectDefinitionInspectionRead | null,
         ProjectDefinitionInspectionRead | null, typeof createProjectManifestActionClient>({
         emptyState: null,
-        createState: () => null,
+        createState: () => peerSeed ? { key: peerSeed.key, value: peerSeed.value, refreshing: true } : null,
         normalizeInput: input => input,
         storeKey: projectDefinitionInspectionKey,
         defaultSnapshotClient: createProjectManifestActionClient,
@@ -69,7 +95,11 @@ function createInspectionStore(read: ProjectDefinitionInspectRead, currentBindin
             const client = snapshotClient({ workspace: input, expectedAccountId: binding.accountId, signal });
             const shown = retained ? store.getState(input) : null;
             const held = shown && 'value' in shown ? shown.value : undefined;
-            const reply = held?.revision ? await client.revalidate(read, held.revision) : await client.inspect(read);
+            const canRevalidate = !seededFromPeer && Boolean(held?.revision);
+            const reply = canRevalidate && held?.revision
+                ? await client.revalidate(read, held.revision)
+                : await client.inspect(read);
+            seededFromPeer = false;
             return current => {
                 if (!binding.isCurrent() && !currentBinding()) return null;
                 if ('unchanged' in reply) {
@@ -168,9 +198,15 @@ function inspectionReader(workspace: WorkspaceAddressV1, binding: ServerCredenti
     let reader = key ? readers.get(key) : unqualified?.get(selectionKey);
     if (!reader && create) {
         const bindings = new Map<() => void, ServerCredentialAccountScopeBinding>();
-        const store = createInspectionStore(read, () => [...bindings.values()].find(current => current.isCurrent()));
+        const peerInspection = findPeerCheckoutInspection(workspaceKey, binding, read);
+        const store = createInspectionStore(
+            read,
+            () => [...bindings.values()].find(current => current.isCurrent()),
+            peerInspection ? { key: workspaceKey, value: peerInspection } : undefined,
+        );
         let sourceSetupPublication: string | null | undefined;
-        const created: InspectionReader = { workspace, bindings, retained,
+        const created: InspectionReader = { workspace, workspaceKey, read,
+            serverId: binding.serverId, accountId: binding.accountId, bindings, retained,
             store,
             observeSourceSetupPublication(publication) {
                 const previous = sourceSetupPublication;

@@ -177,6 +177,17 @@ export function ProjectScriptsBody({
     ? { kind: editor?.key === key ? editor.seed ? 'create' : 'editor' : 'scripts' }
     : { kind: presentation === 'widget' ? 'overview' : 'rail', detectedRows }, [detectedRows, editor?.key, editor?.seed, key, presentation]);
   const { read, retry } = useProjectDefinitionInspection(workspace, binding, selection);
+  const page = presentation === 'page';
+  const currentReadValue = read && read.key === key && 'value' in read ? read.value : null;
+  const inspectedEffective = currentReadValue ? readProjectEffectiveDefinition(currentReadValue) : null;
+  const inspectedManifest = currentReadValue
+    ? (inspectedEffective?.kind === 'available' ? inspectedEffective.value.effectiveManifest : null)
+      ?? (currentReadValue.definition.document?.status === 'valid' ? currentReadValue.definition.document.manifest : null)
+    : null;
+  const hasPortableScripts = Boolean(inspectedManifest && Object.values(inspectedManifest.scripts ?? {})
+    .some(declaration => declaration.execution === 'portable'));
+  // Start worker preference in parallel with projects.inspect on the Scripts page instead of waiting for DeclaredScripts.
+  const workers = useWorkspaceWorkerPreference(workspace, { enabled: page || hasPortableScripts });
   const definition = read && 'value' in read ? read.value.definition : null;
   // Refresh retains its old definition; do not replay those pre-save bytes into the editor.
   const editorDefinition = React.useMemo(() => definition && editor?.key === key
@@ -206,7 +217,6 @@ export function ProjectScriptsBody({
   const router = useRouter();
   // Workers settings open in place, like the editor: Scripts › Workers and Run on › Worker settings….
   const [workersKey, setWorkersKey] = React.useState<string | null>(null);
-  const page = presentation === 'page';
   const glance = presentation === 'widget';
   const phone = useDeviceType() === 'phone';
   // On a phone the held setup review is a page of its own (lab SETUPp); the choice made there survives Back.
@@ -325,6 +335,7 @@ export function ProjectScriptsBody({
         inspection={read.value}
         binding={binding}
         controller={controller}
+        workers={workers}
         page={page}
         glance={glance}
         testID={testID}
@@ -410,6 +421,7 @@ export function ProjectScriptsContent(
     /** The Account reading this checkout; names a shared setup's Source. Absent in the dev specimen. */
     binding?: ServerCredentialAccountScopeBinding | null;
     controller: ScriptsController;
+    workers?: ReturnType<typeof useWorkspaceWorkerPreference>;
     page: boolean;
     /** The Overview widget: scripts as glance rows (name and status), not the runnable sheet. */
     glance?: boolean;
@@ -545,6 +557,7 @@ function DeclaredScripts(
     binding?: ServerCredentialAccountScopeBinding | null;
     inspection: ProjectDefinitionInspection;
     controller: ScriptsController;
+    workers?: ReturnType<typeof useWorkspaceWorkerPreference>;
     page: boolean;
     glance?: boolean;
     testID: string;
@@ -568,8 +581,11 @@ function DeclaredScripts(
   const scripts = Object.entries(props.manifest.scripts ?? {});
   const hasPortable = scripts.some(([, declaration]) => declaration.execution === 'portable');
   // One read of the checkout's worker preference serves the Workers row and every Run on check.
-  // The page also shows the one setting agents have (Scripts › Agents), so it always reads it.
-  const workers = useWorkspaceWorkerPreference(props.workspace, { enabled: hasPortable || props.page });
+  // ProjectScriptsBody hoists this read so it overlaps projects.inspect; keep a local fallback for direct renders.
+  const localWorkers = useWorkspaceWorkerPreference(props.workspace, {
+    enabled: !props.workers && (hasPortable || props.page),
+  });
+  const workers = props.workers ?? localWorkers;
   const preference = workers.state.kind === 'ready' ? workers.state.value.preference : null;
   const hasSetup =
     (props.manifest.workspace?.setup?.length ?? 0) > 0 ||

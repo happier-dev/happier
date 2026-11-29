@@ -84,6 +84,8 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
   createRequestKey: () => string;
   /** Captured original Account Home; hosted principals cannot borrow an ambient wake path. */
   homeId?: string;
+  /** Optional caller hint: skips the full `machines.managed.list` wake scan when the candidate is already an online non-managed Machine. */
+  isCandidateOnlineNonManagedMachine?: (machineId: string) => boolean;
 }>): Promise<{ ok: true; machineId: string } | ActionExecuteFailure> {
   const { actionId, context } = args;
   const parsed = PROJECT_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(args.input);
@@ -103,10 +105,24 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
     const inspectionRead = executeRead('projects.inspect', { workspace, read: { kind: 'placement' } });
     const address = { serverId: workspace.serverId, refId: workspace.workspaceId };
     const preferenceRead = executeRead('projects.worker.preferences.get', { workspace: address });
+    const invocationPoolId = context.executionRunTargetMachineId
+      && choice?.kind === 'workers' && choice.destination.kind === 'pool'
+      && choice.destination.selection === 'automatic'
+      ? choice.destination.poolId : undefined;
+    const poolRead = invocationPoolId ? executeRead('machines.pools.get', { poolId: invocationPoolId }) : undefined;
+    const explicitWorkerMachineId = choice?.kind === 'workers' && choice.destination.kind === 'machine'
+      ? choice.destination.machineId : undefined;
+    const staticPrimaryOnly = ('execution' in parsed.data && parsed.data.execution === 'primary')
+      || (actionId === 'projects.script.run' && (parsed.data as AdmittedActionInputById['projects.script.run']).selection.kind === 'native');
+    const managedListRead = args.homeId && explicitWorkerMachineId && !staticPrimaryOnly
+      && !args.isCandidateOnlineNonManagedMachine?.(explicitWorkerMachineId)
+      ? executeRead('machines.managed.list', { homeId: args.homeId }) : undefined;
     // These independent reads share this invocation's captured authority. SOURCE
-    // validation still owns refusal precedence; observe an early Home rejection
-    // until that validation decides whether its result is needed below.
+    // validation still owns refusal precedence; observe early Home rejections
+    // until that validation decides whether their results are needed below.
     void preferenceRead.catch(() => {});
+    void poolRead?.catch(() => {});
+    void managedListRead?.catch(() => {});
     const inspection = await inspectionRead;
     if (!inspection.ok) return inspection;
     const opened = ProjectDefinitionInspectOutputSchema.safeParse(inspection.result);
@@ -135,14 +151,12 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
     const execution = actionId === 'projects.compute.exec' ? ('execution' in parsed.data ? parsed.data.execution ?? 'portable' : 'portable')
       : named?.execution ?? 'primary';
     let acceptedMachineMatchesInvocationPool = false;
-    if (context.executionRunTargetMachineId
-      && choice?.kind === 'workers' && choice.destination.kind === 'pool'
-      && choice.destination.selection === 'automatic') {
-      const poolRead = await executeRead('machines.pools.get', { poolId: choice.destination.poolId });
-      if (poolRead.ok) {
-        const view = MachinePoolViewV1Schema.safeParse(poolRead.result);
+    if (invocationPoolId && poolRead) {
+      const poolResult = await poolRead;
+      if (poolResult.ok) {
+        const view = MachinePoolViewV1Schema.safeParse(poolResult.result);
         acceptedMachineMatchesInvocationPool = view.success
-          && view.data.pool.id === choice.destination.poolId
+          && view.data.pool.id === invocationPoolId
           && view.data.pool.members.some(member =>
             member.machineId === context.executionRunTargetMachineId
             && member.enabled
@@ -174,8 +188,8 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
         if (candidate.data.kind !== 'resolved') return workerRefusal(candidate.data.reason);
         machineId = candidate.data.machineId;
       } else {
-        if (args.homeId) {
-          const inventory = await executeRead('machines.managed.list', { homeId: args.homeId });
+        if (args.homeId && !args.isCandidateOnlineNonManagedMachine?.(destination.machineId)) {
+          const inventory = await (managedListRead ?? executeRead('machines.managed.list', { homeId: args.homeId }));
           if (inventory.ok) {
             const rows = ManagedMachineActionOutputSchemasV1['machines.managed.list'].safeParse(inventory.result);
             if (!rows.success) return failure('invalid_action_output');

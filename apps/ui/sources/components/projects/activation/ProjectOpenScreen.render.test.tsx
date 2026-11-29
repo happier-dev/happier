@@ -325,6 +325,28 @@ describe('Project Open rendered choices', () => {
         expect(listReads).toBe(1);
     });
 
+    it('skips redundant remote draft re-hydration when the draft was just seeded in memory via seedAndOpenProjectDraft (F5)', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000089';
+        const scope = { serverId: 'home', accountId: 'account' };
+        const exactReads: unknown[] = [];
+        await seedOpenDraft('00000000-0000-4000-8000-000000000081', scope, {
+            read: async address => { exactReads.push(address); return { status: 'absent' }; },
+        });
+        const { seedAndOpenProjectDraft } = await import('./projectOpenDraftSeed');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const seededOk = await seedAndOpenProjectDraft({
+            selection: { serverId: 'home', machineId: 'machine', source: { kind: 'folder', path: '/home/coder/repo' }, materialization: { kind: 'attach' } },
+            lifetime,
+            randomUUID: () => draftId,
+            navigate: () => {},
+        });
+        expect(seededOk).toBe(true);
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId: 'home' }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
+        expect(exactReads).toEqual([]);
+    });
+
     it('keeps the chooser resolving until a newly selected draft read settles', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const nextDraftId = '00000000-0000-4000-8000-000000000082';

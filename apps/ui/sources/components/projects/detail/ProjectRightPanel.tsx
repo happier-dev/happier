@@ -86,6 +86,22 @@ const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({
     localId: '',
 });
 
+const PROJECT_RIGHT_PANEL_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'resourcesById',
+] as const);
+const PROJECT_RIGHT_PANEL_PLUGIN_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'actionsById',
+    'resourcesById',
+] as const);
+const PROJECT_RIGHT_PANEL_BROWSER_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'familiesById.pluginBrowser',
+    'actionsById',
+    'resourcesById',
+] as const);
+
 export type ProjectRightPanelProps = Readonly<{
     workspaceRef: WorkspaceRefV1;
     scopeId: string;
@@ -164,9 +180,20 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
     [controller.checkoutWorkspace, projectRowsStatus, props.scopeId, viewerScope]);
     const terminalTabAvailable = terminal.available && checkoutTerminalAvailable;
 
+    const pluginTabSelected = scopeState.selectedDestination?.kind === 'plugin'
+        || scopeState.activeTabId?.startsWith('plugin:') === true;
+    const browserTabSelected = !pluginTabSelected && (
+        scopeState.activeTabId === 'browser'
+        || (scopeState.selectedDestination?.kind === 'builtin' && scopeState.selectedDestination.id === 'browser')
+    );
     const pluginProjection = useScopedPluginUiProjection({
         machineId: props.workspaceRef.machineId,
         serverId: props.workspaceRef.serverId,
+        sections: browserTabSelected
+            ? PROJECT_RIGHT_PANEL_BROWSER_PROJECTION_SECTIONS
+            : pluginTabSelected
+                ? PROJECT_RIGHT_PANEL_PLUGIN_PROJECTION_SECTIONS
+                : PROJECT_RIGHT_PANEL_PROJECTION_SECTIONS,
     });
     const pluginRightSidebarPlacements = React.useMemo(() => (
         pluginProjection.pluginUiProjection

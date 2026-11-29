@@ -10,7 +10,13 @@ import type { ProjectWorkerCopyRetireInputV1 } from '@happier-dev/protocol/actio
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { ProjectWorkerDependencyV1Schema, type ProjectWorkerDependencyV1 } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { getWorkspaceSyncCommittedCopyPreview, listWorkspaceSyncStatuses, type WorkspaceSyncCommittedCopyReviewResult } from '@/sync/ops/workspaceSync';
+import { getWorkspaceSyncCommittedCopyPreview, type WorkspaceSyncCommittedCopyReviewResult } from '@/sync/ops/workspaceSync';
+import {
+  getWorkspaceSyncStatusSnapshot,
+  hasLiveWorkspaceSyncStatusSubscriber,
+  refreshWorkspaceSyncStatuses,
+  type WorkspaceSyncStatusScope,
+} from '@/sync/domains/sessionHandoff/workspaceSyncStatusStore';
 import { presentWorkspaceSyncFailure } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/executor/types';
@@ -94,26 +100,46 @@ export function useMachineFreshCopies(serverId: string, machineId: string) {
           && !rawCopies.some(copy => copy.relationship.relationshipId === value.notice.relationshipId)).map(value => value.copy)
       : [];
     const observedCopies = [...rawCopies, ...retainedCopies];
+    const unknownCopyIds = new Set(
+      scopedNotices?.key === key && scopedNotices.lifetime === lifetime
+        ? [...scopedNotices.values.values()].filter(value => value.notice.filesUnknown).map(value => value.copy.relationship.relationshipId)
+        : [],
+    );
+    const previewCopies = observedCopies.filter(copy => unknownCopyIds.has(copy.relationship.relationshipId));
+    const statusScopes: WorkspaceSyncStatusScope[] = observedCopies.map(copy => ({
+      serverId,
+      controllerMachineId: copy.relationship.controllerMachineId,
+      relationshipId: copy.relationship.relationshipId,
+    }));
+    const scopesToRefresh = readToken > 0
+      ? statusScopes
+      : statusScopes.filter(scope => !hasLiveWorkspaceSyncStatusSubscriber(scope));
     const observation = new AbortController();
     const abort = () => observation.abort();
     lifetime.signal.addEventListener('abort', abort, { once: true });
     void (async () => {
-      // One status census per controller; committed root inspection uses the exact-copy read Action.
-      const controllers = [...new Set(observedCopies.map(copy => copy.relationship.controllerMachineId))];
-      const [statusResults, previews] = await Promise.all([
-        Promise.allSettled(controllers.map(controllerMachineId => listWorkspaceSyncStatuses({ serverId, controllerMachineId, signal: observation.signal }))),
-        Promise.allSettled(observedCopies.map(copy => reviewCopy(copy, observation.signal))),
+      // Reuse canonical workspaceSyncStatusStore (coalescing per controller) and avoid eager N-copy
+      // disk-walk previews on mount; preview runs lazily on Remove with files or filesUnknown recovery.
+      const [, previews] = await Promise.all([
+        scopesToRefresh.length > 0 ? refreshWorkspaceSyncStatuses(scopesToRefresh).catch(() => undefined) : Promise.resolve(),
+        Promise.allSettled(previewCopies.map(copy => reviewCopy(copy, observation.signal))),
       ]);
       if (observation.signal.aborted || !binding.isCurrent()) return;
+      const previewByRelationshipId = new Map<string, WorkspaceSyncCommittedCopyReviewResult | null>();
+      previewCopies.forEach((copy, index) => {
+        const preview = previews[index];
+        previewByRelationshipId.set(copy.relationship.relationshipId, preview?.status === 'fulfilled' ? preview.value : null);
+      });
       const values = new Map<MachineFreshCopyRow['relationship'], CopyFacts>();
       observedCopies.forEach((copy, index) => {
-        const statusResult = statusResults[controllers.indexOf(copy.relationship.controllerMachineId)];
-        const status = statusResult?.status === 'fulfilled' ? statusResult.value.find(status =>
-          status.relationshipId === copy.relationship.relationshipId && status.controllerMachineId === copy.relationship.controllerMachineId) : null;
-        const preview = previews[index];
-        const review = preview?.status === 'fulfilled' ? preview.value : null;
-        values.set(copy.relationship, { lastCleanSyncAtMs: status?.lastCleanSyncAtMs ?? null,
-          sizeBytes: review?.ok ? review.preview.sizeBytes ?? null : null, review });
+        const snapshot = getWorkspaceSyncStatusSnapshot(statusScopes[index]!);
+        const status = snapshot.phase === 'ready' ? snapshot.status : null;
+        const review = previewByRelationshipId.get(copy.relationship.relationshipId) ?? null;
+        values.set(copy.relationship, {
+          lastCleanSyncAtMs: status?.lastCleanSyncAtMs ?? null,
+          sizeBytes: review?.ok ? review.preview.sizeBytes ?? null : null,
+          review,
+        });
       });
       setFacts({ key, values });
       const currentNotices = noticesRef.current;

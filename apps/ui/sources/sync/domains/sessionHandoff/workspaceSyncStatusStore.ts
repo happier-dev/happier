@@ -5,6 +5,8 @@ import { getWorkspaceSyncStatus, listWorkspaceSyncStatusSnapshot, watchWorkspace
 import type { WorkspaceSyncStatusWatchSnapshotV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isMachineRpcTimeoutError } from '@happier-dev/protocol/rpcErrors';
 import { createSharedSubscriptionStore } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { invalidateWorkspaceSyncConflicts } from './workspaceSyncConflictStore';
 
 export type WorkspaceSyncStatusScope = Readonly<{
@@ -164,7 +166,50 @@ function controllerKeyFor(scope: Pick<WorkspaceSyncStatusScope, 'serverId' | 'co
     return JSON.stringify([scope.serverId ?? null, scope.controllerMachineId]);
 }
 
+let homeCredentialChangeSubscribed = false;
+
+function clearEntriesForDepartedHome(serverId: string): void {
+    for (const [entryKey, entry] of [...entries.entries()]) {
+        const matchesServer = !entry.scope.serverId
+            || areServerProfileIdentifiersEquivalent(serverId, entry.scope.serverId);
+        if (!matchesServer) continue;
+        const controllerKey = controllerKeyFor(entry.scope);
+        const currentRead = controllerReads.get(controllerKey);
+        if (currentRead) {
+            currentRead.invalidated = true;
+            controllerReads.delete(controllerKey);
+            currentRead.controller.abort();
+        }
+        const observation = statusObservations.get(controllerKey);
+        if (observation) {
+            pauseStatusObservation(observation);
+            statusObservations.delete(controllerKey);
+        }
+        seededControllerRevisions.delete(controllerKey);
+        controllerWatches.invalidate({
+            serverId: entry.scope.serverId ?? null,
+            controllerMachineId: entry.scope.controllerMachineId,
+        });
+        entry.admissionGeneration += 1;
+        entry.requestController?.abort();
+        entry.requestController = null;
+        entry.inFlight = null;
+        publish(entry, IDLE_SNAPSHOT);
+        entries.delete(entryKey);
+    }
+}
+
+function ensureHomeCredentialChangeSubscription(): void {
+    if (homeCredentialChangeSubscribed) return;
+    homeCredentialChangeSubscribed = true;
+    subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        clearEntriesForDepartedHome(event.serverId);
+    });
+}
+
 function entryFor(scope: WorkspaceSyncStatusScope): Entry {
+    ensureHomeCredentialChangeSubscription();
     const key = keyFor(scope);
     const existing = entries.get(key);
     if (existing) return existing;
@@ -194,6 +239,12 @@ function publish(entry: Entry, snapshot: WorkspaceSyncStatusSnapshot): void {
 
 export function getWorkspaceSyncStatusSnapshot(scope: WorkspaceSyncStatusScope): WorkspaceSyncStatusSnapshot {
     return entryFor(scope).snapshot;
+}
+
+/** Whether a mounted subscriber is actively keeping this scope's ready status current. */
+export function hasLiveWorkspaceSyncStatusSubscriber(scope: WorkspaceSyncStatusScope): boolean {
+    const existing = entries.get(keyFor(scope));
+    return Boolean(existing && existing.listeners.size > 0 && existing.snapshot.phase === 'ready');
 }
 
 function attachStatusSubscriber(scope: WorkspaceSyncStatusScope, listener: () => void, startImmediately: boolean): () => void {

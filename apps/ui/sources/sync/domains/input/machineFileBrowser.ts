@@ -35,6 +35,10 @@ type ListMachineFileBrowserDirectoryEntriesResult =
 type CachedDirectoryEntries = Readonly<{
     entries: MachineFileBrowserEntry[];
     truncated: boolean;
+    machineId: string;
+    serverId: string;
+    directoryPath: string;
+    workspaceScopeKey?: string;
 }>;
 
 const rootsCache = new Map<string, MachineFileBrowserRoot[]>();
@@ -62,7 +66,27 @@ function getRootsCacheKey(machineId: string, serverId?: string | null): string {
     return `${serverId ?? ''}:${machineId}`;
 }
 
-function getDirectoryCacheKey(machineId: string, directoryPath: string, includeFiles: boolean, serverId?: string | null): string {
+function getManagedWorkspaceScopeKey(workspace: ManagedWorkspaceLocatorV2): string {
+    return JSON.stringify([
+        'managed',
+        workspace.serverId,
+        workspace.managedId,
+        workspace.controller.machineId,
+        workspace.controller.installationId,
+        workspace.rootPath,
+    ]);
+}
+
+function getDirectoryCacheKey(
+    machineId: string,
+    directoryPath: string,
+    includeFiles: boolean,
+    serverId?: string | null,
+    workspace?: ManagedWorkspaceLocatorV2,
+): string {
+    if (workspace) {
+        return `managed:${getManagedWorkspaceScopeKey(workspace)}:${includeFiles ? 'all' : 'dirs'}:${directoryPath}`;
+    }
     return `${serverId ?? ''}:${machineId}:${includeFiles ? 'all' : 'dirs'}:${directoryPath}`;
 }
 
@@ -100,37 +124,71 @@ export function clearCachedMachineFileBrowserRoots(input: { machineId: string; s
 
 export function getCachedMachineFileBrowserEntries(input: {
     machineId: string;
+    workspace?: ManagedWorkspaceLocatorV2;
     directoryPath: string;
     includeFiles?: boolean;
     serverId?: string | null;
 }): MachineFileBrowserEntry[] | null {
-    const key = getDirectoryCacheKey(input.machineId, input.directoryPath, input.includeFiles !== false, input.serverId);
+    const serverId = input.workspace?.serverId ?? input.serverId;
+    const key = getDirectoryCacheKey(input.machineId, input.directoryPath, input.includeFiles !== false, serverId, input.workspace);
     const cached = directoryEntriesCache.get(key);
     return cached ? cached.entries.slice() : null;
 }
 
 export function getCachedMachineFileBrowserDirectoryMetadata(input: {
     machineId: string;
+    workspace?: ManagedWorkspaceLocatorV2;
     directoryPath: string;
     includeFiles?: boolean;
     serverId?: string | null;
 }): Readonly<{ truncated: boolean }> | null {
-    const key = getDirectoryCacheKey(input.machineId, input.directoryPath, input.includeFiles !== false, input.serverId);
+    const serverId = input.workspace?.serverId ?? input.serverId;
+    const key = getDirectoryCacheKey(input.machineId, input.directoryPath, input.includeFiles !== false, serverId, input.workspace);
     const cached = directoryEntriesCache.get(key);
     return cached ? { truncated: cached.truncated } : null;
 }
 
 export function clearCachedMachineFileBrowserEntries(input: {
     machineId: string;
+    workspace?: ManagedWorkspaceLocatorV2;
     directoryPath?: string | null;
     serverId?: string | null;
 }): void {
-    const serverPrefix = typeof input.serverId === 'string' || input.serverId === null ? `${input.serverId ?? ''}:${input.machineId}:` : null;
     const directoryPath = typeof input.directoryPath === 'string' ? input.directoryPath : null;
+    if (input.workspace) {
+        const workspacePrefix = `managed:${getManagedWorkspaceScopeKey(input.workspace)}:`;
+        for (const key of [...directoryEntriesCache.keys()]) {
+            if (key.startsWith(workspacePrefix) && (directoryPath == null || key.endsWith(`:${directoryPath}`))) {
+                directoryEntriesCache.delete(key);
+            }
+        }
+        for (const key of [...directoryWarmInFlight.keys()]) {
+            if (key.startsWith(workspacePrefix) && (directoryPath == null || key.endsWith(`:${directoryPath}`))) {
+                directoryWarmInFlight.delete(key);
+            }
+        }
+        return;
+    }
+
+    const hasServerScope = typeof input.serverId === 'string' || input.serverId === null;
+    const expectedServerId = input.serverId ?? '';
+    const serverPrefix = hasServerScope ? `${expectedServerId}:${input.machineId}:` : null;
+    const matchesManagedKey = (key: string): boolean => {
+        if (!key.startsWith('managed:')) return false;
+        const entry = directoryEntriesCache.get(key);
+        if (entry) {
+            return entry.machineId === input.machineId && (!hasServerScope || entry.serverId === expectedServerId);
+        }
+        return key.includes(JSON.stringify(input.machineId)) && (!hasServerScope || key.includes(JSON.stringify(expectedServerId)));
+    };
+    const matchesScope = (key: string): boolean => (
+        (serverPrefix ? key.startsWith(serverPrefix) : readMachineIdFromDirectoryCacheKey(key) === input.machineId)
+        || matchesManagedKey(key)
+    );
+
     if (directoryPath != null) {
         for (const key of [...directoryEntriesCache.keys()]) {
-            const matchesScope = serverPrefix ? key.startsWith(serverPrefix) : readMachineIdFromDirectoryCacheKey(key) === input.machineId;
-            if (matchesScope && key.endsWith(`:${directoryPath}`)) {
+            if (matchesScope(key) && key.endsWith(`:${directoryPath}`)) {
                 directoryEntriesCache.delete(key);
                 directoryWarmInFlight.delete(key);
             }
@@ -138,15 +196,13 @@ export function clearCachedMachineFileBrowserEntries(input: {
         return;
     }
 
-    for (const key of directoryEntriesCache.keys()) {
-        const matchesScope = serverPrefix ? key.startsWith(serverPrefix) : readMachineIdFromDirectoryCacheKey(key) === input.machineId;
-        if (matchesScope) {
+    for (const key of [...directoryEntriesCache.keys()]) {
+        if (matchesScope(key)) {
             directoryEntriesCache.delete(key);
         }
     }
-    for (const key of directoryWarmInFlight.keys()) {
-        const matchesScope = serverPrefix ? key.startsWith(serverPrefix) : readMachineIdFromDirectoryCacheKey(key) === input.machineId;
-        if (matchesScope) {
+    for (const key of [...directoryWarmInFlight.keys()]) {
+        if (matchesScope(key)) {
             directoryWarmInFlight.delete(key);
         }
     }
@@ -162,17 +218,23 @@ function setCachedMachineFileBrowserRoots(input: {
 
 function setCachedMachineFileBrowserEntries(input: {
     machineId: string;
+    workspace?: ManagedWorkspaceLocatorV2;
     directoryPath: string;
     includeFiles: boolean;
     serverId?: string | null;
     entries: MachineFileBrowserEntry[];
     truncated: boolean;
 }): void {
+    const serverId = input.workspace?.serverId ?? input.serverId;
     directoryEntriesCache.set(
-        getDirectoryCacheKey(input.machineId, input.directoryPath, input.includeFiles, input.serverId),
+        getDirectoryCacheKey(input.machineId, input.directoryPath, input.includeFiles, serverId, input.workspace),
         {
             entries: input.entries.slice(),
             truncated: input.truncated,
+            machineId: input.workspace?.controller.machineId ?? input.machineId,
+            serverId: serverId ?? '',
+            directoryPath: input.directoryPath,
+            ...(input.workspace ? { workspaceScopeKey: getManagedWorkspaceScopeKey(input.workspace) } : {}),
         },
     );
 }
@@ -263,33 +325,34 @@ export async function listMachineFileBrowserDirectoryEntries(input: {
         } satisfies MachineFileBrowserEntry];
     }));
 
-    if (!input.workspace) {
-        setCachedMachineFileBrowserEntries({
-            machineId: input.machineId,
-            serverId,
-            directoryPath: input.directoryPath,
-            includeFiles: input.includeFiles,
-            entries,
-            truncated: response.truncated === true,
-        });
-    }
+    setCachedMachineFileBrowserEntries({
+        machineId: input.machineId,
+        workspace: input.workspace,
+        serverId,
+        directoryPath: input.directoryPath,
+        includeFiles: input.includeFiles,
+        entries,
+        truncated: response.truncated === true,
+    });
     return { ok: true, entries, truncated: response.truncated === true };
 }
 
 export async function warmMachineFileBrowserDirectoryCache(input: {
     machineId: string;
+    workspace?: ManagedWorkspaceLocatorV2;
     directoryPath: string;
     includeFiles: boolean;
     serverId?: string | null;
     signal?: AbortSignal;
     callerContext?: ActionExecutorContext;
 }): Promise<ListMachineFileBrowserDirectoryEntriesResult> {
+    const serverId = input.workspace?.serverId ?? input.serverId;
     const cachedEntries = getCachedMachineFileBrowserEntries(input);
     const cachedMetadata = getCachedMachineFileBrowserDirectoryMetadata(input);
     if (cachedEntries) {
         return { ok: true, entries: cachedEntries, truncated: cachedMetadata?.truncated === true };
     }
 
-    const key = getDirectoryCacheKey(input.machineId, input.directoryPath, input.includeFiles, input.serverId);
+    const key = getDirectoryCacheKey(input.machineId, input.directoryPath, input.includeFiles, serverId, input.workspace);
     return await warmInFlight(directoryWarmInFlight, key, signal => listMachineFileBrowserDirectoryEntries({ ...input, signal }), input.signal);
 }

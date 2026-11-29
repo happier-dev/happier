@@ -413,6 +413,21 @@ function getInventoryReader(serverId: string, accountId: string, homeId: string,
                     machines: full.entry.machines.filter(machine => isCurrentManagedSandboxOnControllerV1(machine, sandboxController)) } };
             }
         }
+        if (managedId && !retained) {
+            const fullKey = inventoryKey(serverId, accountId, homeId, undefined, true);
+            const fullReader = inventories.get(fullKey);
+            const full = fullReader?.isCurrent() ? { entry: fullReader.get(), observedChange: fullReader.getObservedChange() }
+                : lifetime?.isCurrent() ? demand.retained.get(lifetime)?.get(fullKey) : undefined;
+            const machine = full?.entry.status === 'ready' && full.observedChange === readHomeChange()
+                ? full.entry.machines.find(candidate => candidate.id === managedId) : undefined;
+            if (machine && full) {
+                // Reuse held full inventory for single-managedId lookups under the same Account scope.
+                retained = {
+                    entry: { ...full.entry, managedId, enrolledMachineId, includeArchived, machines: [machine] },
+                    observedChange: full.observedChange,
+                };
+            }
+        }
         // Reuse a settled observation only when it includes the latest Home change.
         const admitted = retained?.entry.status === 'ready' && retained.observedChange === readHomeChange();
         reader = createInventoryReader(serverId, accountId, homeId, managedId, includeArchived, executeAction,

@@ -16,6 +16,13 @@ import { Modal } from '@/modal';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import {
+  getWorkspaceSyncStatusSnapshot,
+  resetWorkspaceSyncStatusStoreForTests,
+  setWorkspaceSyncStatus,
+  subscribeWorkspaceSyncStatus,
+} from '@/sync/domains/sessionHandoff/workspaceSyncStatusStore';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
@@ -34,6 +41,7 @@ const { useMachineFreshCopies } = await import('./useMachineFreshCopies');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 let serverId: string;
 beforeEach(async () => {
+  resetWorkspaceSyncStatusStoreForTests();
   await homes.reset(); await loadSyncSingletonForTests(); rpc.machine.mockReset();
   serverId = await homes.addHome({ name: 'Copies', serverUrl: 'https://fresh-copies.test', serverIdentityId: 'srv_fresh_copies',
     accountId: 'owner', currentAccount: true });
@@ -127,15 +135,127 @@ describe('Machine fresh-copy model', () => {
       expect(rpc.machine.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT)).toHaveLength(0);
     } finally { await hook.unmount(); }
   });
-  it('reads only bound worker targets and exposes actual clean time and measured zero bytes', async () => {
-    await seed(); answerFacts();
+  it('reads only bound worker targets, skips eager disk-walk previews on mount, and reuses canonical workspaceSyncStatusStore (F10)', async () => {
+    const { relationship } = await seed(); answerFacts();
     const hook = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
     expect(hook.getCurrent().copies).toHaveLength(1);
     expect(hook.getCurrent().copies?.[0]).toHaveProperty('lastCleanSyncAtMs');
     await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]).toMatchObject({
-      source: { id: 'source' }, target: { id: 'target' }, lastCleanSyncAtMs: 1234, sizeBytes: 0,
+      source: { id: 'source' }, target: { id: 'target' }, lastCleanSyncAtMs: 1234, sizeBytes: null, review: null,
     }));
+    // Zero eager committed-copy disk-walk RPCs on mount (preview runs lazily on Remove with files).
+    expect(rpc.machine.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT)).toHaveLength(0);
     await hook.unmount();
+
+    // When a live subscriber keeps workspaceSyncStatusStore ready, mounting reuses it with 0 list RPCs.
+    const statusScope = { serverId, controllerMachineId: relationship.controllerMachineId, relationshipId: relationship.relationshipId };
+    rpc.machine.mockClear();
+    rpc.machine.mockImplementation(async ({ method }: { method: string }) => {
+      if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_WATCH) return { changed: false };
+      throw new Error(`unexpected_rpc:${method}`);
+    });
+    setWorkspaceSyncStatus(statusScope, {
+      relationshipId: relationship.relationshipId,
+      controllerMachineId: relationship.controllerMachineId,
+      state: 'watching',
+      alphaPath: '/worker/project',
+      betaPath: '/source/project',
+      mode: 'keep_synced',
+      endpointStates: {
+        alpha: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
+        beta: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
+      },
+      conflictCount: 0,
+      lastCycleObservedAtMs: 9999,
+      lastCleanSyncAtMs: 5678,
+    });
+    const unsubscribeLive = subscribeWorkspaceSyncStatus(statusScope, () => {});
+    const warm = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
+    try {
+      await waitForHomeGovernance(() => expect(warm.getCurrent().copies?.[0]?.lastCleanSyncAtMs).toBe(5678));
+      expect(rpc.machine.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST)).toHaveLength(0);
+      expect(rpc.machine.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT)).toHaveLength(0);
+    } finally {
+      await warm.unmount();
+      unsubscribeLive();
+    }
+  });
+
+  it('re-fetches fresh status on unmount and remount when no live subscriber keeps workspaceSyncStatusStore current (F10)', async () => {
+    await seed();
+    answerFacts(1234);
+    const first = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
+    try {
+      await waitForHomeGovernance(() => expect(first.getCurrent().copies?.[0]?.lastCleanSyncAtMs).toBe(1234));
+    } finally {
+      await first.unmount();
+    }
+
+    // Without a live subscriber, remounting must fetch fresh status from the daemon instead of reading stale lastCleanSyncAtMs.
+    rpc.machine.mockClear();
+    answerFacts(9876);
+    const second = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
+    try {
+      await waitForHomeGovernance(() => expect(second.getCurrent().copies?.[0]?.lastCleanSyncAtMs).toBe(9876));
+      expect(rpc.machine.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST)).toHaveLength(1);
+    } finally {
+      await second.unmount();
+    }
+  });
+
+  it('returns null lastCleanSyncAtMs when refresh fails instead of substituting a previous status (F10)', async () => {
+    await seed();
+    answerFacts(1234);
+    const hook = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
+    try {
+      await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.lastCleanSyncAtMs).toBe(1234));
+      rpc.machine.mockImplementation(async ({ method }: { method: string }) => {
+        if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) {
+          throw new Error('daemon_unreachable');
+        }
+        throw new Error(`unexpected_rpc:${method}`);
+      });
+      await act(async () => { hook.getCurrent().refresh(); });
+      await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.lastCleanSyncAtMs).toBeNull());
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  it('clears workspaceSyncStatusStore entries for a Home when the Account leaves (F10)', async () => {
+    const { relationship } = await seed();
+    const statusScope = { serverId, controllerMachineId: relationship.controllerMachineId, relationshipId: relationship.relationshipId };
+    const otherHomeScope = { serverId: 'other-home', controllerMachineId: 'other-controller', relationshipId: 'other-copy' };
+    setWorkspaceSyncStatus(statusScope, {
+      relationshipId: relationship.relationshipId,
+      controllerMachineId: relationship.controllerMachineId,
+      state: 'watching',
+      alphaPath: '/worker/project',
+      betaPath: '/source/project',
+      mode: 'keep_synced',
+      endpointStates: { alpha: null, beta: null },
+      conflictCount: 0,
+      lastCycleObservedAtMs: 9999,
+      lastCleanSyncAtMs: 4321,
+    });
+    setWorkspaceSyncStatus(otherHomeScope, {
+      relationshipId: otherHomeScope.relationshipId,
+      controllerMachineId: otherHomeScope.controllerMachineId,
+      state: 'watching',
+      alphaPath: '/other/alpha',
+      betaPath: '/other/beta',
+      mode: 'keep_synced',
+      endpointStates: { alpha: null, beta: null },
+      conflictCount: 0,
+      lastCycleObservedAtMs: 9999,
+      lastCleanSyncAtMs: 7777,
+    });
+    expect(getWorkspaceSyncStatusSnapshot(statusScope).status?.lastCleanSyncAtMs).toBe(4321);
+
+    await TokenStorage.removeCredentialsForServerUrl('https://fresh-copies.test', { serverId });
+
+    expect(getWorkspaceSyncStatusSnapshot(statusScope)).toEqual({ phase: 'idle', status: null, error: null });
+    expect(getWorkspaceSyncStatusSnapshot(otherHomeScope).status?.lastCleanSyncAtMs).toBe(7777);
   });
 
   it('keeps unavailable distinct from empty and never substitutes last checked or guessed size', async () => {
@@ -170,7 +290,7 @@ describe('Machine fresh-copy model', () => {
     rpc.machine.mockImplementation(async input => input.method === 'projects.worker.copy.retire'
       ? { status: 'retired' } : await readFacts(input));
     const hook = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
-    await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.review?.ok).toBe(true));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.lastCleanSyncAtMs).toBe(1234));
     const factReads = () => rpc.machine.mock.calls.filter(([input]) =>
       input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST
       || input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT).length;
@@ -250,7 +370,7 @@ describe('Machine fresh-copy model', () => {
     const answers: Array<(confirmed: boolean) => void> = [];
     const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
     const hook = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
-    await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.review?.ok).toBe(true));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.lastCleanSyncAtMs).toBe(1234));
     let pending: Promise<void> | null = null;
     try {
       await act(async () => { pending = hook.getCurrent().remove(hook.getCurrent().copies![0]!); });
@@ -281,9 +401,8 @@ describe('Machine fresh-copy model', () => {
     await waiveRetirement();
     const readFacts = rpc.machine.getMockImplementation()!;
     const hook = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
-    await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.review).toMatchObject({
-      ok: true, preview: { rootFingerprint: 'a'.repeat(64) },
-    }));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.lastCleanSyncAtMs).toBe(1234));
+    expect(rpc.machine.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT)).toHaveLength(0);
     rpc.machine.mockImplementation(async input => input.method === 'projects.worker.copy.retire'
       ? { status: 'retired' } : input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT
         ? { ok: true, preview: { targetMachineId: 'worker', workspaceRefId: 'target', rootFingerprint: 'b'.repeat(64), sizeBytes: 42 } }
@@ -328,7 +447,7 @@ describe('Machine fresh-copy model', () => {
       : input.method === 'projects.worker.copy.retire' ? { status: 'retired' } : await readFacts(input));
     const hook = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
     await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]).toMatchObject({
-      lastCleanSyncAtMs: 1234, sizeBytes: null, review: { ok: false, errorCode: 'workspace_copy_not_owned' },
+      lastCleanSyncAtMs: 1234, sizeBytes: null, review: null,
     }));
     await act(async () => { await hook.getCurrent().remove(hook.getCurrent().copies![0]!, { removeFiles: true }); });
     expect(hook.getCurrent().copies).toHaveLength(1);
@@ -475,7 +594,7 @@ describe('Machine fresh-copy model', () => {
     };
     const hook = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
     try {
-      await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.review?.ok).toBe(true));
+      await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.lastCleanSyncAtMs).toBe(1234));
       const previewSpy = vi.spyOn(workspaceSyncOps, 'getWorkspaceSyncCommittedCopyPreview')
         .mockResolvedValueOnce(structuredFailure as unknown as Awaited<ReturnType<typeof workspaceSyncOps.getWorkspaceSyncCommittedCopyPreview>>);
       await act(async () => { await hook.getCurrent().remove(hook.getCurrent().copies![0]!, { removeFiles: true }); });

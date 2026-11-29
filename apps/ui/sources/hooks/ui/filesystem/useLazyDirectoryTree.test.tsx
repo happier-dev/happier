@@ -37,6 +37,46 @@ describe('useLazyDirectoryTree', () => {
         expect(hook.getCurrent().nodes.map(node => node.path)).toContain(home);
     });
 
+    it('loads independent expanded directories concurrently instead of strictly sequentially (F8)', async () => {
+        const started: string[] = [];
+        const resolvers = new Map<string, (result: LazyDirectoryTreeLoadResult) => void>();
+        const getCachedEntries = (path: string): LazyDirectoryTreeEntry[] | null => path === ''
+            ? [directory('a'), directory('b'), directory('c')] : null;
+        const loadDirectoryEntries = async (path: string): Promise<LazyDirectoryTreeLoadResult> => {
+            started.push(path);
+            if (path === '') return { ok: true, entries: [directory('a'), directory('b'), directory('c')] };
+            return await new Promise<LazyDirectoryTreeLoadResult>(resolve => { resolvers.set(path, resolve); });
+        };
+        const hook = await renderHook(() => useLazyDirectoryTree({
+            scopeKey: 'parallel-expanded',
+            enabled: true,
+            rootDirectoryPath: '',
+            expandedPaths: ['a', 'b', 'c'],
+            onExpandedPathsChange: () => {},
+            getCachedEntries,
+            loadDirectoryEntries,
+        }));
+        try {
+            // All three independent expanded sibling folders must start before any one of them settles.
+            await vi.waitFor(() => {
+                expect(started).toContain('a');
+                expect(started).toContain('b');
+                expect(started).toContain('c');
+            });
+            await act(async () => {
+                resolvers.get('c')?.({ ok: true, entries: [file('c/3.ts')] });
+                resolvers.get('a')?.({ ok: true, entries: [file('a/1.ts')] });
+                resolvers.get('b')?.({ ok: true, entries: [file('b/2.ts')] });
+            });
+            expect(hook.getCurrent().nodes.map(node => node.path)).toEqual([
+                'a', 'a/1.ts', 'b', 'b/2.ts', 'c', 'c/3.ts',
+            ]);
+        } finally {
+            for (const resolve of resolvers.values()) resolve({ ok: true, entries: [] });
+            await hook.unmount();
+        }
+    });
+
     it('reconciles only the nearest loaded ancestor and queues writes during an inline edit', async () => {
         const entries = new Map<string, LazyDirectoryTreeEntry[]>([
             ['', [directory('src'), directory('other')]],

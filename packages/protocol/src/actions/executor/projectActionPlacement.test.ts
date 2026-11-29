@@ -396,4 +396,70 @@ describe('Project Action declaration placement ceiling', () => {
       .toMatchObject({ ok: false, errorCode: 'override_requires_review' });
     expect(ask.reads).not.toContain('machines.pools.get');
   });
+
+  it('starts machines.pools.get and machines.managed.list in parallel with projects.inspect and skips machines.managed.list for known online non-managed workers (F4)', async () => {
+    const manifest: ProjectManifestV1 = { version: 1, scripts: { check: { execution: 'portable', source: native } } };
+
+    // 1. Automatic pool replay starts machines.pools.get concurrently with projects.inspect.
+    const poolHarness = sourceReads(manifest, undefined, undefined, [
+      { machineId: 'worker', priorityTier: 0, enabled: true, state: 'connected' },
+    ]);
+    let releasePoolInspect!: () => void;
+    const poolInspectHeld = new Promise<void>(resolve => { releasePoolInspect = resolve; });
+    const pendingPool = resolveProjectActionMachineV1({
+      actionId: 'projects.script.run',
+      input: { workspace, selection: { kind: 'named', name: 'check' }, choice: pool },
+      context: { executionRunTargetMachineId: 'worker' },
+      createRequestKey: () => 'request',
+      executeCanonicalAction: async (actionId, input) => {
+        const res = poolHarness.executeCanonicalAction(actionId, input);
+        if (actionId === 'projects.inspect') await poolInspectHeld;
+        return await res;
+      },
+    });
+    try {
+      expect(poolHarness.reads).toContain('machines.pools.get');
+    } finally {
+      releasePoolInspect();
+    }
+    expect(await pendingPool).toEqual({ ok: true, machineId: 'worker' });
+
+    // 2. Exact worker target with homeId starts machines.managed.list concurrently with projects.inspect.
+    const managedHarness = sourceReads(manifest);
+    let releaseManagedInspect!: () => void;
+    const managedInspectHeld = new Promise<void>(resolve => { releaseManagedInspect = resolve; });
+    const pendingManaged = resolveProjectActionMachineV1({
+      actionId: 'projects.script.run',
+      input: { workspace, selection: { kind: 'named', name: 'check' }, choice: exact },
+      context: {},
+      homeId: 'home',
+      createRequestKey: () => 'request',
+      executeCanonicalAction: async (actionId, input) => {
+        const res = managedHarness.executeCanonicalAction(actionId, input);
+        if (actionId === 'projects.inspect') await managedInspectHeld;
+        return await res;
+      },
+    });
+    try {
+      expect(managedHarness.reads).toContain('machines.managed.list');
+    } finally {
+      releaseManagedInspect();
+    }
+    expect(await pendingManaged).toEqual({ ok: true, machineId: 'worker' });
+
+    // 3. When the caller knows the candidate worker is an online non-managed machine, skip machines.managed.list completely.
+    const onlineHarness = sourceReads(manifest);
+    const placedOnline = await resolveProjectActionMachineV1({
+      actionId: 'projects.script.run',
+      input: { workspace, selection: { kind: 'named', name: 'check' }, choice: exact },
+      context: {},
+      homeId: 'home',
+      isCandidateOnlineNonManagedMachine: (machineId: string) => machineId === 'worker',
+      createRequestKey: () => 'request',
+      executeCanonicalAction: onlineHarness.executeCanonicalAction,
+    });
+    expect(placedOnline).toEqual({ ok: true, machineId: 'worker' });
+    expect(onlineHarness.reads).not.toContain('machines.managed.list');
+    expect(onlineHarness.reads).toContain('projects.worker.status');
+  });
 });

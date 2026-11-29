@@ -419,15 +419,18 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
 
         let cancelled = false;
         const loadExpandedDirectories = async () => {
+            const readyDirs: string[] = [];
             for (const dir of expandedDirectories) {
-                if (cancelled) return;
                 if (!dir) continue;
                 // A preview path is presentation only; wait for the selected
                 // identity's directory listing before expanding it remotely.
                 if (![...directoryEntriesByPath.values()].some(entries => entries.some(entry => entry.type === 'directory'
                     && entry.source !== 'preview' && entry.path === dir))) continue;
-                await loadDirectory(dir, { forceReload: shouldForceReloadExpandedDirectories });
+                readyDirs.push(dir);
             }
+            if (cancelled || readyDirs.length === 0) return;
+            await Promise.all(readyDirs.map(dir =>
+                loadDirectory(dir, { forceReload: shouldForceReloadExpandedDirectories })));
         };
 
         void loadExpandedDirectories();

@@ -151,6 +151,105 @@ describe('machineFileBrowser domain', () => {
         expect(warmedServerOne).toEqual(serverOne);
         expect(ops.machineFilesystemListDirectory).toHaveBeenCalledTimes(2);
     });
+
+    it('caches and dedupes managed workspace directory listings keyed by full managed target identity and clears on refresh', async () => {
+        const ops = await import('@/sync/ops/machineFileBrowser');
+        (ops.machineFilesystemListDirectory as any).mockReset();
+        const workspaceA = {
+            v: 2 as const,
+            kind: 'managed' as const,
+            serverId: 'server-1',
+            managedId: 'managed-a',
+            controller: { machineId: 'controller-1', installationId: 'install-1' },
+            rootPath: '/workspace',
+        };
+        const workspaceB = {
+            ...workspaceA,
+            managedId: 'managed-b',
+        };
+        clearCachedMachineFileBrowserEntries({ machineId: 'controller-1', serverId: 'server-1' });
+        (ops.machineFilesystemListDirectory as any)
+            .mockResolvedValueOnce({
+                ok: true,
+                path: '/workspace',
+                entries: [{ name: 'repo-a', path: '/workspace/repo-a', type: 'directory' }],
+                truncated: false,
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                path: '/workspace',
+                entries: [{ name: 'repo-b', path: '/workspace/repo-b', type: 'directory' }],
+                truncated: false,
+            });
+
+        const listedA = await listMachineFileBrowserDirectoryEntries({
+            machineId: 'controller-1',
+            workspace: workspaceA,
+            directoryPath: '/workspace',
+            includeFiles: false,
+            serverId: 'server-1',
+        });
+        expect(listedA).toEqual({
+            ok: true,
+            entries: [{ name: 'repo-a', path: '/workspace/repo-a', type: 'directory' }],
+            truncated: false,
+        });
+        expect(getCachedMachineFileBrowserEntries({
+            machineId: 'controller-1',
+            workspace: workspaceA,
+            directoryPath: '/workspace',
+            includeFiles: false,
+            serverId: 'server-1',
+        })).toEqual([{ name: 'repo-a', path: '/workspace/repo-a', type: 'directory' }]);
+        // Different managed workspace on same controller must never collide with workspaceA.
+        expect(getCachedMachineFileBrowserEntries({
+            machineId: 'controller-1',
+            workspace: workspaceB,
+            directoryPath: '/workspace',
+            includeFiles: false,
+            serverId: 'server-1',
+        })).toBeNull();
+        // Plain machine cache must remain isolated from managed workspace cache.
+        expect(getCachedMachineFileBrowserEntries({
+            machineId: 'controller-1',
+            directoryPath: '/workspace',
+            includeFiles: false,
+            serverId: 'server-1',
+        })).toBeNull();
+
+        // Warming workspaceA hits cache with 0 additional RPCs; warming workspaceB fetches once.
+        const warmedA = await warmMachineFileBrowserDirectoryCache({
+            machineId: 'controller-1',
+            workspace: workspaceA,
+            directoryPath: '/workspace',
+            includeFiles: false,
+            serverId: 'server-1',
+        });
+        const warmedB = await warmMachineFileBrowserDirectoryCache({
+            machineId: 'controller-1',
+            workspace: workspaceB,
+            directoryPath: '/workspace',
+            includeFiles: false,
+            serverId: 'server-1',
+        });
+        expect(warmedA).toEqual(listedA);
+        expect(warmedB).toEqual({
+            ok: true,
+            entries: [{ name: 'repo-b', path: '/workspace/repo-b', type: 'directory' }],
+            truncated: false,
+        });
+        expect(ops.machineFilesystemListDirectory).toHaveBeenCalledTimes(2);
+
+        // Explicit refresh invalidation clears managed entries for that controller.
+        clearCachedMachineFileBrowserEntries({ machineId: 'controller-1', serverId: 'server-1' });
+        expect(getCachedMachineFileBrowserEntries({
+            machineId: 'controller-1',
+            workspace: workspaceA,
+            directoryPath: '/workspace',
+            includeFiles: false,
+            serverId: 'server-1',
+        })).toBeNull();
+    });
 });
 
 describe('machineFileBrowser across an Account change on one Home', () => {

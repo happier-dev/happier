@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { useProjectNavigationCatalog } from './useProjectNavigationCatalog';
 import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
+
+const PROJECT_PAGE_CATALOG_PROJECTION_SECTIONS = Object.freeze(['familiesById.pluginUi'] as const);
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { useAppRightSidebarTabInputs } from '@/components/appShell/rightSidebar/appRightSidebarTabs';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
@@ -92,7 +94,11 @@ export function ProjectPageCatalogProvider(props: ProjectCatalogScope & Readonly
         && (!declarations.accountLifetime || areServerProfileIdentifiersEquivalent(declarations.accountLifetime.scope.serverId, serverId))
         ? selectPluginPagePlacements(declarations.projection, { container: 'appPage', targetKind: 'project' }) : [],
         [declarations.accountLifetime, declarations.projection, serverId]);
-    const scoped = useScopedPluginUiProjection({ machineId: props.workspaceRef.machineId, serverId });
+    const scoped = useScopedPluginUiProjection({
+        machineId: props.workspaceRef.machineId,
+        serverId,
+        sections: PROJECT_PAGE_CATALOG_PROJECTION_SECTIONS,
+    });
     const sidebarPlacements = React.useMemo(() => scoped.pluginUiProjection
         ? selectPluginRightSidebarTabPlacements(scoped.pluginUiProjection, 'project') : [], [scoped.pluginUiProjection]);
     const sidebarLocalize = usePluginLocalizedTextResolver({ locale, projection: scoped.pluginUiProjection });

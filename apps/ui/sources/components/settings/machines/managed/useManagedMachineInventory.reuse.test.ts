@@ -1,0 +1,94 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedListInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+
+import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
+import { renderHook, standardCleanup } from '@/dev/testkit';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { useManagedMachineInventory } from './useManagedMachineInventory';
+import { useManagedWorkerWake } from '@/components/projects/workers/useManagedWorkerWake';
+
+installApprovalCommonModuleMocks();
+
+afterEach(async () => {
+    await standardCleanup();
+    retireActiveServerAccountScopeLifetime();
+    resetRuntimeFetch();
+    invalidateAccountEncryptionModeCache();
+    vi.restoreAllMocks();
+});
+
+describe('managed inventory reuse and narrowed worker wake (F11)', () => {
+    it('reuses held full inventory for single-managedId lookups with zero machines.managed.get calls (F11)', async () => {
+        const homeId = 'srv_managed_id_reuse';
+        const first = ManagedMachineV1Schema.parse({
+            id: 'managed-one', homeId, custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Workspace One', choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } },
+            allocation: 'bound', creationState: 'active', enrolledMachineId: 'machine-1', desired: 'start', desiredWhen: 'now',
+            intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        });
+        const second = { ...first, id: 'managed-two', enrolledMachineId: 'machine-2', launch: { ...first.launch, name: 'Workspace Two' } };
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'a', serverUrl: 'https://managed-id-reuse.test', serverIdentityId: homeId, accountId: 'owner' }],
+            route: request => {
+                if (request.path === '/v1/machines/managed/actions/list') return Response.json({ machines: [first, second] });
+                if (request.path === '/v1/machines/managed/actions/get') return Response.json(first);
+                return undefined;
+            },
+        });
+        const serverId = homes.homes.a!.id;
+        const full = await renderHook(() => useManagedMachineInventory([serverId]));
+        let single: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useManagedMachineInventory>>>> | undefined;
+        try {
+            await waitForHomeGovernance(() => expect(full.getCurrent().machinesByServerId[serverId]).toHaveLength(2));
+            const getsBefore = homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get').length;
+            single = await renderHook(() => useManagedMachineInventory([serverId], first.id));
+            await waitForHomeGovernance(() => expect(single!.getCurrent().entries[serverId]?.status).toBe('ready'));
+            expect(single.getCurrent().machinesByServerId[serverId]).toMatchObject([{ id: first.id }]);
+            expect(homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get')).toHaveLength(getsBefore);
+        } finally {
+            await single?.unmount();
+            await full.unmount();
+            await homes.dispose();
+        }
+    });
+
+    it('narrows useManagedWorkerWake to enrolledMachineId instead of fetching full managed inventory (F11)', async () => {
+        const homeId = 'srv_worker_wake_narrow';
+        const sleeping = ManagedMachineV1Schema.parse({
+            id: 'managed-sleeper', homeId, custodianAccountId: 'owner',
+            controller: { machineId: 'controller-1', installationId: 'install-1' },
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Sleeper', choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-1' } },
+            allocation: 'bound', creationState: 'active', enrolledMachineId: 'worker-sleep', desired: 'stop', desiredWhen: 'now',
+            intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+            observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
+        });
+        const listBodies: Array<ReturnType<typeof ManagedListInputV1Schema.parse>> = [];
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'a', serverUrl: 'https://worker-wake-narrow.test', serverIdentityId: homeId, accountId: 'owner' }],
+            route: request => {
+                if (request.path === '/v1/machines/managed/actions/list') {
+                    const input = ManagedListInputV1Schema.parse(request.body);
+                    listBodies.push(input);
+                    return Response.json({ machines: [sleeping] });
+                }
+                return undefined;
+            },
+        });
+        const serverId = homes.homes.a!.id;
+        const wake = await renderHook(() => useManagedWorkerWake(serverId, 'worker-sleep'));
+        try {
+            await waitForHomeGovernance(() => expect(wake.getCurrent()).toBe('asleep'));
+            expect(listBodies).toEqual([{ homeId, enrolledMachineId: 'worker-sleep' }]);
+        } finally {
+            await wake.unmount();
+            await homes.dispose();
+        }
+    });
+});

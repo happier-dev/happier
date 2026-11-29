@@ -12,6 +12,13 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
+const PROJECT_BROWSER_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'familiesById.pluginBrowser',
+    'actionsById',
+    'resourcesById',
+] as const);
+
 /**
  * Project companion Browser on desktop and mobile. Mounts a scoped instance of
  * the SAME details-workspace tab engine as the session cockpit and desktop (D2-revised) so browser
@@ -32,6 +39,7 @@ export function ProjectRightPanelBrowserView(props: Readonly<{
         machineId: selectedWorkspaceScope?.machineId ?? null,
         serverId: selectedWorkspaceScope?.serverId ?? null,
         enabled: props.pluginProjection === undefined,
+        sections: PROJECT_BROWSER_PROJECTION_SECTIONS,
     });
     const pluginProjection = props.pluginProjection ?? scopedPluginProjection;
     // Assemble the live workspace-ranked launchpad feed so the Project new-tab page shows

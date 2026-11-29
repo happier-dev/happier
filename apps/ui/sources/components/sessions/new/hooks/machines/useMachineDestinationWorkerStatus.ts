@@ -136,10 +136,17 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
         for (const [machineId, machineDemandKey] of demandKeys) {
             if (requests.current.get(machineId)?.demandKey === machineDemandKey) continue;
             let current = true;
-            requests.current.set(machineId, { demandKey: machineDemandKey, cancel: () => { current = false; } });
+            const controller = new AbortController();
+            requests.current.set(machineId, {
+                demandKey: machineDemandKey,
+                cancel: () => {
+                    current = false;
+                    controller.abort();
+                },
+            });
             void executeProjectWorkerActionV1('projects.worker.status', {
                 ...request, destination: { kind: 'machine', machineId }, purpose,
-            }, { expectedAccountId: binding.accountId }).then(worker => {
+            }, { expectedAccountId: binding.accountId, signal: controller.signal }).then(worker => {
                 if (!current || !binding.isCurrent()) return;
                 setProjection(previous => {
                     const statuses = new Map(previous);
