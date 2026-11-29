@@ -8,6 +8,7 @@ import {
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
   type WorkflowDefinitionV1,
 } from '@happier-dev/protocol';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import * as scm from '@/scm/readWorktreeChangeFingerprint';
@@ -168,7 +169,7 @@ describe('scoped workflow claim admission', () => {
     ] });
   });
 
-  it('resolves the saved preview source before materializing the stored placeholder', async () => {
+  it.each(['base', 'full'] as const)('resolves the saved preview source from %s retained PR evidence', async (shape) => {
     const template = createDeploymentEnvironmentDetailV1();
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/widgets' };
     template.content.definition = { kind: 'repository', ref: 'main' };
@@ -177,17 +178,31 @@ describe('scoped workflow claim admission', () => {
     const event = ScmHostingPullRequestLifecycleV1Schema.parse({ id: '77', number: 17, action: 'opened',
       headSha: 'a'.repeat(40), headRef: 'feature', baseRef: 'main', baseRepository: repository, headRepository: repository,
       author: { id: '19', login: 'alice', kind: 'human' } });
+    const triggerId = AutomationTriggerIdSchema.parse('preview-trigger');
+    const base = { v: 1 as const, kind: 'pluginEvent' as const,
+      eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 },
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+      occurrenceId: 'pull-request-77-opened', occurredAt: 1, payload: PluginJsonValueV2Schema.parse({ pullRequest: event }) };
+    const evidence = shape === 'base' ? base : AutomationRunPluginEventTriggerEvidenceV1Schema.parse({ ...base,
+      sourceInstanceId: 'github:repository:41', sourceContractVersion: 1, observationReceivedAt: 1,
+      filter: { version: null, result: 'matched' } });
     let admittedSource: WorkflowDefinitionV1 | undefined;
     const harness = admissionHarness(async input => {
       admittedSource = input.definition;
       return { ok: false, code: 'workspace_unavailable' };
-    }, ({ templateRef, runId }) => resolvePreviewWorkflowForHost({ templateRef, event, occurrenceKey: runId,
+    }, ({ templateRef, event: lifecycle, runId }) => resolvePreviewWorkflowForHost({
+      templateRef, event: lifecycle, occurrenceKey: runId,
       // Home persistence is replaced; source parsing, admission and composition stay real.
       readEnvironment: async () => ({ ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }),
       readTargetLink: async () => { throw new Error('No data target selected'); },
       readTargetDeclaration: async () => { throw new Error('No data target selected'); },
     }));
-    const pending = { ...claim(definition), definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: definition,
+    const pending: WorkflowClaimForCoordination = { ...claim(definition),
+      automationCause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: base }), occurredAt: base.occurredAt,
+        evidence: { eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId } },
+      automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+      definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: definition,
       workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
       deploymentPreview: { serverId: template.environment.serverId, environmentId: template.environment.id } } }) };
     await harness.coordinate(pending);

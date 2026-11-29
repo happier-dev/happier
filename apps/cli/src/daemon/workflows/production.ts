@@ -18,6 +18,7 @@ import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/pro
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { openAutomationTemplateStoredV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -79,7 +80,7 @@ import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
 import { collectWorkflowReviewRoundOutcomes } from './reviewRoundSettlement';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, selectManagedWorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
-import { bindAutomationWorkflowInputs, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
+import { bindAutomationWorkflowInputs, isWorkflowJsonObject, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
 import { resolveDeploymentTriggerOccurrence, admitDeploymentTriggerOccurrence } from './deploymentTrigger';
 import { shouldPublishWorkflowSharedConversation, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding, WorkflowInvocationBindingRow } from './workflowScopeBinding';
@@ -1638,7 +1639,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   /** The preview owner derives this occurrence's Workflow from current private template intent. */
   resolveDeploymentPreviewWorkflow?: (input: Readonly<{
     templateRef: Readonly<{ serverId: string; environmentId: string }>;
-    evidence: unknown; runId: string; signal?: AbortSignal;
+    event: ScmHostingPullRequestLifecycleV1; runId: string; signal?: AbortSignal;
   }>) => Promise<Readonly<{ kind: 'available'; definition: WorkflowDefinitionV1 }>
     | Readonly<{ kind: 'skipped' | 'refused'; reason: string }>>;
   onCommittedTransition?: (transition: Readonly<{ run: WorkflowRunSummaryV1; result: WorkflowCoordinatorResult }>) => Promise<void> | void;
@@ -1790,8 +1791,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       try {
         if (storedDefinition.data.deploymentPreview) {
           if (!params.resolveDeploymentPreviewWorkflow) return refuse('preview_source', 'source_unavailable');
+          const payload = matchedOccurrence?.payload;
+          const event = ScmHostingPullRequestLifecycleV1Schema.safeParse(isWorkflowJsonObject(payload) ? payload.pullRequest : undefined);
+          if (!event.success) return refuse('preview_source', 'invalid_input');
           const preview = await params.resolveDeploymentPreviewWorkflow({
-            templateRef: storedDefinition.data.deploymentPreview, evidence: evidenceContent,
+            templateRef: storedDefinition.data.deploymentPreview, event: event.data,
             runId: claim.runId, ...(claim.signal ? { signal: claim.signal } : {}),
           });
           if (preview.kind !== 'available') {
