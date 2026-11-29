@@ -160,6 +160,7 @@ export interface ExecutionRunHostBridgeContract {
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       effectiveCallerPermissionMode?: string;
       readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
+      reviewRoundCapture?: Parameters<import('@/agent/executionRuns/profiles/review/reviewComments').ReviewRunCommentService['prepareNewRound']>[1];
       projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
       agentStartContext?: import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartContextV1;
       resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;

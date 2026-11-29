@@ -48,7 +48,7 @@ import type { sendFileReviewNoteToSession } from '@/session/services/sendFileRev
 import type { createCliScmReviewedMarkAction } from '@/scm/actions/executeScmReviewedMarkAction';
 import type { executeScmDiffSummaryAction } from '@/scm/actions/executeScmDiffSummaryAction';
 import type { createRepositoryCheckpointTranscriptPageReader } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
-import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
   host: string | null;
@@ -182,17 +182,11 @@ export function createSessionBoundScmAction(
       }).catch(() => null);
       return snapshot?.id === sessionId;
     };
-    const readPullRequestComparisonPage: ReadPullRequestComparisonPage = async ({ sourceAction, continuation }) => {
-      const input = sourceAction.input;
-      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Pull-request source Action requires object input');
-      const selectedSourceInput = Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'continuation'));
-      const result = await executeCanonicalAction('action.invoke', {
-        action: sourceAction.action,
-        input: { ...selectedSourceInput, comparison: true, ...(continuation ? { continuation } : {}) },
-      }, { requiredContributedActionDangerLevel: 'safe' });
+    const readPullRequestComparisonPage = createPullRequestComparisonPageReader(async (action, input) => {
+      const result = await executeCanonicalAction('action.invoke', { action, input }, { requiredContributedActionDangerLevel: 'safe' });
       if (!result.ok) throw new Error(`Pull-request source Action unavailable: ${result.errorCode}`);
       return result.result;
-    };
+    });
     const machineInventory = requiresExplicitScmMachineTarget(actionId);
     // These operations consume protected saved evidence/revisions, not a live
     // backend. Keep their existing local Home/Session access and currentness owner.

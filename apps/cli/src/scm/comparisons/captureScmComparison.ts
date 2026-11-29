@@ -3,6 +3,7 @@ import { runWithScmCommandOperation } from '../commandOperation';
 import { rm, unlink } from 'node:fs/promises';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { join, relative, resolve, sep } from 'node:path';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, buildScmComparisonIdentity, classifyScmChangePath } from '@happier-dev/protocol/scm/comparison';
 import type { ScmComparison, ScmComparisonFile, ScmComparisonSource, ScmDiffSummaryMetadata } from '@happier-dev/protocol';
 import type { ScmDiffSummaryTurnEvidenceMode } from '@happier-dev/protocol/scm';
@@ -647,6 +648,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
     if (reasons.length && state === 'complete') state = 'incomplete';
   } catch (error) {
     input.signal?.throwIfAborted();
+    if (isActionExecuteFailure(error)) throw error;
     reasons.push(error instanceof Error ? error.message : 'Comparison evidence is unavailable'); state = files.length ? 'incomplete' : 'unavailable';
   }
   const identity = { source, repositoryRootPath: rootPath, beforeOid: before, afterOid: after, indexOid,

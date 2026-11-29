@@ -1,6 +1,6 @@
-import { isReviewRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -10,6 +10,8 @@ import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, readExecut
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { canUseLocalRuntimeReviewAccount, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { ExecutionRunTurnStreamCancelRequestSchema, ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { ExecutionRunTurnStreamReadRequestSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -1018,14 +1020,25 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!childContext.ok) return childContext;
       const readNativeOfferedModel = runState && startsReview && sessionId === null
         ? readDetachedRunRequester(childContext.context.externalActionExecutionAuthorization).readNativeOfferedModel : undefined;
+      const roundContext = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 ? opts?.runtimeAccountContext : undefined;
+      const reviewRoundCapture = roundContext ? {
+        signal: opts?.signal,
+        // Use the signed request's Account executor for the retained forge selector.
+        readPullRequestComparisonPage: createPullRequestComparisonPageReader(async (action, input) => {
+          const result = await executeScmSourceReadForRequester(undefined, action, input, roundContext);
+          if (!result.ok) throw createActionExecuteFailureError(result);
+          return result.result;
+        }),
+      } : undefined;
       const acted = await params.manager.applyAction(parsed.runId, {
         actionId: parsed.actionId,
         input: parsed.input,
       }, opts?.causalPermissionAuthority || opts?.effectiveCallerPermissionMode || params.context.projectLaunchContext
-        || childContext.context.agentStartContext || readNativeOfferedModel
+        || childContext.context.agentStartContext || readNativeOfferedModel || reviewRoundCapture
         ? {
             ...(params.context.projectLaunchContext ? { projectLaunchContext: params.context.projectLaunchContext } : {}),
             ...(childContext.context.agentStartContext ? { agentStartContext: childContext.context.agentStartContext } : {}),
+            ...(reviewRoundCapture ? { reviewRoundCapture } : {}),
             ...(readNativeOfferedModel
               ? { readNativeOfferedModel: (request: Parameters<typeof readNativeOfferedModel>[0], signal?: AbortSignal) => (
                   readNativeOfferedModel(request, signal ?? opts?.signal)

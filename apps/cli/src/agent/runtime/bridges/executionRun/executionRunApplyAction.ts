@@ -83,6 +83,7 @@ type ApplyExecutionRunActionArgs = Readonly<{
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   effectiveCallerPermissionMode?: string;
   reviewComments?: ReviewRunCommentService;
+  reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
   applyReviewNarrationAction?: (actionId: 'review.walkthrough' | 'review.explain_findings', input: unknown) => Promise<ExecutionRunActionResult>;
 }>;
 
@@ -180,9 +181,9 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       }
       if (!args.reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
-      try { preparedReview = await args.reviewComments.prepareNewRound(run); }
+      try { preparedReview = await args.reviewComments.prepareNewRound(run, args.reviewRoundCapture); }
       catch (error) {
-        return projectActionFailure(error, args.runId, 'action_failed');
+        return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
       const { reviewInput, ...prepared } = preparedReview;
       const roundInput = paidSelection

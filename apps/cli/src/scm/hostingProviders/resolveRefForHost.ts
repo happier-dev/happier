@@ -14,7 +14,7 @@ export type ExecuteScmSourceReadAction = (action: Readonly<{ pluginId: string; l
     context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 
 /** Signed ingress must retain the requester executor; controller custody is never a substitute. */
-export function executeScmSourceReadForRequester(localExecutor: Pick<ReturnType<typeof createActionExecutor>, 'execute'>,
+export function executeScmSourceReadForRequester(localExecutor: Pick<ReturnType<typeof createActionExecutor>, 'execute'> | undefined,
     action: Parameters<ExecuteScmSourceReadAction>[0], input: unknown, context: ActionExecutorContext): Promise<ActionExecuteResult> {
     const authorization = context.externalActionExecutionAuthorization;
     const reader = authorization ? authorization.requesterAccountExecutor : localExecutor;

@@ -4065,6 +4065,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       effectiveCallerPermissionMode?: string;
       agentStartContext?: import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartContextV1;
       readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
+      reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
     } & Pick<ExecutionRunRuntimeCreateOptions, 'projectLaunchContext' | 'resolveAccountSettingsSnapshot'>>,
   ): Promise<ExecutionRunActionResult> {
     await this.recoverRetainedRuns();
@@ -4187,6 +4188,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           : {}),
         ...(this.materializeReviewHostAction ? { materializeReviewHostAction: this.materializeReviewHostAction } : {}),
         ...(this.reviewComments ? { reviewComments: this.reviewComments } : {}),
+        ...(opts?.reviewRoundCapture ? { reviewRoundCapture: opts.reviewRoundCapture } : {}),
         applyReviewNarrationAction: async (actionId, input) => {
           const enqueue = this.sessionInteractionHost?.session.enqueueSessionUserMessageWithDisposition;
           if (run?.sessionId !== null && !enqueue) return { ok: false, errorCode: 'execution_run_host_action_unavailable', error: 'Canonical Session Pending admission is unavailable' };

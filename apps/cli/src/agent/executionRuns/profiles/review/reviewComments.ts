@@ -23,6 +23,7 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import { createReviewCommentSnapshotResolver, resolveDeferredHostedPatchSide } from '@/agent/reviews/comments/snapshots';
 import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { runWithScmExecutionRunAccountScope } from '@/agent/runtime/bridges/executionRun/profileStart';
 
 export type ReviewRunMaterialization = Readonly<{
@@ -84,7 +85,10 @@ export function createReviewRunCommentService(deps: Readonly<{
     }
   };
   return {
-    async prepareNewRound(run: ExecutionRunState) {
+    async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
+      readPullRequestComparisonPage: ReadPullRequestComparisonPage;
+      signal?: AbortSignal;
+    }>) {
       requireInstalledCustody(run);
       if (!deps.reviewRecords) throw Object.assign(new Error('Review records are unavailable'), { code: 'review_record_unavailable' });
       const reviewRecords = deps.reviewRecords;
@@ -100,10 +104,11 @@ export function createReviewRunCommentService(deps: Readonly<{
           ...(source.success ? { comparisonCapture: { cwd, source: source.data,
             ...(run.sessionId ? { sessionId: run.sessionId } : {}) } } : {}),
           previousRoundContext: {},
-        }, { reviewRecords, cwd, sourceKind: 'direct', startedAt: Date.now(),
+        }, { reviewRecords, cwd, sourceKind: 'direct', startedAt: Date.now(), signal: captureOptions?.signal,
           ...(deps.scope.workspace ? { comparisonTarget: { kind: 'machine', machineId: deps.scope.workspace.machineId } } : {}),
           captureComparison: async input => (await captureScmComparison({ ...input,
             source: input.source!, // Round preparation always supplies the original selector for fresh capture.
+            ...captureOptions,
             ...(run.sessionId ? { sessionId: run.sessionId } : {}) })).comparison,
         });
         return { ...prepared, reviewInput };

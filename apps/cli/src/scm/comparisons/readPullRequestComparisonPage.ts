@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FileChangeKind, ScmComparison, ScmComparisonSource } from '@happier-dev/protocol';
 import type { GitComparisonFile } from './readGitComparisonFiles';
 
@@ -9,6 +10,17 @@ export type ReadPullRequestComparisonPage = (input: Readonly<{
   sourceAction: PullRequestComparisonSourceAction;
   continuation?: string;
 }>) => Promise<unknown>;
+
+export function createPullRequestComparisonPageReader(
+  execute: (action: PullRequestComparisonSourceAction['action'], input: Record<string, unknown>) => Promise<unknown>,
+): ReadPullRequestComparisonPage {
+  return async ({ sourceAction, continuation }) => {
+    const input = sourceAction.input;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Pull-request source Action requires object input');
+    const selectedInput = Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'continuation'));
+    return await execute(sourceAction.action, { ...selectedInput, comparison: true, ...(continuation ? { continuation } : {}) });
+  };
+}
 
 // Projection of the source Action's validated changedFiles response. Source admission,
 // credentials, native pagination limits and continuation integrity remain source-owned.
@@ -124,6 +136,7 @@ export async function readPullRequestComparison(input: Readonly<{
       }
     } while (continuation);
   } catch (error) {
+    if (isActionExecuteFailure(error)) throw error;
     reasons.push(error instanceof Error ? error.message : 'Pull-request source could not be read');
   }
   return { before, after, ...(pullRequest ? { pullRequest } : {}), files, reasons: [...new Set(reasons)], freshness,
