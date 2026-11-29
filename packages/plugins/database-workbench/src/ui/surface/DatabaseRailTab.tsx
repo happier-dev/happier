@@ -30,6 +30,7 @@ import { InsightsDetailsTab, InsightsRailList } from './insights/InsightsRail.js
 import { AddTelemetrySetup } from './insights/InsightsSetup.js';
 import { DatabaseConnection } from './DatabaseConnection.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { TargetDiscoveryDisclosure } from './TargetDiscoveryDisclosure.js';
 import {
   databaseTargetKey,
   readWorkbenchLaunchInput,
@@ -207,14 +208,17 @@ function RailTab(
     const connect = connectHere ? <Button title={translate('plugins.database.connect.open', 'Connect a database')}
       variant="secondary" onPress={() => setConnecting(true)} /> : null;
     return (
-      <EmptyState
-        layout="line"
-        title={translate(
-          'plugins.database.rail.none',
-          'No database for this project yet',
-        )}
-        action={telemetrySetup ?? connect ?? undefined}
-      />
+      <Stack gap="xsmall">
+        <EmptyState
+          layout="line"
+          title={translate(
+            'plugins.database.rail.none',
+            'No database for this project yet',
+          )}
+          action={telemetrySetup ?? connect ?? undefined}
+        />
+        {connectHere ? <TargetDiscoveryDisclosure looked={picker.looked} /> : null}
+      </Stack>
     );
   }
   const selected = openedKey ? decodeWorkbenchSubPath(openedKey).place : null;

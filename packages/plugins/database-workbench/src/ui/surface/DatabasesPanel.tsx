@@ -7,7 +7,6 @@ import {
   Item,
   ItemGroup,
   LoadingState,
-  Popover,
   Stack,
   defineUiSurface,
   usePluginTranslation,
@@ -23,6 +22,7 @@ import {
 import { openWorkbenchPage } from './openWorkbench.js';
 import { DatabaseConnection } from './DatabaseConnection.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { TargetDiscoveryDisclosure } from './TargetDiscoveryDisclosure.js';
 
 const PANEL_LOCATION = Object.freeze({
   targetKey: '',
@@ -47,37 +47,6 @@ function targetSubtitle(
   return [target.engineLabel, origin, target.endpointLabel]
     .filter(Boolean)
     .join(' · ');
-}
-
-function LookedDisclosure(
-  props: Readonly<{
-    looked: readonly Readonly<{ place: string; outcome: string }>[];
-  }>,
-) {
-  const translate = usePluginTranslation();
-  const [open, setOpen] = React.useState(false);
-  if (props.looked.length === 0) return null;
-  return (
-    <Popover
-      open={open}
-      onOpenChange={setOpen}
-      triggerAppearance="text"
-      triggerSize="small"
-      triggerDisclosure
-      trigger={translate('plugins.database.find.looked', 'Where Happier looked')}
-        triggerAccessibilityLabel={translate('plugins.database.find.looked', 'Where Happier looked')}
-    >
-      <ItemGroup surface="none">
-        {props.looked.map((entry) => (
-          <Item
-            key={entry.place}
-            title={entry.place}
-            subtitle={entry.outcome}
-          />
-        ))}
-      </ItemGroup>
-    </Popover>
-  );
 }
 
 function DatabaseRows(
@@ -123,7 +92,7 @@ function DatabaseRows(
             'No databases found in this checkout’s services',
           )}
         />
-        <LookedDisclosure looked={looked} />
+        <TargetDiscoveryDisclosure looked={looked} />
       </Stack>
     );
   }

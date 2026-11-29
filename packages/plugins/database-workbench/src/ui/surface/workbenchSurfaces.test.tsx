@@ -1932,23 +1932,40 @@ describe('Database workbench surfaces', () => {
     }
   });
 
-  it.each(['servicesPanel', 'rightSidebarTab'] as const)('discloses a typed target-list refusal on %s', async container => {
+  it.each(['servicesPanel', 'rightSidebarTab'] as const)('discloses a typed target-list refusal and shows discovery after Retry on %s', async container => {
     const refusal = new PluginError({ code: 'database_machine_unavailable', message: 'The selected machine could not list databases.' });
+    let reachable = false;
+    const render = container === 'servicesPanel' ? renderPanel : renderRail;
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: container, mountNonce: 'target-list-refusal' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: container === 'servicesPanel' ? renderPanel : renderRail,
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+          renderPopover: input => input.open ? phoneSheet(input, 240) : null,
+        }}>
+        {render(context)}
+      </PluginUiHostPresentationScope>,
       launchInput: projectNativeJsonValueForTransport({ scope }),
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: container === 'servicesPanel' ? 'databases-panel' : 'database-session-rail',
       }, container }, target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { executeAction: async () => { throw refusal; } },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { executeAction: async () => {
+        if (!reachable) throw refusal;
+        return { targets: [], looked: [{ place: '.env.local', outcome: 'No database address' }], completeness: { complete: true } };
+      } },
     });
     try {
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
       expect(await fixture.getByText('Code: database_machine_unavailable')).toBeTruthy();
       expect(await fixture.getByText(refusal.message)).toBeTruthy();
+      reachable = true;
+      await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Where Happier looked' }));
+      expect(await fixture.getByText('.env.local')).toBeTruthy();
+      expect(await fixture.getByText('No database address')).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
 
