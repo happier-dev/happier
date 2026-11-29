@@ -135,6 +135,7 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
                     interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
                     accessibilityLabel={backLabel}
                     tooltip={backLabel}
+                    shortcutCommandId="workspace.history.back"
                     disabled={!(props.navigation?.canGoBack ?? history.canNavigateBack)}
                     icon={<ChromeGlyph name="arrow-left" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} />}
                     onPress={back}
@@ -146,6 +147,7 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
                     interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
                     accessibilityLabel={forwardLabel}
                     tooltip={forwardLabel}
+                    shortcutCommandId="workspace.history.forward"
                     disabled={!(props.navigation?.canGoForward ?? history.canNavigateForward)}
                     icon={<ChromeGlyph name="arrow-right" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} />}
                     onPress={forward}

@@ -309,6 +309,7 @@ export type KeyboardContext = Readonly<{
 export type NormalizedKeyboardEvent = Readonly<{
     key: string;
     code: string;
+    altGraphKey?: boolean;
     altKey: boolean;
     ctrlKey: boolean;
     metaKey: boolean;

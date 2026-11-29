@@ -157,7 +157,7 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | Action | Default |
 | --- | --- |
 | Open a workspace file | `Mod+P` (desktop) · `Mod+P` (browser) · `Mod+P` (everywhere else) |
-| Find a symbol in the open file | `Mod+Shift+O` |
+| Find a symbol in the open file | `Mod+Shift+O` (everywhere else) · `Mod+Shift+O` (desktop) · `Mod+Alt+Shift+O` (browser) |
 | Search text in workspace files | `Mod+Shift+F` |
 
 ### Everything else
@@ -287,7 +287,7 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | `session.panel.services.open` | _Unbound by default_ |
 | `session.panel.board.open` | _Unbound by default_ |
 | `sessionList.source.toggle` | _Unbound by default_ |
-| `code.goToDefinition` | `F12` |
+| `code.goToDefinition` | `F12` (everywhere else) · `F12` (desktop) · `Mod+Alt+Shift+D` (browser) |
 | `code.findReferences` | `Shift+F12` |
 | `code.showInfo` | _Unbound by default_ |
 | `code.goToTypeDefinition` | `Mod+F12` |
@@ -302,7 +302,7 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | `code.organizeImports` | _Unbound by default_ |
 | `code.problem.next` | `F8` |
 | `code.problem.previous` | `Shift+F8` |
-| `code.showProblems` | `Mod+Shift+M` |
+| `code.showProblems` | `Mod+Shift+M` (everywhere else) · `Mod+Shift+M` (desktop) · `Mod+Alt+Shift+M` (browser) |
 | `code.checkProjectProblems` | _Unbound by default_ |
 | `code.restart` | _Unbound by default_ |
 | `code.rename` | `F2` |
@@ -333,7 +333,7 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | `annotation.undo` | `Mod+z` |
 | `annotation.redo` | `Mod+Shift+z` |
 | `annotation.delete` | `Delete` · `Backspace` |
-| `annotation.duplicate` | `Mod+d` |
+| `annotation.duplicate` | `Mod+d` (everywhere else) · `Mod+d` (desktop) · `Mod+Alt+d` (browser) |
 | `annotation.nextMark` | `Tab` |
 | `annotation.previousMark` | `Shift+Tab` |
 | `annotation.nudgeLeft` | `ArrowLeft` |
@@ -348,8 +348,8 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | `panes.main.toggle` | `Mod+Alt+B` (everywhere else) · `Mod+Alt+B` (desktop) · `Alt+Shift+B` (browser) |
 | `panes.side.toggle` | `Mod+Shift+E` (everywhere else) · `Mod+Shift+E` (desktop) · `Alt+Shift+E` (browser) |
 | `panes.arrangement.toggle` | `Mod+Alt+E` (everywhere else) · `Mod+Alt+E` (desktop) · `Alt+Shift+L` (browser) |
-| `panes.region.next` | `F6` (everywhere else) · `Ctrl+F6` (Windows, Linux everywhere else) · `F6` (desktop) · `Alt+F6` (browser) |
-| `panes.region.previous` | `Shift+F6` (everywhere else) · `Ctrl+Shift+F6` (Windows, Linux everywhere else) · `Shift+F6` (desktop) · `Alt+Shift+F6` (browser) |
+| `panes.region.next` | `F6` (everywhere else) · `Ctrl+F6` (Windows, Linux everywhere else) · `F6` (desktop) · `Mod+Alt+Shift+F` (browser) |
+| `panes.region.previous` | `Shift+F6` (everywhere else) · `Ctrl+Shift+F6` (Windows, Linux everywhere else) · `Shift+F6` (desktop) · `Mod+Alt+Shift+Z` (browser) |
 | `review.change.next` | `j` |
 | `review.change.previous` | `k` |
 | `review.change.keep` | `r` |
@@ -380,27 +380,27 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | `find.previous` | `Mod+Shift+G` · `Shift+F3` · `Shift+Enter` |
 | `session.pending.next` | `Alt+Shift+J` (browser) · `Mod+Shift+J` (desktop and native) |
 | `workspace.closePane` | `Alt+Backspace` |
-| `workspace.tab.new` | `Mod+T` |
-| `workspace.tab.close` | `Mod+W` |
-| `workspace.tab.closeAll` | `Mod+Shift+W` |
-| `workspace.tab.reopen` | `Mod+Shift+T` |
-| `workspace.tab.select1` | `Mod+1` |
-| `workspace.tab.select2` | `Mod+2` |
-| `workspace.tab.select3` | `Mod+3` |
-| `workspace.tab.select4` | `Mod+4` |
-| `workspace.tab.select5` | `Mod+5` |
-| `workspace.tab.select6` | `Mod+6` |
-| `workspace.tab.select7` | `Mod+7` |
-| `workspace.tab.select8` | `Mod+8` |
-| `workspace.tab.select9` | `Mod+9` |
+| `workspace.tab.new` | `Mod+T` (everywhere else) · `Mod+T` (desktop) · `Mod+Alt+Y` (browser) |
+| `workspace.tab.close` | `Mod+W` (everywhere else) · `Mod+W` (desktop) · `Mod+Alt+W` (browser) |
+| `workspace.tab.closeAll` | `Mod+Shift+W` (everywhere else) · `Mod+Shift+W` (desktop) · `Mod+Alt+Shift+W` (browser) |
+| `workspace.tab.reopen` | `Mod+Shift+T` (everywhere else) · `Mod+Shift+T` (desktop) · `Mod+Alt+Shift+Y` (browser) |
+| `workspace.tab.select1` | `Mod+1` (everywhere else) · `Mod+1` (desktop) · `Mod+Alt+1` (browser) |
+| `workspace.tab.select2` | `Mod+2` (everywhere else) · `Mod+2` (desktop) · `Mod+Alt+2` (browser) |
+| `workspace.tab.select3` | `Mod+3` (everywhere else) · `Mod+3` (desktop) · `Mod+Alt+3` (browser) |
+| `workspace.tab.select4` | `Mod+4` (everywhere else) · `Mod+4` (desktop) · `Mod+Alt+4` (browser) |
+| `workspace.tab.select5` | `Mod+5` (everywhere else) · `Mod+5` (desktop) · `Mod+Alt+5` (browser) |
+| `workspace.tab.select6` | `Mod+6` (everywhere else) · `Mod+6` (desktop) · `Mod+Alt+6` (browser) |
+| `workspace.tab.select7` | `Mod+7` (everywhere else) · `Mod+7` (desktop) · `Mod+Alt+7` (browser) |
+| `workspace.tab.select8` | `Mod+8` (everywhere else) · `Mod+8` (desktop) · `Mod+Alt+8` (browser) |
+| `workspace.tab.select9` | `Mod+9` (everywhere else) · `Mod+9` (desktop) · `Mod+Alt+9` (browser) |
 | `terminal.jump` | `Alt+J` (web) · `Mod+J` (everywhere else) |
 | `terminal.toggle` | `Ctrl+`` |
 | `terminal.newShell` | `Ctrl+Shift+`` |
 | `terminal.split` | `Mod+\` |
-| `workspace.focusDown` | `Ctrl+Alt+ArrowDown` (web) · `Mod+Alt+ArrowDown` (everywhere else) |
-| `workspace.focusLeft` | `Ctrl+Alt+ArrowLeft` (web) · `Mod+Alt+ArrowLeft` (everywhere else) |
-| `workspace.focusRight` | `Ctrl+Alt+ArrowRight` (web) · `Mod+Alt+ArrowRight` (everywhere else) |
-| `workspace.focusUp` | `Ctrl+Alt+ArrowUp` (web) · `Mod+Alt+ArrowUp` (everywhere else) |
+| `workspace.focusDown` | `Ctrl+Alt+ArrowDown` (desktop) · `Mod+Alt+Shift+J` (browser) · `Mod+Alt+ArrowDown` (everywhere else) |
+| `workspace.focusLeft` | `Ctrl+Alt+ArrowLeft` (desktop) · `Mod+Alt+Shift+H` (browser) · `Mod+Alt+ArrowLeft` (everywhere else) |
+| `workspace.focusRight` | `Ctrl+Alt+ArrowRight` (desktop) · `Mod+Alt+Shift+L` (browser) · `Mod+Alt+ArrowRight` (everywhere else) |
+| `workspace.focusUp` | `Ctrl+Alt+ArrowUp` (desktop) · `Mod+Alt+Shift+K` (browser) · `Mod+Alt+ArrowUp` (everywhere else) |
 | `workspace.restoreMaximize` | `Escape` |
 | `workspace.splitDown` | `Alt+Shift+Backslash` (web) · `Mod+Shift+Backslash` (everywhere else) |
 | `workspace.splitRight` | `Alt+Backslash` (web) · `Mod+Backslash` (everywhere else) |

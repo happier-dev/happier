@@ -26,7 +26,29 @@ afterEach(() => {
     router.push.mockReset();
 });
 
+// Load the composed shell before per-test deadlines; its first import compiles the route graph.
+const { AppShellTitleStrip } = await import('./AppShellTitleStrip');
+const { buildKeyboardShortcutLabels } = await import('@/keyboard/runtime');
+const { KeyboardShortcutLabelsContext } = await import('@/keyboard/shortcutLabels');
+
 describe('AppShellTitleStrip', () => {
+    it('shows the effective history shortcuts in the real button tooltips', async () => {
+        const { act } = await import('react-test-renderer');
+        const labels = buildKeyboardShortcutLabels('windows', 'web', { webHost: 'browser' });
+        const navigation = { canGoBack: true, canGoForward: true, back: vi.fn(), forward: vi.fn(), openHref: vi.fn() };
+        const screen = await renderScreen(
+            <KeyboardShortcutLabelsContext.Provider value={labels}>
+                <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} navigation={navigation} />
+            </KeyboardShortcutLabelsContext.Provider>,
+        );
+        for (const direction of ['back', 'forward'] as const) {
+            const id = `app-shell-${direction}`;
+            await act(async () => { screen.findByTestId(id)?.props.onHoverIn?.(); });
+            // The real IconButton resolves the text before the portaled tooltip is placed.
+            expect(screen.findByTestId(`${id}-tooltip`)?.props.label).toContain(labels[`workspace.history.${direction}`]);
+            await act(async () => { screen.findByTestId(id)?.props.onHoverOut?.(); });
+        }
+    });
     // The 24 px controls sit 8 px apart: a finger's hit area takes half of that on each side, so Back, Next and
     // the column toggle meet without overlapping.
     it('splits the gap between its controls instead of reaching 10 px into the next one', async () => {

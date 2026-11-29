@@ -163,27 +163,24 @@ describe('keyboardShortcutsSettingsModel', () => {
         expect(model.commandRows.find((row) => row.commandId === 'shortcutsHelp.open')?.defaultLabel).toBe('?');
     });
 
-    it('keeps web-safe defaults and reports browser conflicts for the workspace tab chords', () => {
+    it('keeps browser defaults usable without workspace tab conflicts', () => {
         const model = buildKeyboardShortcutSettingsModel({
             settings: {
                 ...baseSettings,
                 keyboardSingleKeyShortcutsEnabled: true,
             },
             platform: 'macos',
-            surface: 'web',
+            surface: 'web', webHost: 'browser',
         });
 
         expect(model.commandRows.find((row) => row.commandId === 'commandPalette.open')?.defaultLabel).toBe('Cmd+K');
         expect(model.commandRows.find((row) => row.commandId === 'session.new')?.defaultLabel).toBe('Option+N');
-        expect(model.commandRows.find((row) => row.commandId === 'session.mru.next')?.defaultLabel).toBe('Option+PageDown');
+        expect(model.commandRows.find((row) => row.commandId === 'workspace.recent.next')?.defaultLabel).toBe('Option+PageDown');
         expect(model.commandRows.find((row) => row.commandId === 'mode.cycle')?.defaultLabel).toBe('Shift+Tab');
         expect(model.commandRows.find((row) => row.commandId === 'composer.abortConfirm')?.defaultLabel).toBe('Cmd+.');
-        expect(model.commandRows.find((row) => row.commandId === 'workspace.tab.new')?.defaultLabel).toBe('Cmd+T');
-        expect(model.commandRows.find((row) => row.commandId === 'workspace.tab.close')?.defaultLabel).toBe('Cmd+W');
-        expect(model.conflicts.filter(conflict => conflict.commandIds.some(id => id.startsWith('workspace.tab.')))).toEqual([
-            { id: 'browser-reserved:workspace.tab.new', kind: 'browser-reserved', commandIds: ['workspace.tab.new'] },
-            { id: 'browser-reserved:workspace.tab.close', kind: 'browser-reserved', commandIds: ['workspace.tab.close'] },
-        ]);
+        expect(model.commandRows.find((row) => row.commandId === 'workspace.tab.new')?.defaultLabel).toBe('Cmd+Option+Y');
+        expect(model.commandRows.find((row) => row.commandId === 'workspace.tab.close')?.defaultLabel).toBe('Cmd+Option+W');
+        expect(model.conflicts.filter(conflict => conflict.commandIds.some(id => id.startsWith('workspace.tab.')))).toEqual([]);
     });
 
     it('uses the disabled-command preference for the command palette shortcut enable state', () => {
@@ -285,8 +282,6 @@ describe('keyboardShortcutsSettingsModel', () => {
                 kind: 'browser-reserved',
                 commandIds: ['session.new'],
             },
-            { id: 'browser-reserved:workspace.tab.new', kind: 'browser-reserved', commandIds: ['workspace.tab.new'] },
-            { id: 'browser-reserved:workspace.tab.close', kind: 'browser-reserved', commandIds: ['workspace.tab.close'] },
         ]);
     });
 

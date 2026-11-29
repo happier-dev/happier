@@ -166,6 +166,9 @@ function buildBrowserReservedConflicts(params: Readonly<{
         });
         const hasConflict = activeBindings.some((binding) => browserShortcutConflicts.some((entry) => (
             entry.platforms.includes('web')
+            && (!entry.hostPlatforms || entry.hostPlatforms.includes(params.platform))
+            && (!entry.userAgentPattern || entry.userAgentPattern.test(typeof navigator === 'undefined' ? '' : navigator.userAgent))
+            && (!entry.excludedUserAgentPattern || !entry.excludedUserAgentPattern.test(typeof navigator === 'undefined' ? '' : navigator.userAgent))
             && keybindingRulesAreSemanticallyEqual(binding, entry.binding, params.platform)
         )));
         return hasConflict

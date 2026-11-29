@@ -71,7 +71,11 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'code.goToDefinition',
         settingsTitleKey: 'actionPresentation.titles.code_definition_get',
-        defaultBinding: { binding: 'F12', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'F12', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'F12', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+D', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'code.findReferences',
@@ -105,7 +109,11 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'code.showProblems',
         settingsTitleKey: 'actionPresentation.titles.code_diagnostics_list',
-        defaultBinding: { binding: 'Mod+Shift+M', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+Shift+M', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Shift+M', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+M', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     { id: 'code.checkProjectProblems', settingsTitleKey: 'files.pane.intelligence.checkWholeProject' },
     { id: 'code.restart', settingsTitleKey: 'actionPresentation.titles.code_restart' },
@@ -187,7 +195,11 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id, settingsTitleKey: `settingsKeyboard.commands.${title}`,
         singleKeyScope: 'focused',
         defaultBindings: (id === 'annotation.delete' ? [binding, 'Backspace'] : [binding])
-            .map(binding => ({ binding, conflictScope: 'imageAnnotator', nativeConsumable: true })),
+            .flatMap((binding): KeybindingRule[] => id === 'annotation.duplicate' ? [
+                { binding, blockedSurfaces: ['web'], conflictScope: 'imageAnnotator', nativeConsumable: true },
+                { binding, platforms: ['web'], webHost: 'desktop', conflictScope: 'imageAnnotator', nativeConsumable: true },
+                { binding: 'Mod+Alt+d', platforms: ['web'], webHost: 'browser', conflictScope: 'imageAnnotator' },
+            ] : [{ binding, conflictScope: 'imageAnnotator', nativeConsumable: true }]),
         when: context => !context.isEditableTarget,
     })),
     { id: 'shell.column.toggle', settingsTitleKey: 'settingsKeyboard.commands.shellColumnToggle', defaultBindings: [
@@ -214,13 +226,13 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         { binding: 'F6', blockedSurfaces: ['web'], nativeConsumable: true },
         { binding: 'Ctrl+F6', platforms: ['windows', 'linux'], blockedSurfaces: ['web'], nativeConsumable: true },
         { binding: 'F6', platforms: ['web'], webHost: 'desktop', nativeConsumable: true },
-        { binding: 'Alt+F6', platforms: ['web'], webHost: 'browser' },
+        { binding: 'Mod+Alt+Shift+F', platforms: ['web'], webHost: 'browser' },
     ], when: context => !context.isEditableTarget },
     { id: 'panes.region.previous', settingsTitleKey: 'settingsKeyboard.commands.panesRegionPrevious', defaultBindings: [
         { binding: 'Shift+F6', blockedSurfaces: ['web'], nativeConsumable: true },
         { binding: 'Ctrl+Shift+F6', platforms: ['windows', 'linux'], blockedSurfaces: ['web'], nativeConsumable: true },
         { binding: 'Shift+F6', platforms: ['web'], webHost: 'desktop', nativeConsumable: true },
-        { binding: 'Alt+Shift+F6', platforms: ['web'], webHost: 'browser' },
+        { binding: 'Mod+Alt+Shift+Z', platforms: ['web'], webHost: 'browser' },
     ], when: context => !context.isEditableTarget },
     { id: 'review.change.next', settingsTitleKey: 'settingsKeyboard.commands.reviewChangeNext',
         defaultBinding: { binding: 'j', conflictScope: 'review', nativeConsumable: true }, when: context => !context.isEditableTarget },
@@ -433,7 +445,11 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'search.symbols',
         settingsTitleKey: 'settingsKeyboard.commands.searchSymbols',
-        defaultBinding: { binding: 'Mod+Shift+O', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+Shift+O', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Shift+O', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+O', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'find.open', settingsTitleKey: 'settingsKeyboard.commands.findOpen',
@@ -607,67 +623,119 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'workspace.tab.new',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabNew',
-        defaultBinding: { binding: 'Mod+T', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+T', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+T', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Y', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.close',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabClose',
-        defaultBinding: { binding: 'Mod+W', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+W', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+W', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+W', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.closeAll',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabCloseAll',
-        defaultBinding: { binding: 'Mod+Shift+W', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+Shift+W', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Shift+W', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+W', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.reopen',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabReopen',
-        defaultBinding: { binding: 'Mod+Shift+T', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+Shift+T', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Shift+T', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+Y', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select1',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect1',
-        defaultBinding: { binding: 'Mod+1', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+1', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+1', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+1', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select2',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect2',
-        defaultBinding: { binding: 'Mod+2', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+2', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+2', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+2', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select3',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect3',
-        defaultBinding: { binding: 'Mod+3', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+3', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+3', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+3', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select4',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect4',
-        defaultBinding: { binding: 'Mod+4', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+4', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+4', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+4', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select5',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect5',
-        defaultBinding: { binding: 'Mod+5', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+5', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+5', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+5', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select6',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect6',
-        defaultBinding: { binding: 'Mod+6', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+6', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+6', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+6', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select7',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect7',
-        defaultBinding: { binding: 'Mod+7', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+7', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+7', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+7', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select8',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect8',
-        defaultBinding: { binding: 'Mod+8', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+8', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+8', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+8', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select9',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect9',
-        defaultBinding: { binding: 'Mod+9', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+9', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+9', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+9', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     // Jump to a terminal (terminal lab B4): the command palette in its Terminals scope. Like the
     // palette itself, the web surface (which includes the desktop app) uses Alt because the host
@@ -700,7 +768,8 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusDown',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusDown',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowDown', platforms: ['web'], conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowDown', platforms: ['web'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+J', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
             { binding: 'Mod+Alt+ArrowDown', blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
@@ -709,7 +778,8 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusLeft',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusLeft',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowLeft', platforms: ['web'], conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowLeft', platforms: ['web'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+H', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
             { binding: 'Mod+Alt+ArrowLeft', blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
@@ -718,7 +788,8 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusRight',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusRight',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowRight', platforms: ['web'], conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowRight', platforms: ['web'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+L', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
             { binding: 'Mod+Alt+ArrowRight', blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
@@ -727,7 +798,8 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusUp',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusUp',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowUp', platforms: ['web'], conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowUp', platforms: ['web'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+K', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
             { binding: 'Mod+Alt+ArrowUp', blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,

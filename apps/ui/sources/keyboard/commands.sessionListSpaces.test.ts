@@ -25,7 +25,7 @@ describe('session list space keyboard commands', () => {
         const { dispatch, select, tab } = harness('macos', host);
         expect(dispatch(chord('1', 'ctrl'))).toBe(true);
         expect(select).toHaveBeenCalledOnce();
-        expect(dispatch(chord('1', 'meta'))).toBe(true);
+        expect(dispatch({ ...chord('1', 'meta'), altKey: host === 'browser' })).toBe(true);
         expect(tab).toHaveBeenCalledOnce();
     });
 

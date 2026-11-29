@@ -412,6 +412,7 @@ export function normalizeKeyboardEvent(event: KeyboardEvent): NormalizedKeyboard
     return {
         key: event.key,
         code: event.code,
+        ...(event.getModifierState?.('AltGraph') === true ? { altGraphKey: true } : {}),
         altKey: event.altKey,
         ctrlKey: event.ctrlKey,
         metaKey: event.metaKey,

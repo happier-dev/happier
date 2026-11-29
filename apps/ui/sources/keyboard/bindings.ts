@@ -11,12 +11,44 @@ export const browserShortcutConflicts: readonly Readonly<{
     binding: string;
     platforms: readonly KeyboardPlatform[];
     reason: 'browser-reserved';
+    hostPlatforms?: readonly KeyboardPlatform[];
+    userAgentPattern?: RegExp;
+    excludedUserAgentPattern?: RegExp;
 }>[] = [
     { binding: 'Mod+N', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+Shift+N', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+S', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+T', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+W', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+Shift+T', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+Shift+W', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+D', platforms: ['web'], reason: 'browser-reserved' },
+    // Firefox Linux uses Alt+digits instead of Ctrl+digits for browser tabs.
+    ...Array.from({ length: 9 }, (_, i) => ({ binding: `Mod+${i + 1}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['macos', 'windows'] as const })),
+    ...Array.from({ length: 9 }, (_, i) => ({ binding: `Mod+${i + 1}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, excludedUserAgentPattern: /Firefox\//, hostPlatforms: ['linux'] as const })),
+    ...Array.from({ length: 9 }, (_, i) => ({ binding: `Alt+${i + 1}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, userAgentPattern: /Firefox\//, hostPlatforms: ['linux'] as const })),
+    // Developer tools and bookmarks have browser/platform-specific chords.
+    ...['I', 'J', 'C'].map(key => ({ binding: `Mod+Shift+${key}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['windows', 'linux'] as const, userAgentPattern: /Chrome\/|Chromium\/|Firefox\/|Edg\// })),
+    ...['K', 'E', 'M'].map(key => ({ binding: `Mod+Shift+${key}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['windows', 'linux'] as const, userAgentPattern: /Firefox\// })),
+    ...['K', 'E', 'M'].map(key => ({ binding: `Mod+Alt+${key}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['macos'] as const, userAgentPattern: /Firefox\// })),
+    ...['I', 'J', 'C'].map(key => ({ binding: `Mod+Alt+${key}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['macos'] as const,
+        ...(key === 'J' ? { userAgentPattern: /Chrome\/|Chromium\/|Firefox\/|Edg\// } : {}) })),
+    { binding: 'Mod+Shift+O', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['windows', 'linux'], userAgentPattern: /Chrome\/|Chromium\/|Firefox\/|Edg\// },
+    { binding: 'Mod+Shift+O', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['macos'], userAgentPattern: /Firefox\// },
+    { binding: 'Mod+Alt+B', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['macos'], userAgentPattern: /Chrome\/|Chromium\/|Edg\// },
+    { binding: 'Mod+Alt+N', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['macos'], userAgentPattern: /Chrome\/|Chromium\/|Edg\// },
+    { binding: 'Mod+Shift+B', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+Shift+D', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+Shift+L', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['macos'], userAgentPattern: /Safari\//, excludedUserAgentPattern: /Chrome\/|Chromium\/|Edg\// },
+    { binding: 'F12', platforms: ['web'], reason: 'browser-reserved', userAgentPattern: /Chrome\/|Chromium\/|Firefox\/|Edg\// },
+    { binding: 'Mod+Shift+M', platforms: ['web'], reason: 'browser-reserved', userAgentPattern: /Chrome\/|Chromium\/|Edg\// },
     // Downloads (Ctrl+J) / jump to selection (Safari ⌘J): Jump to a terminal binds Alt+J there.
     { binding: 'Mod+J', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Ctrl+Tab', platforms: ['web'], reason: 'browser-reserved' },
@@ -109,7 +141,8 @@ export function getKeybindingMatchFailure(
     event: NormalizedKeyboardEvent,
     options: Readonly<{ platform: KeyboardPlatform; surface?: KeyboardSurface; context: KeyboardContext }>,
 ): KeybindingMatchFailure | null {
-    if (!modifierMatches(rule, event, options.platform)) return 'modifiers';
+    // AltGr text entry can expose Ctrl+Alt; it is not an application chord.
+    if (event.altGraphKey === true || !modifierMatches(rule, event, options.platform)) return 'modifiers';
     if (rule.code) {
         const matches = event.code === rule.code || (semanticKeyFallbacks.has(rule.code)
             && event.code.length === 0

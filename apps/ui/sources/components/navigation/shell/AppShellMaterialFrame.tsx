@@ -21,6 +21,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { HorizontalSafeAreaProvider, useHorizontalSafeArea, useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { resolveSidebarInsetSplit } from '@/components/navigation/safeArea/horizontalSafeAreaGeometry';
+import { AppShellSkipLink } from './AppShellSkipLink';
 
 /**
  * The page is the one lifted sheet: it lies on the window's canvas, inset from the window's right and
@@ -268,6 +269,7 @@ export function AppShellMaterialFrame(props: Readonly<{
     } as unknown as ViewStyle : null;
     return <DesktopMainContentDragSurface enabled={props.dragEnabled} leftOffsetPx={props.leftOffsetPx}
         style={styles.root}>
+        <AppShellSkipLink />
         {/* The atmosphere's picture lies under every plane; route changes only change the content coat. */}
         <AtmosphereLayer sheetRadius={CONTENT_SHEET_RADIUS_PX} chrome={props.showChrome}
             resizing={props.columnResizeState?.dragging === true} />
@@ -303,7 +305,8 @@ export function AppShellMaterialFrame(props: Readonly<{
             }}>
                 <View key="sheet-column" style={[styles.sheetColumn, props.showChrome && styles.sheetColumnInset]}>
                     {props.showChrome ? <AppShellMaterialPlane group="chrome" color={theme.colors.background.canvas} translucentColor={theme.colors.surface.selected} pointerEvents="none" style={styles.bottomChrome} /> : null}
-                    <View key="sheet" testID={APP_SHELL_CONTENT_SHEET_TEST_ID} ref={contentSheet} onLayout={onSheetLayout} style={[styles.content, props.showChrome && styles.contentSheet]} {...WEB_MAIN_LANDMARK}>
+                    <View key="sheet" testID={APP_SHELL_CONTENT_SHEET_TEST_ID} ref={contentSheet} onLayout={onSheetLayout} style={[styles.content, props.showChrome && styles.contentSheet]} {...WEB_MAIN_LANDMARK}
+                        {...(Platform.OS === 'web' ? { nativeID: APP_SHELL_CONTENT_SHEET_TEST_ID, tabIndex: -1 as const } : null)}>
                         <AppShellMaterialPlane key="route-content" group="content" color={theme.colors.surface.base} translucentColor={theme.colors.surface.selected} style={[styles.content, styles.contentPlane]}>
                             <AppShellTailContext.Provider value={tail}>
                                 <AppShellContentPaneContext.Provider value={contentPane}>

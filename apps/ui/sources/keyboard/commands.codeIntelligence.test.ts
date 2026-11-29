@@ -50,12 +50,12 @@ describe('code intelligence commands', () => {
             },
             getContext: () => ({ isEditableTarget: true, isComposing: false }),
         });
-        const event: NormalizedKeyboardEvent = { key: 'F12', code: 'F12', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, repeat: false, isComposing: false };
+        const event: NormalizedKeyboardEvent = { key: webHost === 'browser' ? 'd' : 'F12', code: webHost === 'browser' ? 'KeyD' : 'F12', metaKey: webHost === 'browser', ctrlKey: false, shiftKey: webHost === 'browser', altKey: webHost === 'browser', repeat: false, isComposing: false };
         expect(dispatch(event)).toBe(true);
-        expect(dispatch({ ...event, shiftKey: true })).toBe(true);
-        expect(dispatch({ ...event, key: 'F8', code: 'F8' })).toBe(true);
-        expect(dispatch({ ...event, key: 'F8', code: 'F8', shiftKey: true })).toBe(true);
-        expect(dispatch({ ...event, key: 'm', code: 'KeyM', metaKey: true, shiftKey: true })).toBe(true);
+        expect(dispatch({ ...event, key: 'F12', code: 'F12', metaKey: false, altKey: false, shiftKey: true })).toBe(true);
+        expect(dispatch({ ...event, key: 'F8', code: 'F8', metaKey: false, altKey: false, shiftKey: false })).toBe(true);
+        expect(dispatch({ ...event, key: 'F8', code: 'F8', metaKey: false, altKey: false, shiftKey: true })).toBe(true);
+        expect(dispatch({ ...event, key: 'm', code: 'KeyM', metaKey: true, altKey: webHost === 'browser', shiftKey: true })).toBe(true);
         expect(calls).toEqual(['definition', 'references', 'next', 'previous', 'problems']);
         expect(dispatch({ ...event, isComposing: true })).toBe(false);
     });
