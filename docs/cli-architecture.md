@@ -2487,6 +2487,13 @@ transport spends. Only a host-principal Run also carries the host Workflow
 requester marker; the receiving authorizer still selects and separates the
 requester from the installed Account.
 
+Prepared review workspace materialization consumes the serving Machine's
+Agent isolation policy at filesystem admission. A replayed Session-principal
+Action can materialize a worktree on the host filesystem when its requester
+has host workspace custody and the policy places the work on the daemon.
+A guest Session requiring separate custody receives
+`filesystem_identity_custody_unavailable` before Git touches the workspace.
+
 When a replayed Machine Action invokes an Account-targeted Action through the
 SDK, the runtime dispatcher uses that admitted requester's Account custody.
 The parent replay keeps the Machine and Session recorded on the approval.

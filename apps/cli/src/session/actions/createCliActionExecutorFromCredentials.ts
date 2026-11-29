@@ -907,6 +907,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   postWorkflowDiscussionMessage?: Parameters<typeof createCliActionDeps>[0]['postWorkflowDiscussionMessage'];
   workflowRequesterCustody?: Parameters<typeof createCliActionDeps>[0]['workflowRequesterCustody'];
   scmFilesystemAccessPolicy?: FilesystemAccessPolicy;
+  readScmAgentIsolation?: import('./cliActionDeps/types').CliActionDepsParams['readScmAgentIsolation'];
   /** Receives the exact dispatch boundary for Home-owned HTTP Actions. */
   onAccountServerRequestIssued?: () => void;
   onApprovalRequested?: Parameters<typeof createCliActionExecutor>[0]['onApprovalRequested'];
@@ -1281,6 +1282,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       confidentialSecretFill: params.confidentialSecretFill ?? getDaemonConfidentialSecretFillExecutor(approvalServerId),
       confidentialActionInputs: params.confidentialActionInputs ?? getDaemonConfidentialActionInputsExecutor(approvalServerId),
       ...(params.scmFilesystemAccessPolicy ? { scmFilesystemAccessPolicy: params.scmFilesystemAccessPolicy } : {}),
+      ...(params.readScmAgentIsolation ? { readScmAgentIsolation: params.readScmAgentIsolation } : {}),
       ...(params.resolveExactSessionEncryptionMaterial
         ? { resolveExactSessionEncryptionMaterial: params.resolveExactSessionEncryptionMaterial }
         : {}),

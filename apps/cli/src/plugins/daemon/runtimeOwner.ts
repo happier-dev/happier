@@ -985,6 +985,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       const initialLease = await params.reloadController.acquireRuntimeRegistry({
         resolveRuntimeRegistry: async () => {
           const registry = await resolveExecutablePluginRuntimeRegistry({
+            ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
             ...(params.automationEventWatcherTransport ? { automationEventWatcherTransport: params.automationEventWatcherTransport } : {}),
             ...(params.availabilityReporter ? { settleEventWatcherMaterialization } : {}),
             ...(params.signal ? { signal: params.signal } : {}),

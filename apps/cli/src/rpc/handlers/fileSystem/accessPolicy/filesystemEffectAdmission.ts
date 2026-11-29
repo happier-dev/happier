@@ -78,6 +78,8 @@ export type FilesystemEffectAdmission = Readonly<{
   /** `source` is the request's selected workspace source (this Machine's disk when omitted). */
   rpc(context?: RpcHandlerContext, source?: WorkspaceSource): Promise<FilesystemEffectFailure | null>;
   action(context?: RpcActionExecutorContext, alreadySelectedIdentity?: HostRequesterExecutionIdentity, source?: WorkspaceSource): Promise<FilesystemEffectFailure | null>;
+  /** Finite local effects that can only use the host workspace, never a guest's filesystem. */
+  actionOnHostWorkspace(context: RpcActionExecutorContext): Promise<FilesystemEffectFailure | null>;
   resolveRpcRequester?(context?: RpcHandlerContext): Promise<FilesystemEffectRequester>;
   resolveActionRequester?(context?: RpcActionExecutorContext): Promise<FilesystemEffectRequester>;
   /**
@@ -175,8 +177,8 @@ export function createFilesystemEffectAdmission(params: Readonly<{
   const runsOnDaemon = (policy: typeof import('@/daemon/agentIsolation/agentIsolationLaunchPolicy'), identity: HostRequesterExecutionIdentity) =>
     policy.isHostRequesterUnrestrictedOwner(identity) || params.readAgentIsolation !== undefined && identity.kind === 'isolated'
       && policy.resolveHostRequesterAgentPlacementForHost({ identity, snapshot: params.readAgentIsolation() }) === 'daemon';
-  const admit = async (input: Readonly<{ rpcContext?: RpcHandlerContext; actionContext?: RpcActionExecutorContext }>,
-    alreadySelectedIdentity?: HostRequesterExecutionIdentity, source?: WorkspaceSource) => {
+  const admit = async (input: Readonly<{ rpcContext?: RpcHandlerContext; actionContext?: RpcActionExecutorContext;
+    requireHostWorkspace?: true }>, alreadySelectedIdentity?: HostRequesterExecutionIdentity, source?: WorkspaceSource) => {
     if (input.actionContext) input = { ...input,
       actionContext: (await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy'))
         .projectVerifiedExternalActionRequesterContext(input.actionContext) };
@@ -198,8 +200,10 @@ export function createFilesystemEffectAdmission(params: Readonly<{
         await requester.dispose();
       }
       const policy = await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy');
-      if (!runsOnDaemon(policy, identity) && !admitsTargetSessionMember(context, source))
-        return refuse('requester_identity_unavailable');
+      const canRun = input.requireHostWorkspace
+        ? policy.canExecuteRequesterWorkspaceOnDaemonForHost(identity, params.readAgentIsolation)
+        : runsOnDaemon(policy, identity) || admitsTargetSessionMember(context, source);
+      if (!canRun) return refuse('requester_identity_unavailable');
       // The selector consumed receiving admission or authenticated local-root
       // custody. Finite effects observe cancellation, not a second admission.
       if (context?.signal?.aborted) return refuse('admission_not_current');
@@ -216,6 +220,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
         ? sessionId => params.readRetainedSessionWorkspace!(sessionId, context?.signal) : undefined,
       params.restoreManagedWorkspaceTarget ? workspace => params.restoreManagedWorkspaceTarget!(workspace, context) : undefined),
     action: (actionContext, alreadySelectedIdentity, source) => admit({ actionContext }, alreadySelectedIdentity, source),
+    actionOnHostWorkspace: actionContext => admit({ actionContext, requireHostWorkspace: true }),
     resolveRpcRequester: rpcContext => resolveRequester({ rpcContext }),
     resolveActionRequester: actionContext => resolveRequester({ actionContext }),
     resolveActionEffectPlacement: async (actionContext): Promise<FilesystemEffectPlacement> => {

@@ -72,14 +72,21 @@ afterAll(() => pluginReloadController.shutdown());
 it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-approval-verify', 'account-agent-approval-verify',
   'plugin-approval-verify', 'unobserved-plugin-approval-verify', 'local-unobserved-plugin-approval-verify', 'workflow-unobserved-plugin-approval-verify', 'workflow-unobserved-plugin-approval-prepare', 'workflow-source-approval-prepare', 'workflow-source-meta-approval-prepare', 'account-approval-reject', 'account-approval-cancel', 'approval-reject', 'approval-cancel', 'owner-verify', 'owner-local-verify', 'owner-prepare', 'owner-foreign-use', 'owner-foreign-manage',
   'owner-unadmitted', 'owner-retarget', 'owner-home', 'workflow-source-session-approval-status',
-  'workflow-source-session-approval-account'] as const)('runs mounted source %s through its serving Machine SDK executor without minting an Account root', async shape => {
+  'workflow-source-session-approval-account', 'workflow-source-session-owner-approval-prepare',
+  'workflow-source-session-guest-approval-prepare'] as const)('runs mounted source %s through its serving Machine SDK executor without minting an Account root', async shape => {
   const approvalShape = shape.includes('approval-');
   const accountChild = shape.startsWith('account-');
   const workflowChild = shape.startsWith('workflow-');
   const workflowSourceApproval = shape.includes('source-');
   const workflowAccountSource = shape === 'workflow-source-session-approval-account';
   const workflowSessionStatus = shape === 'workflow-source-session-approval-status';
-  const workflowSessionPrincipal = workflowSessionStatus || workflowAccountSource;
+  const workflowOwnerPrepare = shape === 'workflow-source-session-owner-approval-prepare';
+  const workflowGuestPrepare = shape === 'workflow-source-session-guest-approval-prepare';
+  const workflowPrepare = workflowOwnerPrepare || workflowGuestPrepare;
+  const workflowSessionScmRead = workflowSessionStatus || workflowOwnerPrepare;
+  const workflowSessionPrincipal = workflowSessionStatus || workflowAccountSource || workflowPrepare;
+  const separateInstalledAccount = workflowAccountSource || workflowGuestPrepare;
+  const disabledIsolation = () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] });
   const sourceSessionId = 'cmx0gyk0q00v9izmc4obotmp3';
   const unobservedPluginChild = workflowChild || shape === 'unobserved-plugin-approval-verify' || shape === 'local-unobserved-plugin-approval-verify';
   const localPluginChild = shape === 'plugin-approval-verify' || unobservedPluginChild;
@@ -89,7 +96,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
     env: { HAPPIER_SERVER_URL: 'https://review-home.test', HAPPIER_WEBAPP_URL: 'https://review-home.test' } }, async ({ homeDir }) => {
     const machineId = 'review-machine';
     const accountId = 'review-account';
-    const custodianAccountId = workflowAccountSource ? 'installed-account' : accountId;
+    const custodianAccountId = separateInstalledAccount ? 'installed-account' : accountId;
     const serverId = configuration.activeServerId;
     await updateMachineRegistration(registration => ({
       ...registration,
@@ -183,7 +190,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
-    const installedCredentials = workflowAccountSource ? { ...credentials,
+    const installedCredentials = separateInstalledAccount ? { ...credentials,
       token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`,
     } : credentials;
     const input = { cwd: root, displayName: 'source', sourceTip: {
@@ -220,9 +227,13 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         run: async (_input, context) => {
           sourceEntered = true;
           if (workflowAccountSource) return context.services.actions.execute({ pluginId: portableSourceManifest.id, localId: 'account-scope' }, {});
-          if (workflowSessionStatus) return context.services.actions.execute('scm.status.snapshot', {
-            sessionId: sourceSessionId, detail: 'facts',
-          });
+          if (workflowSessionScmRead) {
+            const status = await context.services.actions.execute('scm.status.snapshot', {
+              sessionId: sourceSessionId, detail: 'facts',
+            });
+            if (workflowSessionStatus) return status;
+            expect(status).toMatchObject({ success: true, snapshot: { repo: { isRepo: true } } });
+          }
           if (approvalShape) expect(await createConnectedServiceCredentialApi(credentials)
             .getAccountEncryptionMode({ throwOnTransportError: true })).toBe('plain');
           if (approvalShape) return (verifyShape ? verifyGithubTriageReviewWorkspace : prepareGithubTriageReviewWorkspace)(_input, { ...github.context,
@@ -241,14 +252,14 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
     const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {},
       authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId,
         resolveHomeServerIdentityId: async () => 'srv_review_home',
-        resolveCustodianAccountId: async () => accountId, resolveInstallationId: () => 'review-installation',
+        resolveCustodianAccountId: async () => custodianAccountId, resolveInstallationId: () => 'review-installation',
         verifyMachineAdmission: admission => verifyMachineRpcAdmissionCurrent({ ...admission,
           privateKey: keys.secretKey, daemonToken: credentials.token, serverHttpBaseUrl: 'https://review-home.test' }),
         // The installed daemon always supplies its Agent isolation policy to requester placement.
-        ...(workflowSessionStatus ? { readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) } : {}),
+        ...(workflowSessionScmRead ? { readAgentIsolation: disabledIsolation } : {}),
       }) });
-    if (workflowSessionStatus) {
-      const filesystem = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'srv_review_home',
+    if (workflowSessionScmRead) {
+      const filesystem = createFilesystemEffectAdmission({ readAgentIsolation: disabledIsolation, resolveHomeServerIdentityId: async () => 'srv_review_home',
         resolveHostIdentity: async () => ({ machineId, installationId: 'review-installation', custodianAccountId: accountId }),
       });
       registerScmHandlers(rpc, root, { machineId, registry: createTestGitScmBackendRegistry(),
@@ -263,7 +274,8 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         instantiateCommittedModule: () => ({ activate: source.activate }) },
         ...(workflowAccountSource ? [{ manifest: portableSourceManifest, files: { 'daemon.mjs': 'export function activate() {}' } }] : [])],
       runtimeOptions: { pluginIds: [source.manifest.id, 'happier.scm.backend.git', ...(workflowAccountSource ? [portableSourceManifest.id] : [])],
-        ...(workflowSessionStatus ? { machineActionDirectTargetTransport: { machineId, invoke: rpc.invokeLocal.bind(rpc) } } : {}),
+        ...(workflowPrepare ? { agentIsolation: { read: disabledIsolation } } : {}),
+        ...(workflowSessionScmRead ? { machineActionDirectTargetTransport: { machineId, invoke: rpc.invokeLocal.bind(rpc) } } : {}),
         scopedActionRuntime: { credentials: installedCredentials,
           // Approval persistence has its own composed tests. This Account has
           // deliberately waived the plugin child's confirmation, so this
@@ -530,8 +542,17 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         const decision = shape.endsWith('reject') ? 'reject' : shape.endsWith('cancel') ? 'cancel' : 'approve';
         const workflowReplayStart = workflowOperations.length;
         const decided = await decider.executor.execute('approval.request.decide', { artifactId: receipt.artifactId, decision },
-          { surface: workflowAccountSource ? 'ui' : 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
+          { surface: workflowAccountSource || workflowPrepare ? 'ui' : 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
             serverId, serverIdentityId: 'srv_review_home', actionRequestId: 'approve-review-workspace' });
+        if (workflowGuestPrepare) {
+          expect(decided).toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable',
+            details: { details: { requestId: expect.stringMatching(/:scm\.reviewWorkspace\.materializePrepared:1$/) } } });
+          const store = createCliApprovalsArtifactStore({ credentials, serverId, serverHttpBaseUrl: 'https://review-home.test' });
+          expect(await store.targetActionApprovalsGet({ artifactId: receipt.artifactId }))
+            .toMatchObject({ status: 'failed', execution: { ok: false, errorCode: 'filesystem_identity_custody_unavailable' } });
+          expect(runScmExecutable(root, 'git', ['worktree', 'list', '--porcelain'])).not.toContain(targetPath);
+          return;
+        }
         expect(decided, JSON.stringify({ decided, sourceStaleReasons })).toMatchObject({ ok: true });
         if (workflowSourceApproval) {
           expect(decided, JSON.stringify({ decided, sourceStaleReasons })).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });

@@ -275,6 +275,8 @@ export type CliActionDepsParams = Readonly<{
   machinePresetArchive?: ActionExecutorDeps['machinePresetArchive'];
   /** Machine-owned policy intersects the selected Session's confined SCM root. */
   scmFilesystemAccessPolicy?: FilesystemAccessPolicy;
+  /** The serving daemon's policy for host-local SCM effects. */
+  readScmAgentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext['read'];
   /** The daemon binds its canonical local file owner; clients use exact Machine transport. */
   projectDefinitionAction?: ActionExecutorDeps['projectDefinitionAction'];
   /** Account row/policy ports share the family with exact-Machine status and retirement. */

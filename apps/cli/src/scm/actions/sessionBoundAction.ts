@@ -60,7 +60,7 @@ type ResolvedSessionTransport = Extract<
   >;
 
 export function createSessionBoundScmAction(
-  params: Pick<CliActionDepsParams, 'credentials' | 'machineActionDirectTargetTransport' | 'scmFilesystemAccessPolicy' | 'serverHttpBaseUrl' | 'serverId' | 'serverIdentityId' | 'externalActionMachineInstallationId' | 'token' | 'sessionId' | 'rawSession'>,
+  params: Pick<CliActionDepsParams, 'credentials' | 'machineActionDirectTargetTransport' | 'scmFilesystemAccessPolicy' | 'readScmAgentIsolation' | 'serverHttpBaseUrl' | 'serverId' | 'serverIdentityId' | 'externalActionMachineInstallationId' | 'token' | 'sessionId' | 'rawSession'>,
   { callMachineAction, isMachineActionServerScopeCurrent, invokeSessionPullRequestBinding, normalizeStringValue, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveServerRequestHeaders, resolveTransportForSession }: Readonly<{
     callMachineAction: CliMachineActionCall;
     isMachineActionServerScopeCurrent: CliMachineActionServerScopeCurrent;
@@ -393,11 +393,12 @@ export function createSessionBoundScmAction(
       const custodianAccountId = readAccountIdFromToken(params.credentials.token);
       const installationId = params.externalActionMachineInstallationId;
       const admission = createFilesystemEffectAdmission({
+        readAgentIsolation: params.readScmAgentIsolation,
         resolveHomeServerIdentityId: async () => params.serverIdentityId ?? null,
         resolveHostIdentity: async () => custodianAccountId && currentMachine.machineId && installationId
           ? { custodianAccountId, machineId: currentMachine.machineId, installationId } : null,
       });
-      const failure = await admission.action(context as RpcActionExecutorContext);
+      const failure = await admission.actionOnHostWorkspace(context as RpcActionExecutorContext);
       if (failure) return { ok: false, ...failure };
       const { executeScmActionOperation } = await import("@/scm/actions/executeScmActionOperation");
       return await executeScmActionOperation({

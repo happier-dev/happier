@@ -3582,6 +3582,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             serverApiUrl: resolveServerHttpBaseUrl(),
             ...(pluginActionMachineId ? { machineId: pluginActionMachineId } : {}),
             ...params?.externalActionHomeBinding,
+            ...(params?.agentIsolation ? { readScmAgentIsolation: () => params.agentIsolation?.read() } : {}),
             ...(runtimeRegistryController || params?.accountExecution
                 ? { pluginActionExecutionOwner: 'current_process' as const } : {}),
             ...(params?.accountExecution ? {
