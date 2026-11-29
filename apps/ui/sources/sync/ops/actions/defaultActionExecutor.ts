@@ -933,6 +933,10 @@ type VoiceActionExecutorBinding = Readonly<{
    * Without it, the shared executor rejects Home and Teams actions as unsupported.
    */
   homeDomainAction?: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+  /** Whether an observer still demands the addressed Home Action read. */
+  homeDomainReadCurrentness?: () => boolean;
+  /** Reports an actual Home domain read response to this invocation's schema consumer. */
+  onHomeDomainReadResponse?: (actionId: ActionId) => void;
   teamMembershipHistoryAction?: NonNullable<ActionExecutorDeps['teamMembershipHistoryAction']>;
   savedSecretRevealAction?: NonNullable<ActionExecutorDeps['savedSecretRevealAction']>;
   /** Subordinate target-bound transport for a confirmed workspace conflict Action. */
@@ -1539,7 +1543,7 @@ type VoiceActionExecutorBinding = Readonly<{
     opts.onBlockingApprovalPending({ artifactId, scope,
       ...(signal ? { signal } : {}), ...(voiceApprovalGuidance ? { voiceApprovalGuidance } : {}) });
   };
-  const capturedFamilyPorts = accountContext ? createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources, onPublicLinkIssued) : null;
+  const capturedFamilyPorts = accountContext ? createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources, onPublicLinkIssued, opts) : null;
   const machineAccessAction = opts?.machineAccessAction ?? capturedFamilyPorts?.machineAccessAction;
   const ownedWorkflowAction = !opts?.workflowAction && accountContext ? createUiWorkflowAction({ account: accountContext,
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
@@ -5903,7 +5907,9 @@ function assertExpectedActionAccount(account: Pick<LazyActionAccountContext, 'ac
  */
 function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
   discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[],
-  onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>): Readonly<{
+  onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>,
+  homeReads?: Pick<NonNullable<DefaultActionExecutorOptions>, 'homeDomainReadCurrentness' | 'onHomeDomainReadResponse'>,
+): Readonly<{
   sessionAccessAction: NonNullable<ActionExecutorDeps['sessionAccessAction']>;
   machineAccessAction: NonNullable<ActionExecutorDeps['machineAccessAction']>;
   machineWorkSummaryGet: NonNullable<ActionExecutorDeps['machineWorkSummaryGet']>;
@@ -5947,7 +5953,15 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       scope: { scopeKind: 'spawn', serverId: scope.serverId },
     })?.state === 'enabled');
   };
-  const homeDomainAction = createHomeDomainActionExecutorForScope(scope);
+  const homeDomainAction = createHomeDomainActionExecutorForScope(scope, undefined, homeReads?.homeDomainReadCurrentness,
+    account.requestHomeAction ? {
+      request: account.request,
+      requestWithResponse: account.requestHomeAction,
+      credentials: account.credentials,
+      ...(account.readTransport ? { readTransport: account.readTransport } : {}),
+      assertCurrent: account.assertCurrent,
+      isAccountCurrent: account.accountOnlyLifetime.isCurrent,
+    } : undefined);
   const organizationResourceAction = createSessionOrganizationResourceAction(account);
   // One captured Machine boundary admits before dispatch and settles from the
   // actual reply. Caller/scope retirement cannot undo an acknowledged effect;
@@ -6114,7 +6128,10 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     homeDomainAction: async (args) => {
       account.assertCurrent();
       if (isSessionOrganizationResourceAction(args.actionId)) return await organizationResourceAction(args);
-      return await homeDomainAction(args);
+      if (getActionSpec(args.actionId).sideEffectClass !== 'read') return await homeDomainAction(args);
+      const result = await withActionAccountRequestSignal(account, args.signal, signal => homeDomainAction({ ...args, ...(signal ? { signal } : {}) }));
+      homeReads?.onHomeDomainReadResponse?.(args.actionId);
+      return result;
     },
     sessionAccessAction: async (args) => {
       account.assertCurrent();

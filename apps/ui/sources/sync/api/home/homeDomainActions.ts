@@ -231,6 +231,7 @@ export function createHomeDomainActionExecutorForScope(
         safeParse: (value: unknown) => { success: true; data: string } | { success: false };
     }>,
     readCurrentness?: () => boolean,
+    requestAuthority?: Parameters<typeof requestHomeDomain>[0]['requestAuthority'],
 ): HomeDomainActionExecutor {
     return async ({ actionId, input, preparedRequest, context, signal }) => {
         const spec = getActionSpec(actionId);
@@ -252,6 +253,7 @@ export function createHomeDomainActionExecutorForScope(
             path: request.path,
             input: request.body,
             schema: homeDomainActionOutputSchemaV1(actionId, preparedRequest),
+            ...(requestAuthority ? { requestAuthority } : {}),
             effect: spec.sideEffectClass === 'read' ? 'read' : 'write',
             ...(teamRef?.success ? { batchableTeamId: teamRef.data.teamId } : {}),
             // The host-stamped caller authority travels to the Home, as on every other Account transport.

@@ -155,7 +155,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             readBorrowedAccountEncryptionCurrentness: (operationSignal?: AbortSignal) =>
                 fetchBorrowedAccountEncryptionCurrentness(embed.credentials, { request: embed.request, signal: operationSignal }),
             credentials: embed.credentials, credentialAuthorityKind: 'api_token' as const, invocationSignal: signal,
-            request: embed.request, requestEffectReceipt: unavailable, readTransport: undefined, prepareRequest: undefined,
+            request: embed.request, requestEffectReceipt: unavailable, requestHomeAction: undefined, readTransport: undefined, prepareRequest: undefined,
             assertCurrent, assertAccountCurrent, assertResultCurrent, dispose: () => {},
             resolveAccountMode: unavailable, resolveAccountEncryption: unavailable, readSettings: unavailable, readRawSettings: unavailable,
             readRawSettingsSnapshot: unavailable,
@@ -356,14 +356,16 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
         // Every Action owns an explicit Home target. Resolve it through the
         // canonical scoped carrier so a staged focus change cannot retarget an
         // Action through the ambient focused request path.
+        type ActionAccountFetchOptions = ServerFetchOptions & Readonly<{ retainCapturedCredential?: true }>;
         function requestAtHome(path: string, init?: RequestInit, options?: ServerFetchOptions): Promise<Response>;
-        function requestAtHome<T>(path: string, init: RequestInit | undefined, options: ServerFetchOptions | undefined,
+        function requestAtHome<T>(path: string, init: RequestInit | undefined, options: ActionAccountFetchOptions | undefined,
             consumeReceipt: (response: Response) => Promise<T>): Promise<T>;
-        async function requestAtHome<T>(path: string, init?: RequestInit, options?: ServerFetchOptions,
+        async function requestAtHome<T>(path: string, init?: RequestInit, options?: ActionAccountFetchOptions,
             consumeReceipt?: (response: Response) => Promise<T>): Promise<Response | T> {
             assertCurrent();
             const method = (init?.method ?? 'GET').toUpperCase();
-            const mutation = method !== 'GET' && method !== 'HEAD';
+            const mutation = method !== 'GET' && method !== 'HEAD' && !options?.recoveryRead;
+            const effectReceipt = mutation && consumeReceipt !== undefined;
             // Account retirement withdraws future requests and active reads;
             // an admitted mutation retains its acknowledgement and caller cancellation.
             const cancellation = mergeAbortSignals([!mutation || consumeReceipt ? controller.signal : undefined, signal, init?.signal ?? undefined]);
@@ -381,12 +383,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                         serverId,
                         credentials,
                         accountEncryptionObservation: currentObservation,
-                        recoverStoredCredentials: true,
-                        signal: consumeReceipt ? controller.signal : cancellation.signal,
+                        recoverStoredCredentials: !options?.retainCapturedCredential,
+                        signal: effectReceipt ? controller.signal : cancellation.signal,
                         ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                     });
                     adoptRequestObservation(endpointRequest, currentObservation);
-                    if (consumeReceipt) {
+                    if (effectReceipt && consumeReceipt) {
                         return await endpointRequest(path, requestInit, { ...options, onIssued: () => {
                             // Only the Account signal stays attached while the issued receipt is read.
                             throwIfAborted(cancellation.signal);
@@ -394,7 +396,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                             options?.onIssued?.();
                         } }, consumeReceipt);
                     }
-                    const response = await endpointRequest(path, requestInit, options);
+                    const response = consumeReceipt
+                        ? await endpointRequest(path, requestInit, options, consumeReceipt)
+                        : await endpointRequest(path, requestInit, options);
                     if (!mutation) assertCurrent();
                     return response;
                 } finally {
@@ -408,6 +412,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
         const request: ServerFetch = bindCurrentAccountEncryptionObservation(requestAtHome, () => admittedRequestObservation);
         const requestEffectReceipt = <T>(path: string, init: RequestInit, options: ServerFetchOptions,
             consumeReceipt: (response: Response) => Promise<T>) => requestAtHome(path, init, options, consumeReceipt);
+        const requestHomeAction = <T>(path: string, init: RequestInit, options: ServerFetchOptions,
+            consumeResponse: (response: Response) => Promise<T>) =>
+            requestAtHome(path, init, { ...options, retainCapturedCredential: true }, consumeResponse);
         const withAccountEncryptionRequest = async <TResult>(operationSignal: AbortSignal | undefined,
             superviseReachability: boolean, read: (request: ServerFetch, signal: AbortSignal) => Promise<TResult>) => {
             const currentObservation = refreshAccountEncryptionObservation();
@@ -910,7 +917,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             readTransport,
             prepareRequest: requestAuthorization ? prepareRequest : undefined,
             resolveHomeTarget, shareableServerUrl,
-            request, requestEffectReceipt, assertCurrent, assertAccountCurrent, assertResultCurrent, dispose, accountLifetime, accountOnlyLifetime,
+            request, requestEffectReceipt, requestHomeAction, assertCurrent, assertAccountCurrent, assertResultCurrent, dispose, accountLifetime, accountOnlyLifetime,
             resolveAccountMode, resolveAccountEncryption, readBorrowedAccountEncryptionCurrentness,
             readLaunchProfileSnapshot,
             readLaunchProfiles: async (rawProfiles: unknown) => {

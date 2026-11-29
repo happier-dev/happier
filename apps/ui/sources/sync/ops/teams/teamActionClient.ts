@@ -41,13 +41,10 @@ import { randomUUID } from '@/platform/randomUUID';
 /**
  * One front door per exact Home and Account.
  *
- * The executor's default Home port targets the *focused* Home, which is right
- * for an Agent or voice invocation that names none and wrong for every Team
- * screen: a Team screen was opened for one exact Home and must complete against
- * it even if the person focuses another mid-flight. So each scope gets a
- * scope-bound port passed through the executor's own `homeDomainAction` opt —
- * the sanctioned way to address another Home — while admission, Action
- * settings, approval and output validation stay with the shared front door.
+ * The scope stamps the exact Home and Account onto every Team invocation.
+ * The Account captured by the shared front door also lends its request to the
+ * Home port. Admission, settings, approval and output validation stay with the
+ * shared front door.
  *
  * Executors are cached per scope because building one is not free and a device
  * holds few Homes; the cache holds no Team state and no credentials.
@@ -142,8 +139,6 @@ export async function runTeamAction<TValue>(params: Readonly<{
     scope: ServerAccountScope;
     actionId: ActionId;
     input: unknown;
-    /** Parses the Action's declared output into the caller's exact type. */
-    parse: (value: unknown) => TValue;
     /** Completed UI confirmation; explicit Ask settings still govern admission. */
     approval?: 'surface_confirmed';
     /** Nested Actions retain the originating caller's surface and authority. */
@@ -160,12 +155,18 @@ export async function runTeamAction<TValue>(params: Readonly<{
     onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
     /** Invocation-local encryption progress stays below admission and outside Action input. */
     executorOptions?: Parameters<typeof scopedHomeActionExecutor>[1];
-}>): Promise<TeamActionOutcome<TValue>> {
+}> & (
+    | Readonly<{ parse: (value: unknown) => TValue; outputSchema?: never }>
+    | Readonly<{ outputSchema: Readonly<{ parse(value: unknown): TValue }>; parse?: never }>
+)): Promise<TeamActionOutcome<TValue>> {
     const actionRequestId = randomUUID();
     // Settings Ask applies to reads too. Keep the original read/result recipient
     // with the incumbent approval owner rather than throwing away its result as
     // a deferred mutation. The snapshot loader still owns demand currentness.
-    const read = getActionSpec(params.actionId).sideEffectClass === 'read';
+    const spec = getActionSpec(params.actionId);
+    const read = spec.sideEffectClass === 'read';
+    const { parse: parseProjection, outputSchema } = params;
+    const parse = outputSchema ? (value: unknown) => outputSchema.parse(value) : parseProjection;
     // Observations and point surfaces supply their demand signal. A finite
     // caller without an observer instead retains its read until the decision.
     const signal = params.signal ?? params.actionContext?.signal ?? (read ? new AbortController().signal : undefined);
@@ -175,11 +176,16 @@ export async function runTeamAction<TValue>(params: Readonly<{
         actionRequestId,
         ...(signal ? { signal } : {}),
     };
+    const canConsumeHomeReadOutput = read && outputSchema !== undefined && outputSchema === spec.outputSchema;
+    let receivedHomeReadResponse = false;
     const executorOptions = read && signal && actionContext.surface === 'ui' ? {
         ...params.executorOptions,
         hostActionApprovalLifetime: { actionId: params.actionId, signal, surface: 'ui' as const },
     } : params.executorOptions;
-    const execute = scopedHomeActionExecutor(params.scope, executorOptions);
+    const execute = scopedHomeActionExecutor(params.scope, canConsumeHomeReadOutput ? {
+        ...executorOptions,
+        onHomeDomainReadResponse: actionId => { if (actionId === params.actionId) receivedHomeReadResponse = true; },
+    } : executorOptions);
     const result = await (params.approval === 'surface_confirmed' ? execute.confirmed : execute)(params.actionId, params.input, actionContext);
 
     const outcome = classifyHomeActionOutcome(result, params.actionId);
@@ -198,7 +204,7 @@ export async function runTeamAction<TValue>(params: Readonly<{
                 actionId: params.actionId,
                 scope: params.scope,
                 actionRequestId,
-                parse: params.parse,
+                parse,
                 ...(params.onApprovalSucceeded ? { onSucceeded: params.onApprovalSucceeded } : {}),
                 ...(params.onApprovalFailed ? { onFailed: params.onApprovalFailed } : {}),
             }),
@@ -206,7 +212,10 @@ export async function runTeamAction<TValue>(params: Readonly<{
     }
 
     try {
-        return Object.freeze({ kind: 'succeeded' as const, value: params.parse(outcome.result) });
+        // The native Home read and Action settlement validated this exact
+        // schema. Results supplied by other paths still use the caller codec.
+        const value = receivedHomeReadResponse ? outcome.result as TValue : parse(outcome.result);
+        return Object.freeze({ kind: 'succeeded' as const, value });
     } catch {
         // The front door already validated against the row's declared output, so
         // a parse failure here means this build and the Home disagree about the

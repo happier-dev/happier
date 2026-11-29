@@ -91,7 +91,7 @@ export async function listTeamMemberGroups(params: Readonly<{
             ...(params.cursor ? { cursor: params.cursor } : {}),
             ...(params.limit ? { limit: params.limit } : {}),
         },
-        parse: (value) => TeamGroupsPageV1Schema.parse(value),
+        outputSchema: TeamGroupsPageV1Schema,
     });
     return outcome.kind === 'succeeded' ? succeeded(outcome.value) : failed(outcome.failure);
 }

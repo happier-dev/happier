@@ -1,4 +1,3 @@
-import { createHomeDomainActionExecutorForScope } from '@/sync/api/home/homeDomainActions';
 import {
     serverAccountScopeKeySuffix,
     type ServerAccountScope,
@@ -22,28 +21,22 @@ const executorsByScope = new Map<
 
 export function scopedHomeActionExecutor(
     scope: ServerAccountScope,
-    options?: Pick<NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>, 'savedSecretRevealAction' | 'teamMembershipHistoryAction' | 'onBlockingApprovalPending' | 'hostActionApprovalLifetime' | 'presentUserActionConfirmation' | 'scopeActionOwner'> & Readonly<{
-        /** Invocation-local currentness, checked after admission before a snapshot read dispatches. */
-        homeDomainReadCurrentness?: () => boolean;
-    }>,
+    options?: Pick<NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>,
+        'savedSecretRevealAction' | 'teamMembershipHistoryAction' | 'onBlockingApprovalPending' | 'hostActionApprovalLifetime'
+        | 'presentUserActionConfirmation' | 'scopeActionOwner' | 'homeDomainReadCurrentness' | 'onHomeDomainReadResponse'>,
 ): ReturnType<typeof createFrontDoorActionExecute> {
     const key = serverAccountScopeKeySuffix(scope);
     const existing = executorsByScope.get(key);
     if (existing && !options) return existing;
 
-    const { homeDomainReadCurrentness, ...ordinaryOptions } = options ?? {};
-    const executorOptions = {
-        homeDomainAction: createHomeDomainActionExecutorForScope(scope, undefined, homeDomainReadCurrentness),
-        ...ordinaryOptions,
-    };
-    const ordinary = createFrontDoorActionExecute(undefined, executorOptions);
+    const ordinary = createFrontDoorActionExecute(undefined, options);
     const forInvocation = (actionId: Parameters<typeof ordinary>[0], context: Parameters<typeof ordinary>[2]) => {
         // Only host-owned page controls lend their ephemeral page-follow values
         // and mount signal. Settings Ask must retain that exact invocation,
         // including when a native surface supplies this shared scoped executor.
         if (context?.surface === 'ui' && context.authority === 'present_user'
             && context.actionCaller?.kind === 'host' && context.widgetAreaContext && context.signal) {
-            return createFrontDoorActionExecute(undefined, { ...executorOptions,
+            return createFrontDoorActionExecute(undefined, { ...options,
                 hostActionApprovalLifetime: { actionId, signal: context.signal, surface: 'ui' },
             });
         }
@@ -51,6 +44,7 @@ export function scopedHomeActionExecutor(
     };
     const forAccount = (context: Parameters<typeof ordinary>[2]) => ({
         ...context,
+        serverId: scope.serverId,
         expectedAccountId: scope.accountId,
     });
     const execute: typeof ordinary = Object.assign((...args: Parameters<typeof ordinary>) =>

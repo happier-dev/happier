@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     NO_TEAM_GROUP_CAPABILITIES_V1,
+    TeamGroupsPageV1Schema,
     teamGroupsQueryKeyV1,
     type TeamGroupMemberV1,
     type TeamGroupV1,
@@ -28,6 +29,11 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 // Resolve the lazy Action graph during collection, outside interaction deadlines.
 await import('@/sync/ops/actions/defaultActionExecutor');
+
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import * as scopedAccountEncryption from '@/sync/encryption/scopedAccountEncryption';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { settingsParse } from '@/sync/domains/settings/settings';
 
 const GROUPS_LIST_PATH = '/v1/teams/groups/list';
 const MEMBER_ADD_PATH = '/v1/teams/groups/members/add';
@@ -134,6 +140,31 @@ describe('teamGroupOperations', () => {
             teamId: 'team-1',
             archived: 'archived',
         });
+    });
+
+    it('reuses its admitted Account only for the current Groups call', async () => {
+        const serverId = await addHome();
+        const scope = scopeFor(serverId);
+        const page = { items: [group()], nextCursor: null };
+        saveAccountSettings(scope, settingsParse({}), 1);
+        harness.answer(serverId, GROUPS_LIST_PATH, { body: page });
+        const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        const scopedEncryption = vi.spyOn(scopedAccountEncryption, 'resolveScopedAccountEncryption');
+        const wrapperParse = vi.spyOn(TeamGroupsPageV1Schema, 'parse');
+        const cost = () => ({ credentialReads: credentials.mock.calls.length,
+            scopedEncryptionReads: scopedEncryption.mock.calls.length, wrapperParses: wrapperParse.mock.calls.length,
+            domainRequests: harness.requestsFor(GROUPS_LIST_PATH).length });
+        try {
+            const input = { scope, address: addressFor(serverId), archived: 'active' as const };
+            expect(await (await operations()).listTeamGroups(input)).toEqual({ kind: 'succeeded', value: page });
+            expect(cost()).toEqual({ credentialReads: 1, scopedEncryptionReads: 0, wrapperParses: 0, domainRequests: 1 });
+            expect(await (await operations()).listTeamGroups(input)).toEqual({ kind: 'succeeded', value: page });
+            expect(cost()).toEqual({ credentialReads: 2, scopedEncryptionReads: 0, wrapperParses: 0, domainRequests: 2 });
+        } finally {
+            credentials.mockRestore();
+            scopedEncryption.mockRestore();
+            wrapperParse.mockRestore();
+        }
     });
 
     it('carries a surviving external contribution through as `contribution_removed`', async () => {

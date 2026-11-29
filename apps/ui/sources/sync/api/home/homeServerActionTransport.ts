@@ -7,10 +7,11 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import type { ServerFetch } from '@/sync/http/client';
+import type { ServerFetch, ServerFetchOptions } from '@/sync/http/client';
 import { invalidateHomeAccountReadJoins } from '@/sync/runtime/orchestration/homeAccountChange';
 import { isLegacyHomeAccountToken, readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import {
@@ -209,6 +210,17 @@ function readTeamSummaryBatch(readTransport: CapturedServerReadTransport, teamId
     }, { scope: [readTransport.scope ?? readTransport.key, readTransport.key], signal });
 }
 
+export type HomeDomainRequestAuthority = Readonly<{
+    request: ServerFetch;
+    assertCurrent: () => void;
+    /** The Action's captured carrier keeps ownership through body consumption. */
+    requestWithResponse?: <T>(path: string, init: RequestInit, options: ServerFetchOptions,
+        consume: (response: Response) => Promise<T>) => Promise<T>;
+    credentials?: AuthCredentials;
+    readTransport?: CapturedServerReadTransport;
+    isAccountCurrent?: () => boolean;
+}>;
+
 export async function requestHomeDomain<TValue, TCode extends string = HomeDomainErrorCode>(params: Readonly<{
     /** The exact Home and Account this intent belongs to, captured by the caller. */
     scope: ServerAccountScope;
@@ -229,17 +241,18 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     /** An Agent, plugin or caller-authored document's invocation: the Home must not treat it as the person. */
     authorityCeiling?: 'account_automation';
     /** Borrows an already admitted Account lifetime; never captures another authority. */
-    requestAuthority?: Readonly<{ request: ServerFetch; assertCurrent: () => void }>;
+    requestAuthority?: HomeDomainRequestAuthority;
 }>): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> {
     let issued = false;
     try {
         const carry = async (authority: Readonly<{ request: ServerFetch }>
             & Partial<Pick<ServerAccountRequestAuthority, 'context' | 'readTransport'>>) => {
             params.requestAuthority?.assertCurrent();
-            const credentials = authority.context?.credentials;
+            const credentials = params.requestAuthority?.credentials ?? authority.context?.credentials;
             if (params.batchableTeamId && authority.readTransport && credentials
                 && readCredentialAuthorityKind(credentials.token) === 'account' && !isLegacyHomeAccountToken(credentials.token)) {
                 const batch = await readTeamSummaryBatch(authority.readTransport, params.batchableTeamId, params.signal);
+                params.requestAuthority?.assertCurrent();
                 const answer = batch.get(params.batchableTeamId);
                 if (answer) {
                     if (answer.status !== 200) return classifyAnswer<TCode>(answer.status, answer.body, params.errorSchema);
@@ -248,23 +261,33 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 }
             }
             const ceilingHeader = params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : null;
-            const response = await authority.request(params.path, {
+            const init: RequestInit = {
                 method: params.method ?? 'POST',
                 ...(params.input === undefined ? (ceilingHeader ? { headers: ceilingHeader } : {}) : {
                     headers: { 'content-type': 'application/json', ...ceilingHeader },
                     body: JSON.stringify(params.input),
                 }),
                 ...(params.signal ? { signal: params.signal } : {}),
-            }, { recoveryRead: params.effect === 'read' ? 'unbounded' : false, onIssued: () => {
+            };
+            const options: ServerFetchOptions = { recoveryRead: params.effect === 'read' ? 'unbounded' : false, onIssued: () => {
                 issued = true;
                 if (params.effect === 'write') invalidateHomeAccountReadJoins(params.scope.serverId);
-            } });
-            const body = await readJsonBody(response);
-            params.requestAuthority?.assertCurrent();
-            if (!response.ok) return classifyAnswer<TCode>(response.status, body, params.errorSchema);
-            const parsed = params.schema.safeParse(body);
-            if (!parsed.success) return failure<TCode | HomeDomainErrorCode>('invalid', false, null, undefined, response.status);
-            return Object.freeze({ ok: true as const, value: parsed.data });
+            } };
+            const consume = async (response: Response): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> => {
+                const body = await readJsonBody(response);
+                // An Action's write acknowledgement settles to the original
+                // invoker. Reads still require custody through body completion.
+                if (!params.requestAuthority?.requestWithResponse || params.effect === 'read') {
+                    params.requestAuthority?.assertCurrent();
+                }
+                if (!response.ok) return classifyAnswer<TCode>(response.status, body, params.errorSchema);
+                const parsed = params.schema.safeParse(body);
+                return parsed.success ? Object.freeze({ ok: true as const, value: parsed.data })
+                    : failure('invalid', false, null, undefined, response.status);
+            };
+            return params.requestAuthority?.requestWithResponse
+                ? await params.requestAuthority.requestWithResponse(params.path, init, options, consume)
+                : await consume(await authority.request(params.path, init, options));
         };
         if (params.requestAuthority) return await carry(params.requestAuthority);
         return await runWithServerRequestAuthorityForServerAccountScope({
