@@ -11,11 +11,20 @@ it.each([
   { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: true },
 ] as const)('reviews the first Production honestly through $target (branch=$gitBranch, existing=$hasProduction)', async sample => {
   const requests: HttpRequest[] = [];
+  let repositoryReadsBeforeProductionSettled = 0;
   // HTTP is the only substitute: project preparation, result validation and both
   // activation paths are real. Vercel's filtered list needs one result for existence.
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
     const url = new URL(request.url);
+    if (url.pathname === '/v7/deployments') {
+      // Keep the Production response pending through one turn so the HTTP fixture
+      // can measure whether the independent repository read has started.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      repositoryReadsBeforeProductionSettled = requests.filter(
+        started => new URL(started.url).pathname === '/v1/integrations/search-repo',
+      ).length;
+    }
     const body = url.pathname === '/v9/projects/prj_exact'
       ? { id: 'prj_exact', accountId: 'team_exact', name: 'example-app',
         link: { type: 'github', org: 'example', repo: 'app', repoId: 123, productionBranch: 'main' } }
@@ -47,6 +56,8 @@ it.each([
     else expect(inspection).not.toHaveProperty('preparedNative.reviewNotice');
     const productionReads = requests.filter(request => new URL(request.url).pathname === '/v7/deployments');
     expect(productionReads).toHaveLength(1);
+    expect(requests).toHaveLength(3);
+    expect(repositoryReadsBeforeProductionSettled).toBe(1);
     expect(Object.fromEntries(new URL(productionReads[0]!.url).searchParams)).toEqual({
       teamId: 'team_exact', projectId: 'prj_exact', target: 'production', limit: '1',
     });

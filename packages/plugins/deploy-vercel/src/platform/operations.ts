@@ -227,7 +227,7 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
       details: { phase: 'link', reason: 'preview_branch_is_production', gitBranch: environment.gitBranch,
         productionBranch: environment.gitBranch } });
   }
-  let reviewNotice: string | undefined;
+  let productionRead: Promise<HttpResponse> | undefined;
   if (environment.kind === 'preview') {
     // Vercel assigns Production when no prior Production deployment exists.
     // A filtered existence read is enough; no history or pagination is needed.
@@ -236,8 +236,24 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
     url.searchParams.set('projectId', project.id);
     url.searchParams.set('target', 'production');
     url.searchParams.set('limit', '1');
+    productionRead = send(context, url.href, ['read', 'GET']);
+  }
+  const linked = input.sourceMethod === 'upload' ? null : readVercelGitLink(link, input.repository);
+  let repositoryRead: Promise<[PromiseSettledResult<HttpResponse>]> | undefined;
+  if (linked) {
+    const url = new URL(endpoint('/v1/integrations/search-repo', project.accountId));
+    url.searchParams.set('provider', input.repository.kind);
+    // Vercel searches repository names; owner/repo can return an empty list.
+    // Qualify the identity using the namespace and repository id below.
+    url.searchParams.set('query', linked.repo);
+    // This read is independent of the Production check. Observe rejection now,
+    // even when the Production result settles Inspect before we consume it.
+    repositoryRead = Promise.allSettled([send(context, url.href, ['read', 'GET'], undefined, 'link', input.repository.kind)] as const);
+  }
+  let reviewNotice: string | undefined;
+  if (productionRead) {
     let production: HttpResponse;
-    try { production = await send(context, url.href, ['read', 'GET']); }
+    try { production = await productionRead; }
     catch (error) {
       if (isPluginError(error)) throw error;
       context.signal.throwIfAborted();
@@ -262,21 +278,15 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
       .filter(Boolean).join(' ');
     return { providerIdentity: identity, providerEnvironment: { kind: 'native', selection: environment }, projectName: project.name, reviewNotice };
   }
-  const linked = readVercelGitLink(link, input.repository);
   let ready = false;
-  if (linked) {
-    const url = new URL(endpoint('/v1/integrations/search-repo', project.accountId));
-    url.searchParams.set('provider', input.repository.kind);
-    // Vercel searches repository names; owner/repo can return an empty list.
-    // Qualify the identity using the namespace and repository id below.
-    url.searchParams.set('query', linked.repo);
-    let access: HttpResponse;
-    try { access = await send(context, url.href, ['read', 'GET'], undefined, 'link', input.repository.kind); }
-    catch (error) {
-      if (isPluginError(error)) throw error;
+  if (linked && repositoryRead) {
+    const [settled] = await repositoryRead;
+    if (settled.status === 'rejected') {
+      if (isPluginError(settled.reason)) throw settled.reason;
       context.signal.throwIfAborted();
-      return failure('deployment_unavailable', 'link', { error });
+      return failure('deployment_unavailable', 'link', { error: settled.reason });
     }
+    const access = settled.value;
     const deniedAccess = rejected(access, 'link');
     if (deniedAccess) return deniedAccess;
     const result = body(access);
