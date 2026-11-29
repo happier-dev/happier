@@ -1336,6 +1336,37 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  it('asks the ingress for a wildcard child and saves only the returned address', async () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = { ...base, content: { ...base.content, ingress: undefined } };
+    const hostname = 'suggested.preview.example.test';
+    const offerDomainAddress = vi.fn().mockResolvedValue({ status: 'available', audience: 'public',
+      lifetime: 'temporary', choices: [{ hostname, addressKind: 'wildcardChild' }] });
+    const actions = { ...domainActions(detail), offerDomainAddress };
+    const { screen, controller, settle } = await renderDomains(detail, [], actions);
+    try {
+      expect(await settle(id)).not.toBeNull();
+      await screen.pressByTestIdAsync(id);
+      await act(async () => {
+        screen.changeTextByTestId(`${id}.service`, 'web');
+        screen.changeTextByTestId(`${id}.port`, '3000');
+        screen.changeTextByTestId(`${id}.wildcard-suffix`, 'preview.example.test');
+      });
+      expect(offerDomainAddress).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync(`${id}.offer`);
+      expect(offerDomainAddress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: {
+        hostname: null, wildcardSuffix: 'preview.example.test', target: { service: 'web', containerPort: 3000 },
+      } }));
+      expect(await settle(`${id}.offer.${hostname}`)).not.toBeNull();
+      await screen.pressByTestIdAsync(`${id}.offer.${hostname}`);
+      await screen.pressByTestIdAsync(`${id}.save`);
+      await vi.waitFor(() => expect(actions.addDomain.mock.calls[0]?.[0]).toMatchObject({ content: {
+        hostname, addressKind: 'wildcardChild', target: { service: 'web', containerPort: 3000 },
+      } }));
+      expect(actions.addDomain.mock.calls[0]?.[0].content).not.toHaveProperty('wildcardSuffix');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('checks a complete draft only when asked, says what the native check found, and forgets it when the address changes', async () => {
     const base = createDeploymentEnvironmentDetailV1();
     const detail = { ...base, content: { ...base.content, ingress: undefined } };

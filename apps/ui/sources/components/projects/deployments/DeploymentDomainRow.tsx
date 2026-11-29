@@ -389,7 +389,7 @@ function domainBylineLead(item: DomainItem, context: DomainRowContext): Readonly
       ? t('projects.deployments.editors.domainAnswers', { status: item.health.needsYou.httpStatus })
     : content.target.kind !== 'provider' && content.target.redirectTo ? t('projects.deployments.domainRedirect', { target: content.target.redirectTo })
     : content.basicAuth ? t('projects.deployments.domainTagBasicAuth')
-    : content.addressKind === 'generatedCaddy' ? t('projects.deployments.editors.domainGeneratedPublic')
+    : content.addressKind ? t('projects.deployments.editors.domainGeneratedPublic')
     : null;
   return { records, lead };
 }

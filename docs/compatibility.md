@@ -15889,6 +15889,14 @@ interface observation supplies public IPv4 choices, including typed unavailabili
 Selecting a choice uses ordinary Domain Add. The authored hostname and optional
 `addressKind: 'generatedCaddy'` are retained in Domain content.
 
+A native draft can supply `wildcardSuffix` for a temporary public child of its
+own wildcard. The selected Caddy ingress normalizes the suffix and returns a
+suggested child, or `invalid_wildcard_suffix`. The suffix stays inside the private
+draft body. Domain Add retains the full hostname with `addressKind: 'wildcardChild'`.
+Draft Check, attached Verify, and Remove handle the child as an ordinary custom
+hostname. Remove owns teardown of that child route. Wildcard DNS is managed
+separately and can serve sibling routes.
+
 Draft Check and attached Verify compare DNS answers against the encoded IPv4
 for generated Caddy names. For authored names, the Caddy challenge proves
 routing even when DNS returns a proxy address or only AAAA records. DNS

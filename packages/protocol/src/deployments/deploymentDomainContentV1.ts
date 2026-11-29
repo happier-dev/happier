@@ -24,7 +24,7 @@ export const DeploymentDomainNativeTargetV1Schema = lazyZodSchema(() => z.strict
 }));
 const domainAuthoredContent = () => ({
     hostname: z.nullable(text),
-    addressKind: z.optional(z.literal('generatedCaddy')),
+    addressKind: z.optional(z.enum(['generatedCaddy', 'wildcardChild'])),
     target: z.union([DeploymentDomainNativeTargetV1Schema,
     z.strictObject({ kind: z.literal('telemetry'), service: z.optional(z.never()), containerPort: z.optional(z.never()),
         path: z.optional(z.never()), redirectTo: z.optional(z.never()) }),
@@ -53,7 +53,7 @@ const supportsMaintenancePage = (content: { target: { kind?: string }; maintenan
     content.maintenancePage === undefined || content.target.kind === undefined || content.target.kind === 'native';
 const hasValidDomainHostname = (content: {
     hostname: string | null;
-    addressKind?: 'generatedCaddy';
+    addressKind?: 'generatedCaddy' | 'wildcardChild';
     target: z.output<ReturnType<typeof domainAuthoredContent>['target']>;
     providerObservation?: unknown;
     healthCheck?: unknown;
@@ -61,7 +61,7 @@ const hasValidDomainHostname = (content: {
     cloudflarePreparation?: unknown;
     tls?: unknown;
     basicAuth?: unknown;
-}) => content.addressKind === 'generatedCaddy'
+}) => content.addressKind !== undefined
     ? content.hostname !== null && (content.target.kind === undefined || content.target.kind === 'native')
     : content.hostname !== null || (
     content.target.kind === 'provider' && !content.target.zone && !content.providerObservation

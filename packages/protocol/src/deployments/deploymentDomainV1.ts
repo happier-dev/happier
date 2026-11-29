@@ -234,7 +234,7 @@ export const DeploymentDomainPreviewInputV1Schema = lazyZodSchema(() => z.strict
     ...environment, mode: z.literal('preview'), targetLinkId: id, expectedRevision: revision,
     expectedTargetLinkRevision: revision, requestKey: id, content: z.union([
         DeploymentDomainAuthoredContentV1Schema,
-        z.strictObject({ hostname: z.null(), target: DeploymentDomainNativeTargetV1Schema }),
+        z.strictObject({ hostname: z.null(), target: DeploymentDomainNativeTargetV1Schema, wildcardSuffix: z.optional(id) }),
     ]),
 }));
 export type DeploymentDomainPreviewInputV1 = z.infer<typeof DeploymentDomainPreviewInputV1Schema>;
@@ -256,8 +256,11 @@ export const DeploymentDomainAddressOfferResultV1Schema = lazyZodSchema(() => z.
     ok: z.literal(true), environmentId: id,
     addressOffer: z.discriminatedUnion('status', [
         z.strictObject({ status: z.literal('available'), audience: z.literal('public'), lifetime: z.literal('temporary'),
-            choices: z.array(z.strictObject({ hostname: id, ingressIpv4: z.ipv4() })).check(z.minLength(1)) }),
-        z.strictObject({ status: z.literal('unavailable'), reason: z.literal('ingress_ipv4_unavailable') }),
+            choices: z.array(z.union([
+                z.strictObject({ hostname: id, ingressIpv4: z.ipv4() }),
+                z.strictObject({ hostname: id, addressKind: z.literal('wildcardChild') }),
+            ])).check(z.minLength(1)) }),
+        z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['ingress_ipv4_unavailable', 'invalid_wildcard_suffix']) }),
     ]),
 }));
 export type DeploymentDomainAddressOfferResultV1 = z.infer<typeof DeploymentDomainAddressOfferResultV1Schema>;

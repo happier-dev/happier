@@ -6,6 +6,7 @@ import {
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentUiDomainDnsPreviewInput } from '@/components/projects/deployments/deploymentActions';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import {
   createDeploymentEnvironmentHeaderV1,
@@ -756,8 +757,12 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
           createdByAccountId: ACCOUNT, createdAtMs: SPECIMEN_NOW, updatedAtMs: SPECIMEN_NOW, dnsHealth: specimenDnsHealth } };
     },
     ...(tabs === 'dns-mismatch' ? {
-      offerDomainAddress: async () => ({ status: 'available' as const, audience: 'public' as const, lifetime: 'temporary' as const,
-        choices: [{ hostname: 'draft.192-0-2-10.sslip.io', ingressIpv4: '192.0.2.10' }] }),
+      offerDomainAddress: async ({ content }: DeploymentUiDomainDnsPreviewInput) => ({
+        status: 'available' as const, audience: 'public' as const, lifetime: 'temporary' as const,
+        choices: 'wildcardSuffix' in content && content.wildcardSuffix
+          ? [{ hostname: 'draft.preview.example.test', addressKind: 'wildcardChild' as const }]
+          : [{ hostname: 'draft.192-0-2-10.sslip.io', ingressIpv4: '192.0.2.10' }],
+      }),
     } : {}),
     setController: unsupported,
     updateEnvironment: unsupported,

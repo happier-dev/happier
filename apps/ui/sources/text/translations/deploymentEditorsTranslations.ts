@@ -122,6 +122,10 @@ type DeploymentEditorsTranslations = Readonly<{
   domainGeneratedCaveat: string;
   domainGeneratedUnavailable: string;
   domainGeneratedPublic: string;
+  domainWildcardSuffix: string;
+  domainWildcardCaveat: string;
+  domainWildcardInvalid: string;
+  domainWildcardUnavailable: string;
   domainDnsPointsElsewhere: string;
   domainDnsExpected: string;
   domainDnsPointsAt: string;
@@ -153,6 +157,10 @@ const generatedAddressCopy = {
   domainGeneratedCaveat: 'Public. The name exposes the ingress IP. Certificate issuance shares a rate limit with other sslip.io names.',
   domainGeneratedUnavailable: 'This ingress has no observed public IPv4. Enter your own domain to continue.',
   domainGeneratedPublic: 'Temporary · Public',
+  domainWildcardSuffix: 'Wildcard suffix (optional)',
+  domainWildcardCaveat: 'Temporary · Public. Point wildcard DNS at this ingress, then check DNS for the child.',
+  domainWildcardInvalid: 'Enter a DNS suffix such as preview.example.com.',
+  domainWildcardUnavailable: 'This ingress could not suggest a wildcard child.',
   domainDnsPointsElsewhere: 'Points elsewhere',
   domainDnsExpected: 'Expected',
   domainDnsPointsAt: 'Points at',

@@ -105,6 +105,7 @@ it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, preview: true, dns: 'mismatch' },
     { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true, dns: 'mismatch' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, preview: true, publicListener: true, offer: true },
+    { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, preview: true, publicListener: true, offer: 'wildcard' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true, dns: 'unavailable' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true, dns: 'ipv6' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none' },
@@ -307,7 +308,8 @@ it.each([
             actionOperationId: 'removal-operation', requestId: 'private-deployment-request' };
         const previewInput = { mode: 'preview', serverId: placement.serverId, environmentId: placement.environmentId,
             expectedRevision: environment.environment.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
-            requestKey: 'preview', content: offer ? { hostname: null, target: domain.target } : domain };
+            requestKey: 'preview', content: offer ? { hostname: null, target: domain.target,
+                ...(offer === 'wildcard' ? { wildcardSuffix: 'preview.example.test' } : {}) } : domain };
         const job = DeploymentChildRpcV1Schema.parse(preview ? { v: 1, kind: 'domainDns',
             actionId: 'deployments.domains.verify', machineId: placement.machineId, installationId: placement.installationId,
             input: previewInput } : { v: 1, kind: 'domain',
@@ -644,7 +646,8 @@ it.each([
         if (offer) {
             expect(rawResult).toMatchObject({ ok: true, environmentId: placement.environmentId,
                 addressOffer: { status: 'available', audience: 'public', lifetime: 'temporary', choices: [
-                    { hostname: expect.stringMatching(/^[a-z0-9]+\.93-184-216-34\.sslip\.io$/u), ingressIpv4: '93.184.216.34' },
+                    offer === 'wildcard' ? { hostname: expect.stringMatching(/^[a-z0-9]+\.preview\.example\.test$/u), addressKind: 'wildcardChild' }
+                        : { hostname: expect.stringMatching(/^[a-z0-9]+\.93-184-216-34\.sslip\.io$/u), ingressIpv4: '93.184.216.34' },
                 ] } });
             expect(resolveDns).not.toHaveBeenCalled();
             expect(mutations).toEqual([]);

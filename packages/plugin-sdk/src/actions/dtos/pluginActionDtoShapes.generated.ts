@@ -23203,6 +23203,22 @@ export type ActionDtoShape_79c52ae3ab57efc6 = [
         target: ActionDtoShape_a49413f2203331f5;
     }
 ][0];
+export type ActionDtoShape_79c5af1ffe4247a3 = [
+    {
+        hostname: null | string;
+        target: ActionDtoShape_aaf12f969d3c5bf3;
+        addressKind?: 'generatedCaddy' | 'wildcardChild' | undefined;
+        providerObservation?: ActionDtoShape_70a3759e0f2731df;
+        healthCheck?: ActionDtoShape_7065fcdef1929b93;
+        ingress?: ActionDtoShape_ab0fd3147b429df5;
+        cloudflarePreparation?: ActionDtoShape_5fdc65587b800014;
+        tls?: ActionDtoShape_b64a6700bd4629ca;
+        basicAuth?: undefined | {
+            username: string;
+        };
+        maintenancePage?: boolean | undefined;
+    }
+][0];
 export type ActionDtoShape_79c85e53081f7764 = [
     {
         status: 'awaitingOAuth';
@@ -40845,22 +40861,6 @@ export type ActionDtoShape_d9176896c0c5639b = [
 ][0];
 export type ActionDtoShape_d91f84b6bfec9dfa = [
     ActionDtoShape_d3401ba8dca9de75 | ActionDtoShape_e74c5ed8987b3cb6 | ActionDtoShape_758ae39500b57f37
-][0];
-export type ActionDtoShape_d922d7034720370d = [
-    {
-        hostname: null | string;
-        target: ActionDtoShape_aaf12f969d3c5bf3;
-        addressKind?: 'generatedCaddy' | undefined;
-        providerObservation?: ActionDtoShape_70a3759e0f2731df;
-        healthCheck?: ActionDtoShape_7065fcdef1929b93;
-        ingress?: ActionDtoShape_ab0fd3147b429df5;
-        cloudflarePreparation?: ActionDtoShape_5fdc65587b800014;
-        tls?: ActionDtoShape_b64a6700bd4629ca;
-        basicAuth?: undefined | {
-            username: string;
-        };
-        maintenancePage?: boolean | undefined;
-    }
 ][0];
 export type ActionDtoShape_d93c3027b629b18f = [
     string | ActionDtoShape_a3772375c0262535 | ActionDtoShape_b7bbcf4948c45b76 | ActionDtoShape_8539b5164cd85b57 | ActionDtoShape_02645041612f69fa

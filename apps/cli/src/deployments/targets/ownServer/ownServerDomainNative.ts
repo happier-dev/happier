@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
-import { readCaddyExpectedIngressIpv4, readCaddyGeneratedAddressOffer } from '@happier-dev/cli-common/relayAccess';
+import { readCaddyExpectedIngressIpv4, readCaddyGeneratedAddressOffer, readCaddyWildcardAddressOffer } from '@happier-dev/cli-common/relayAccess';
 import {
     observeNativeCaddyContainer, connectNativeCaddyNetworks, createNativeCaddyAdminExchange, hashNativeCaddyPassword, checkNativeCaddyPortAvailability,
     type MachineSetupNativeCommand, type MachineSetupNativeCommandResult,
@@ -397,8 +397,12 @@ export function createOwnServerDomainNative(host: Readonly<{
         const acquired = await acquire(job, context);
         try {
             const { identity, caddy, domain, signal } = acquired;
-            if (domain.hostname === null) return { ok: true as const, environmentId: job.input.environmentId,
-                addressOffer: readCaddyGeneratedAddressOffer() };
+            if (domain.hostname === null) {
+                const wildcardSuffix = 'wildcardSuffix' in job.input.content ? job.input.content.wildcardSuffix : undefined;
+                return { ok: true as const, environmentId: job.input.environmentId,
+                    addressOffer: wildcardSuffix === undefined ? readCaddyGeneratedAddressOffer()
+                        : await readCaddyWildcardAddressOffer(wildcardSuffix) };
+            }
             const expectedIpv4 = domain.addressKind === 'generatedCaddy' ? readCaddyExpectedIngressIpv4(domain.hostname) : null;
             const selection = selectDomainPublicCaddyServer({ machineId: host.machineId, caddy });
             if (selection.status !== 'ready' || caddy.status !== 'ready') {

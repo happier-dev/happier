@@ -9,7 +9,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentEnvironmentContentV1, DeploymentTargetLinkContentV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentDomainAddressOfferResultV1, DeploymentDomainContentV1, DeploymentDomainDnsComparisonV1, DeploymentDomainDnsPreviewResultV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import type { DeploymentDomainAddressOfferResultV1, DeploymentDomainContentV1, DeploymentDomainDnsComparisonV1, DeploymentDomainDnsPreviewResultV1, DeploymentDomainPreviewInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type {
   DeploymentReadControllerV1,
   DeploymentReadDemandV1,
@@ -59,6 +59,9 @@ type EnvironmentContent = DeploymentEnvironmentContentV1;
 /** Where visitors reach a new address: the Environment's own Caddy, or a Cloudflare tunnel. */
 type IngressMode = 'environment' | 'cloudflare';
 type RouteExport = Readonly<{ service: string; containerPort: number }>;
+type DomainAddressDraft = Extract<DeploymentDomainPreviewInputV1['content'], { hostname: null }>;
+type DomainAddressOffer = DeploymentDomainAddressOfferResultV1['addressOffer'];
+type DomainAddressChoice = Extract<DomainAddressOffer, { status: 'available' }>['choices'][number];
 const NO_SERVICES: readonly string[] = Object.freeze([]);
 const NO_EXPORTS: readonly RouteExport[] = Object.freeze([]);
 const NO_BOUND: ReadonlySet<string> = new Set();
@@ -307,11 +310,11 @@ export function DeploymentDomainsPanel(
               expectedRevision: editing.environmentRevision, targetLinkId: link.id,
               expectedTargetLinkRevision: link.revision, content });
           } : undefined}
-          offerAddress={editing.actions.offerDomainAddress ? async (target) => {
+          offerAddress={editing.actions.offerDomainAddress ? async (content) => {
             const link = editing.targetLink!;
             return editing.actions.offerDomainAddress!({ environmentId: props.environmentId,
               expectedRevision: editing.environmentRevision, targetLinkId: link.id,
-              expectedTargetLinkRevision: link.revision, content: { hostname: null, target } });
+              expectedTargetLinkRevision: link.revision, content });
           } : undefined}
           onAdd={async (content) => {
             const link = editing.targetLink!;
@@ -469,14 +472,16 @@ function DomainAddForm(
     onCancel: () => void;
     /** The native DNS check of this exact draft (verify Action, preview mode); absent where the route is not native. */
     checkDns?: (content: DeploymentDomainContentV1) => Promise<DeploymentDomainDnsPreviewResultV1>;
-    offerAddress?: (target: { service: string; containerPort: number }) => Promise<DeploymentDomainAddressOfferResultV1['addressOffer']>;
+    offerAddress?: (content: DomainAddressDraft) => Promise<DomainAddressOffer>;
     onAdd: (content: DeploymentDomainContentV1) => void | Promise<void>;
   }>,
 ) {
   const [addressKind, setAddressKind] = useInlineAddDraftField<'custom' | 'assigned'>(props.draftKey, 'addressKind', 'custom');
   const assigned = props.generatedDomains && addressKind === 'assigned';
   const [hostname, setHostname] = useInlineAddDraftField(props.draftKey, 'hostname', '');
-  const [generatedHostname, setGeneratedHostname] = useInlineAddDraftField<string | null>(props.draftKey, 'generatedHostname', null);
+  const [selectedOffer, setSelectedOffer] = useInlineAddDraftField<DomainAddressChoice | null>(props.draftKey, 'selectedAddressOffer', null);
+  const [wildcardSuffix, setWildcardSuffix] = useInlineAddDraftField(props.draftKey, 'wildcardSuffix', '');
+  const suffix = wildcardSuffix.trim();
   const host = hostname.trim().toLowerCase();
   const [committedHostname, setCommittedHostname] = React.useState(host);
   const initialService = props.services.length === 0 || props.services.includes(props.initialService ?? '')
@@ -555,7 +560,9 @@ function DomainAddForm(
     if (!checkValid || !(service.trim().length > 0 && portValid && pathValid && (!needsSelection || !!ingress))) return null;
     return {
       hostname: host,
-      ...(offerAddress && host === generatedHostname ? { addressKind: 'generatedCaddy' as const } : {}),
+      ...(offerAddress && selectedOffer && host === selectedOffer.hostname ? {
+        addressKind: 'addressKind' in selectedOffer ? selectedOffer.addressKind : 'generatedCaddy' as const,
+      } : {}),
       target: {
         service: service.trim(),
         containerPort,
@@ -615,7 +622,7 @@ function DomainAddForm(
           <FieldTextInput
             testID="project-deployments.environment.domains.add.host"
             value={hostname}
-            onChangeText={next => { setGeneratedHostname(null); setHostname(next); }}
+            onChangeText={next => { setSelectedOffer(null); setHostname(next); }}
             onBlur={() => setCommittedHostname(host)}
             autoCapitalize="none"
             autoFocus
@@ -685,9 +692,18 @@ function DomainAddForm(
             />}
           </FieldItem>
         </View>
-        {offerAddress ? <GeneratedDomainOffer key={JSON.stringify([service, containerPort])}
-          busy={props.busy || !portValid || !service.trim()} request={() => offerAddress({ service: service.trim(), containerPort })}
-          choose={value => { setHostname(value); setGeneratedHostname(value); setCommittedHostname(value); }} /> : null}
+        {offerAddress ? <>
+          <FieldItem label={t('projects.deployments.editors.domainWildcardSuffix')}>
+            <FieldTextInput testID="project-deployments.environment.domains.add.wildcard-suffix"
+              accessibilityLabel={t('projects.deployments.editors.domainWildcardSuffix')} placeholder="preview.example.com"
+              autoCapitalize="none" value={wildcardSuffix} onChangeText={setWildcardSuffix} />
+          </FieldItem>
+          <GeneratedDomainOffer key={JSON.stringify([service, containerPort, suffix])} wildcard={suffix.length > 0}
+            busy={props.busy || !portValid || !service.trim()} request={() => offerAddress({
+              hostname: null, target: { service: service.trim(), containerPort }, ...(suffix ? { wildcardSuffix: suffix } : {}),
+            })}
+            choose={choice => { setHostname(choice.hostname); setSelectedOffer(choice); setCommittedHostname(choice.hostname); }} />
+        </> : null}
         {/* The simple link flow is address, where it reaches and the app (TUNNEL-LIVE-1119): path, redirect, access and the
             outside check all have defaults, so they wait under Advanced; check page and status share one line. */}
         <ExpandableItem testID="project-deployments.environment.domains.add.advanced" expanded={advanced} onExpandedChange={setAdvanced}
@@ -908,10 +924,11 @@ function DomainDnsCheck(props: Readonly<{
 
 function GeneratedDomainOffer(props: Readonly<{
   busy: boolean;
-  request: () => Promise<DeploymentDomainAddressOfferResultV1['addressOffer']>;
-  choose: (hostname: string) => void;
+  wildcard: boolean;
+  request: () => Promise<DomainAddressOffer>;
+  choose: (choice: DomainAddressChoice) => void;
 }>) {
-  const [offer, setOffer] = React.useState<DeploymentDomainAddressOfferResultV1['addressOffer']>();
+  const [offer, setOffer] = React.useState<DomainAddressOffer>();
   const [loading, setLoading] = React.useState(false);
   const [failure, setFailure] = React.useState<string>();
   const id = 'project-deployments.environment.domains.add.offer';
@@ -926,12 +943,18 @@ function GeneratedDomainOffer(props: Readonly<{
     {offer?.status !== 'available' ? <RoundButton testID={id} size="small" display="secondary"
       title={t('projects.deployments.editors.domainGenerateAddress')} disabled={props.busy || loading} onPress={() => void ask()} /> : null}
     {offer?.status === 'available' ? <>
-      <Text variant="meta">{t('projects.deployments.editors.domainGeneratedCaveat')}</Text>
-      {offer.choices.map(({ hostname, ingressIpv4 }) => <Item key={hostname} title={hostname} subtitle={ingressIpv4}
-        testID={`${id}.${ingressIpv4}`} onPress={() => { props.choose(hostname); setOffer(undefined); }} />)}
+      <Text variant="meta">{t(props.wildcard ? 'projects.deployments.editors.domainWildcardCaveat' : 'projects.deployments.editors.domainGeneratedCaveat')}</Text>
+      {offer.choices.map(choice => {
+        const ingressIpv4 = 'ingressIpv4' in choice ? choice.ingressIpv4 : undefined;
+        return <Item key={choice.hostname} title={choice.hostname} subtitle={ingressIpv4}
+          testID={`${id}.${ingressIpv4 ?? choice.hostname}`} onPress={() => { props.choose(choice); setOffer(undefined); }} />;
+      })}
     </> : null}
     {offer?.status === 'unavailable' || failure ? <SurfaceStateCard kind="unavailable" size="line"
-      title={t('projects.deployments.editors.domainGeneratedUnavailable')} diagnosticCode={failure} /> : null}
+      title={t(offer?.status === 'unavailable' && offer.reason === 'invalid_wildcard_suffix'
+        ? 'projects.deployments.editors.domainWildcardInvalid' : props.wildcard
+          ? 'projects.deployments.editors.domainWildcardUnavailable' : 'projects.deployments.editors.domainGeneratedUnavailable')}
+      diagnosticCode={failure} /> : null}
   </View>;
 }
 

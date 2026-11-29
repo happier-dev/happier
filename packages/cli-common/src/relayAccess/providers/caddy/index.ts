@@ -23,13 +23,27 @@ function readCaddyIngressIpv4Candidates(): string[] {
 }
 
 const generatedSuffix = (address: string) => `.${address.replaceAll('.', '-')}.sslip.io`;
+const randomAddressLabel = () => randomUUID().replaceAll('-', '');
 
 export function readCaddyGeneratedAddressOffer() {
     const candidates = readCaddyIngressIpv4Candidates();
     if (!candidates.length) return { status: 'unavailable', reason: 'ingress_ipv4_unavailable' } as const;
-    const label = randomUUID().replaceAll('-', '');
+    const label = randomAddressLabel();
     return { status: 'available', audience: 'public', lifetime: 'temporary',
         choices: candidates.map(ingressIpv4 => ({ hostname: `${label}${generatedSuffix(ingressIpv4)}`, ingressIpv4 })) } as const;
+}
+
+export async function readCaddyWildcardAddressOffer(wildcardSuffix: string) {
+    const { readDeploymentDomainHostnameV1 } = await import('@happier-dev/protocol/deployments/deploymentDomainContentV1');
+    const suffix = readDeploymentDomainHostnameV1(wildcardSuffix.trim().replace(/^\*\./u, ''));
+    const label = randomAddressLabel();
+    // DNS limits are 63 octets per label and 253 in the hostname presentation without the trailing root dot.
+    if (!suffix || !suffix.includes('.') || isIPv4(suffix) || suffix.length + label.length + 1 > 253
+        || suffix.split('.').some(part => part.length > 63)) {
+        return { status: 'unavailable', reason: 'invalid_wildcard_suffix' } as const;
+    }
+    return { status: 'available', audience: 'public', lifetime: 'temporary',
+        choices: [{ hostname: `${label}.${suffix}`, addressKind: 'wildcardChild' }] } as const;
 }
 
 export function readCaddyExpectedIngressIpv4(hostname: string): string | null {
