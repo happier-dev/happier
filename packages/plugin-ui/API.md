@@ -2075,6 +2075,7 @@ Declaration: `dist/advanced/index.d.ts`
 - value `useClaimedPluginUiSurfaceNotice` from `dist/advanced/index.d.ts`
 - value `useFindSurfaceRegistrationWithHost` from `dist/advanced/index.d.ts`
 - value `useHappierFocusableRef` from `dist/advanced/index.d.ts`
+- value `useListSelectionBarPresence` from `dist/advanced/index.d.ts`
 - value `useOptionalPluginUiScrollActivityTracker` from `dist/advanced/index.d.ts`
 - value `usePluginUiSurfaceBridge` from `dist/advanced/index.d.ts`
 - value `useSessionPartClaim` from `dist/advanced/index.d.ts`
