@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createCodexAppServerToolEventProjector, projectCodexAppServerToolEventsFromNotification } from './toolEvents.js';
 
@@ -415,5 +415,98 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
         sidechainId: null,
       },
     ]);
+  });
+
+  it('pre-inverts mcpServerKeys once across repeated mcp__* notifications without JSON.stringify keys', () => {
+    const mcpServerKeys = new Map([
+      ['happier', 'happier'],
+      ['docs', 'happier__docs'],
+    ]);
+    const iterSpy = vi.spyOn(mcpServerKeys, Symbol.iterator);
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const projector = createCodexAppServerToolEventProjector({ mcpServerKeys });
+      for (let i = 0; i < 5; i += 1) {
+        const started = projector.project({
+          method: 'item/started',
+          scopeId: 'turn-1',
+          mcpServerKeys,
+          notificationParams: {
+            item: { id: `mcp-${i}`, type: 'mcpToolCall', server: 'happier__docs', tool: 'read', arguments: {} },
+          },
+        });
+        expect(started).toMatchObject([{ type: 'tool-call', callId: `mcp-${i}`, name: 'mcp__docs__read' }]);
+        const completed = projector.project({
+          method: 'item/completed',
+          scopeId: 'turn-1',
+          mcpServerKeys,
+          notificationParams: {
+            item: { id: `mcp-${i}`, type: 'mcpToolCall', server: 'happier__docs', tool: 'read', result: { Ok: 'ok' } },
+          },
+        });
+        expect(completed).toMatchObject([{ type: 'tool-result', callId: `mcp-${i}`, output: 'ok' }]);
+      }
+      projector.project({ method: 'turn/completed', scopeId: 'turn-1', notificationParams: {} });
+
+      expect(iterSpy).toHaveBeenCalledTimes(1);
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      iterSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('retires settled turn deduplication state while preserving late results for unfinished calls only', () => {
+    const projector = createCodexAppServerToolEventProjector();
+
+    // Settled call in turn-1: duplicate late completion must not re-emit.
+    expect(projector.project({
+      method: 'item/started',
+      scopeId: 'turn-1',
+      notificationParams: { item: { id: 'done-1', type: 'commandExecution', command: 'pwd' } },
+    })).toHaveLength(1);
+    expect(projector.project({
+      method: 'item/completed',
+      scopeId: 'turn-1',
+      notificationParams: { item: { id: 'done-1', type: 'commandExecution', command: 'pwd', exitCode: 0 } },
+    })).toHaveLength(1);
+    expect(projector.project({ method: 'turn/completed', scopeId: 'turn-1', notificationParams: {} })).toEqual([]);
+    expect(projector.project({
+      method: 'item/completed',
+      scopeId: 'turn-1',
+      lateResultOnly: true,
+      notificationParams: { item: { id: 'done-1', type: 'commandExecution', command: 'pwd', exitCode: 0 } },
+    })).toEqual([]);
+
+    // Unfinished child call inside a script when turn-2 interrupts: late result emits once with script sidechainId.
+    expect(projector.project({
+      method: 'rawResponseItem/completed',
+      scopeId: 'turn-2',
+      codeModeOnly: true,
+      notificationParams: { item: { type: 'custom_tool_call', call_id: 'exec-1', name: 'exec', input: 'const a = await tools.exec_command({cmd:"pwd"}); text(a);' } },
+    })).toEqual([]);
+    expect(projector.project({
+      method: 'item/started',
+      scopeId: 'turn-2',
+      codeModeOnly: true,
+      notificationParams: { item: { id: 'late-child', type: 'commandExecution', command: 'pwd' } },
+    })).toMatchObject([
+      { type: 'tool-call', callId: 'exec-1', name: 'Script' },
+      { type: 'tool-call', callId: 'late-child', name: 'Bash', sidechainId: 'exec-1' },
+    ]);
+    expect(projector.project({ method: 'turn/interrupted', scopeId: 'turn-2', notificationParams: {} })).toEqual([]);
+    expect(projector.project({
+      method: 'item/completed',
+      scopeId: 'turn-2',
+      lateResultOnly: true,
+      notificationParams: { item: { id: 'late-child', type: 'commandExecution', command: 'pwd', exitCode: 0 } },
+    })).toMatchObject([{ type: 'tool-result', callId: 'late-child', sidechainId: 'exec-1' }]);
+    // Second duplicate late completion must not re-emit.
+    expect(projector.project({
+      method: 'item/completed',
+      scopeId: 'turn-2',
+      lateResultOnly: true,
+      notificationParams: { item: { id: 'late-child', type: 'commandExecution', command: 'pwd', exitCode: 0 } },
+    })).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parse as parseToml } from 'smol-toml';
 import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/protocol/tools/happierToolAutoApprovalV1';
 
 import { buildCodexAppServerConfigOverrides } from './overrides';
@@ -18,18 +19,16 @@ describe('buildCodexAppServerConfigOverrides', () => {
     });
 
     it.each([
-        { setting: 'on', enabled: true, restricted: false, only: false, expected: ['features.code_mode.enabled=true'] },
-        { setting: 'on', enabled: undefined, restricted: false, only: false, expected: [] },
-        { setting: 'on', enabled: false, restricted: false, only: false, expected: [] },
-        { setting: 'on', enabled: true, restricted: true, only: true, expected: ['features.code_mode.enabled=false'] },
-        { setting: 'off', enabled: true, restricted: false, only: true, expected: [] },
-        { setting: 'off', enabled: true, restricted: false, only: false, expected: ['features.code_mode.enabled=false'] },
-        { setting: 'default', enabled: true, restricted: false, only: false, expected: [] },
-    ] as const)('applies native Code Mode preference $setting with gate=$enabled confined=$restricted required=$only', vector => {
+        { setting: 'on', enabled: true, restricted: false, expected: ['features.code_mode.enabled=true'] },
+        { setting: 'on', enabled: undefined, restricted: false, expected: [] },
+        { setting: 'on', enabled: false, restricted: false, expected: [] },
+        { setting: 'on', enabled: true, restricted: true, expected: ['features.code_mode.enabled=false'] },
+        { setting: 'off', enabled: true, restricted: false, expected: ['features.code_mode.enabled=false'] },
+        { setting: 'default', enabled: true, restricted: false, expected: [] },
+    ] as const)('applies native Code Mode preference $setting with gate=$enabled confined=$restricted', vector => {
         const overrides = listOverrides({}, {
             codexCodeModeEnabled: vector.setting,
             sessionsCodeModeEnabled: vector.enabled,
-            codeModeOnly: vector.only,
             unlistedTools: vector.restricted ? 'deny' : 'ask',
         });
         expect(overrides.filter(override => override.startsWith('features.code_mode.enabled='))).toEqual(vector.expected);
@@ -237,5 +236,39 @@ describe('buildCodexAppServerConfigOverrides', () => {
 
         expect(overrides).toContain('mcp_servers.happier__foo_bar.command="echo"');
         expect(overrides).not.toContain('mcp_servers.happier__foo__bar.command="echo"');
+    });
+
+    it('builds typed thread config records directly matching the TOML override representation', () => {
+        const built = buildCodexAppServerConfigOverrides({
+            happier: {
+                command: '/tmp/happier-mcp-bridge',
+                args: ['--url', 'http://127.0.0.1:0'],
+                env: { B_VAR: 'two', A_VAR: 'one' },
+            },
+            'linear__team': {
+                command: 'bridge',
+                enabledTools: ['read', 'write'],
+            },
+        }, {
+            codexCodeModeEnabled: 'on',
+            sessionsCodeModeEnabled: true,
+            promptProfile: 'conversation',
+            skills: {
+                pluginRoot: '/skills',
+                skillsRoot: '/skills/root',
+                items: [],
+                nativeDisables: [{ name: 'old', path: '/skills/old' }],
+            },
+            mcpToolPolicy: {
+                'linear__team': { unlisted: 'ask', tools: { read: 'allow', write: 'off' } },
+            },
+        });
+
+        const parseOverrides = (entries: readonly string[]) => Object.fromEntries(entries.map((entry) => {
+            const sep = entry.indexOf('=');
+            return [entry.slice(0, sep).trim(), parseToml(`value = ${entry.slice(sep + 1)}`).value];
+        }));
+        expect(built.processConfig).toEqual(parseOverrides(built.processOverrides));
+        expect(built.mcpConfig).toEqual(parseOverrides(built.mcpOverrides));
     });
 });

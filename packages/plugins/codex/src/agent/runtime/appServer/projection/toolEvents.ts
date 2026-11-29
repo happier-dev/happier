@@ -329,16 +329,33 @@ function projectNativeCodexAppServerToolEvents(params: Readonly<{
   return [];
 }
 
-export function projectCodexAppServerToolEventsFromNotification(params: Readonly<{
-  method: string;
-  notificationParams: unknown;
-  /** Original SDK record key → native injected key, from the launch owner. */
-  mcpServerKeys?: ReadonlyMap<string, string>;
-}>): CodexAppServerProjectedToolEvent[] {
+type InvertedMcpServerKeys = Readonly<{
+  wireKeysByNativeKey: ReadonlyMap<string, string>;
+  nativeKeys: ReadonlySet<string>;
+}>;
+
+function invertMcpServerKeys(mcpServerKeys: ReadonlyMap<string, string>): InvertedMcpServerKeys {
+  const wireKeysByNativeKey = new Map<string, string>();
+  const nativeKeys = new Set<string>();
+  for (const [wireKey, nativeKey] of mcpServerKeys) {
+    wireKeysByNativeKey.set(nativeKey, wireKey);
+    nativeKeys.add(nativeKey);
+  }
+  return { wireKeysByNativeKey, nativeKeys };
+}
+
+function projectCodexAppServerToolEventsWithInvertedKeys(
+  params: Readonly<{
+    method: string;
+    notificationParams: unknown;
+    mcpServerKeys?: ReadonlyMap<string, string>;
+  }>,
+  inverted?: InvertedMcpServerKeys | null,
+): CodexAppServerProjectedToolEvent[] {
   const events = projectNativeCodexAppServerToolEvents(params);
-  if (!params.mcpServerKeys?.size || !events.some(event => event.type === 'tool-call' && event.name.startsWith('mcp__'))) return events;
-  const wireKeysByNativeKey = new Map([...params.mcpServerKeys].map(([wireKey, nativeKey]) => [nativeKey, wireKey]));
-  const nativeKeys = new Set(wireKeysByNativeKey.keys());
+  const resolved = inverted ?? (params.mcpServerKeys?.size ? invertMcpServerKeys(params.mcpServerKeys) : null);
+  if (!resolved || !events.some(event => event.type === 'tool-call' && event.name.startsWith('mcp__'))) return events;
+  const { wireKeysByNativeKey, nativeKeys } = resolved;
   return events.map(event => {
     if (event.type !== 'tool-call' || !event.name.startsWith('mcp__')) return event;
     // The shared parser resolves the longest admitted key and excludes the
@@ -348,6 +365,15 @@ export function projectCodexAppServerToolEventsFromNotification(params: Readonly
       ? { ...event, name: formatMcpToolWireNameV1(wireKeysByNativeKey.get(identity.server)!, identity.tool) }
       : event;
   });
+}
+
+export function projectCodexAppServerToolEventsFromNotification(params: Readonly<{
+  method: string;
+  notificationParams: unknown;
+  /** Original SDK record key → native injected key, from the launch owner. */
+  mcpServerKeys?: ReadonlyMap<string, string>;
+}>): CodexAppServerProjectedToolEvent[] {
+  return projectCodexAppServerToolEventsWithInvertedKeys(params);
 }
 
 type ToolCall = Extract<CodexAppServerProjectedToolEvent, { type: 'tool-call' }>;
@@ -387,8 +413,25 @@ const SINGLE_LITERAL_TOOL_CALL = new RegExp(
 );
 
 /** One admitted turn's typed and raw views describe the same native tools. */
-export function createCodexAppServerToolEventProjector() {
-  const published = new Set<string>();
+export function createCodexAppServerToolEventProjector(options?: Readonly<{
+  /** Original SDK record key → native injected key, from the launch owner. */
+  mcpServerKeys?: ReadonlyMap<string, string>;
+}>) {
+  const defaultMcpServerKeys = options?.mcpServerKeys;
+  const defaultInvertedMcpServerKeys = defaultMcpServerKeys?.size ? invertMcpServerKeys(defaultMcpServerKeys) : null;
+  let lastMcpServerKeys: ReadonlyMap<string, string> | undefined = defaultMcpServerKeys;
+  let lastInvertedMcpServerKeys: InvertedMcpServerKeys | null = defaultInvertedMcpServerKeys;
+  const resolveInvertedMcpServerKeys = (mcpServerKeys?: ReadonlyMap<string, string>): InvertedMcpServerKeys | null => {
+    const target = mcpServerKeys ?? defaultMcpServerKeys;
+    if (!target?.size) return null;
+    if (target === defaultMcpServerKeys) return defaultInvertedMcpServerKeys;
+    if (target === lastMcpServerKeys) return lastInvertedMcpServerKeys;
+    lastMcpServerKeys = target;
+    lastInvertedMcpServerKeys = invertMcpServerKeys(target);
+    return lastInvertedMcpServerKeys;
+  };
+  const publishedByScope = new Map<string, Set<string>>();
+  const lateResultCallIdsByScope = new Map<string, Set<string>>();
   const scopes = new Map<string, {
     scripts: Map<string, ScriptCell>;
     open: Set<ScriptCell>;
@@ -397,15 +440,39 @@ export function createCodexAppServerToolEventProjector() {
     children: Map<string, ScriptCell>;
   }>();
   const publishedChildParents = new Map<string, string>();
-  const eventKey = (scopeId: string, type: string, callId: string) => JSON.stringify([scopeId, type, callId]);
-  const admit = (scopeId: string, events: CodexAppServerProjectedToolEvent[], raw = false) => events.filter(event => {
-    const key = eventKey(scopeId, event.type, event.callId);
-    if (published.has(key)) return false;
-    if (raw && event.type === 'tool-result' && !published.has(eventKey(scopeId, 'tool-call', event.callId))) return false;
-    if (event.type === 'tool-result') publishedChildParents.delete(eventKey(scopeId, 'tool-call', event.callId));
-    published.add(key);
-    return true;
-  });
+  const localKey = (type: string, callId: string) => `${type}:${callId}`;
+  const childParentKey = (scopeId: string, callId: string) => `${scopeId.length}:${scopeId}:${callId}`;
+  const getOrCreateScopePublished = (scopeId: string): Set<string> => {
+    let scopePublished = publishedByScope.get(scopeId);
+    if (!scopePublished) {
+      scopePublished = new Set<string>();
+      publishedByScope.set(scopeId, scopePublished);
+    }
+    return scopePublished;
+  };
+  const admit = (scopeId: string, events: CodexAppServerProjectedToolEvent[], raw = false, lateResultOnly = false) => {
+    if (events.length === 0) return events;
+    if (lateResultOnly && !publishedByScope.has(scopeId)) {
+      const pending = lateResultCallIdsByScope.get(scopeId);
+      if (!pending) return [];
+      return events.filter(event => {
+        if (event.type !== 'tool-result' || !pending.has(event.callId)) return false;
+        pending.delete(event.callId);
+        if (pending.size === 0) lateResultCallIdsByScope.delete(scopeId);
+        publishedChildParents.delete(childParentKey(scopeId, event.callId));
+        return true;
+      });
+    }
+    const scopePublished = getOrCreateScopePublished(scopeId);
+    return events.filter(event => {
+      const key = localKey(event.type, event.callId);
+      if (scopePublished.has(key)) return false;
+      if (raw && event.type === 'tool-result' && !scopePublished.has(localKey('tool-call', event.callId))) return false;
+      if (event.type === 'tool-result') publishedChildParents.delete(childParentKey(scopeId, event.callId));
+      scopePublished.add(key);
+      return true;
+    });
+  };
   const publishScript = (script: ScriptCell, events: CodexAppServerProjectedToolEvent[]) => {
     if (script.published) return;
     script.published = true;
@@ -431,7 +498,12 @@ export function createCodexAppServerToolEventProjector() {
     }
   };
   return {
-    clear: () => { published.clear(); scopes.clear(); publishedChildParents.clear(); },
+    clear: () => {
+      publishedByScope.clear();
+      lateResultCallIdsByScope.clear();
+      scopes.clear();
+      publishedChildParents.clear();
+    },
     project(params: Parameters<typeof projectCodexAppServerToolEventsFromNotification>[0] & Readonly<{
       scopeId: string;
       codeModeOnly?: boolean;
@@ -443,15 +515,32 @@ export function createCodexAppServerToolEventProjector() {
       const scope = scopes.get(scopeId);
       if (params.method === 'turn/completed' || params.method === 'turn/interrupted') {
         if (scope) {
+          const scopePublished = publishedByScope.get(scopeId);
           for (const script of scope.scripts.values()) finishScript(script, projected);
           for (const [callId, script] of scope.children) {
-            if (script.published && !published.has(eventKey(scopeId, 'tool-result', callId))) {
-              publishedChildParents.set(eventKey(scopeId, 'tool-call', callId), script.call.callId);
+            if (script.published && !scopePublished?.has(localKey('tool-result', callId))) {
+              publishedChildParents.set(childParentKey(scopeId, callId), script.call.callId);
             }
           }
           scopes.delete(scopeId);
         }
-        return admit(scopeId, projected);
+        const admitted = admit(scopeId, projected);
+        const scopePublished = publishedByScope.get(scopeId);
+        if (scopePublished) {
+          let unresolved: Set<string> | undefined;
+          for (const entry of scopePublished) {
+            if (!entry.startsWith('tool-call:')) continue;
+            const callId = entry.slice('tool-call:'.length);
+            if (!scopePublished.has(localKey('tool-result', callId))) {
+              unresolved ??= new Set();
+              unresolved.add(callId);
+            }
+          }
+          publishedByScope.delete(scopeId);
+          if (unresolved) lateResultCallIdsByScope.set(scopeId, unresolved);
+          else lateResultCallIdsByScope.delete(scopeId);
+        }
+        return admitted;
       }
 
       const raw = params.method === 'rawResponseItem/completed';
@@ -460,7 +549,7 @@ export function createCodexAppServerToolEventProjector() {
       if (!params.lateResultOnly && id && item) {
         if (item.type === 'custom_tool_call' && item.name === 'exec' && typeof item.input === 'string' && !item.namespace) {
           const active = scope ?? { scripts: new Map(), open: new Set(), cells: new Map(), waits: new Map(), children: new Map() };
-          if (!active.scripts.has(id) && !published.has(eventKey(scopeId, 'tool-call', id))) {
+          if (!active.scripts.has(id) && !publishedByScope.get(scopeId)?.has(localKey('tool-call', id))) {
             const script: ScriptCell = {
               call: { type: 'tool-call', callId: id, name: 'exec', input: item.input, sidechainId: null },
               output: [], childCount: 0, deferred: [], published: false,
@@ -485,8 +574,8 @@ export function createCodexAppServerToolEventProjector() {
         }
         const script = item.type === 'custom_tool_call_output' ? scope?.scripts.get(id)
           : item.type === 'function_call_output' ? scope?.waits.get(id) : undefined;
-        if (scope && script && !published.has(eventKey(scopeId, 'script-output', id))) {
-          published.add(eventKey(scopeId, 'script-output', id));
+        if (scope && script && !publishedByScope.get(scopeId)?.has(localKey('script-output', id))) {
+          getOrCreateScopePublished(scopeId).add(localKey('script-output', id));
           const status = readScriptStatus(item.output);
           script.result = { type: 'tool-result', callId: id, sidechainId: null, output: item.output,
             ...(status?.startsWith('Script failed') || status === 'Script terminated' ? { isError: true } : {}) };
@@ -507,10 +596,15 @@ export function createCodexAppServerToolEventProjector() {
         if (script) return [];
       }
 
-      for (const event of projectCodexAppServerToolEventsFromNotification(params)) {
-        const key = eventKey(scopeId, event.type, event.callId);
-        if (published.has(key) || (params.lateResultOnly && event.type === 'tool-call')) continue;
-        const childKey = eventKey(scopeId, 'tool-call', event.callId);
+      const activePublished = publishedByScope.get(scopeId);
+      const pendingLate = params.lateResultOnly && !activePublished ? lateResultCallIdsByScope.get(scopeId) : undefined;
+      for (const event of projectCodexAppServerToolEventsWithInvertedKeys(params, resolveInvertedMcpServerKeys(params.mcpServerKeys))) {
+        if (params.lateResultOnly) {
+          if (event.type === 'tool-call') continue;
+          if (activePublished ? activePublished.has(localKey(event.type, event.callId)) : !pendingLate?.has(event.callId)) continue;
+        } else if (activePublished?.has(localKey(event.type, event.callId))) {
+          continue;
+        }
         let script = scope?.children.get(event.callId);
         if (event.type === 'tool-call') {
           if (script) continue;
@@ -523,7 +617,7 @@ export function createCodexAppServerToolEventProjector() {
           }
         }
         if (!script) {
-          const parent = publishedChildParents.get(childKey);
+          const parent = publishedChildParents.get(childParentKey(scopeId, event.callId));
           projected.push(parent ? { ...event, sidechainId: parent } : event);
         } else if (script.passThrough && !script.published && script.childCount === 1 && scopes.has(scopeId)) {
           projected.push(event);
@@ -532,7 +626,7 @@ export function createCodexAppServerToolEventProjector() {
           projected.push({ ...event, sidechainId: script.call.callId });
         }
       }
-      return admit(scopeId, projected, raw);
+      return admit(scopeId, projected, raw, params.lateResultOnly === true);
     },
   };
 }

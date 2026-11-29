@@ -413,9 +413,12 @@ function createBaseClassification(params: Readonly<{
 export function classifyClaudeNativeTranscriptRow(
   lineValue: unknown,
   scriptResultId?: string,
+  alreadyCorrelated?: boolean,
 ): ClaudeNativeTranscriptRowClassification {
-  const correlated = correlateClaudeCodeModeTranscriptRow(parseJsonlLineValue(lineValue));
-  const rawObject = correlated.row;
+  const parsedLine = parseJsonlLineValue(lineValue);
+  const correlated = alreadyCorrelated ? null : correlateClaudeCodeModeTranscriptRow(parsedLine);
+  const rawObject = correlated ? correlated.row : parsedLine;
+  const effectiveScriptResultId = scriptResultId ?? correlated?.scriptResultId;
   const rawTypeValue = isRecord(rawObject) ? rawObject.type : null;
   const rawType = typeof rawTypeValue === 'string' ? rawTypeValue : null;
 
@@ -536,7 +539,7 @@ export function classifyClaudeNativeTranscriptRow(
     visibility: 'visible',
     messageRole: resolveClaudeTranscriptMessageRole(row),
     content: { kind: 'message', text: readTextContentParts(readMessageRecord(row)?.content) },
-    semanticParts: readMessageContentParts(readMessageRecord(row)?.content, row, scriptResultId ?? correlated.scriptResultId),
+    semanticParts: readMessageContentParts(readMessageRecord(row)?.content, row, effectiveScriptResultId),
   });
 
   if (row.type === 'system' && readString((row as Record<string, unknown>).subtype) === 'compact_boundary') {

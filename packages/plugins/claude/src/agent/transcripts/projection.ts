@@ -7,7 +7,11 @@ import {
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
-import { classifyClaudeNativeTranscriptRow, type ClaudeNativePeerSender } from './nativeSemanticProjection.js';
+import {
+    classifyClaudeNativeTranscriptRow,
+    type ClaudeNativePeerSender,
+    type ClaudeNativeTranscriptRowClassification,
+} from './nativeSemanticProjection.js';
 import { buildClaudeJsonlProviderFactLocalId } from './providerFactIdentity.js';
 import type { RawJSONLines } from './rawJsonLines.js';
 
@@ -154,6 +158,10 @@ type ClaudeJsonlLineRecordParams = Readonly<{
     /** A page can only advance after representing the complete source row. */
     maxItems?: number;
     scriptResultId?: string;
+    /** Precomputed semantic classification from an outer projector for the same row. */
+    classification?: ClaudeNativeTranscriptRowClassification;
+    /** Caller already correlated REPL inner tool calls on `lineValue`. */
+    alreadyCorrelated?: boolean;
 }>;
 
 type ClaudeJsonlContentSearchProjection = Readonly<{
@@ -273,8 +281,10 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
     // File paths stay private paging state; transcript item ids are source-local and recipient-safe.
     const { id: stableId, createdAtMs } = readClaudeJsonlLineIdentity(params);
 
-    const classification = classifyClaudeNativeTranscriptRow(
-        projectClaudeTaskLifecycleToolResult(params.lineValue) ?? params.lineValue, params.scriptResultId,
+    const classification = params.classification ?? classifyClaudeNativeTranscriptRow(
+        projectClaudeTaskLifecycleToolResult(params.lineValue) ?? params.lineValue,
+        params.scriptResultId,
+        params.alreadyCorrelated,
     );
     const localId = classification.row
         ? buildClaudeJsonlProviderFactLocalId(classification.row, {

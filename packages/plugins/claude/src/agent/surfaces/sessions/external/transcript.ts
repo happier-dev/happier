@@ -118,10 +118,16 @@ function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineReco
 }> {
     if (projection !== 'terminal' && activeOffsets && !activeOffsets.has(params.lineStartOffsetBytes)) return { disposition: 'known_non_transcript', items: [] };
     if (projection === 'terminal') {
-        const classification = classifyClaudeNativeTranscriptRow(params.lineValue);
+        const classification = classifyClaudeNativeTranscriptRow(
+            params.lineValue,
+            params.scriptResultId,
+            params.alreadyCorrelated,
+        );
         // The ordered task projector knows whether this hand-back belongs to an active launch.
         const runtimeDecidesPeer = classification.content.kind === 'peer_message' && classification.content.peer.handback;
-        if (classification.content.kind === 'peer_message' && !runtimeDecidesPeer) return projectMediaEligibleLine(params, includeMediaReferences);
+        if (classification.content.kind === 'peer_message' && !runtimeDecidesPeer) {
+            return projectMediaEligibleLine({ ...params, classification }, includeMediaReferences);
+        }
         const raw = classification.rawObject;
         const attachment = raw && typeof raw === 'object' && 'attachment' in raw ? raw.attachment : null;
         const queuedCommand = attachment && typeof attachment === 'object' && 'type' in attachment
@@ -140,7 +146,7 @@ function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineReco
             return {
                 disposition: 'mapped',
                 items: [
-                    ...(historicalReplay && !runtimeDecidesTask ? projectMediaEligibleLine({ ...params, maxItems: undefined }, includeMediaReferences).items : []),
+                    ...(historicalReplay && !runtimeDecidesTask ? projectMediaEligibleLine({ ...params, maxItems: undefined, classification }, includeMediaReferences).items : []),
                     { ...readClaudeJsonlLineIdentity(params), id: `${readClaudeJsonlLineIdentity(params).id}:source_observation`, raw: { role: 'source_observation', content: parsed.data } },
                 ],
             };
@@ -151,7 +157,7 @@ function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineReco
             if (!parsed.success) return { disposition: 'unsupported', items: [] };
             // A lifecycle row is indivisible: publish its visible parts first,
             // then release its native boundary through the same ordered stream.
-            const projected = projectMediaEligibleLine({ ...params, maxItems: undefined }, includeMediaReferences);
+            const projected = projectMediaEligibleLine({ ...params, maxItems: undefined, classification }, includeMediaReferences);
             const identity = readClaudeJsonlLineIdentity(params);
             return {
                 disposition: 'mapped',
@@ -161,8 +167,9 @@ function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineReco
                 ],
             };
         }
+        return projectMediaEligibleLine({ ...params, classification }, includeMediaReferences);
     }
-    return projectMediaEligibleLine(params, projection === 'terminal' && includeMediaReferences);
+    return projectMediaEligibleLine(params, false);
 }
 
 function projectHistoricalLine(
@@ -952,6 +959,7 @@ function projectLines(params: Readonly<{
             lineStartOffsetBytes: line.startOffsetBytes,
             lineValue: correlated.row,
             scriptResultId: correlated.scriptResultId,
+            alreadyCorrelated: true,
             maxItems: params.maxItems - items.length,
         }, params.projection, undefined, true);
         if (projected.disposition === 'unsupported') unsupportedRecordCount += 1;
@@ -1416,6 +1424,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
                 lineStartOffsetBytes: line.startOffsetBytes,
                 lineValue: correlated.row,
                 scriptResultId: correlated.scriptResultId,
+                alreadyCorrelated: true,
                 maxItems: maxItems - items.length,
             }, params.projection, branch.offsets, false, params.includeMediaReferences);
             const mapped = projected.items;
@@ -1524,6 +1533,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             lineStartOffsetBytes: line.startOffsetBytes,
             lineValue: correlated.row,
             scriptResultId: correlated.scriptResultId,
+            alreadyCorrelated: true,
             maxItems: maxItems - projectedItems.length,
         }, undefined, branch.offsets);
         if (projected.disposition === 'known_non_transcript') {

@@ -156,7 +156,11 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       launchEnv: { KEEP: 'yes', CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: 'existing' },
       includeAdvancedOptions: false, idleCompaction: { enabled: true, ...(minContextTokens === undefined ? {} : { minContextTokens }) },
     });
-    expect(result.launchEnv).toEqual({ KEEP: 'yes', CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: minContextTokens === undefined ? 'existing' : String(minContextTokens) });
+    expect(result.launchEnv).toEqual({
+      KEEP: 'yes',
+      CLAUDE_CODE_ENTRYPOINT: 'happier',
+      CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: minContextTokens === undefined ? 'existing' : String(minContextTokens),
+    });
   });
 
   it.each(['interactive_terminal', 'noninteractive_sdk'] as const)(
@@ -196,19 +200,19 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       });
     },
   );
-  it.each([false, true])('uses opt-in Happier attribution for terminal and SDK launch settings (%s)', async (includeAdvancedOptions) => {
-    for (const value of [undefined, false, 'true', true]) {
+  it.each([false, true])('defaults terminal and SDK launches to Happier attribution unless disabled (%s)', async (includeAdvancedOptions) => {
+    for (const value of [undefined, false, 'false', true]) {
       const launchEnv = { EXISTING_ENV: 'kept' };
       const result = await resolveClaudeNativeLaunchSettings({
         settings: {
-          get: (key) => key === 'claudeCodeIncludeInNativeHistory' ? value : undefined,
-          snapshot: async () => ({ values: {} }),
+          get: vi.fn(),
+          snapshot: async () => ({ values: { claudeCodeIncludeInNativeHistory: value } }),
         },
         launchEnv,
         includeAdvancedOptions,
       });
-      expect(result.launchEnv).toEqual(value === true
-        ? { ...launchEnv, CLAUDE_CODE_ENTRYPOINT: 'happier' } : launchEnv);
+      expect(result.launchEnv).toEqual(value === false
+        ? launchEnv : { ...launchEnv, CLAUDE_CODE_ENTRYPOINT: 'happier' });
       expect(launchEnv).toEqual({ EXISTING_ENV: 'kept' });
     }
   });
@@ -405,26 +409,27 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     });
   });
 
-  it('restores released same-key account values into the native Claude launch', async () => {
-    const get = vi.fn(async (key: string) => {
-      if (key === 'claudeCodeExperimentalAgentTeamsEnabled') return true;
-      if (key === 'claudeRemoteSettingSourcesV2') return ['project'];
-      if (key === 'claudeRemoteAdvancedOptionsJson') {
-        return JSON.stringify({
+  it('restores released same-key account values into the native Claude launch with one snapshot read', async () => {
+    const get = vi.fn();
+    const snapshot = vi.fn(async () => ({
+      values: {
+        claudeCodeExperimentalAgentTeamsEnabled: true,
+        claudeRemoteSettingSourcesV2: ['project'],
+        claudeRemoteAdvancedOptionsJson: JSON.stringify({
           plugins: [{ type: 'local', path: '/tmp/plugin' }],
           maxTurns: 999,
-        });
-      }
-      return null;
-    });
+        }),
+      },
+    }));
 
     await expect(resolveClaudeNativeLaunchSettings({
-      settings: { get, snapshot: async () => ({ values: { claudeRemoteSettingSourcesV2: ['project'] } }) },
+      settings: { get, snapshot },
       launchEnv: { EXISTING_ENV: 'kept' },
       includeAdvancedOptions: true,
     })).resolves.toEqual({
       launchEnv: {
         EXISTING_ENV: 'kept',
+        CLAUDE_CODE_ENTRYPOINT: 'happier',
         CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
       },
       advancedOptions: {
@@ -432,8 +437,8 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       },
       settingSources: ['project'],
     });
-    expect(get).toHaveBeenCalledWith('claudeCodeExperimentalAgentTeamsEnabled');
-    expect(get).toHaveBeenCalledWith('claudeRemoteAdvancedOptionsJson');
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('preserves an explicitly empty settings-source selection', async () => {
@@ -458,7 +463,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     })).resolves.toMatchObject({ settingSources: [] });
   });
 
-  it('leaves explicit launch state unchanged when settings are absent or malformed', async () => {
+  it('preserves caller launch state alongside defaults for absent or malformed settings', async () => {
     const launchEnv = {
       EXISTING_ENV: 'kept',
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: 'caller-owned',
@@ -468,7 +473,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       launchEnv,
       includeAdvancedOptions: false,
     })).resolves.toEqual({
-      launchEnv,
+      launchEnv: { ...launchEnv, CLAUDE_CODE_ENTRYPOINT: 'happier' },
       advancedOptions: {},
       settingSources: ['user', 'project', 'local'],
     });

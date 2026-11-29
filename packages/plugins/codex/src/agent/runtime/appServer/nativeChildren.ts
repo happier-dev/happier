@@ -23,6 +23,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
   // Provider lineage admits a child. Foreign threads observed on a shared server do not.
   const nativeChildren = new Map<string, { parentThreadId: string; nickname?: string | null }>();
   type NativeChildTurn = {
+    key: string;
     threadId: string;
     turnId: string;
     parentThreadId: string;
@@ -30,10 +31,10 @@ export function createCodexNativeChildObserver(params: Readonly<{
     projector: ReturnType<typeof createCodexAppServerAssistantReasoningProjector>;
     tools: ReturnType<typeof createCodexAppServerToolEventProjector>;
   };
-  const nativeChildTurns = new Map<string, NativeChildTurn>();
+  const nativeChildTurns = new Map<string, Map<string, NativeChildTurn>>();
   const childTurnKey = (childThreadId: string, childTurnId: string): string => JSON.stringify([childThreadId, childTurnId]);
   const publishNativeChildStatus = async (child: NativeChildTurn, status: 'running' | 'completed' | 'failed' | 'aborted', error?: string): Promise<void> => {
-    const toolCallId = childTurnKey(child.threadId, child.turnId);
+    const toolCallId = child.key;
     const transcript = { sidechainId: child.threadId, threadId: child.threadId, providerTurnId: child.turnId };
     if (status === 'running') {
       const provenance = nativeChildren.get(child.threadId);
@@ -51,7 +52,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
     if (!params.subagents) return;
     try {
       await params.subagents.observe({
-        observationId: childTurnKey(child.threadId, child.turnId),
+        observationId: child.key,
         groupId: child.threadId,
         status,
         detail: {
@@ -105,10 +106,11 @@ export function createCodexNativeChildObserver(params: Readonly<{
   const observeOwnedChild = async (method: string, notificationParams: unknown, childThreadId: string, parentThreadId: string): Promise<void> => {
     const childTurnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true }) ?? readTurnId(notificationParams);
     if (!childTurnId) return;
-    const key = childTurnKey(childThreadId, childTurnId);
-    let child = nativeChildTurns.get(key);
+    let turnsForThread = nativeChildTurns.get(childThreadId);
+    let child = turnsForThread?.get(childTurnId);
     if (!child && method === 'error') return;
     if (!child) {
+      const key = childTurnKey(childThreadId, childTurnId);
       const textByStream = new Map<string, { text: string; thinking: boolean }>();
       const messageIdForStream = (streamKey: string): string => `codex:${streamKey}`;
       const writeText = (text: string, streamKey: string, thinking: boolean, append: boolean): void => {
@@ -131,10 +133,15 @@ export function createCodexNativeChildObserver(params: Readonly<{
           textByStream.clear();
         },
       } });
-      child = { threadId: childThreadId, parentThreadId, turnId: childTurnId, terminal: false, projector, tools: createCodexAppServerToolEventProjector() };
-      nativeChildTurns.set(key, child);
+      child = { key, threadId: childThreadId, parentThreadId, turnId: childTurnId, terminal: false, projector, tools: createCodexAppServerToolEventProjector() };
+      if (!turnsForThread) {
+        turnsForThread = new Map();
+        nativeChildTurns.set(childThreadId, turnsForThread);
+      }
+      turnsForThread.set(childTurnId, child);
       await publishNativeChildStatus(child, 'running');
     }
+    const key = child.key;
     if (child.terminal) return;
     if (method === 'error') {
       if (readRecord(notificationParams)?.willRetry === true) {

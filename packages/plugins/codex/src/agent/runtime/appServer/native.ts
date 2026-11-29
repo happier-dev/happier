@@ -69,7 +69,7 @@ import {
 } from './sharedServer.js';
 import { buildCodexExecutionRunBaseEnv } from '../../executionRuns/environment.js';
 import { readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanitizeSessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
-import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, codexConfigOverridesToThreadConfig, listCodexAppServerMcpServerNames } from './config/overrides.js';
+import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.js';
 
@@ -1067,7 +1067,7 @@ export async function openCodexNativeAppServerSession(
   const codeModePreference = appServerTransport === 'daemonProxy' ? {} : await readCodeModePreference(context, request.configuration);
   let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
   if (request.kind === 'fork') {
-    const { processOverrides, mcpOverrides } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, { ...request.configuration, ...codeModePreference, skills: request.skills, mcpToolPolicy: request.mcpToolPolicy, promptProfile: request.promptProfile });
+    const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, { ...request.configuration, ...codeModePreference, skills: request.skills, mcpToolPolicy: request.mcpToolPolicy, promptProfile: request.promptProfile });
     const forkClient = await createCodexNativeAppServerClient({
       exec: context.services.exec,
       logger: context.services.logger,
@@ -1089,11 +1089,14 @@ export async function openCodexNativeAppServerSession(
     try {
       const forked = await forkCodexNativeAppServerConversation({
         client: forkClient,
-        config: codexConfigOverridesToThreadConfig(mcpOverrides),
+        config: mcpConfig,
         parentCodexSessionId: request.source.providerSessionId,
         signal: context.signal,
       });
-      if (!forked) throw new Error('Codex app-server could not fork the requested provider session.');
+      if (!forked) throw new PluginError({
+        code: 'agent_session_fork_unavailable', retryable: false,
+        message: 'This Codex app-server does not support conversation fork.',
+      });
       providerSessionId = forked.providerSessionId;
     } finally {
       await forkClient.dispose().catch(() => undefined);
@@ -1260,7 +1263,7 @@ export async function openCodexNativeAppServerExecutionRunConversation(
     if (!sourceProviderSessionId) {
       throw new Error('Codex detached fork requires an exact provider checkpoint.');
     }
-    const { processOverrides, mcpOverrides } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, { ...request.configuration, ...codeModePreference, skills: request.skills, mcpToolPolicy: request.mcpToolPolicy });
+    const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, { ...request.configuration, ...codeModePreference, skills: request.skills, mcpToolPolicy: request.mcpToolPolicy });
     const forkClient = await createCodexNativeAppServerClient({
       exec: context.services.exec,
       logger: context.services.logger,
@@ -1278,7 +1281,7 @@ export async function openCodexNativeAppServerExecutionRunConversation(
     try {
       const forked = await forkCodexNativeAppServerConversation({
         client: forkClient,
-        config: codexConfigOverridesToThreadConfig(mcpOverrides),
+        config: mcpConfig,
         parentCodexSessionId: sourceProviderSessionId,
         signal: context.signal,
       });

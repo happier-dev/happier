@@ -96,7 +96,7 @@ import {
   readCodexAppServerResumeRecoveryTimeoutMs,
   readCodexAppServerRpcTimeoutMs,
 } from './client/timeout.js';
-import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableOverrides, codexConfigOverridesToThreadConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
+import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { isFirstPartyHappierMcpBridgeServerName } from '../../mcp/serverKeys.js';
 import { CODEX_SUPPORTED_RUNTIME_VERSION } from '../../cli/supportedRuntime.js';
@@ -1153,7 +1153,7 @@ export function createCodexAppServerRuntime(
       return { status: 'missing' } as const;
     }
   };
-  const toolEventProjector = createCodexAppServerToolEventProjector();
+  const toolEventProjector = createCodexAppServerToolEventProjector({ mcpServerKeys });
   const pendingHappierTitleToolNamesByCallId = new Map<string, string>();
   const publishedGeneratedMediaItemIds = new Set<string>();
   const publishedProviderUserMessageIds = new Set<string>();
@@ -2558,7 +2558,7 @@ export function createCodexAppServerRuntime(
     if (!clientPromise) {
       const clientStartedAt = Date.now();
       const processEnv = readRuntimeProcessEnv();
-      const { processOverrides, mcpOverrides } = buildCodexAppServerConfigOverrides(mcpServers, {
+      const { processOverrides, processConfig, mcpConfig } = buildCodexAppServerConfigOverrides(mcpServers, {
         processEnv,
         ...params.toolRestriction,
         ...params.codeModePreference,
@@ -2572,10 +2572,10 @@ export function createCodexAppServerRuntime(
       // proxy retains its own configuration.
       const bindsOverridesPerThread = params.toolRestriction?.unlistedTools !== 'deny'
         && params.appServerTransport !== 'daemonProxy';
-      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? {} : codexConfigOverridesToThreadConfig([
-        ...(bindsOverridesPerThread ? [...buildCodexUserMcpServerDisableOverrides(processEnv), ...processOverrides] : []),
-        ...mcpOverrides,
-      ]);
+      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? {} : {
+        ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
+        ...mcpConfig,
+      };
       clientPromise = params.host.createClient({
         cwd: params.directory,
         processEnv,

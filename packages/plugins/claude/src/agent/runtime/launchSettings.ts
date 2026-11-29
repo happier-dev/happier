@@ -42,7 +42,7 @@ const CLAUDE_NATIVE_INHERITED_ENV_KEYS = [
 ] as const;
 
 type ClaudeSettingsReader = Readonly<{
-  get(key: string): unknown | Promise<unknown>;
+  get?(key: string): unknown | Promise<unknown>;
   snapshot(): Promise<Readonly<{ values: Readonly<Record<string, unknown>> }>>;
 }>;
 
@@ -310,14 +310,6 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
   return argsWithoutSettings;
 }
 
-async function readSetting(settings: ClaudeSettingsReader, key: string): Promise<unknown> {
-  try {
-    return await settings.get(key);
-  } catch {
-    return null;
-  }
-}
-
 export function resolveClaudeNativeBaseLaunchEnvironment(input: Readonly<{
   launchEnvironment?: AgentLaunchEnvironment;
   processEnv?: Readonly<Record<string, string | undefined>>;
@@ -385,14 +377,15 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   settingSources: readonly ClaudeSettingSourceV2[];
   helperModelEnv?: ClaudeHelperModelEnv;
 }>> {
-  const [agentTeamsEnabled, includeInNativeHistory, advancedOptionsJson, settingsSnapshot] = await Promise.all([
-    readSetting(input.settings, CLAUDE_AGENT_TEAMS_SETTING_KEY),
-    readSetting(input.settings, CLAUDE_NATIVE_HISTORY_SETTING_KEY),
-    input.includeAdvancedOptions
-      ? readSetting(input.settings, CLAUDE_ADVANCED_OPTIONS_SETTING_KEY)
-      : Promise.resolve(null),
-    input.settings.snapshot(),
-  ]);
+  const settingsSnapshot = await input.settings.snapshot();
+  const agentTeamsEnabled = settingsSnapshot.values[CLAUDE_AGENT_TEAMS_SETTING_KEY];
+  const nativeHistorySetting = settingsSnapshot.values[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
+  const advancedOptionsJson = input.includeAdvancedOptions
+    ? settingsSnapshot.values[CLAUDE_ADVANCED_OPTIONS_SETTING_KEY]
+    : null;
+  const includeInNativeHistory = typeof nativeHistorySetting === 'boolean'
+    ? nativeHistorySetting
+    : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
   const helperModelEnv: Partial<Record<typeof CLAUDE_PROVIDER_HELPER_ENV_KEYS[number], string>> = {};
   if (input.providerBinding?.upstream.normalizedUrl === null) {
     for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
@@ -409,8 +402,7 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
       }),
       ...(agentTeamsEnabled === true ? { [CLAUDE_AGENT_TEAMS_ENV_KEY]: '1' } : {}),
       // Claude Code 2.1.283/2.1.296 rewrite cli to sdk-cli; happier remains distinct.
-      // This opt-in changes attribution on new launches without rewriting transcripts.
-      ...(includeInNativeHistory === true ? { CLAUDE_CODE_ENTRYPOINT: 'happier' } : {}),
+      ...(includeInNativeHistory ? { CLAUDE_CODE_ENTRYPOINT: 'happier' } : {}),
     },
     settingSources: readClaudeSettingSourcesV2(CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS, settingsSnapshot.values),
     advancedOptions: input.includeAdvancedOptions
