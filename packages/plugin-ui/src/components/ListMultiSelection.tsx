@@ -262,12 +262,18 @@ export type ListBulkAction = Readonly<{
   labelFallback?: string;
   icon?: ReactNode;
   tone?: HappierTone;
+  /** Defaults to the existing tone-derived presentation. Offer one primary action per bar. */
+  emphasis?: 'primary' | 'secondary' | 'destructive';
   disabled?: boolean;
+  /** Reflects the action owner's in-flight operation and refuses repeated presses. */
+  busy?: boolean;
   testID?: string;
 }>;
 
 export type ListSelectionActionBarProps = Readonly<{
   actions: readonly ListBulkAction[];
+  /** A localized status from the acting owner; the bar does not track operation lifecycle. */
+  status?: string | null;
   /** The selected keys are handed to the action; the bar never resolves targets itself. */
   onAction: (actionId: string, keys: readonly ListMultiSelectionKey[]) => void;
   /** Replaces the default "Clear selection" behavior; the control is never removed. */
@@ -403,6 +409,7 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
     <HappierSelectionActionBar
       visible={visible}
       label={translate(SELECTION_COUNT_TRANSLATION_KEY, '{count} selected', { count: String(snapshot.count) })}
+      status={props.status}
       accessibilityLabel={props.accessibilityLabel ?? translate(SELECTION_ACTION_BAR_TRANSLATION_KEY, 'Selection actions')}
       testID={props.testID}
       style={props.style}
@@ -414,8 +421,9 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
         id: action.id,
         label: action.label ?? translate(action.labelKey ?? action.id, action.labelFallback ?? action.id),
         disabled: action.disabled,
+        busy: action.busy,
         testID: action.testID,
-        emphasis: action.tone === 'danger' ? 'destructive' : 'secondary',
+        emphasis: action.emphasis ?? (action.tone === 'danger' ? 'destructive' : 'secondary'),
         ...(action.icon ? { renderIcon: () => action.icon } : {}),
         onPress: () => props.onAction(action.id, selectedKeys),
       }))}

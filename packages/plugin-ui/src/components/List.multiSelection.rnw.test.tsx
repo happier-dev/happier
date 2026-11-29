@@ -47,7 +47,7 @@ vi.mock('react-native', async () => {
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { List } from './List.js';
-import { useListMultiSelectionController, type ListMultiSelectionStore } from './ListMultiSelection.js';
+import { useListMultiSelectionController, type ListBulkAction, type ListMultiSelectionStore } from './ListMultiSelection.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../presentationHost/context.js';
 
@@ -100,6 +100,8 @@ type HarnessProps = Readonly<{
   onSelectedKeyChange?: (key: string) => void;
   onStore?: (store: ListMultiSelectionStore) => void;
   withActionBar?: boolean;
+  bulkActions?: readonly ListBulkAction[];
+  status?: string | null;
   dismissLabel?: string;
   onDismiss?: () => void;
   onAction?: (actionId: string, keys: readonly string[]) => void;
@@ -143,7 +145,8 @@ function Harness(props: HarnessProps): React.ReactElement {
       }}
       footer={props.withActionBar ? (
         <List.SelectionActionBar
-          actions={[{ id: 'attach', label: 'Attach all' }]}
+          actions={props.bulkActions ?? [{ id: 'attach', label: 'Attach all' }]}
+          status={props.status}
           onAction={props.onAction ?? (() => undefined)}
           dismissLabel={props.dismissLabel}
           onDismiss={props.onDismiss}
@@ -503,6 +506,25 @@ describe('List multi-selection capability', () => {
     // The bar leaves on the shared motion clock, keeping its content until it is gone.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
     expect(mounted.container.textContent).not.toContain('Attach all');
+    mounted.unmount();
+  });
+
+  it('refuses a busy bulk action until its owner settles and shows the owner status', async () => {
+    const onAction = vi.fn();
+    const mounted = mount(<Harness withActionBar onAction={onAction} status="Attaching…"
+      bulkActions={[{ id: 'attach', label: 'Attach all', emphasis: 'primary', busy: true }]} />);
+    await chooseRow(mounted.container, 'Bravo');
+    const attach = () => mounted.container.querySelector<HTMLElement>('[aria-label="Attach all"]');
+    expect(mounted.container.textContent).toContain('Attaching…');
+    expect(attach()?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => { attach()?.click(); });
+    expect(onAction).not.toHaveBeenCalled();
+
+    await mounted.rerender(<Harness withActionBar onAction={onAction} status="Attached"
+      bulkActions={[{ id: 'attach', label: 'Attach all', emphasis: 'primary' }]} />);
+    expect(mounted.container.textContent).toContain('Attached');
+    await act(async () => { attach()?.click(); });
+    expect(onAction).toHaveBeenCalledWith('attach', ['b']);
     mounted.unmount();
   });
 
