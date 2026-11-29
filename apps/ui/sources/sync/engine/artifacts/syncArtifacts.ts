@@ -33,6 +33,7 @@ import {
     postArtifactKindWriteBatch,
     updateArtifact as updateArtifactApi,
     fetchArtifactRevisions,
+    fetchArtifactBodyRevision,
     fetchArtifactBlob,
     restoreArtifactRevision,
 } from '@/sync/api/artifacts/apiArtifacts';
@@ -58,7 +59,7 @@ import { runArtifactRecipientKeyPreparationV1, prepareArtifactRecipientKeyEnvelo
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
-import { ArtifactPublicAudienceV1ReadSchema, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactPublicAudienceV1ReadSchema, type ArtifactRevisionV1, type ArtifactStoredBodyRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isArtifactHtmlHeaderV1, artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
@@ -1485,26 +1486,36 @@ type ArtifactRevisionReadParams = Readonly<{
     signal?: AbortSignal;
 }>;
 
+async function openRetainedArtifactBody(params: Readonly<{
+    artifactId: string;
+    mode: Artifact['encryptionMode'];
+    codec: ArtifactEncryption | null;
+    provenanceDataKey: Uint8Array | null;
+}>, revision: ReturnType<typeof ArtifactStoredBodyRevisionV1Schema.parse>) {
+    try {
+        const opened = params.mode === 'plain'
+            ? decodePlainArtifactBody(revision.body) : await params.codec?.decryptBody(revision.body);
+        if (!opened) throw new Error('Invalid retained body');
+        return { ...revision, ...opened, provenance: await openArtifactPrivateRevisionMetadata({
+            mode: params.mode, artifactId: params.artifactId, bodyVersion: revision.bodyVersion,
+            provenance: revision.provenance, dataKey: params.provenanceDataKey }) };
+    } catch {
+        throw Object.assign(new Error('Artifact revision content is unavailable'), { code: 'content_unavailable' });
+    }
+}
+
 async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, artifact: Artifact) {
     assertArtifactDocumentReadAllowed(await decryptArtifactListItem({ ...params, artifact }));
     const inventory = await fetchArtifactRevisions(params.credentials, artifact.id, params);
-    const key = artifact.encryptionMode === 'e2ee' ? await resolveArtifactDataKey({ ...params, artifact }) : null;
-    if (artifact.encryptionMode === 'e2ee' && !key)
+    const mode = artifact.encryptionMode;
+    const key = mode === 'e2ee' ? await resolveArtifactDataKey({ ...params, artifact }) : null;
+    if (mode === 'e2ee' && !key)
         throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
     const codec = key ? new ArtifactEncryption(key) : null;
-    const provenanceDataKey = artifact.encryptionMode === 'e2ee' ? await resolveArtifactProvenanceDataKey({ ...params, artifact }) : null;
-    const revisions = await Promise.all(inventory.revisions.map(async (revision) => {
-        try {
-            const opened = artifact.encryptionMode === 'plain'
-                ? decodePlainArtifactBody(revision.body) : await codec!.decryptBody(revision.body);
-            if (!opened) throw new Error('Invalid retained body');
-            return { ...revision, ...opened, provenance: await openArtifactPrivateRevisionMetadata({
-                mode: artifact.encryptionMode, artifactId: artifact.id, bodyVersion: revision.bodyVersion,
-                provenance: revision.provenance, dataKey: provenanceDataKey }) };
-        } catch {
-            throw Object.assign(new Error('Artifact revision content is unavailable'), { code: 'content_unavailable' });
-        }
-    }));
+    const provenanceDataKey = mode === 'e2ee' ? await resolveArtifactProvenanceDataKey({ ...params, artifact }) : null;
+    const revisions = await Promise.all(inventory.revisions.map(revision => openRetainedArtifactBody({
+        artifactId: artifact.id, mode, codec, provenanceDataKey,
+    }, revision)));
     throwIfAborted(params.signal);
     return { artifactId: artifact.id, revisions, retentionCount: inventory.retentionCount };
 }
@@ -1520,42 +1531,70 @@ export async function restoreArtifactBodyRevisionViaApi(params: ArtifactRevision
     savedBy?: ArtifactSavedByV1;
     updateArtifact: (artifact: DecryptedArtifact) => void;
 }>) {
-    const artifact = await fetchArtifactApi(params.credentials, params.artifactId, { ...params, fresh: true });
-    if (artifact.headerVersion !== params.expectedRevision.headerVersion || artifact.bodyVersion !== params.expectedRevision.bodyVersion)
+    const current = await fetchArtifactWithBodyFromApi({ ...params, fresh: true });
+    if (!current) throw new HappyError('Artifact not found', false, { status: 404, code: 'not_found' });
+    if (current.headerVersion !== params.expectedRevision.headerVersion || current.bodyVersion !== params.expectedRevision.bodyVersion)
         throw Object.assign(new Error('Artifact was modified by another client'), { code: 'version_mismatch' });
-    const current = await decryptArtifactWithBody({ ...params, artifact });
-    if (!current?.isDecrypted || !current.rawHeader)
+    assertArtifactDocumentReadAllowed(current);
+    const mode = current.storageMode;
+    if (!current.isDecrypted || !current.rawHeader || !mode)
         throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
-    const inventory = await openRetainedArtifactBodies(params, artifact);
-    const selected = inventory.revisions.find(row => row.bodyVersion === params.bodyVersion);
-    if (!selected) throw new HappyError('Artifact revision not found', false, { status: 404, code: 'not_found' });
+    const retained = await fetchArtifactBodyRevision(params.credentials, current.id, params.bodyVersion, params);
+    if (!retained) throw new HappyError('Artifact revision not found', false, { status: 404, code: 'not_found' });
+    const key = params.artifactDataKeys.get(current.id);
+    const codec = mode === 'e2ee' && key ? new ArtifactEncryption(key.dataKey) : null;
+    if (mode === 'e2ee' && (!codec || key?.envelope !== current.storageIdentity?.contentKeyEnvelope
+        || (key?.provenanceEnvelope ?? null) !== current.storageIdentity?.provenanceKeyEnvelope))
+        throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+    const selected = await openRetainedArtifactBody({ artifactId: current.id, mode, codec,
+        provenanceDataKey: key?.provenanceDataKey ?? null }, retained);
     const rawHeader = withArtifactExcerptV1(prepareArtifactHeaderForRevisionV1({
-        artifactId: artifact.id, header: current.rawHeader, body: selected.body, expectedRevision: params.expectedRevision,
+        artifactId: current.id, header: current.rawHeader, body: selected.body, expectedRevision: params.expectedRevision,
         nextRevision: { headerVersion: params.expectedRevision.headerVersion + 1, bodyVersion: params.expectedRevision.bodyVersion + 1 },
         shared: (await sharedArtifactWriteContext({ ...params, current, header: current.rawHeader, candidateBody: selected.body }))?.shared,
     }), selected.body);
-    const key = params.artifactDataKeys.get(artifact.id)?.dataKey;
-    if (artifact.encryptionMode === 'e2ee' && !key)
-        throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
-    const header = artifact.encryptionMode === 'plain' ? encodePlainArtifactStoredContent(rawHeader)
-        : await new ArtifactEncryption(key!).encryptHeader(rawHeader);
+    requireArtifactBodyKind(rawHeader, selected.body);
+    const header = codec ? await codec.encryptHeader(rawHeader) : encodePlainArtifactStoredContent(rawHeader);
     const envelope = { body: selected.body };
-    const body = artifact.encryptionMode === 'plain' ? encodePlainArtifactStoredContent(envelope)
-        : await new ArtifactEncryption(key!).encryptBody(envelope);
-    const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, mode: artifact.encryptionMode,
-        existingArtifact: current, bodyVersion: params.expectedRevision.bodyVersion + 1,
-        provenance: preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance: current.provenance,
-            provenance: artifactRevisionProvenance(params.credentials, params.savedBy, params.bodyVersion, selected.provenance?.source) }) });
+    const body = codec ? await codec.encryptBody(envelope) : encodePlainArtifactStoredContent(envelope);
+    const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance: current.provenance,
+        provenance: artifactRevisionProvenance(params.credentials, params.savedBy, params.bodyVersion, selected.provenance?.source) });
+    const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, mode, existingArtifact: current,
+        bodyVersion: params.expectedRevision.bodyVersion + 1, provenance });
     const kind = tryDeriveArtifactStoredKindV1(rawHeader);
-    const revision = await restoreArtifactRevision(params.credentials, { artifactId: artifact.id,
+    const { revision, persisted } = await restoreArtifactRevision(params.credentials, { artifactId: current.id,
         ...(kind === undefined ? {} : { kind }),
         bodyVersion: params.bodyVersion, expectedRevision: params.expectedRevision, header, body, ...privateMetadata.write }, params);
     await acknowledgeArtifactProvenanceWrite(params, privateMetadata);
-    const restored = await fetchArtifactWithBodyFromApi({ ...params, fresh: true });
     throwIfAborted(params.signal);
-    if (!restored?.isDecrypted) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
-    params.updateArtifact(restored);
-    return { artifactId: artifact.id, revision };
+    if (persisted) {
+        const displayed = projectArtifactHeaderForDisplay(rawHeader);
+        params.updateArtifact({
+            ...current,
+            ...(kind === undefined ? {} : deriveArtifactKindV1(rawHeader)),
+            ...revision,
+            ...persisted,
+            rawHeader,
+            header: displayed,
+            title: mode === 'e2ee' ? displayed.title || null : displayed.title,
+            sessions: displayed.sessions,
+            draft: displayed.draft,
+            body: selected.body,
+            provenance,
+            ...(current.storageIdentity ? { storageIdentity: {
+                ...current.storageIdentity,
+                header,
+                provenanceKeyEnvelope: params.artifactDataKeys.get(current.id)?.provenanceEnvelope ?? null,
+            } } : {}),
+        });
+    } else {
+        // Older Homes acknowledge only the versions, so the existing exact read supplies their persisted facts.
+        const restored = await fetchArtifactWithBodyFromApi({ ...params, fresh: true });
+        throwIfAborted(params.signal);
+        if (!restored?.isDecrypted) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+        params.updateArtifact(restored);
+    }
+    return { artifactId: current.id, revision };
 }
 
 export async function createArtifactViaApi(params: {

@@ -29,15 +29,33 @@ describe('decryptArtifactListItem (artifact headers)', () => {
       provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 2, provenance: secondActor, dataKey: privateKey }),
       provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey)) : null,
       headerVersion: 2, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2 };
+    const initialRow = row;
     const firstMetadata = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 1, provenance: firstActor, dataKey: privateKey });
+    const reads = { inventoryBytes: 0, selectedBytes: 0, postWrite: 0 };
+    let restoreStarted = false;
+    let rejectAtCas = false;
+    let home: 'current' | 'legacy' | 'missing' = 'current';
+    const selected = { bodyVersion: 1, body: firstBody, provenance: firstMetadata, createdAt: 1, sizeBytes: 7 };
     const request = async (path: string, init?: RequestInit) => {
+      if (restoreStarted && !path.endsWith('/restore')) reads.postWrite++;
       if (path === '/v1/artifacts/read') return Response.json({ items: [{ artifactId, ok: true,
         artifact: { ...row, publicAudience: 'none' }, recipientCensus: { artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
           dataEncryptionKey: row.dataEncryptionKey, callerDataEncryptionKey: row.dataEncryptionKey,
           provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey, recipients: [] } }] });
-      if (path.endsWith('/revisions')) return Response.json({ retentionCount: 10, revisions: [
-        { bodyVersion: 1, body: firstBody, provenance: firstMetadata, createdAt: 1, sizeBytes: 7 },
-        { bodyVersion: 2, body: row.body, provenance: row.provenance, createdAt: 2, sizeBytes: 7 } ] });
+      if (path.endsWith('/revisions')) {
+        const response = Response.json({ retentionCount: 10, revisions: [
+          selected, { bodyVersion: 2, body: row.body, provenance: row.provenance, createdAt: 2, sizeBytes: 7 },
+        ] });
+        reads.inventoryBytes += (await response.clone().arrayBuffer()).byteLength;
+        return response;
+      }
+      if (path.endsWith('/revisions/1')) {
+        if (home === 'legacy') return Response.json({ error: 'Not found', method: 'GET', path }, { status: 404 });
+        if (home === 'missing') return Response.json({ error: 'artifact_not_found' }, { status: 404 });
+        const response = Response.json(selected);
+        reads.selectedBytes += (await response.clone().arrayBuffer()).byteLength;
+        return response;
+      }
       if (path.endsWith('/restore')) {
         const write = JSON.parse(String(init?.body)) as ArtifactUpdateRequest;
         expect(write.expectedBodyVersion).toBe(2);
@@ -46,8 +64,12 @@ describe('decryptArtifactListItem (artifact headers)', () => {
         expect(openedBody).toEqual({ body: 'Earlier' });
         const openedHeader = mode === 'plain' ? decodePlainArtifactStoredContent(write.header!) : await codec.decryptHeaderRaw(write.header!);
         expect(openedHeader).not.toHaveProperty('source');
-        row = { ...row, header: write.header!, body: write.body!, provenance: write.provenance, headerVersion: 3, bodyVersion: 3 };
-        return Response.json({ success: true, headerVersion: 3, bodyVersion: 3 });
+        restoreStarted = true;
+        if (rejectAtCas) return Response.json({ success: false, error: 'version-mismatch' });
+        row = { ...row, header: write.header!, body: write.body!, provenance: write.provenance, headerVersion: 3, bodyVersion: 3,
+          seq: 14, updatedAt: 12345 };
+        return Response.json({ success: true, headerVersion: 3, bodyVersion: 3,
+          ...(home === 'legacy' ? {} : { persisted: { seq: row.seq, updatedAt: row.updatedAt } }) });
       }
       if (path.endsWith('/recipients')) return Response.json({ artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
         dataEncryptionKey: row.dataEncryptionKey, callerDataEncryptionKey: row.dataEncryptionKey,
@@ -57,11 +79,37 @@ describe('decryptArtifactListItem (artifact headers)', () => {
     const params = { credentials: { token: 't' }, request, artifactId, encryption, artifactDataKeys: new Map() };
     const inventory = await fetchArtifactBodyRevisionsFromApi(params);
     expect(inventory.revisions.map(revision => revision.provenance)).toEqual([firstActor, secondActor]);
+    const inventoryBytes = reads.inventoryBytes;
+    reads.inventoryBytes = 0;
     const updated: unknown[] = [];
-    await restoreArtifactBodyRevisionViaApi({ ...params, bodyVersion: 1, expectedRevision: { headerVersion: 2, bodyVersion: 2 },
+    const undo = () => restoreArtifactBodyRevisionViaApi({ ...params, artifactDataKeys: new Map(), bodyVersion: 1, expectedRevision: { headerVersion: 2, bodyVersion: 2 },
       savedBy: { kind: 'person', accountId: 'restoring-user' }, updateArtifact: artifact => updated.push(artifact) });
-    expect(updated).toMatchObject([{ body: 'Earlier', bodyVersion: 3, provenance: {
+    rejectAtCas = true;
+    await expect(undo()).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(updated).toEqual([]);
+    expect(reads.postWrite).toBe(0);
+    rejectAtCas = false;
+    restoreStarted = false;
+    reads.inventoryBytes = reads.selectedBytes = 0;
+    await undo();
+    expect(updated).toMatchObject([{ body: 'Earlier', bodyVersion: 3, seq: 14, updatedAt: 12345, provenance: {
       savedBy: { kind: 'person', accountId: 'restoring-user' }, source, restoredFromBodyVersion: 1 } }]);
+    expect(reads).toEqual({ inventoryBytes: 0, selectedBytes: Buffer.byteLength(JSON.stringify(selected)), postWrite: 0 });
+    expect(reads.selectedBytes).toBeLessThan(inventoryBytes);
+
+    row = initialRow;
+    restoreStarted = false;
+    reads.selectedBytes = reads.postWrite = 0;
+    updated.length = 0;
+    home = 'missing';
+    await expect(undo()).rejects.toMatchObject({ status: 404, code: 'not_found' });
+    expect(reads).toEqual({ inventoryBytes: 0, selectedBytes: 0, postWrite: 0 });
+    expect(updated).toEqual([]);
+
+    home = 'legacy';
+    await undo();
+    expect(updated).toMatchObject([{ body: 'Earlier', bodyVersion: 3, seq: 14, updatedAt: 12345 }]);
+    expect(reads).toEqual({ inventoryBytes, selectedBytes: 0, postWrite: 1 });
   });
   it.each(['plain', 'e2ee'] as const)('opens unknown stored %s envelope fields on current and socket reads and rejects substitution', async mode => {
     const artifactId = '11111111-1111-4111-8111-111111111111';

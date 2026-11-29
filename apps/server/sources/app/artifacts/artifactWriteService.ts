@@ -1175,6 +1175,7 @@ export type UpdateArtifactResult =
         didWrite: boolean;
         legacySocketPublication: boolean;
         cursor?: Cursor;
+        persisted?: Readonly<{ seq: number; updatedAt: number }>;
         recipientUpdates: readonly Readonly<{
             accountId: string;
             cursor: Cursor;
@@ -1688,6 +1689,7 @@ export async function updateArtifactTx(
     const ownerCursor = recipientCursors.find((recipient) => recipient.accountId === ownerAccountId);
     if (ownerCursor === undefined) throw new Error("Artifact owner is missing from its authorized audience");
     return { ok: true, didWrite: true, legacySocketPublication, cursor, recipientUpdates,
+        persisted: { seq: updateData.seq, updatedAt: updateData.updatedAt.getTime() },
         ...(headerUpdate ? { header: headerUpdate } : {}), ...(bodyUpdate ? { body: bodyUpdate } : {}) };
 }
 

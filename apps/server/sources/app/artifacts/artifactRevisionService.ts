@@ -18,10 +18,14 @@ import * as privacyKit from 'privacy-kit';
 async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     artifactId: string;
+    bodyVersion?: number;
 }>) {
     const read = await readArtifactForCallerInTx(tx, input);
     if (!read.ok) return read;
-    const revisions = await tx.artifactRevision.findMany({ where: { artifactId: input.artifactId }, orderBy: { bodyVersion: "desc" } });
+    const revisions = await tx.artifactRevision.findMany({
+        where: { artifactId: input.artifactId, bodyVersion: input.bodyVersion },
+        orderBy: { bodyVersion: "desc" },
+    });
     const projected = [];
     for (const revision of revisions) {
         const body = openArtifactStoredContentBytes({ accountId: read.artifact.ownerAccountId, artifactId: input.artifactId,

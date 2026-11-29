@@ -6,6 +6,7 @@ import { ArtifactTemplateAcceptedVersionResponseV1Schema, type ArtifactTemplateA
 import { ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { requireArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { ArtifactRestoreHttpSuccessV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { MemoryDecisionSourceErrorCodeV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { backoff } from '@/utils/timing/time';
@@ -19,7 +20,7 @@ import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/proje
 import { ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactOwedRecipientCensusPageV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantSetInputV1, type ArtifactAccessGrantRemoveInputV1, type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
-import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactQuotaExceededV1Schema, ArtifactRevisionV1Schema,
+import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactQuotaExceededV1Schema,
     createStorageInventoryQueryV1, parseStorageInventoryResultV1, storageInventoryAcceptV1, type StorageInventoryInputV1, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBlobReadResponseV1Schema, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobStoredContentV1, type ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
@@ -359,6 +360,34 @@ export async function fetchArtifactRevisions(
     return readArtifactRevisions(credentials, artifactId, ArtifactRevisionListResponseV1Schema, '', opts);
 }
 
+export async function fetchArtifactBodyRevision(credentials: AuthCredentials, artifactId: string, bodyVersion: number,
+    opts: Pick<ArtifactApiOptions, 'request' | 'signal'> = {}) {
+    const path = `/v1/artifacts/${encodeURIComponent(artifactId)}/revisions/${bodyVersion}`;
+    throwIfAborted(opts.signal);
+    const response = await (opts.request ?? serverFetch)(path, {
+        headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+        ...(opts.signal ? { signal: opts.signal } : {}),
+    }, { includeAuth: false, retry: 'none' });
+    throwIfAborted(opts.signal);
+    if (response.status === 404) {
+        const refusal: unknown = await response.json().catch(() => null);
+        throwIfAborted(opts.signal);
+        // A Home without this route returns the global API 404. A typed Artifact 404 is terminal.
+        if (refusal && typeof refusal === 'object' && Reflect.get(refusal, 'error') === 'Not found'
+            && Reflect.get(refusal, 'method') === 'GET') {
+            const inventory = await fetchArtifactRevisions(credentials, artifactId, opts);
+            return inventory.revisions.find(row => row.bodyVersion === bodyVersion) ?? null;
+        }
+        return null;
+    }
+    if (!response.ok) throw await artifactHttpReadError(response, 'Artifact revision is unavailable', 'artifact_content_unavailable');
+    const selected = ArtifactStoredBodyRevisionV1Schema.safeParse(await response.json());
+    throwIfAborted(opts.signal);
+    if (!selected.success || selected.data.bodyVersion !== bodyVersion)
+        throw new HappyError('Artifact revision is unavailable', false, { code: 'artifact_content_unavailable' });
+    return selected.data;
+}
+
 export async function fetchArtifactRevisionHeaders(credentials: AuthCredentials, artifactId: string,
     opts: Pick<ArtifactApiOptions, 'request' | 'signal'> = {}) {
     return readArtifactRevisions(credentials, artifactId, ArtifactRevisionHeadersResponseV1Schema, '?projection=headers', opts);
@@ -429,7 +458,7 @@ export async function restoreArtifactRevision(credentials: AuthCredentials, inpu
     kind?: string;
     artifactId: string; bodyVersion: number; header: string; body?: string; expectedRevision: ArtifactRevisionV1;
     provenance?: string | null; provenanceDataEncryptionKey?: string | null;
-}>, opts: Pick<ArtifactApiOptions, 'request' | 'signal' | 'serverId' | 'readTransport'> = {}): Promise<ArtifactRevisionV1> {
+}>, opts: Pick<ArtifactApiOptions, 'request' | 'signal' | 'serverId' | 'readTransport'> = {}) {
     throwIfAborted(opts.signal);
     const active = opts.request ? undefined : getActiveServerSnapshot();
     const mutationOptions = { ...opts, serverId: opts.serverId ?? active?.serverId };
@@ -451,12 +480,11 @@ export async function restoreArtifactRevision(credentials: AuthCredentials, inpu
             && Reflect.get(value, 'error') === 'version-mismatch') {
             throw new HappyError('Artifact was modified by another client', false, { code: 'version_mismatch' });
         }
-        const revision = ArtifactRevisionV1Schema.safeParse(value && typeof value === 'object' ? {
-            headerVersion: Reflect.get(value, 'headerVersion'), bodyVersion: Reflect.get(value, 'bodyVersion'),
-        } : null);
-        if (!value || typeof value !== 'object' || Reflect.get(value, 'success') !== true || !revision.success)
+        const acknowledgment = ArtifactRestoreHttpSuccessV1Schema.safeParse(value);
+        if (!acknowledgment.success)
             throw new HappyError('Artifact restore result is unavailable', false, { code: 'content_unavailable' });
-        return revision.data;
+        const { headerVersion, bodyVersion, persisted } = acknowledgment.data;
+        return { revision: { headerVersion, bodyVersion }, persisted };
     });
 }
 

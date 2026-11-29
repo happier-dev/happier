@@ -3096,6 +3096,14 @@ Artifact bytes and grants. See the
 [Source storage disclosure](encryption.md#project-source-metadata-03-development).
 
 ### Artifacts
+- In 0.3 development, `GET /v1/artifacts/:id/revisions/:bodyVersion`
+  reads one retained body through the same Artifact access and encryption
+  projection as the revision inventory. A missing revision and an inaccessible
+  Artifact both return 404. The restore POST still compares both head versions
+  and returns the new versions on success. Its `persisted` object supplies the
+  committed row sequence and timestamp so the UI can publish the restored
+  document. The UI uses the existing inventory and head reads when an older
+  Home lacks the selected route and the write metadata, respectively.
 - In 0.3 development, the admitted Artifact read projection carries optional
   nullable `ownerDisplayName`. The existing owner Account join and neutral
   display-label resolver supply it; this is presentation beside an authorized

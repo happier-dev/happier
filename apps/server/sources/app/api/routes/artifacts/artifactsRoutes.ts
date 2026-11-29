@@ -28,6 +28,7 @@ import { ArtifactHttpReadV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactH
     type ArtifactReadBatchResponseV1, type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { Fastify } from "../../types";
 import { z } from "zod/mini";
+import { ArtifactRestoreHttpSuccessV1Schema } from "@happier-dev/protocol/artifacts/artifactRevisionV1";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { log, warn } from "@/utils/logging/log";
 import * as privacyKit from "privacy-kit";
@@ -42,7 +43,7 @@ import { requireRouteActionAuthority } from '@/app/api/utils/requireRouteActionA
 import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { ArtifactCallerAccessV1Schema, ArtifactAccessGrantSetStorageInputV1Schema, ArtifactAccessGrantRemoveInputV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactStorageUsageV1Schema, ArtifactQuotaExceededV1Schema,
+import { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactStorageUsageV1Schema, ArtifactQuotaExceededV1Schema,
     STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema, StorageInventoryV1Schema, StorageInventoryKindV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactStoredSizeBytesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -223,6 +224,14 @@ export function artifactsRoutes(app: Fastify) {
         }
     });
 
+    const projectRevision = (revision: Readonly<{
+        bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null; createdAt: Date; sizeBytes: number;
+    }>) => ({
+        ...revision, body: privacyKit.encodeBase64(revision.body), createdAt: revision.createdAt.getTime(),
+        provenance: revision.provenance ? privacyKit.encodeBase64(revision.provenance) : null,
+    });
+    const revisionParams = z.object({ id: z.string(), bodyVersion: z.coerce.number().check(z.int(), z.minimum(1)) });
+
     app.get('/v1/artifacts/:id/revisions', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "artifacts") },
@@ -243,10 +252,24 @@ export function artifactsRoutes(app: Fastify) {
         if (!result.ok) return result.error === 'artifact_not_found'
             ? reply.code(404).send({ error: 'Artifact not found' })
             : reply.code(503).send({ error: 'artifact_content_unavailable' });
-        return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(revision => ({
-            ...revision, body: privacyKit.encodeBase64(revision.body), createdAt: revision.createdAt.getTime(),
-            provenance: revision.provenance ? privacyKit.encodeBase64(revision.provenance) : null,
-        })) });
+        return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(projectRevision) });
+    });
+
+    app.get('/v1/artifacts/:id/revisions/:bodyVersion', {
+        preHandler: app.authenticate,
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "artifacts") },
+        schema: { params: revisionParams, response: {
+            200: ArtifactStoredBodyRevisionV1Schema,
+            404: z.object({ error: z.literal('Artifact not found') }),
+            503: z.object({ error: z.literal('artifact_content_unavailable') }),
+        } },
+    }, async (request, reply) => {
+        const result = await listArtifactBodyRevisions({ actorAccountId: request.userId,
+            artifactId: request.params.id, bodyVersion: request.params.bodyVersion });
+        if (!result.ok && result.error !== 'artifact_not_found')
+            return reply.code(503).send({ error: 'artifact_content_unavailable' });
+        const revision = result.ok ? result.revisions[0] : undefined;
+        return revision ? reply.send(projectRevision(revision)) : reply.code(404).send({ error: 'Artifact not found' });
     });
 
     app.delete('/v1/artifacts/:id/revisions', {
@@ -270,13 +293,13 @@ export function artifactsRoutes(app: Fastify) {
     app.post('/v1/artifacts/:id/revisions/:bodyVersion/restore', {
         preHandler: app.authenticate,
         schema: {
-            params: z.object({ id: z.string(), bodyVersion: z.coerce.number().check(z.int(), z.minimum(1)) }),
+            params: revisionParams,
             body: z.strictObject({ header: z.string(), body: z.optional(z.string()), kind: z.optional(ArtifactStoredKindV1Schema),
                 provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
                 expectedHeaderVersion: z.number().check(z.int(), z.minimum(1)), expectedBodyVersion: z.number().check(z.int(), z.minimum(1)) }),
             response: {
                 200: z.union([
-                    z.object({ success: z.literal(true), headerVersion: z.number(), bodyVersion: z.number() }),
+                    ArtifactRestoreHttpSuccessV1Schema,
                     z.object({ success: z.literal(false), error: z.literal('version-mismatch'), currentHeaderVersion: z.number(),
                         currentBodyVersion: z.number(), currentHeader: z.string(), currentBody: z.string() }),
                 ]),
@@ -304,7 +327,7 @@ export function artifactsRoutes(app: Fastify) {
                 currentHeader: privacyKit.encodeBase64(new Uint8Array(result.current.header)), currentBody: privacyKit.encodeBase64(new Uint8Array(result.current.body)) });
             return reply.code(500).send({ error: 'Failed to restore artifact' });
         }
-        if (!result.header || !result.body) return reply.code(500).send({ error: 'Failed to restore artifact' });
+        if (!result.header || !result.body || !result.persisted) return reply.code(500).send({ error: 'Failed to restore artifact' });
         for (const recipient of result.legacySocketPublication ? result.recipientUpdates : []) {
             eventRouter.emitUpdate({ userId: recipient.accountId,
                 payload: buildUpdateArtifactUpdate(request.params.id, recipient.cursor.resolveCursor(), randomKeyNaked(12),
@@ -312,7 +335,7 @@ export function artifactsRoutes(app: Fastify) {
                     { value: privacyKit.encodeBase64(new Uint8Array(result.body.bytes)), version: result.body.version }, recipient),
                 recipientFilter: { type: 'user-scoped-only' } });
         }
-        return reply.send({ success: true as const, headerVersion: result.header.version, bodyVersion: result.body.version });
+        return reply.send({ success: true as const, headerVersion: result.header.version, bodyVersion: result.body.version, persisted: result.persisted });
     });
 
     // GET /v1/artifacts - List all artifacts for the account

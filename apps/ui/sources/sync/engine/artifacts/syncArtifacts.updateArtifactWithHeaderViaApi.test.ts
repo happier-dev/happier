@@ -44,8 +44,8 @@ describe('updateArtifactWithHeaderViaApi', () => {
       if (path === `/v1/artifacts/${board.id}` && init?.method !== 'POST') return Response.json({ ...current, publicAudience,
         encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         header: encodePlainArtifactStoredContent(current.rawHeader), body: encodePlainArtifactStoredContent({ body: current.body }) });
-      if (path.endsWith('/revisions')) return Response.json({ revisions: [{ bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: JSON.stringify(pinned) }),
-        createdAt: 1, sizeBytes: 1 }], retentionCount: 1 });
+      if (path.endsWith('/revisions/1')) return Response.json({ bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: JSON.stringify(pinned) }),
+        createdAt: 1, sizeBytes: 1 });
       if (init?.method !== 'POST') throw new Error('Unexpected HTTP request');
       const wire = JSON.parse(String(init.body)) as ArtifactUpdateRequest;
       expect(wire.expectedHeaderVersion).toBe(current.headerVersion);

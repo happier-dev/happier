@@ -843,6 +843,13 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             const restore = (overrides: Readonly<Record<string, unknown>> = {}) => app.inject({ method: "POST",
                 url: `/v1/artifacts/${id}/revisions/1/restore`, headers: headers(owner.id),
                 payload: { header, body: restoredBody, expectedHeaderVersion: 1, expectedBodyVersion: 2, ...overrides } });
+            const history = `/v1/artifacts/${id}/revisions`;
+            const selected = await app.inject({ method: 'GET', url: `${history}/1`, headers: headers(owner.id) });
+            expect(selected.statusCode, selected.body).toBe(200);
+            const inventory = await app.inject({ method: 'GET', url: history, headers: headers(owner.id) });
+            expect(selected.json()).toEqual(inventory.json().revisions[0]);
+            expect((await app.inject({ method: 'GET', url: `${history}/1`, headers: headers(stranger.id) })).statusCode).toBe(404);
+            expect((await app.inject({ method: 'GET', url: `${history}/100`, headers: headers(owner.id) })).statusCode).toBe(404);
             const beforeRestore = await db.artifact.findUniqueOrThrow({ where: { id } });
             const retainedBeforeRestore = await db.artifactRevision.count({ where: { artifactId: id } });
             const invalidBody = mode === "plain" ? body('different content') : body('plain content');
@@ -858,8 +865,9 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             const restored = await restore();
             expect(restored.statusCode, restored.body).toBe(200);
             expect((await db.artifact.findUniqueOrThrow({ where: { id } })).currentBlobId).toBe(blobId);
-            expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(owner.id) })).json())
-                .toMatchObject({ headerVersion: 2, bodyVersion: 3, body: restoredBody });
+            const head = (await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(owner.id) })).json();
+            expect(head).toMatchObject({ headerVersion: 2, bodyVersion: 3, body: restoredBody });
+            expect(restored.json()).toMatchObject({ success: true, persisted: { seq: head.seq, updatedAt: head.updatedAt } });
             expect((await get()).json()).toEqual({ blobId, content });
             // A reused id must never overwrite the object retained by a prior save.
             expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/content/binary`, headers: headers(owner.id), payload: {
@@ -942,7 +950,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                 payload: { header: restoredHeader, expectedHeaderVersion: 2, expectedBodyVersion: 13 } });
             expect(staleHeader.json()).toMatchObject({ success: false, error: "version-mismatch", currentHeaderVersion: 1 });
             expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/3/restore`, headers: headers(owner.id),
-                payload: { header: restoredHeader, expectedHeaderVersion: 1, expectedBodyVersion: 13 } })).json()).toEqual({ success: true, headerVersion: 2, bodyVersion: 14 });
+                payload: { header: restoredHeader, expectedHeaderVersion: 1, expectedBodyVersion: 13 } })).json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 14, persisted: { seq: expect.any(Number), updatedAt: expect.any(Number) } });
             const current = await app.inject({ method: "GET", url: `/v1/artifacts/${id}`, headers: headers(owner.id) });
             expect(current.json()).toMatchObject({ headerVersion: 2, header: restoredHeader, bodyVersion: 14, body: body("3") });
             expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/3/restore`, headers: headers(owner.id),
@@ -1074,7 +1082,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             expect(list.statusCode).toBe(200);
             expect(list.json().revisions[0]).toMatchObject({ bodyVersion: 1, body: privacyKit.encodeBase64(original), sizeBytes: 4 });
             expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/1/restore`, headers: headers(editor.id),
-                payload: { header: privacyKit.encodeBase64(restoredHeader), expectedHeaderVersion: 1, expectedBodyVersion: 2 } })).json()).toEqual({ success: true, headerVersion: 2, bodyVersion: 3 });
+                payload: { header: privacyKit.encodeBase64(restoredHeader), expectedHeaderVersion: 1, expectedBodyVersion: 2 } })).json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 3, persisted: { seq: expect.any(Number), updatedAt: expect.any(Number) } });
             const restored = await db.artifact.findUniqueOrThrow({ where: { id } });
             expect(restored.body).toEqual(original);
             expect(restored.header).toEqual(restoredHeader);
