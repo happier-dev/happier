@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
+import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import {
   MachineSecurityGradeSummary,
@@ -9,7 +10,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { t } from '@/text';
 
-export const MACHINE_SECURITY_GRADE_SPECIMEN_STATES = ['toFix', 'incomplete', 'clear', 'noEvidence', 'offline', 'reading', 'failed', 'guest'] as const;
+export const MACHINE_SECURITY_GRADE_SPECIMEN_STATES = ['toFix', 'exposed', 'incomplete', 'clear', 'noEvidence', 'offline', 'reading', 'failed', 'guest'] as const;
 export type MachineSecurityGradeSpecimenState = (typeof MACHINE_SECURITY_GRADE_SPECIMEN_STATES)[number];
 
 const machine = 'hetzner-fsn1';
@@ -24,6 +25,14 @@ const RESULTS = {
     { check: 'sshPassword', state: 'pass' },
     { check: 'firewall', state: 'pass' },
     { check: 'isolation', state: 'pass' },
+  ] },
+  exposed: { grade: { kind: 'graded', band: 'F' }, updates, rows: [
+    { check: 'privateExposure', state: 'fail', repair: {
+      actionId: LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1,
+      target: { machineId: machine, sessionId: 'worktree-session', previewId: 'worktree-web', exposureId: 'temporary-web' },
+    } },
+    { check: 'privateExposure', state: 'unread', reason: 'private_routes_unobserved' },
+    { check: 'sshPassword', state: 'inapplicable', reason: 'no_reachable_ssh_listener' },
   ] },
   incomplete: { grade: { kind: 'incomplete', lowerBand: 'C', upperBand: 'F' }, updates, rows: [
     { check: 'osUpdates', state: 'fail', evidence: { pendingSecurity: 3, pendingAll: 11 }, repair: repairUpdates },

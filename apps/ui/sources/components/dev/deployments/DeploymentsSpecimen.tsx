@@ -6,6 +6,7 @@ import {
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import type { DeploymentUiDomainDnsPreviewInput } from '@/components/projects/deployments/deploymentActions';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import {
@@ -62,6 +63,8 @@ const RAILWAY_DATA_LINK_ID = 'railway-orders';
 // Railway names a service by an opaque UUID: the page must read the link's service name, never this id.
 const RAILWAY_DATA_SELECTION = { ...RAILWAY_LINK.providerEnvironment.selection, serviceId: '3f2a9c1e-7b4d-4e8a-9f10-2c6d5b8e1a47' };
 const railwayTabs = (tabs: string | undefined) => tabs === 'railway-domains' || tabs === 'railway-database';
+const temporaryDomainTabs = (tabs: string | undefined) =>
+  tabs === 'temporary' || tabs === 'temporary-stopped' || tabs === 'temporary-serve-occupied';
 const SPECIMEN_COLLECTOR_ID = 'machine-collector';
 const HOUR = 3_600_000;
 const SPECIMEN_NOW = Date.now();
@@ -370,6 +373,7 @@ const specimenDnsHealth = {
  * `empty`, `loading`, `error`, `denied`, `paged` (Domains continue to a second page), `notNeeded` (backups) and
  * `team` (a Team Environment), `dns-mismatch`, or `railway-domains` (Railway staging with its addresses, receipt and variables).
  * `railway-database` also links a database to the same Railway environment.
+ * `temporary`, `temporary-stopped` and `temporary-serve-occupied` exercise temporary Domains.
  */
 function tabFixtures(tabs: string, environmentId: string, runtimeTargetLinkId: string) {
   const never = new Promise<never>(() => {});
@@ -386,6 +390,23 @@ function tabFixtures(tabs: string, environmentId: string, runtimeTargetLinkId: s
     if (tabs === 'error') return { ok: false, failure: { code: 'deployment_unavailable', retryable: true } };
     if (tabs === 'denied') return { ok: false, failure: { code: 'deployment_access_denied', retryable: false } };
     if (tabs === 'empty') return { ok: true, value: { items: [], nextCursor: null } };
+    if (temporaryDomainTabs(tabs)) {
+      const stopped = tabs === 'temporary-stopped';
+      const source = SPECIMEN_DOMAINS[0]!;
+      const item = domainItem(source);
+      const hostname = 'demo.trycloudflare.example.test';
+      return { ok: true, value: { nextCursor: null, items: [{
+        ...item, title: hostname, domain: { ...item.domain, state: stopped ? 'failed' : 'active' },
+        content: {
+          hostname, target: source.target,
+          ingress: { provider: { kind: 'builtin', id: 'cloudflareQuick' },
+            config: { machineId: 'machine-a' }, credentialRefs: [] },
+          providerObservation: { v: 1, hostname, state: stopped ? 'failed' : 'active', dns: [] },
+          temporaryProviderObservation: { audience: 'public', testOnly: true,
+            ...(stopped ? { stoppedReason: 'connector_exited' as const } : {}) },
+        },
+      }] } };
+    }
     if (tabs === 'dns-mismatch') {
       const mismatch = domainItem(SPECIMEN_DOMAINS[0]!);
       return { ok: true, value: { items: [
@@ -763,6 +784,21 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
           ? [{ hostname: 'draft.preview.example.test', addressKind: 'wildcardChild' as const }]
           : [{ hostname: 'draft.192-0-2-10.sslip.io', ingressIpv4: '192.0.2.10' }],
       }),
+    } : {}),
+    ...(temporaryDomainTabs(tabs) ? {
+      offerTemporaryDomainAddress: async ({ content }: DeploymentUiDomainDnsPreviewInput) => {
+        const provider = 'ingress' in content ? content.ingress?.provider : undefined;
+        const machineId = readDeploymentDomainTemporaryMachineIdV1(content);
+        if (!provider || !machineId) {
+          return { status: 'unavailable' as const, reason: 'origin_unreachable' };
+        }
+        const serve = 'kind' in provider && provider.id === 'tailscaleServe';
+        if (serve && tabs === 'temporary-serve-occupied') {
+          return { status: 'unavailable' as const, reason: 'tailscale_root_slot_conflict' };
+        }
+        return { status: 'available' as const, provider, machineId,
+          audience: serve ? 'tailnet' as const : 'public' as const, testOnly: !serve, lifetime: 'temporary' as const };
+      },
     } : {}),
     setController: unsupported,
     updateEnvironment: unsupported,

@@ -448,6 +448,18 @@ the competing proxy and can safely stop it, or configure Tunnel ingress. The
 Cloudflare tunnel controls let you choose the connection, zone, and tunnel;
 the connector must be available on the Environment's Machines.
 
+To use Cloudflare Quick Tunnel for a temporary test address, apply the
+**Cloudflare Quick Tunnel** recipe in Machine Setup on the Machine serving the
+Environment. Choose a service whose selected TCP port is published on loopback
+by that Machine's local Docker engine. Cloudflare assigns an HTTPS address that
+anyone with the link can open. Removing the Domain or stopping the service
+ends the route.
+
+For a temporary address restricted to your tailnet, choose **Tailscale Serve**
+in the same Domain form. Check the selected Machine and service before adding
+the Domain. An occupied Tailscale Serve listener leaves its existing route in
+place. Choose another eligible Machine or provider.
+
 Use **Check again** to inspect the recorded Domain checks. Confirm the address
 from outside the Machine before treating it as public.
 
