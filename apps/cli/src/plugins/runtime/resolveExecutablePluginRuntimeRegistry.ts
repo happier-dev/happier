@@ -3263,6 +3263,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     let reconcileAdoptedHealthChecks: (() => void) | undefined;
     const automationAssembly = assembleAutomationRuntime({
         credentials: sessionCredentials,
+        ...(params?.resolveAuthenticatedAccountId ? { resolveAccountId: params.resolveAuthenticatedAccountId } : {}),
         ...(params?.automationEventWatcherTransport ? { watcherTransport: params.automationEventWatcherTransport } : {}),
         async readNativePresence(definition, target, signal) {
             const activation = resolveExactActivationTarget(definition.eventRef.pluginId);

@@ -734,7 +734,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         } catch {
           return { kind: 'discarded', reason: 'unavailable' };
         }
-        if (!await isCallerCurrent(signal)) return { kind: 'discarded', reason: 'notCurrent' };
+        if (signal.aborted || !params.isOccurrenceCurrent()) return { kind: 'discarded', reason: 'notCurrent' };
         if (projected === null) return { kind: 'discarded', reason: 'invalidPage' };
         const projectedDefinition = isDefinitionPreparedForAdmission(projected)
           ? projected.definition
@@ -800,6 +800,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
       if (seenCursors.has(result.nextCursor)) {
         return { kind: 'discarded', reason: 'invalidPage' };
       }
+      if (!await isCallerCurrent(signal)) return { kind: 'discarded', reason: 'notCurrent' };
       seenCursors.add(result.nextCursor);
       cursor = result.nextCursor;
       firstPage = false;

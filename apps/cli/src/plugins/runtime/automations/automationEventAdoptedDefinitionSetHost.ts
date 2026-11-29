@@ -1,6 +1,7 @@
 import axios from '@/api/client/credentialAxios';
 import { isPluginAutomationEventSubjectV1, readPluginAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationEventSourceDefinitionV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -109,6 +110,7 @@ async function projectStoredDefinition(params: Readonly<{
   eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
   transport: AutomationEventSourcesListTransportV1;
   accountEncryption: AvailableAutomationAccountEncryptionV1;
+  compilePayloadValidator?: (payloadSchema: object) => PluginJsonSchemaValidator;
   signal?: AbortSignal;
 }>): Promise<AutomationEventAdoptedDefinitionForAdmissionV1 | null> {
   const signal = params.signal ?? createEmptySignal();
@@ -151,7 +153,7 @@ async function projectStoredDefinition(params: Readonly<{
   }
   let payloadValidator: PluginJsonSchemaValidator;
   try {
-    payloadValidator = compilePluginJsonSchema(params.storedDefinition.payloadSchema);
+    payloadValidator = (params.compilePayloadValidator ?? compilePluginJsonSchema)(params.storedDefinition.payloadSchema);
   } catch {
     return null;
   }
@@ -272,6 +274,17 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
   };
   const resolveAccountEncryption = resolveAccountEncryptionFrom(resolveAccountEncryptionCurrentness);
 
+  const compiledValidators = new Map<string, PluginJsonSchemaValidator>();
+  params.occurrenceSignal.addEventListener('abort', () => compiledValidators.clear(), { once: true });
+  const compileCachedPayloadValidator = (payloadSchema: object): PluginJsonSchemaValidator => {
+    const key = createCanonicalJsonSigningInput(payloadSchema);
+    const cached = compiledValidators.get(key);
+    if (cached) return cached;
+    const compiled = compilePluginJsonSchema(payloadSchema);
+    compiledValidators.set(key, compiled);
+    return compiled;
+  };
+
   return createAutomationEventAdoptedDefinitionSetV1({
     caller: params.caller,
     transport: params.transport,
@@ -300,6 +313,7 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
       eventDeclarationRelease,
       accountEncryption,
       transport: params.transport,
+      compilePayloadValidator: compileCachedPayloadValidator,
       ...(signal ? { signal } : {}),
     }),
   });

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readdir } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import {
     readReleasedMachineRegistrations, readStoredMachineRegistration, resolveMachineRegistrationPath,
@@ -13,6 +14,63 @@ import { configuration } from '@/configuration';
 import { isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
+
+type CachedRegistrationEntry = Readonly<{
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+    value: MachineRegistration;
+}>;
+
+const cachedRegistrations = new Map<string, CachedRegistrationEntry>();
+
+function sameRegistrationStat(cached: CachedRegistrationEntry, stats: BigIntStats): boolean {
+    return cached.ino === stats.ino
+        && cached.size === stats.size
+        && cached.mtimeNs === stats.mtimeNs
+        && cached.ctimeNs === stats.ctimeNs;
+}
+
+async function tryStatRegistration(path: string): Promise<BigIntStats | null> {
+    try {
+        return await stat(path, { bigint: true });
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+    }
+}
+
+async function readCachedStoredMachineRegistration(path: string): Promise<MachineRegistration | undefined> {
+    const stats = await tryStatRegistration(path);
+    if (!stats) {
+        cachedRegistrations.delete(path);
+        return undefined;
+    }
+    const cached = cachedRegistrations.get(path);
+    if (cached && sameRegistrationStat(cached, stats)) {
+        return cached.value;
+    }
+    try {
+        const value = await readStoredMachineRegistration(path);
+        if (value === undefined) {
+            cachedRegistrations.delete(path);
+            return undefined;
+        }
+        const finalStats = await tryStatRegistration(path) ?? stats;
+        cachedRegistrations.set(path, {
+            ino: finalStats.ino,
+            size: finalStats.size,
+            mtimeNs: finalStats.mtimeNs,
+            ctimeNs: finalStats.ctimeNs,
+            value,
+        });
+        return value;
+    } catch (error) {
+        cachedRegistrations.delete(path);
+        throw error;
+    }
+}
 
 export function activeMachineRegistrationServerId(): string {
     return sanitizeServerIdForFilesystem(configuration.activeServerId, 'cloud');
@@ -35,7 +93,21 @@ async function updateRegistrationFile(
         for (const key of Object.keys(next) as Array<keyof MachineRegistration>) {
             if (next[key] === undefined) delete next[key];
         }
-        if (!stored || !isDeepStrictEqual(stored, next)) writeJsonAtomicSync(path, next);
+        if (!stored || !isDeepStrictEqual(stored, next)) {
+            writeJsonAtomicSync(path, next);
+            const finalStats = await tryStatRegistration(path);
+            if (finalStats) {
+                cachedRegistrations.set(path, {
+                    ino: finalStats.ino,
+                    size: finalStats.size,
+                    mtimeNs: finalStats.mtimeNs,
+                    ctimeNs: finalStats.ctimeNs,
+                    value: next,
+                });
+            } else {
+                cachedRegistrations.delete(path);
+            }
+        }
         return next;
     });
 }
@@ -44,14 +116,14 @@ export async function ensureReleasedMachineRegistrationsImported(): Promise<void
     const released = await readReleasedMachineRegistrations(configuration.settingsFile);
     for (const [serverId, registration] of released) {
         const path = getRegistrationPath(serverId);
-        if (await readStoredMachineRegistration(path)) continue;
+        if (await readCachedStoredMachineRegistration(path)) continue;
         await updateRegistrationFile(path, current => current, async () => registration);
     }
 }
 
 export async function readMachineRegistration(serverId = activeMachineRegistrationServerId()): Promise<MachineRegistration> {
     const path = getRegistrationPath(serverId);
-    const stored = await readStoredMachineRegistration(path);
+    const stored = await readCachedStoredMachineRegistration(path);
     if (stored) return stored;
     const released = (await readReleasedMachineRegistrations(configuration.settingsFile)).get(serverId);
     if (!released) return {};

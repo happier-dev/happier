@@ -97,3 +97,63 @@ it('observes native presence and recovers retained facts at adoption and reconne
     await assemble().refreshActivatedPlugin();
     expect(admissions).toHaveLength(2);
 });
+
+it('W3B-07: derives accountId from JWT credentials without issuing uncached GET /v1/account/profile calls', async () => {
+    const admitted = ingestCanonicalPluginManifest(PLUGIN_MANIFEST, {
+        manifestAuthority: 'bundled_first_party', sourceProvenance: 'registryCustodied',
+    });
+    if (!admitted.ok) throw new Error(JSON.stringify(admitted.diagnostics));
+    const pluginId = admitted.manifest.id;
+    const caller = { pluginId, machineId: 'observer', materializationId: 'services' };
+    const keys = tweetnacl.sign.keyPair();
+    vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({ machineId: caller.machineId,
+        identity: { version: 1, installationId: 'installation', createdAt: 1,
+            publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') } });
+    const jwt = `header.${Buffer.from(JSON.stringify({ sub: 'presence-owner' })).toString('base64url')}.signature`;
+    const getSpy = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (String(url).endsWith('/v1/account/profile')) throw new Error('unexpected GET /v1/account/profile');
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+    });
+    const binding = { v: 1 as const, automationId: 'presence', triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
+        triggerRevision: 1, triggerKind: 'pluginEvent' as const, eventRef: { pluginId, localId: 'machine-offline' },
+        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05') };
+    const definition = { automationId: binding.automationId, triggerId: binding.triggerId,
+        triggerRevision: binding.triggerRevision, eventRef: binding.eventRef, sourceSelectorId: binding.sourceSelectorId,
+        sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
+        payloadSchema: { type: 'object', additionalProperties: true },
+        storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
+            definition: { v: 1, sourceInstanceId: 'presence-source', sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
+                displayLabel: 'Producer', filter: null, maximumObservationAgeMs: null } }) };
+    const admissions: unknown[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        if (String(url).endsWith('/source-status/report')) return { status: 200, data: {} };
+        if (String(url).endsWith('/events/admit')) {
+            admissions.push(body);
+            return { status: 200, data: { results: [{ kind: 'admitted', runId: 'presence-run', checkpointSafe: true }],
+                continuation: { kind: 'ready', accountCurrentness: { mode: 'plain', version: 0, contentKeyFingerprint: null } } } };
+        }
+        return { status: 200, data: { kind: 'page', revision: '7',
+            eventDeclarationRelease: { release: { pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}` },
+            definitions: [definition], nextCursor: null } };
+    });
+    const assembly = assembleAutomationRuntime({
+        credentials: { token: jwt, encryption: null },
+        readNativePresence: async () => ({ kind: 'present', machineId: 'producer', transitions: null,
+            occurrences: [{ v: 1, serverId: 'home', machineId: 'producer', transition: 'offline',
+                revision: 2, occurredAt: 1, definitions: [{ automationId: binding.automationId,
+                    triggerId: binding.triggerId, triggerRevision: binding.triggerRevision, sourceSelectorId: binding.sourceSelectorId }] }] }),
+        activationTargets: [{ provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
+            manifestPath: '/virtual/services/plugin.json', daemonEntryPath: '/virtual/services/daemon.js',
+            sourceSpec: { kind: 'package', locator: '@happier-dev/plugins-machine-services', trustPolicy: 'local_trusted', installPolicy: 'copy' },
+            activationEvents: [], manifest: admitted.manifest }],
+        activatedPluginIds: new Set([pluginId]), resolveCurrentMaterialization: () => caller,
+        readPluginOccurrenceId: () => 'occurrence',
+        readPluginSourceCustody: () => ({ kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' }),
+        resolveConsumerLifecycle: () => ({ isCurrent: () => true, retirementSignal: new AbortController().signal }),
+        revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+    });
+    await assembly.refreshActivatedPlugin();
+    expect(admissions).toHaveLength(1);
+    const profileCalls = getSpy.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/profile'));
+    expect(profileCalls).toHaveLength(0);
+});

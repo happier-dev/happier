@@ -255,6 +255,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     result: Promise<ReadonlyMap<string, WorkflowCoordinatorInvocation>>;
   };
   private readonly invocationMutationTails = new Map<string, Promise<void>>();
+  private stepProgressRefresh?: { promise: Promise<void>; dirty: boolean };
+  private readonly loopProgressRefreshes = new Map<string, { promise: Promise<void>; dirty: boolean }>();
   private hasLocalFailure = false;
 
   constructor(
@@ -532,11 +534,18 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         return indices;
       }))).flat(), indexOf: index => index });
     const members = new Map(selected.get(owner.recordId)!.map(index => [index.memberOrdinal, index]));
+    const staleMissingIds: string[] = [];
     for (const index of members.values()) {
       const progressRow = progressRows.get(index.id);
-      if (progressRow && this.recordsById.get(index.id)?.contentRevision !== index.contentRevision) {
+      if (this.recordsById.get(index.id)?.contentRevision === index.contentRevision) continue;
+      if (progressRow && typeof progressRow.contentEnvelope === 'string') {
         await this.loadInvocation(index.id, progressRow);
+      } else if (openProgress || progressRow) {
+        staleMissingIds.push(index.id);
       }
+    }
+    if (staleMissingIds.length > 0) {
+      await this.loadInvocationsBatch(staleMissingIds);
     }
     if (owner.container?.kind === 'loop') {
       // A local parallel frame may commit while the initial page is in flight.
@@ -1071,20 +1080,24 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
   private async refreshInvocationProgress(records: readonly WorkflowCoordinatorInvocation[]): Promise<void> {
     const loops = new Set<string>();
-    const hasDestinations = Boolean(this.params.destinations?.length);
     let rootChanged = false;
     for (const record of records) {
       if (record.recordId === this.params.rootRecordId) continue;
-      const parentId = this.persisted.get(record.key)?.index.parentRecordId;
+      const persisted = this.persisted.get(record.key);
+      const parentId = persisted?.index.parentRecordId;
       const parent = parentId ? this.recordsById.get(parentId) : undefined;
       const parentIndex = parent ? this.persisted.get(parent.key)?.index : undefined;
       const currentParent = parentIndex ? this.currentSlots.get(`${parentIndex.parentRecordId}:${parentIndex.memberOrdinal}`) ?? parent : parent;
       if (record.container?.kind === 'loop') loops.add(record.key);
       if (currentParent?.container?.kind === 'loop') loops.add(currentParent.key);
-      rootChanged ||= (hasDestinations && (record.blockKind === 'step' || record.blockKind === 'action'))
-        || this.params.discussionRound !== undefined
-        || parentId === this.params.rootRecordId
-        || (parent?.blockKind === 'loop' && parentIndex?.parentRecordId === this.params.rootRecordId);
+      rootChanged ||= (parentId === this.params.rootRecordId
+        && (record.container?.kind === 'loop'
+          || record.lifecycle === 'completed'
+          || record.lifecycle === 'skipped'))
+        || (parent?.blockKind === 'loop' && parentIndex?.parentRecordId === this.params.rootRecordId
+          && record.lifecycle === 'completed')
+        || (persisted !== undefined && this.stepProgress.tracksDestination(persisted.progress))
+        || this.params.discussionRound !== undefined;
     }
     if (loops.size > 0) await Promise.all([...loops].map(key => this.refreshLoopProgress(key)));
     if (rootChanged) await this.refreshStepProgress();
@@ -1106,13 +1119,31 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   }
 
   private async refreshLoopProgress(key: string): Promise<void> {
-    await this.serializedInvocation(key, async () => {
-      const invocation = this.records.get(key);
-      if (!invocation || isTerminalWorkflowInvocationLifecycleV1(invocation.lifecycle)) return;
-      const loopProgress = await this.projectLoopProgress(invocation);
-      if (!loopProgress || sameStrictJsonValue(this.persisted.get(key)?.progress.loopProgress, loopProgress)) return;
-      await this.commitFactNow({ key, lifecycle: invocation.lifecycle }, undefined, loopProgress);
-    });
+    const existing = this.loopProgressRefreshes.get(key);
+    if (existing) {
+      existing.dirty = true;
+      await existing.promise;
+      return;
+    }
+    const entry = { dirty: false, promise: Promise.resolve() };
+    entry.promise = (async () => {
+      try {
+        do {
+          entry.dirty = false;
+          await this.serializedInvocation(key, async () => {
+            const invocation = this.records.get(key);
+            if (!invocation || isTerminalWorkflowInvocationLifecycleV1(invocation.lifecycle)) return;
+            const loopProgress = await this.projectLoopProgress(invocation);
+            if (!loopProgress || sameStrictJsonValue(this.persisted.get(key)?.progress.loopProgress, loopProgress)) return;
+            await this.commitFactNow({ key, lifecycle: invocation.lifecycle }, undefined, loopProgress);
+          });
+        } while (entry.dirty);
+      } finally {
+        if (this.loopProgressRefreshes.get(key) === entry) this.loopProgressRefreshes.delete(key);
+      }
+    })();
+    this.loopProgressRefreshes.set(key, entry);
+    await entry.promise;
   }
 
   private async projectStepProgress(): Promise<WorkflowRunStepProgressV1> {
@@ -1123,7 +1154,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       // Recovery opens admitted rows, never future authored slots. Subsequent
       // local admissions and facts update the aggregate in remember().
       for (const index of await this.readCurrentMembers(root.key, true)) {
-        const invocation = await this.readByLogicalInvocation(index.id);
+        const invocation = this.recordsById.get(index.id) ?? await this.readByLogicalInvocation(index.id);
         const current = this.currentSlots.get(`${root.recordId}:${index.memberOrdinal}`)
           ?? this.currentSlots.get(`${index.parentRecordId}:${index.memberOrdinal}`) ?? invocation;
         if (current) this.stepProgress.rememberTopLevel(current);
@@ -1173,19 +1204,36 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   refreshStepProgress = async (): Promise<void> => {
     const root = this.recordsById.get(this.params.rootRecordId);
     if (!this.params.authoredDefinition || !root) return;
-    await this.serializedInvocation(root.key, async () => {
-      const currentRoot = this.recordsById.get(this.params.rootRecordId);
-      if (!currentRoot) throw new Error('workflow_root_invocation_missing');
-      // Aggregate writes cannot resolve an uncertain execution outcome.
-      if (isTerminalWorkflowInvocationLifecycleV1(currentRoot.lifecycle)) return;
-      const stepProgress = await this.projectStepProgress();
-      const discussionRound = await this.readDiscussionRoundProgress();
-      const roundChanged = !sameStrictJsonValue(this.lastDiscussionRoundProgress, discussionRound);
-      const persisted = this.persisted.get(root.key);
-      if (sameStrictJsonValue(persisted?.progress.stepProgress, stepProgress) && !roundChanged) return;
-      await this.commitFactNow({ key: root.key, lifecycle: currentRoot.lifecycle }, stepProgress, undefined,
-        roundChanged ? discussionRound : undefined);
-    });
+    if (this.stepProgressRefresh) {
+      this.stepProgressRefresh.dirty = true;
+      await this.stepProgressRefresh.promise;
+      return;
+    }
+    const entry = { dirty: false, promise: Promise.resolve() };
+    entry.promise = (async () => {
+      try {
+        do {
+          entry.dirty = false;
+          await this.serializedInvocation(root.key, async () => {
+            const currentRoot = this.recordsById.get(this.params.rootRecordId);
+            if (!currentRoot) throw new Error('workflow_root_invocation_missing');
+            // Aggregate writes cannot resolve an uncertain execution outcome.
+            if (isTerminalWorkflowInvocationLifecycleV1(currentRoot.lifecycle)) return;
+            const stepProgress = await this.projectStepProgress();
+            const discussionRound = await this.readDiscussionRoundProgress();
+            const roundChanged = !sameStrictJsonValue(this.lastDiscussionRoundProgress, discussionRound);
+            const persisted = this.persisted.get(root.key);
+            if (sameStrictJsonValue(persisted?.progress.stepProgress, stepProgress) && !roundChanged) return;
+            await this.commitFactNow({ key: root.key, lifecycle: currentRoot.lifecycle }, stepProgress, undefined,
+              roundChanged ? discussionRound : undefined);
+          });
+        } while (entry.dirty);
+      } finally {
+        if (this.stepProgressRefresh === entry) this.stepProgressRefresh = undefined;
+      }
+    })();
+    this.stepProgressRefresh = entry;
+    await entry.promise;
   };
 
   createInteractionPersistenceTarget(key: string): AgentStateRequestPersistenceTarget {
@@ -1464,13 +1512,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return 'running' as const;
   };
 
-  confirmReviewHolds: WorkflowCoordinatorStore['confirmReviewHolds'] = async ({ recordIds }) => {
-    // The parent token precedes every exact row read. Never replace this token
-    // with the mutable store revision after confirming the holds.
-    const snapshot = parseRunControl(await this.params.storage.execute({ operation: 'get', runId: this.params.runId, projection: 'revision' }));
-    const revision = snapshot.run.revision;
-    this.params.revision = Math.max(this.params.revision, revision);
-    const pending = new Set(recordIds);
+  private async loadInvocationsBatch(ids: readonly string[], strictMissing = false): Promise<void> {
+    const pending = new Set(ids);
     if (pending.size > 1) {
       const request = { operation: 'invocations.list', runId: this.params.runId,
         invocationIds: [...pending], progressEnvelopes: true, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } as const;
@@ -1484,14 +1527,31 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         const envelopes = asRecord(page.progressEnvelopesByInvocationId);
         for (const value of page.invocations) {
           const index = WorkflowRunInvocationIndexV1Schema.parse(value);
-          if (!pending.delete(index.id)) throw new Error('workflow_storage_response_invalid');
-          await this.loadInvocation(index.id, { index, contentEnvelope: envelopes[index.id], parentRevision: page.parentRevision });
+          if (strictMissing && !pending.has(index.id)) throw new Error('workflow_storage_response_invalid');
+          const contentEnvelope = envelopes[index.id];
+          if (typeof contentEnvelope === 'string') {
+            pending.delete(index.id);
+            await this.loadInvocation(index.id, { index, contentEnvelope, parentRevision: page.parentRevision });
+          } else if (strictMissing) {
+            pending.delete(index.id);
+            await this.loadInvocation(index.id);
+          }
         }
         cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
-        if (!cursor && pending.size > 0) throw new Error('workflow_invocation_intent_missing');
+        if (strictMissing && !cursor && pending.size > 0) throw new Error('workflow_invocation_intent_missing');
       } while (cursor);
     }
     for (const id of pending) await this.loadInvocation(id);
+  }
+
+  confirmReviewHolds: WorkflowCoordinatorStore['confirmReviewHolds'] = async ({ recordIds }) => {
+    // The parent token precedes every exact row read. Never replace this token
+    // with the mutable store revision after confirming the holds.
+    const snapshot = parseRunControl(await this.params.storage.execute({ operation: 'get', runId: this.params.runId, projection: 'revision' }));
+    const revision = snapshot.run.revision;
+    this.params.revision = Math.max(this.params.revision, revision);
+    const pending = new Set(recordIds);
+    await this.loadInvocationsBatch([...pending], true);
     const selected = recordIds.map(id => {
       const record = this.recordsById.get(id);
       if (!record) throw new Error('workflow_invocation_intent_missing');

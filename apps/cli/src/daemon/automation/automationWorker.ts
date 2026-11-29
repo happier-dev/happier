@@ -225,6 +225,7 @@ export function startAutomationWorker(params: {
     });
   let maxActiveRunsPerMachine = DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE;
   const freshnessHome = { serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
+  const backupFreshnessAutomationIds = new Set<string>();
   const publishBackupFreshness = (automationIds: readonly string[]) => {
     const signal = workerCancellation.signal;
     if (!automationIds.length || signal.aborted) return;
@@ -240,8 +241,16 @@ export function startAutomationWorker(params: {
         actionsSettingsProvider: createSnapshotActionSettingsProvider(() => settings),
         ...(params.machineAdmissionTransport ? { machineAdmissionTransport: params.machineAdmissionTransport } : {}),
       });
-      const observe = createBackupFreshnessObserver({ ...freshnessHome, credentials, machineId: params.machineId, signal }, executor);
-      await Promise.all(automationIds.map(automationId => observe(automationId).catch(error => {
+      await Promise.all(automationIds.map(automationId => createBackupFreshnessObserver({
+        ...freshnessHome,
+        credentials,
+        machineId: params.machineId,
+        signal,
+        onBackupTargetsObserved: (hasBackupTargets) => {
+          if (hasBackupTargets) backupFreshnessAutomationIds.add(automationId);
+          else backupFreshnessAutomationIds.delete(automationId);
+        },
+      }, executor)(automationId).catch(error => {
         if (!signal.aborted) logAutomationWarn('Backup freshness notice unavailable', error, { automationId });
       })));
     }).catch(error => {
@@ -949,7 +958,13 @@ export function startAutomationWorker(params: {
       if (stopped) return;
       const body = update?.body;
       if (!body || typeof body !== 'object') return;
-      if ((body.t === 'automation-upsert' || body.t === 'automation-run-updated') && body.automationId !== null) {
+      if (body.t === 'automation-delete' && typeof body.automationId === 'string') {
+        backupFreshnessAutomationIds.delete(body.automationId);
+      }
+      if (body.t === 'automation-run-updated'
+        && body.automationId !== null
+        && body.state === 'succeeded'
+        && backupFreshnessAutomationIds.has(body.automationId)) {
         publishBackupFreshness([body.automationId]);
       }
       if (body.t === 'automation-upsert' || body.t === 'automation-delete') {

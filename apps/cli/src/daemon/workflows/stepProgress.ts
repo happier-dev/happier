@@ -101,6 +101,24 @@ export class WorkflowStepProgress {
     }
   }
 
+  private resolveSourceKey(scopePath: WorkflowProgressEnvelopeV1['invocationPath']['scope']): string | null {
+    let sourceKey = '$root';
+    for (const scope of scopePath) {
+      if (scope.kind !== 'workflow') continue;
+      const ref = this.workflowsBySource.get(sourceKey)?.get(scope.blockId);
+      if (!ref) return null;
+      sourceKey = ref;
+    }
+    return sourceKey;
+  }
+
+  tracksDestination(progress: Pick<WorkflowProgressEnvelopeV1, 'invocationPath'>): boolean {
+    if (this.destinationIndices.size === 0) return false;
+    const sourceKey = this.resolveSourceKey(progress.invocationPath.scope);
+    if (!sourceKey) return false;
+    return this.destinationIndices.has(JSON.stringify([sourceKey, progress.invocationPath.blockId]));
+  }
+
   remember(index: WorkflowRunInvocationIndexV1, progress: WorkflowProgressEnvelopeV1,
     record: WorkflowCoordinatorInvocation, topLevel: boolean, firstRead: boolean): void {
     if (progress.blockKind === 'root') {
@@ -111,13 +129,8 @@ export class WorkflowStepProgress {
       }
       return;
     }
-    let sourceKey = '$root';
-    for (const scope of progress.invocationPath.scope) {
-      if (scope.kind !== 'workflow') continue;
-      const ref = this.workflowsBySource.get(sourceKey)?.get(scope.blockId);
-      if (!ref) return;
-      sourceKey = ref;
-    }
+    const sourceKey = this.resolveSourceKey(progress.invocationPath.scope);
+    if (!sourceKey) return;
     this.rememberObservation(sourceKey, record.blockId, {
       recordId: index.id, sequence: index.sequence, attempt: index.attempt, contentRevision: index.contentRevision,
       lifecycle: index.lifecycle, blockKind: progress.blockKind,

@@ -4,8 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/protocol';
-import { reloadConfiguration } from '@/configuration';
+import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { reloadConfiguration, configuration } from '@/configuration';
+import { writeStoredCredentialsForServerId } from '@/persistence';
+import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createDeferred } from '@/testkit/async/deferred';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import { startAutomationWorker } from './automationWorker';
@@ -236,6 +238,113 @@ describe('F14: automationWorker perf cost contracts', () => {
     } finally {
       releaseFirstRead.resolve();
       releaseRuns.resolve();
+      await worker.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('W3B-06: emits 0 account-settings bootstrap or workflow.trigger.list reads on non-backup automation socket events', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'w3b06-freshness-cost-'));
+    let settingsGets = 0;
+    let triggerListAutomationGets = 0;
+    let assignmentsReads = 0;
+
+    const server = createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url?.startsWith('/v3/automations/worker/assignments')) {
+        assignmentsReads += 1;
+        res.end(JSON.stringify({
+          assignments: [{
+            machineId: 'machine-w3b06',
+            automationId: 'ordinary-workflow-auto',
+            nextClaimAt: null,
+            executionRecipeVersion: 2,
+          }],
+          settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
+        }));
+        return;
+      }
+      if (req.url?.startsWith('/v3/automations/worker/run-lifecycle')) {
+        res.end(JSON.stringify({ sources: [] }));
+        return;
+      }
+      if (req.url?.startsWith('/v2/account/settings')) {
+        settingsGets += 1;
+        res.end(JSON.stringify({ content: { t: 'plain', v: {} }, version: 1 }));
+        return;
+      }
+      if (req.url?.startsWith('/v1/account/encryption/currentness')) {
+        res.end(JSON.stringify({
+          mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        }));
+        return;
+      }
+      if (req.url?.startsWith('/v1/features')) {
+        res.end(JSON.stringify(FeaturesResponseSchema.parse({
+          features: { automations: { enabled: true }, workflows: { enabled: true } },
+          capabilities: {},
+        })));
+        return;
+      }
+      if (req.url?.startsWith('/v3/automations/ordinary-workflow-auto')) {
+        triggerListAutomationGets += 1;
+        res.end(JSON.stringify({
+          id: 'ordinary-workflow-auto', name: 'Ordinary automation', description: null, enabled: true,
+          targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+          workflowDefinitionId: null, scopeSessionId: null, assignments: [], triggers: [], scheduleOccurrences: [],
+        }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected port');
+    const origin = `http://127.0.0.1:${address.port}`;
+    vi.stubEnv('HAPPIER_HOME_DIR', directory);
+    vi.stubEnv('HAPPIER_SERVER_URL', origin);
+    vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
+    reloadConfiguration();
+    resetInMemoryAccountSettingsContextForTests();
+    const credentials = { token: 'test-token', encryption: null, credentialProvenance: 'stored_session' as const };
+    await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+
+    const worker = startAutomationWorker({
+      token: 'test-token',
+      credentials,
+      machineId: 'machine-w3b06',
+    });
+
+    try {
+      await waitFor(() => assignmentsReads >= 1 && settingsGets >= 1 && triggerListAutomationGets >= 1,
+        'initial worker-start freshness evaluation');
+
+      settingsGets = 0;
+      triggerListAutomationGets = 0;
+
+      for (const state of ['queued', 'claimed', 'running', 'succeeded', 'failed'] as const) {
+        worker.handleServerUpdate({
+          id: `upd-${state}`,
+          seq: 1,
+          createdAt: Date.now(),
+          body: {
+            t: 'automation-run-updated',
+            runId: `run-${state}`,
+            automationId: 'ordinary-workflow-auto',
+            targetMachineId: 'other-machine',
+            state,
+            scheduledAt: Date.now(),
+          } as never,
+        });
+      }
+
+      await pause(80);
+      expect(settingsGets).toBe(0);
+      expect(triggerListAutomationGets).toBe(0);
+    } finally {
       await worker.stop();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));

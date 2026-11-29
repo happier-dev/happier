@@ -1,3 +1,5 @@
+import { fetchChangesAccountId } from '@/api/changes';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '../../projection/registry/types';
 import type { PluginSourceCustody } from '../sourceAuthority';
@@ -35,6 +37,7 @@ export function assembleAutomationRuntime(input: Readonly<{
     readNativePresence?(definition: AutomationEventSourceDefinitionV1,
         target: Readonly<{ serverId: string; machineId: string }>, signal: AbortSignal): Promise<unknown>;
     watcherTransport?: TeamCredentialWatcherTransport;
+    resolveAccountId?: (signal?: AbortSignal) => Promise<string>;
 }>) {
     const watcherBroker = input.watcherTransport ? createAutomationEventWatcherBroker(input.watcherTransport) : undefined;
     // Native controllers also consume sources assigned to another observer.
@@ -172,11 +175,27 @@ export function assembleAutomationRuntime(input: Readonly<{
             sourceConfig: structuredClone(definition.sourceConfig),
         });
     };
+    let cachedAccountIdPromise: Promise<string> | null = null;
+    const resolveAccountId = input.resolveAccountId ?? (input.credentials ? async (signal?: AbortSignal) => {
+        const fromToken = readAccountIdFromToken(input.credentials!.token);
+        if (fromToken) return fromToken;
+        if (!cachedAccountIdPromise) {
+            cachedAccountIdPromise = fetchChangesAccountId({
+                token: input.credentials!.token,
+                ...(signal ? { signal } : {}),
+            }).catch((error) => {
+                cachedAccountIdPromise = null;
+                throw error;
+            });
+        }
+        return await cachedAccountIdPromise;
+    } : undefined);
     const nativeEventAdmission = input.credentials ? createAutomationEventActionExecutor({
         credentials: input.credentials,
         revalidateCallerMaterialization: input.revalidateCallerMaterialization,
         revalidateCallerOccurrence: input.revalidateCallerOccurrence,
         resolveAdoptedDefinitionSet,
+        ...(resolveAccountId ? { resolveAccountId } : {}),
     }) : null;
     async function reportNativePresenceObservation(entry: (typeof adoptedOwners)[number]): Promise<void> {
         if (!nativeEventAdmission || entry.caller.pluginId !== 'happier.machine.services'

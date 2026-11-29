@@ -8,14 +8,18 @@ import type { BackupNoticeHost } from '../deploymentSettlementNotices';
 import { publishBackupFreshnessNotices } from './freshness';
 
 /** Called by existing Automation assignment/change/reconnect wakes, never by a timer. */
-export function createBackupFreshnessObserver(host: BackupNoticeHost,
-    executor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>) {
+export function createBackupFreshnessObserver(
+    host: BackupNoticeHost & Readonly<{ onBackupTargetsObserved?: (hasBackupTargets: boolean) => void }>,
+    executor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>,
+) {
     return async (automationId: string): Promise<void> => {
         const context = { surface: 'cli' as const, authority: 'account_automation' as const,
             serverId: host.serverId, signal: host.signal };
         const listed = await executor.execute('workflow.trigger.list', { backupFreshness: { automationId } }, context);
         if (!listed.ok) throw createActionExecuteFailureError({ ok: false, errorCode: listed.errorCode, error: listed.errorCode });
         const observation = WorkflowTriggerListResultV1Schema.parse(listed.result);
+        const hasBackupTargets = (observation.backupEnvironments ?? []).some(target => target.serverId === host.serverId);
+        host.onBackupTargetsObserved?.(hasBackupTargets);
         await publishBackupFreshnessNotices({ ...host, async readEnvironment({ environmentId }) {
             const result = await executor.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
                 { serverId: host.serverId, environmentId }, context);

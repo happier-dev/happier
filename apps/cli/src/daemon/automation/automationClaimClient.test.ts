@@ -898,5 +898,52 @@ describe('createAutomationClaimClient', () => {
     ]);
   });
 
+  it('W3B-08: fetchAssignments issues /worker/assignments and /worker/run-lifecycle GETs in parallel', async () => {
+    let releaseAssignments!: (value: unknown) => void;
+    let releaseLifecycle!: (value: unknown) => void;
+    const assignmentsPending = new Promise((resolve) => {
+      releaseAssignments = resolve;
+    });
+    const lifecyclePending = new Promise((resolve) => {
+      releaseLifecycle = resolve;
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
 
+    axiosGet.mockImplementationOnce(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        return await assignmentsPending;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+    axiosLifecycleGet.mockImplementationOnce(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        return await lifecyclePending;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    const client = createAutomationClaimClient({
+      token: 'token-parallel-assignments',
+      createPublisherHeader: async () => 'signed-proof',
+    });
+    const pending = client.fetchAssignments('machine-1');
+    await vi.waitFor(() => {
+      expect(axiosGet).toHaveBeenCalledTimes(1);
+      expect(axiosLifecycleGet).toHaveBeenCalledTimes(1);
+    });
+    expect(maxInFlight).toBe(2);
+
+    releaseAssignments({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    releaseLifecycle({ data: { sources: [] } });
+    const response = await pending;
+    expect(response.assignments).toEqual([]);
+    expect(response.runLifecycleSources).toEqual([]);
+  });
 });

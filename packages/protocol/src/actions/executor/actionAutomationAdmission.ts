@@ -279,11 +279,11 @@ export function createActionAutomationPortV1(options: Readonly<{
   readHomeFeatures?: ReadHomeFeatures;
   seed(): Promise<unknown>;
   refresh?(selection: ActionAutomationIndexSelectionV1): Promise<unknown>;
-  subscribe?(apply: (change: ActionAutomationIndexChangeV1) => void, invalidate: () => void): () => void;
+  subscribe?(apply: (change: ActionAutomationIndexChangeV1) => void, invalidate: (selection?: ActionAutomationIndexSelectionV1) => void): () => void;
   settle: ActionAutomationPortV1['settle'];
   start?: ActionAutomationPortV1['start'];
   allowConsent?: ActionAutomationPortV1['allowConsent'];
-}>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(): void; apply(change: ActionAutomationIndexChangeV1): void;
+}>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(selection?: ActionAutomationIndexSelectionV1): void; apply(change: ActionAutomationIndexChangeV1): void;
   refreshChanges(changes: readonly Pick<ChangeEntry, 'kind' | 'entityId' | 'hint'>[]): Promise<void>;
   retainConsent(row: ActionAutomationTriggerReferenceV1): void }> {
   const buckets = new Map<string, ActionBucket>();
@@ -294,13 +294,30 @@ export function createActionAutomationPortV1(options: Readonly<{
   let loading: Promise<string | undefined> | undefined;
   let state: 'unloaded' | 'loading' | 'ready' | 'unavailable' = 'unloaded';
   let failureReason = 'automation_index_unavailable';
-  const invalidate = () => {
-    // Unknown secondary-Home recovery has no cursor scopes. Awaiting invocations
-    // keep their result; the next admission re-uses the existing seed owner.
+  let featuresVerified = false;
+  let fullRefreshPending = false;
+  let pendingRefreshSelection: { automationIds: Set<string>; workflowDefinitionIds: Set<string> } | undefined;
+  const invalidate = (selection?: ActionAutomationIndexSelectionV1) => {
+    // Secondary-Home recovery reconciles either a targeted subset via options.refresh
+    // or the full catalog via seed on the next admission without wiping live subscriptions.
+    const hasTargetedSelection = selection !== undefined
+      && ((selection.automationIds?.length ?? 0) > 0 || (selection.workflowDefinitionIds?.length ?? 0) > 0);
+    if (hasTargetedSelection && options.refresh && (state === 'ready' || state === 'loading') && !fullRefreshPending) {
+      pendingRefreshSelection ??= { automationIds: new Set(), workflowDefinitionIds: new Set() };
+      for (const automationId of selection.automationIds) pendingRefreshSelection.automationIds.add(automationId);
+      for (const workflowId of selection.workflowDefinitionIds) pendingRefreshSelection.workflowDefinitionIds.add(workflowId);
+      return;
+    }
+    pendingRefreshSelection = undefined;
+    if (state === 'ready') {
+      fullRefreshPending = true;
+      return;
+    }
     if (state === 'loading') {
-      const pending = loading;
-      void pending?.then(() => { if (loading === pending) loading = undefined; });
-    } else if (state === 'ready' || state === 'unavailable') loading = undefined;
+      fullRefreshPending = true;
+      return;
+    }
+    if (state === 'unavailable') loading = undefined;
   };
   const consentKey = (row: Readonly<{ automationId: string; triggerId: string }>) => JSON.stringify([row.automationId, row.triggerId]);
   const retainConsentReference = (row: ActionAutomationIndexRowV1) => {
@@ -401,7 +418,11 @@ export function createActionAutomationPortV1(options: Readonly<{
     }
   };
   let unsubscribe: (() => void) | undefined;
-  const readRows = async (read: () => Promise<unknown>, selection?: ActionAutomationIndexSelectionV1) => {
+  const readRows = async (
+    read: () => Promise<unknown>,
+    selection?: ActionAutomationIndexSelectionV1,
+    replaceAll = false,
+  ) => {
     state = 'loading';
     try {
       const seed = ActionAutomationIndexV1Schema.parse(await read());
@@ -410,7 +431,13 @@ export function createActionAutomationPortV1(options: Readonly<{
         const group = grouped.get(row.automationId) ?? [];
         group.push(row); grouped.set(row.automationId, group);
       }
-      if (selection) {
+      if (replaceAll) {
+        for (const existingAutomationId of [...rowsByAutomation.keys()]) {
+          if (!grouped.has(existingAutomationId) && !changedWhileSeeding.has(existingAutomationId)) {
+            apply({ automationId: existingAutomationId, rows: [] });
+          }
+        }
+      } else if (selection) {
         const selectedAutomations = new Set<string>();
         for (const automationId of selection.automationIds) {
           if (rowsByAutomation.has(automationId)) selectedAutomations.add(automationId);
@@ -435,26 +462,33 @@ export function createActionAutomationPortV1(options: Readonly<{
     } finally { changedWhileSeeding.clear(); }
   };
   const load = () => loading ??= readRows(async () => {
-    unsubscribe = options.subscribe?.(change => {
+    unsubscribe ??= options.subscribe?.(change => {
       if (state === 'unloaded' || state === 'loading') changedWhileSeeding.add(change.automationId);
       apply(change);
     }, invalidate);
     return await options.seed();
-  });
+  }, undefined, true);
   const resetIndex = () => {
     unsubscribe?.();
     unsubscribe = undefined;
     loading = undefined;
     state = 'unloaded';
     failureReason = 'automation_index_unavailable';
+    featuresVerified = false;
+    fullRefreshPending = false;
+    pendingRefreshSelection = undefined;
     buckets.clear(); rowsByAutomation.clear(); automationsByWorkflowId.clear(); consents.clear(); changedWhileSeeding.clear();
   };
   const readHomeFeatures = options.readHomeFeatures;
   const indexEnabled = readHomeFeatures && (async (signal?: AbortSignal, onWait?: () => void) => {
     const features = await readHomeFeatures(signal, onWait);
     signal?.throwIfAborted();
-    if (features === null || readServerEnabledBit(features, 'workflows') === true) return true;
-    invalidate();
+    if (features === null || readServerEnabledBit(features, 'workflows') === true) {
+      featuresVerified = true;
+      return true;
+    }
+    featuresVerified = false;
+    resetIndex();
     return false;
   });
   const ensureLoaded = async (signal?: AbortSignal,
@@ -468,10 +502,27 @@ export function createActionAutomationPortV1(options: Readonly<{
       progress?.automationIndexPending?.(true);
     });
     try {
-      if (indexEnabled && !await indexEnabled(signal, showChecking)) return { status: 'disabled' };
+      if (indexEnabled && !featuresVerified && !await indexEnabled(signal, showChecking)) return { status: 'disabled' };
       // Home can recover transaction acquisition while the socket stays connected.
       if (state === 'unavailable' && failureReason === 'database_connection_unavailable') loading = undefined;
-      if ((state === 'unavailable' || state === 'ready') && loading === undefined) resetIndex();
+      if (state === 'unavailable' && loading === undefined) resetIndex();
+      if (state === 'ready') {
+        if (fullRefreshPending) {
+          fullRefreshPending = false;
+          pendingRefreshSelection = undefined;
+          loading = readRows(() => options.seed(), undefined, true);
+        } else if (pendingRefreshSelection && options.refresh) {
+          const selection: ActionAutomationIndexSelectionV1 = {
+            automationIds: [...pendingRefreshSelection.automationIds],
+            workflowDefinitionIds: [...pendingRefreshSelection.workflowDefinitionIds],
+          };
+          pendingRefreshSelection = undefined;
+          const refresh = options.refresh;
+          loading = readRows(() => refresh(selection), selection);
+        } else if (loading === undefined) {
+          resetIndex();
+        }
+      }
       let refusal = state === 'unavailable' ? failureReason : undefined;
       if (state === 'unloaded' || state === 'loading') {
         showChecking?.();
@@ -486,6 +537,9 @@ export function createActionAutomationPortV1(options: Readonly<{
         } else refusal = await pending;
       }
       signal?.throwIfAborted();
+      if (refusal === undefined && (fullRefreshPending || (pendingRefreshSelection && options.refresh))) {
+        return await ensureLoaded(signal, progress);
+      }
       return refusal === undefined ? { status: 'ready' } : { status: 'unavailable', reason: refusal };
     } finally {
       if (checking) progress?.automationIndexPending?.(false);

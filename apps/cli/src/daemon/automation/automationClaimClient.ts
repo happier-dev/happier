@@ -170,29 +170,31 @@ export function createAutomationClaimClient(params: {
     async fetchAssignments(machineId: string, signal?: AbortSignal): Promise<AutomationWorkerAssignmentsResponse> {
       const baseUrl = readBaseUrl();
       signal?.throwIfAborted();
-      const headers = await workerHeaders({ method: 'GET', path: '/v3/automations/worker/assignments', body: null });
+      const [headers, lifecycleHeaders] = await Promise.all([
+        workerHeaders({ method: 'GET', path: '/v3/automations/worker/assignments', body: null }),
+        workerHeaders({ method: 'GET', path: '/v3/automations/worker/run-lifecycle', body: null }),
+      ]);
       signal?.throwIfAborted();
-      const response = await axios.get<AutomationV3WorkerAssignmentsResponse>(
-        `${baseUrl}/v3/automations/worker/assignments`,
-        {
-          headers,
-          params: { machineId },
-          signal,
-          timeout: 15_000,
-        },
-      );
-      signal?.throwIfAborted();
-      const lifecycleHeaders = await workerHeaders({ method: 'GET', path: '/v3/automations/worker/run-lifecycle', body: null });
-      signal?.throwIfAborted();
-      const sources = await axios.get(`${baseUrl}/v3/automations/worker/run-lifecycle`, {
-        headers: lifecycleHeaders,
-        params: { machineId }, signal, timeout: 15_000,
-      }).then(result => AutomationExecutionRunLifecycleSourcesResponseSchema.parse(result.data).sources)
-        .catch((error: unknown) => {
-          // Supported older servers lack this additive source endpoint. Keep ordinary claims usable.
-          if (axios.isAxiosError(error) && error.response?.status === 404) return [];
-          throw error;
-        });
+      const [response, sources] = await Promise.all([
+        axios.get<AutomationV3WorkerAssignmentsResponse>(
+          `${baseUrl}/v3/automations/worker/assignments`,
+          {
+            headers,
+            params: { machineId },
+            signal,
+            timeout: 15_000,
+          },
+        ),
+        axios.get(`${baseUrl}/v3/automations/worker/run-lifecycle`, {
+          headers: lifecycleHeaders,
+          params: { machineId }, signal, timeout: 15_000,
+        }).then(result => AutomationExecutionRunLifecycleSourcesResponseSchema.parse(result.data).sources)
+          .catch((error: unknown) => {
+            // Supported older servers lack this additive source endpoint. Keep ordinary claims usable.
+            if (axios.isAxiosError(error) && error.response?.status === 404) return [];
+            throw error;
+          }),
+      ]);
       signal?.throwIfAborted();
       return { ...toWorkerAssignmentResponseFromV3(AutomationV3WorkerAssignmentsResponseSchema.parse(response.data)), runLifecycleSources: sources };
     },

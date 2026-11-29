@@ -751,3 +751,73 @@ it('keeps selected refresh work proportional to matching automations and affecte
   expect(matchingIds).not.toContain('target-wf-auto:1');
   expect(matchingIds.filter(id => id.startsWith('unrelated-'))).toHaveLength(200);
 });
+
+it('W3B-08: skips readHomeFeatures on steady-state ready actions and reconciles targeted invalidate without wiping buckets or subscriptions', async () => {
+  const actionId = 'machines.command.run';
+  const rowA = {
+    automationId: 'auto-a', triggerId: 'trig-a', triggerRevision: 1,
+    workflowId: 'wf-a', workflowRevision: 1, ownerAccountId: 'actor',
+    actionIds: [actionId], phase: 'after' as const,
+  };
+  const rowB = {
+    automationId: 'auto-b', triggerId: 'trig-b', triggerRevision: 1,
+    workflowId: 'wf-b', workflowRevision: 1, ownerAccountId: 'actor',
+    actionIds: [actionId], phase: 'after' as const,
+  };
+  let featureReads = 0;
+  let seedCalls = 0;
+  let refreshCalls = 0;
+  let subscribeCalls = 0;
+  let unsubscribeCalls = 0;
+  let triggerInvalidate: ((selection?: { automationIds?: readonly string[]; workflowDefinitionIds?: readonly string[] }) => void) | undefined;
+
+  const port = createActionAutomationPortV1({
+    accountId: 'actor',
+    readHomeFeatures: async () => {
+      featureReads += 1;
+      return { features: { workflows: { enabled: true } } };
+    },
+    seed: async () => {
+      seedCalls += 1;
+      return { v: 1, rows: [rowA, rowB] };
+    },
+    refresh: async (selection) => {
+      refreshCalls += 1;
+      expect(selection).toEqual({ automationIds: ['auto-a'], workflowDefinitionIds: [] });
+      return { v: 1, rows: [{ ...rowA, triggerRevision: 2 }] };
+    },
+    subscribe: (_apply, invalidate) => {
+      subscribeCalls += 1;
+      triggerInvalidate = invalidate as typeof triggerInvalidate;
+      return () => {
+        unsubscribeCalls += 1;
+      };
+    },
+    settle: async () => {},
+  });
+
+  const args = { actionId, input: {}, context: { defaultSessionMachineId: 'machine-1' } };
+  // Initial seed reads features & seeds once; 10 subsequent ready calls must NOT re-poll readHomeFeatures.
+  await port.select(args);
+  for (let i = 0; i < 10; i += 1) {
+    const selected = await port.select(args);
+    expect(selected.after.map(r => `${r.automationId}:${r.triggerRevision}`)).toEqual(['auto-a:1', 'auto-b:1']);
+  }
+  expect(featureReads).toBe(1);
+  expect(seedCalls).toBe(1);
+  expect(subscribeCalls).toBe(1);
+
+  // Targeted secondary-Home invalidation reconciles auto-a only without wiping auto-b, seed(), or unsubscribe().
+  triggerInvalidate?.({ automationIds: ['auto-a'], workflowDefinitionIds: [] });
+  const afterTargeted = await port.select(args);
+  expect(afterTargeted.after.map(r => `${r.automationId}:${r.triggerRevision}`).sort()).toEqual(['auto-a:2', 'auto-b:1']);
+  expect(refreshCalls).toBe(1);
+  expect(seedCalls).toBe(1);
+  expect(unsubscribeCalls).toBe(0);
+
+  // Full secondary-Home invalidation (no selection) reconciles without dropping subscription.
+  triggerInvalidate?.();
+  await port.select(args);
+  expect(seedCalls).toBe(2);
+  expect(unsubscribeCalls).toBe(0);
+});

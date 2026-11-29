@@ -629,13 +629,16 @@ export function createCliWorkflowFamily(
           },
           doesImmediateEligibleStepTargetSession: doesWorkflowImmediateEligibleStepTargetSession,
           resolveAccountId: async (signal) => {
+            const boundAccountId = args.context.externalActionExecutionAuthorization?.binding.accountId;
+            if (boundAccountId) return boundAccountId;
+            const tokenAccountId = params.token ? readAccountIdFromToken(params.token) : null;
+            if (tokenAccountId) return tokenAccountId;
             const { fetchChangesAccountId } = await import("@/api/changes");
-            return args.context.externalActionExecutionAuthorization?.binding.accountId
-            ?? await fetchChangesAccountId({
-            token: params.token,
-            serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
-            ...(signal ? { signal } : {}),
-          });
+            return await fetchChangesAccountId({
+              token: params.token,
+              serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+              ...(signal ? { signal } : {}),
+            });
           },
           storage: workflowRunStorage,
           definitions: workflowDefinitions,
