@@ -97,6 +97,21 @@ describe('daemon first input acknowledgement', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    it('retries an HTTP 408 after Retry-After with the same enqueue body', async () => {
+        mockPost.mockRejectedValueOnce({ isAxiosError: true, response: {
+            status: 408, headers: { 'Retry-After': '2' },
+        } });
+        mockPost.mockResolvedValueOnce({ data: { didWrite: true } });
+        const request = firstInputRequest();
+
+        const result = enqueuePendingQueueV2MessageViaHttp(request).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(mockPost.mock.calls.map(([, body]) => body)).toEqual([request.body]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await result).toMatchObject({ didWrite: true });
+        expect(mockPost.mock.calls.map(([, body]) => body)).toEqual([request.body, request.body]);
+    });
+
     it('retries an ambiguous internal server failure and accepts an empty success without write evidence', async () => {
         mockPost.mockRejectedValueOnce({ isAxiosError: true, response: { status: 500, data: { error: 'internal' } } });
         mockPost.mockResolvedValueOnce({ data: '' });
