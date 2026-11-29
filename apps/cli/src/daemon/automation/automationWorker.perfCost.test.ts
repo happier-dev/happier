@@ -154,6 +154,81 @@ describe('F14: automationWorker perf cost contracts', () => {
     }
   });
 
+  it('R2-BE-9: skips recoverWorkflowRuns after clean custody settlement and avoids empty claim calls for a 1-shot run', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'r2be9-worker-'));
+    const claimQueue: unknown[] = [DIRECT_CLAIM('oneshot-run-1')];
+    let claimPostCount = 0;
+    let recoveryCallCount = 0;
+
+    const server = createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url?.startsWith('/v3/automations/worker/assignments')) {
+        res.end(JSON.stringify({
+          assignments: [],
+          settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
+        }));
+        return;
+      }
+      if (req.url?.startsWith('/v3/automations/worker/run-lifecycle')) {
+        res.end(JSON.stringify({ sources: [] }));
+        return;
+      }
+      if (req.url === '/v3/automations/runs/claim') {
+        claimPostCount += 1;
+        const next = claimQueue.shift() ?? { run: null, automation: null, accountCurrentness: null };
+        res.end(JSON.stringify(next));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected port');
+    const origin = `http://127.0.0.1:${address.port}`;
+    vi.stubEnv('HAPPIER_HOME_DIR', directory);
+    vi.stubEnv('HAPPIER_SERVER_URL', origin);
+    vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
+    reloadConfiguration();
+
+    const settledRuns: string[] = [];
+    const worker = startAutomationWorker({
+      token: 'test-token',
+      credentials: { token: 'test-token', encryption: null },
+      machineId: 'machine-r2be9',
+      recoverWorkflowRuns: async () => {
+        recoveryCallCount += 1;
+      },
+      coordinateWorkflowRun: async (claim) => {
+        settledRuns.push(claim.runId);
+        return { state: claim.runId === 'interrupted-run-2' ? 'interrupted' : 'succeeded' };
+      },
+    });
+
+    try {
+      await worker.catchUp(['oneshot-run-1']);
+      await waitFor(() => settledRuns.includes('oneshot-run-1'), 'oneshot run settled');
+      await pause(80);
+
+      // 1-shot run with clean custody settlement must issue exactly 1 claim (0 empty claims) and 0 recoverWorkflowRuns calls.
+      expect(claimPostCount).toBe(1);
+      expect(recoveryCallCount).toBe(0);
+
+      // Real-change control: an interrupted/unsettled run MUST still trigger recoverWorkflowRuns.
+      claimQueue.push(DIRECT_CLAIM('interrupted-run-2'));
+      await worker.catchUp(['interrupted-run-2']);
+      await waitFor(() => settledRuns.includes('interrupted-run-2'), 'interrupted run settled');
+      await waitFor(() => recoveryCallCount === 1, 'recovery called for interrupted run');
+      expect(recoveryCallCount).toBe(1);
+      expect(claimPostCount).toBe(2);
+    } finally {
+      await worker.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('F14b: liveWorkProducer.read() invokes active coordinatorWork.read() calls in parallel', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'f14b-worker-'));
     const claimQueue: unknown[] = [DIRECT_CLAIM('par-run-1'), DIRECT_CLAIM('par-run-2')];

@@ -51,15 +51,9 @@ const automationAssignmentWakeRunSelect = {
 
 /**
  * The worker wake projection: exactly the scalar facts that decide a wake —
- * schedule cursors and open-Run state — with no private definition envelopes,
- * assignments or trigger
- * status state.
+ * open-Run state and recipe version — with no unused trigger joins,
+ * assignments, or trigger status state.
  */
-const automationAssignmentWakeTriggerSelect = {
-    id: true, kind: true, enabled: true, scheduleKind: true, scheduleExpr: true,
-    everyMs: true, timezone: true, nextRunAt: true,
-} satisfies Prisma.AutomationTriggerSelect;
-
 function automationDaemonWakeAutomationSelect(
     machineId: string,
     claimEligibility: Prisma.AutomationRunWhereInput | null,
@@ -68,11 +62,6 @@ function automationDaemonWakeAutomationSelect(
         id: true, name: true, enabled: true,
         targetType: true, templateCiphertext: true, templateVersion: true,
         updatedAt: true,
-        triggers: {
-            where: { deletedAt: null },
-            select: automationAssignmentWakeTriggerSelect,
-            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        },
         runs: {
             where: {
                 ...(claimEligibility ?? { id: { in: [] } }),
@@ -478,11 +467,6 @@ export async function listDaemonAssignments(params: {
                 id: true, name: true, enabled: true,
                 targetType: true, templateCiphertext: true, templateVersion: true,
                 updatedAt: true,
-                triggers: {
-                    where: { deletedAt: null },
-                    select: automationAssignmentWakeTriggerSelect,
-                    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-                },
             },
         });
     const admittedRunWakes: Array<(typeof activeAssignments)[number]> = [];

@@ -142,6 +142,8 @@ export function startAutomationWorker(params: {
   let claimReadFailed = false;
   let claimRetryAfter = 0;
   let pendingQueuedWake = false;
+  const pendingKnownQueuedRunIds = new Set<string>();
+  let hasUnknownQueueDepth = false;
   let assignmentReadFailed = false;
   let assignmentRetryAfter = 0;
   const directRunClaimDeadlines = new Map<string, number>();
@@ -637,12 +639,15 @@ export function startAutomationWorker(params: {
           consumeRequesterWake(requesterWake);
           return;
         }
+        pendingKnownQueuedRunIds.clear();
+        hasUnknownQueueDepth = false;
         // The request consumed its due wake. Refresh the server's next fact
         // once; only a future deadline or a new push may reopen an empty claim.
         const nextRunAt = getNextClaimAtMs();
         if (nextRunAt !== null && nextRunAt <= Date.now()) await refreshAssignments('no-work-due-refresh');
         return;
       }
+      pendingKnownQueuedRunIds.delete(claimed.run.id);
 
       logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claimed.run.id,
         phase: 'claim', timestamp: new Date().toISOString() });
@@ -691,8 +696,10 @@ export function startAutomationWorker(params: {
         ...(params.machineAdmissionTransport ? { machineAdmissionTransport: params.machineAdmissionTransport } : {}) }) : actionExecutor;
 
       const execution = (async () => {
+        let custodySettled = false;
+        let wasAtCapacity = false;
         try {
-          await executeClaimedRun({
+          const executionResult = await executeClaimedRun({
             machineId: params.machineId,
             claimClient: executionClaimClient,
             actionExecutor: selectedActionExecutor,
@@ -732,11 +739,13 @@ export function startAutomationWorker(params: {
             signal: executionController.signal,
             claimed,
           });
+          custodySettled = executionResult.custodySettled;
 
           // A released/parked Run owns no material work during the trailing
           // assignment refresh. The map remains the claim/capacity authority.
           const active = activeExecutions.get(claimed.run.id);
           if (active?.controller === executionController) {
+            wasAtCapacity = wasAtCapacity || countActiveStartRuns() >= maxActiveRunsPerMachine;
             active.materialWorkReleased = true;
             active.consumesStartCapacity = false;
             wakeCapacityWaiters();
@@ -770,7 +779,9 @@ export function startAutomationWorker(params: {
           });
         } finally {
           const active = activeExecutions.get(claimed.run.id);
+          let releasedRequester = false;
           if (active?.controller === executionController) {
+            wasAtCapacity = wasAtCapacity || countActiveStartRuns() >= maxActiveRunsPerMachine;
             active.unsubscribeCoordinatorWork?.();
             activeExecutions.delete(claimed.run.id);
             publishActivity();
@@ -779,23 +790,29 @@ export function startAutomationWorker(params: {
             // startup itself may still be running. Transfer retained custody to
             // recovery so its existing operation-completion wait stays armed.
             // This also covers cancellation learned by the coordinator's read.
-            if (!stopped && (claimed.run.automationId === null || claimed.run.recipeKind === 'workflow-v2'
+            const needsCustodyRecovery = !custodySettled || executionController.signal.aborted;
+            if (needsCustodyRecovery && !stopped && (claimed.run.automationId === null || claimed.run.recipeKind === 'workflow-v2'
               || claimed.run.executionInputEnvelope !== null)) {
               if (admittedRequester) {
                 // Preserve the admitted credential while recovery joins any
                 // still-running Session start, including a disabled trigger.
+                releasedRequester = true;
                 try { await params.recoverWorkflowRuns?.(claimed.run.id,
                   { ...admittedRequester, machineAdmission: claimed.run.machineAdmission }, workerCancellation.signal); }
                 finally { await releaseClaimedScope?.(); }
               } else recoverWorkflowCustody(claimed.run.id);
             }
           }
-          await releaseClaimedScope?.();
+          if (!releasedRequester) await releaseClaimedScope?.();
           if (!stopped && !paused) {
-            // This is the same bounded map's capacity continuation. The
-            // server still chooses the next durable Run. A null claim backs
-            // off only while an assignment remains due.
-            scheduleCapacityRefill('run-settled-capacity-available');
+            if (wasAtCapacity || pendingQueuedWake || pendingKnownQueuedRunIds.size > 0 || hasUnknownQueueDepth) {
+              // This is the same bounded map's capacity continuation. The
+              // server still chooses the next durable Run. A null claim backs
+              // off only while an assignment remains due.
+              scheduleCapacityRefill('run-settled-capacity-available');
+            } else {
+              rescheduleClaim('run-settled');
+            }
           }
         }
       })();
@@ -820,11 +837,21 @@ export function startAutomationWorker(params: {
       releaseClaim();
 
       if (claimedRunStarted) {
-        // Refill through the same map and claim timer after releasing request
-        // admission. At ordinary capacity the server filters this next claim
-        // to private Workflow recipes, whose accepted graph determines whether
-        // admission needs a start slot; no second scheduler or cap is introduced.
-        scheduleCapacityRefill('claimed-run-capacity-available');
+        const nextClaimAt = getNextClaimAtMs();
+        const hasMoreQueuedWork = pendingQueuedWake
+          || pendingKnownQueuedRunIds.size > 0
+          || hasUnknownQueueDepth
+          || requesterWakes.size > 0
+          || (nextClaimAt !== null && nextClaimAt <= Date.now());
+        if (hasMoreQueuedWork) {
+          // Refill through the same map and claim timer after releasing request
+          // admission. At ordinary capacity the server filters this next claim
+          // to private Workflow recipes, whose accepted graph determines whether
+          // admission needs a start slot; no second scheduler or cap is introduced.
+          scheduleCapacityRefill('claimed-run-capacity-available');
+        } else {
+          rescheduleClaim('claimed-run-complete');
+        }
         return;
       }
       if (pendingQueuedWake) {
@@ -861,13 +888,19 @@ export function startAutomationWorker(params: {
       const scopes = await listWorkflowRequesterCredentialScopes({ happyHomeDir: configuration.happyHomeDir,
         serverId: host.serverId, machineId: params.machineId, installationId: host.installationId });
       if (scopes.status === 'unavailable') throw new Error(scopes.reason);
-      for (const scope of scopes.bindings) if (scope.attribution.accountId !== host.accountId) {
+      const foreignScopes = scopes.bindings.filter(scope => scope.attribution.accountId !== host.accountId);
+      await Promise.all(foreignScopes.map(async (scope) => {
         await reconcileWorkflowRequesterCredentialScope({ happyHomeDir: configuration.happyHomeDir,
           serverId: host.serverId, machineId: params.machineId, installationId: host.installationId,
           scopeId: scope.sessionId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal: workerCancellation.signal,
           ...(params.requesterHomeServerIdentityId ? { homeServerIdentityId: params.requesterHomeServerIdentityId } : {}) });
         requesterWakes.set(scope.sessionId, { key: scope.sessionId, scope: { kind: 'exact', id: scope.sessionId }, nextClaimAt: Date.now() });
-      }
+      }));
+    }
+    if (changedRunIds && changedRunIds.length > 0) {
+      for (const runId of changedRunIds) pendingKnownQueuedRunIds.add(runId);
+    } else {
+      hasUnknownQueueDepth = true;
     }
     pendingQueuedWake = true;
     // A prior empty read is superseded by a real recovery edge. Server retry
@@ -1028,6 +1061,11 @@ export function startAutomationWorker(params: {
           requesterWakes.set(key, { key, scope: requesterScope, runId: body.runId, nextClaimAt: Date.now() });
         }
         if (assignmentReadInFlight) assignmentRefreshPending = true;
+        if (typeof body.runId === 'string' && body.runId.length > 0) {
+          pendingKnownQueuedRunIds.add(body.runId);
+        } else {
+          hasUnknownQueueDepth = true;
+        }
         pendingQueuedWake = true;
         scheduleClaimSoon('socket-run-queued');
       }

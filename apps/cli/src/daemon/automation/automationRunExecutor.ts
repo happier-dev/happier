@@ -164,6 +164,20 @@ async function failV3ClaimedRunBeforeStart(params: Readonly<{
   });
 }
 
+export type ExecuteClaimedRunResult = Readonly<{
+  custodySettled: boolean;
+}>;
+
+function isCleanlySettledWorkflowCoordinationResult(result: WorkflowClaimCoordinationResult): boolean {
+  if (!result || typeof result !== 'object') return false;
+  if ('admission' in result && result.admission === 'refused') return true;
+  if ('preInitializationFailure' in result && result.preInitializationFailure) return true;
+  return result.state === 'succeeded'
+    || result.state === 'failed'
+    || result.state === 'waiting_for_review'
+    || result.state === 'paused';
+}
+
 export async function executeClaimedRun(params: {
   machineId: string;
   claimClient: AutomationRunClaimClient;
@@ -180,7 +194,7 @@ export async function executeClaimedRun(params: {
   registerReviewHoldRefresh?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['registerReviewHoldRefresh'];
   acquireMachineStartCapacity?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['acquireMachineStartCapacity'];
   claimed: ClaimableRunPayload;
-}): Promise<void> {
+}): Promise<ExecuteClaimedRunResult> {
   const {
     machineId,
     claimClient,
@@ -215,7 +229,7 @@ export async function executeClaimedRun(params: {
   };
 
   try {
-    if (!isCurrent()) return;
+    if (!isCurrent()) return { custodySettled: false };
     const renewLease = async (onProgress: (progress: AutomationLeaseRenewalProgress) => void, renewalDeadlineAtMs: number, signal: AbortSignal) => await claimClient.heartbeatRun({
       protocol: claimed.protocol,
       runId: claimed.run.id,
@@ -248,7 +262,7 @@ export async function executeClaimedRun(params: {
         });
       },
     });
-    if (!isCurrent()) return;
+    if (!isCurrent()) return { custodySettled: false };
 
     try {
       if (isDirectWorkflowRunClaim(claimed)) {
@@ -267,14 +281,14 @@ export async function executeClaimedRun(params: {
           signal: executionController.signal,
         });
         await settleUninitializedRun(result);
-        return;
+        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
       }
       if (claimed.run.recipeKind === 'action-v1') {
         const encryption = await resolveMatchingAutomationCurrentness({
           signal: executionController.signal, expected: claimed.accountCurrentness,
           resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
         });
-        if (!encryption || !isCurrent()) return;
+        if (!encryption || !isCurrent()) return { custodySettled: false };
         let settlementCurrentness: AutomationAccountCurrentnessWitnessV1 = encryption.witness;
         const fail = async (errorCode: string, errorMessage: string, failureCause?: ActionFailureCauseV1) => {
           if (isCurrent()) await claimClient.failRun({ ...createV3RunFailureSettlement({
@@ -284,7 +298,7 @@ export async function executeClaimedRun(params: {
         const parsed = parseAutomationRunExecutionRecipeV1(claimed.run.executionInputEnvelope);
         if (parsed.kind !== 'available') {
           await fail('invalid_template', 'Automation Action recipe is invalid');
-          return;
+          return { custodySettled: isCurrent() };
         }
         const recipe = parsed.recipe;
         const openedContent = isAvailableE2eeAutomationAccountEncryptionV1(encryption)
@@ -301,22 +315,22 @@ export async function executeClaimedRun(params: {
           cause: claimed.run.cause, accountCurrentness: encryption.witness, runId: claimed.run.id, openedContent });
         if (materialized.kind !== 'available' || materialized.target.kind !== 'contributedAction') {
           await fail('invalid_template', 'Automation Action input is unavailable or invalid');
-          return;
+          return { custodySettled: isCurrent() };
         }
         if (!params.actionExecutor || !claimClient.startRun || !claimClient.succeedRun) {
           await fail('target_unavailable', 'Automation Action executor is unavailable');
-          return;
+          return { custodySettled: isCurrent() };
         }
         const started = await claimClient.startRun({ protocol: 'v3', runId: claimed.run.id,
           machineId, attempt, accountCurrentness: encryption.witness });
-        if (!started || !isCurrent()) return;
+        if (!started || !isCurrent()) return { custodySettled: false };
         settlementCurrentness = started;
         const result = await params.actionExecutor.execute('action.invoke', {
           action: materialized.target.action, input: materialized.target.input,
         }, { surface: 'agent', authority: 'account_automation', signal: executionController.signal,
           actionCaller: { kind: 'automationRun', runId: claimed.run.id,
             automationId: claimed.run.automationId, cause: claimed.run.cause } });
-        if (!isCurrent()) return;
+        if (!isCurrent()) return { custodySettled: false };
         if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
           await fail('approval_required', 'Automation Action requires present-user approval');
         } else if (result.ok) {
@@ -325,7 +339,7 @@ export async function executeClaimedRun(params: {
         } else {
           await fail(result.errorCode, result.error, result.failureCause);
         }
-        return;
+        return { custodySettled: isCurrent() };
       }
       if (claimed.run.recipeKind === 'workflow-v2'
         || (claimed.run.recipeKind === 'legacy' && claimed.run.executionInputEnvelope !== null)) {
@@ -376,7 +390,7 @@ export async function executeClaimedRun(params: {
             errorMessage: `${refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
           });
         }
-        return;
+        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
       }
       // Definitions convert through the Account owner. Already-frozen ordinary
       // predecessor input enters that same Workflow admission owner above;
@@ -387,6 +401,7 @@ export async function executeClaimedRun(params: {
         errorCode: 'invalid_template',
         errorMessage: 'Automation Run requires a Workflow execution recipe',
       });
+      return { custodySettled: isCurrent() };
     } catch (error) {
       // The canonical execution owner retains target outcomes and recovery.
       // A failed dispatch leaves the incumbent lease available for reclaim.
@@ -396,6 +411,7 @@ export async function executeClaimedRun(params: {
           automationId: claimedAutomationId,
         });
       }
+      return { custodySettled: false };
     }
   } finally {
     heartbeat?.stop();

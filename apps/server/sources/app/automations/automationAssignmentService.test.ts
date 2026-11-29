@@ -11,6 +11,7 @@ const dbMocks = vi.hoisted(() => ({
 
 vi.mock("@/storage/db", () => ({
     db: {
+        $queryRaw: vi.fn(async () => []),
         automationAssignment: { findMany: dbMocks.definitionAssignments },
         automationRunAssignment: { findMany: dbMocks.runAssignments },
         automation: { findMany: dbMocks.automations },
@@ -354,6 +355,66 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
             where: { id: { in: ["automation-1"] }, accountId: "account-1" },
         }));
 
+    });
+
+    it("R2-BE-6: omits unused AutomationTrigger joins from both active and frozen daemon assignment queries", async () => {
+        const dueAt = new Date("2026-08-10T12:01:00.000Z");
+        dbMocks.definitionAssignments.mockResolvedValue([{
+            id: "assignment-1",
+            machineId: "machine-1",
+            enabled: true,
+            priority: 0,
+            updatedAt: dueAt,
+            automation: {
+                id: "automation-active",
+                name: "Active",
+                enabled: true,
+                targetType: null,
+                templateCiphertext: "{}",
+                templateVersion: 1,
+                updatedAt: dueAt,
+                runs: [],
+            },
+        }]);
+        dbMocks.runAssignments.mockResolvedValue([{
+            machineId: "machine-1",
+            priority: 0,
+            run: {
+                id: "run-frozen",
+                automationId: "automation-frozen",
+                updatedAt: dueAt,
+                triggerId: null,
+                causeKind: "manual",
+                causeTriggerKind: null,
+                state: "queued",
+                dueAt,
+                leaseExpiresAt: null,
+                executionDispatchState: null,
+            },
+        }]);
+        dbMocks.automations.mockResolvedValue([{
+            id: "automation-frozen",
+            name: "Frozen",
+            enabled: false,
+            targetType: null,
+            templateCiphertext: "{}",
+            templateVersion: 1,
+            updatedAt: dueAt,
+        }]);
+
+        const rows = await listDaemonAssignments({
+            accountId: "account-1",
+            machineId: "machine-1",
+            recipeFeaturePolicy: { workflowsEnabled: true },
+        });
+        expect(rows).toHaveLength(2);
+
+        const activeSelect = dbMocks.definitionAssignments.mock.calls[0]?.[0]?.select?.automation?.select;
+        const frozenSelect = dbMocks.automations.mock.calls[0]?.[0]?.select;
+        expect(activeSelect).toBeDefined();
+        expect(activeSelect).not.toHaveProperty("triggers");
+        expect(frozenSelect).toBeDefined();
+        expect(frozenSelect).not.toHaveProperty("triggers");
     });
 });
 
