@@ -4,9 +4,9 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { makeExternalSessionHistoricalImportLocalId } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
-import { createDeferred, createMachineFixture, createRootLayoutFeaturesResponse, findAllHostTestInstances, flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, findAllHostTestInstances, flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DEFAULT_MEMORY_SETTINGS } from '@happier-dev/protocol/memory/memorySettings';
@@ -54,6 +54,7 @@ function socketBoundaries() {
 }
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { ExternalConversationSearchResults } = await import('./ExternalConversationSearchResults');
 const { resolveExternalSessionBrowseSourceOptions } = await import('@/components/sessions/external/browse/resolveExternalSessionBrowseSourceOptions');
 const { parseToken } = await import('@/utils/auth/parseToken');
@@ -79,14 +80,14 @@ function wasCancelled(requestId: string): boolean {
 let scopeOwner: typeof import('@/sync/domains/scope/activeServerAccountScope');
 let connection: Awaited<ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness').restoreServerAccountForTest>> | undefined;
 
-function projection(contentSearch?: boolean) {
+function projection(contentSearch?: boolean, sourceLabel = 'Codex') {
     return PluginProjectionV2Schema.parse({
         v: 2, generation: 1,
         installedPackagesById: {
             'happier.external-sessions-fixture': { id: 'happier.external-sessions-fixture', displayName: 'Codex', enabled: true, source: { kind: 'bundled', locator: 'happier.external-sessions-fixture' } },
         },
         agentsById: {
-            codex: { id: 'codex', title: 'Codex', externalSessions: {
+            codex: { id: 'codex', title: sourceLabel, externalSessions: {
                 agent: { pluginId: 'happier.external-sessions-fixture', localId: 'codex' }, generation: 1,
                 operations: { listCandidates: true, resolveLinkIdentity: true, pageTranscript: true, readAfterTranscript: true },
                 sources: [{
@@ -202,13 +203,10 @@ describe('activated external conversation results', () => {
             profileScope: { serverId: home.id, accountId: 'account-a' },
             settingsScope: { serverId: home.id, accountId: 'account-a' }, settingsVersion: 1,
             settings: { ...storage.getState().settings, experiments: true, featureToggles: { 'memory.search': true } },
-            machineListByServerId: { [home.id]: [createMachineFixture({ activeAt: Date.now() })] },
-            machineListStatusByServerId: { [home.id]: 'idle' },
         });
-        // A prior case can withdraw this retained Home's transport. Publishing its
-        // fresh fixture inventory must also pass through the presence ingress owner.
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-        observeMachinePresenceForTest({ serverId: home.id, accountId: 'account-a' }, ['machine-1']);
+        await publishMachineInventoryForTest({ serverId: home.id, accountId: 'account-a' }, [
+            createHydratedPlainMachineFixture({ id: 'machine-1', accountId: 'account-a', machine: { activeAt: Date.now() } }),
+        ]);
         clearDaemonMergedProjectionCacheForTests();
     });
     afterEach(async () => {
@@ -389,14 +387,14 @@ describe('activated external conversation results', () => {
     });
 
     it('names the answering speaker by its Agent, never by the source profile that holds the history', async () => {
+        boundary.projection.mockResolvedValue({ supported: true, projection: projection(true, 'Work profile') });
         const screen = await renderScreen(<ExternalConversationSearchResults {...props()} />);
         await flushHookEffects({ cycles: 4, turns: 2 });
         await act(async () => screen.findByTestId('external-conversation-results')!.props.onLayout({ nativeEvent: { layout: { width: 800 } } }));
         await flushHookEffects();
         const preview = screen.findHostByTestId('external-conversation-preview');
-        const speakers = findAllHostTestInstances(screen.root, node => node.children.some(child => child === 'agentInput.agent.codex'));
         expect(preview).not.toBeNull();
-        expect(speakers.length).toBeGreaterThan(0);
+        expect(findAllHostTestInstances(preview!, node => node.children.includes('Codex'))).not.toHaveLength(0);
         expect(screen.getTextContent()).toContain('voiceActivity.format.you');
     });
 
@@ -410,9 +408,9 @@ describe('activated external conversation results', () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const listReads = boundary.list.mock.calls.length;
         const previewReads = boundary.page.mock.calls.length;
-        await act(async () => storage.setState(state => ({ machineListByServerId: {
-            ...state.machineListByServerId, [boundary.serverId]: state.machineListByServerId[boundary.serverId]!.map(machine => ({ ...machine, active: false })),
-        } })));
+        await act(async () => storage.getState().applyMachineActivityUpdates([{ id: input.target.machineId, active: false, activeAt: Date.now() }], {
+            sourceServerId: input.target.serverId, sourceAccountId: input.target.accountId,
+        }));
         await flushHookEffects();
         expect(screen.getTextContent()).toContain('in the full response');
         expect(screen.findHostByTestId('external-conversation-open:hit')).not.toBeNull();
@@ -489,7 +487,8 @@ describe('activated external conversation results', () => {
     });
 
     it('dispatches an exact-source continuation without waiting for another whole-machine source inventory', async () => {
-        const screen = await renderScreen(<ExternalConversationSearchResults {...props()} />);
+        const input = props();
+        const screen = await renderScreen(<ExternalConversationSearchResults {...input} />);
         await flushHookEffects({ cycles: 4, turns: 2 });
         expect(boundary.list).toHaveBeenCalledTimes(1);
         const sourceInventory = createDeferred<{ supported: boolean; projection: ReturnType<typeof projection> }>();
@@ -502,9 +501,9 @@ describe('activated external conversation results', () => {
         try {
             // Keep the real Machine presence fresh while aging only the catalog.
             const { storage } = await import('@/sync/domains/state/storage');
-            await act(async () => storage.setState(state => ({ machineListByServerId: {
-                ...state.machineListByServerId, [boundary.serverId]: state.machineListByServerId[boundary.serverId]!.map(machine => ({ ...machine, activeAt: Date.now() })),
-            } })));
+            await act(async () => storage.getState().applyMachineActivityUpdates([{ id: input.target.machineId, active: true, activeAt: Date.now() }], {
+                sourceServerId: input.target.serverId, sourceAccountId: input.target.accountId,
+            }));
             const startedAt = performance.now();
             await screen.pressByTestIdAsync(`external-conversation-more:${sourceKey()}`);
             await flushHookEffects({ cycles: 4, turns: 2 });
@@ -704,15 +703,12 @@ describe('activated external conversation results', () => {
         const { useServerCredentialAccountScopes } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const foreign = await network.addHome('https://palette-foreign.test', 'account-b');
         homeIdsByUrl.set(foreign.serverUrl, foreign.id);
-        storage.setState({
-            settingsScope: { serverId: boundary.serverId, accountId: 'account-a' },
-            machineListByServerId: {
-                [boundary.serverId]: [createMachineFixture({ active: false, activeAt: Date.now() - 600_000 })],
-                [foreign.id]: [createMachineFixture({ active: true, activeAt: Date.now() })],
-            },
-        });
         const input = props();
         input.query = '  body-only phrase  ';
+        await publishMachineInventoryForTest(input.accountLifetime.scope, [createHydratedPlainMachineFixture({
+            id: input.target.machineId, accountId: input.target.accountId,
+            machine: { active: false, activeAt: Date.now(), presenceProtocolVersion: 1 },
+        })]);
         function ForeignResults() {
             const accountLifetime = useServerCredentialAccountScopes([foreign.id]).get(foreign.id);
             const [admitted, setAdmitted] = React.useState<typeof accountLifetime>();
@@ -720,11 +716,11 @@ describe('activated external conversation results', () => {
             // fixture's scoped census after that admission, as the real runtime does.
             React.useLayoutEffect(() => {
                 if (accountLifetime?.isCurrent()) {
-                    storage.setState(state => ({
-                        machineListByServerId: { ...state.machineListByServerId, [foreign.id]: [createMachineFixture({ active: true, activeAt: Date.now() })] },
-                        machineListStatusByServerId: { ...state.machineListStatusByServerId, [foreign.id]: 'idle' },
-                    }));
-                    setAdmitted(accountLifetime);
+                    void publishMachineInventoryForTest(accountLifetime.scope, [createHydratedPlainMachineFixture({
+                        id: input.target.machineId, accountId: accountLifetime.scope.accountId, machine: { activeAt: Date.now() },
+                    })]).then(() => {
+                        if (accountLifetime.isCurrent()) setAdmitted(accountLifetime);
+                    });
                 }
             }, [accountLifetime]);
             return accountLifetime && admitted === accountLifetime ? <ExternalConversationSearchResults {...input}
