@@ -44,8 +44,8 @@ type OwnedSavedSecretOperation = Readonly<{
     accountId: string;
     scopeKey: string;
     assertCurrent(): Promise<void>;
-    read(): Promise<readonly SavedSecretCatalogResourceInputV1[]>;
-    findOwned(secretId: string, expected?: number): Promise<SavedSecretCatalogResourceInputV1>;
+    read(secretIds?: readonly string[]): Promise<readonly SavedSecretCatalogResourceInputV1[]>;
+    findOwned(secretId: string, expected?: number, resources?: readonly SavedSecretCatalogResourceInputV1[]): Promise<SavedSecretCatalogResourceInputV1>;
     materializer(): SavedSecretMaterializerV1;
 }>;
 function assertMutationSucceeded(result: unknown): unknown {
@@ -69,15 +69,17 @@ async function withOwnedSavedSecretOperation<T>(params: CliOwnedSavedSecretOpera
                 : getActiveAccountSettingsSnapshotLifetimeToken() !== lifetime || getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey) refusal('account_changed');
             if (params.isCredentialCurrent && !await params.isCredentialCurrent()) refusal('account_changed');
         };
-        const read = async () => {
+        const read = async (secretIds?: readonly string[]) => {
             await assertCurrent();
-            const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, refreshCatalog: true,
+            const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
+                ...(secretIds ? { references: secretIds.map(secretId => ({ ref: formatSharedSavedSecretRefV1(secretId), required: false })) }
+                    : { refreshCatalog: true }),
                 operationContext: params.operationContext, signal });
             await assertCurrent();
             return snapshot.savedSecretResources ?? [];
         };
-        const findOwned = async (secretId: string, expected?: number) => {
-            const resource = (await read()).find(resource => resource.resourceId === secretId);
+        const findOwned = async (secretId: string, expected?: number, resources?: readonly SavedSecretCatalogResourceInputV1[]) => {
+            const resource = (resources ?? await read([secretId])).find(resource => resource.resourceId === secretId);
             if (!resource || resource.ownerAccountId !== accountId || resource.relationship === 'recipient') refusal('not_found');
             if (expected !== undefined && resource.revision !== expected) refusal('revision_conflict');
             return resource;
@@ -94,11 +96,10 @@ export type OwnedSavedSecretUpdateForOperationInput = CliOwnedSavedSecretOperati
     resourceId: string; expectedRevision?: number; nextName?: string; nextValue?: string; nextSource?: SavedSecretExternalSourceV1; signal?: AbortSignal;
     executeMutation?(input: SharedSavedSecretUpdateInputV1): Promise<unknown>;
 }>;
-async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, input: OwnedSavedSecretUpdateForOperationInput & Readonly<{
+async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, resource: SavedSecretCatalogResourceInputV1, input: OwnedSavedSecretUpdateForOperationInput & Readonly<{
     executeMutation: NonNullable<OwnedSavedSecretUpdateForOperationInput['executeMutation']>;
 }>) {
-    const { accountId, scopeKey, assertCurrent, findOwned } = owner;
-    const resource = await findOwned(input.resourceId, input.expectedRevision);
+    const { accountId, scopeKey, assertCurrent } = owner;
     const storage = await resolveCliAccountStorageContext({ credentials: input.credentials, signal: input.signal });
     const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
         resourceMode: resource.encryptionMode, accountMode: storage.mode, storedContent: resource.storedContent,
@@ -133,7 +134,7 @@ async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, 
 }
 /** The admitted native credential settler and personal Action share this one resource update owner. */
 export function updateOwnedSavedSecretResourceForOperation(input: OwnedSavedSecretUpdateForOperationInput): Promise<ReturnType<typeof SharedSavedSecretMutationOutputV1Schema.parse>> {
-    return withOwnedSavedSecretOperation(input, input.signal, owner => updateOwnedSavedSecretResource(owner, {
+    return withOwnedSavedSecretOperation(input, input.signal, async owner => updateOwnedSavedSecretResource(owner, await owner.findOwned(input.resourceId, input.expectedRevision), {
         ...input,
         executeMutation: input.executeMutation ?? (async value => {
             // This is the incumbent Home HTTP dependency, below Action admission and approval.
@@ -160,14 +161,16 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
         const { accountId, scopeKey, assertCurrent, read, findOwned, materializer } = owner;
         const captureReferences = async (secretId: string, includeReferenceCensus = false) => {
             const { captureSavedSecretSourcePreparationForOperation } = await import('./hydrateSavedSecretCatalog');
-            const captured = await captureSavedSecretSourcePreparationForOperation({ credentials: params.credentials,
-                expectedScopeKey: scopeKey, operationContext: params.operationContext, signal: context.signal, includeReferenceCensus });
-            const profile = await fetchAccountProfile({ token: params.credentials.token, signal: context.signal });
+            const [captured, profile, response] = await Promise.all([
+                captureSavedSecretSourcePreparationForOperation({ credentials: params.credentials,
+                    expectedScopeKey: scopeKey, operationContext: params.operationContext, signal: context.signal, includeReferenceCensus }),
+                fetchAccountProfile({ token: params.credentials.token, signal: context.signal }),
+                axios.get<unknown>(`${resolveServerHttpBaseUrl()}${CONNECTED_PRESENTATION_ROWS_ROUTE_V1}`, {
+                    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials.token}` },
+                    signal: context.signal, validateStatus: () => true,
+                }),
+            ]);
             if (profile.id !== accountId) refusal('saved_secret_account_lifetime_changed');
-            const response = await axios.get<unknown>(`${resolveServerHttpBaseUrl()}${CONNECTED_PRESENTATION_ROWS_ROUTE_V1}`, {
-                headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials.token}` },
-                signal: context.signal, validateStatus: () => true,
-            });
             if (response.status !== 200) refusal('secret_unavailable');
             const row = ConnectedPresentationRowReadResponseV1Schema.parse(response.data);
             let labelsByKey: Readonly<Record<string, string>> = {};
@@ -288,7 +291,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                         if (opened.status !== 'ready') refusal('secret_unavailable');
                         if (opened.content.v !== 1) refusal('unsupported_source');
                         const nextSource = await store(args.target, opened.content.name, opened.content.value);
-                        const receipt = await updateOwnedSavedSecretResource(owner, { ...params, resourceId: resource.resourceId,
+                        const receipt = await updateOwnedSavedSecretResource(owner, await findOwned(resource.resourceId, resource.revision), { ...params, resourceId: resource.resourceId,
                             expectedRevision: resource.revision, nextSource, signal: context.signal,
                             executeMutation: mutate });
                         results.push({ ...identity, status: 'exported', updatedAt: receipt.revision });
@@ -318,7 +321,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 SharedSavedSecretMutationOutputV1Schema.parse(await mutate(request));
                 return { secretId, secretRef: formatSharedSavedSecretRefV1(secretId) };
             },
-            update: async args => updateOwnedSavedSecretResource(owner, { ...params, resourceId: args.secretId,
+            update: async args => updateOwnedSavedSecretResource(owner, await findOwned(args.secretId, args.expectedUpdatedAt), { ...params, resourceId: args.secretId,
                 expectedRevision: args.expectedUpdatedAt, nextName: args.name, nextValue: args.value, nextSource: args.source, signal: context.signal,
                 executeMutation: mutate,
             }),

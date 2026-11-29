@@ -18,6 +18,8 @@ import { SavedSecretCatalogEntryV1Schema, type SavedSecretResourceMaterialV1 } f
 import { createCliPersonalSavedSecretActionExecute, updateOwnedSavedSecretResourceForOperation } from './personalSavedSecretActionHost';
 import { createInvocationSavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
+import { readSavedSecretCatalogForOperation } from './savedSecretCatalogRead';
+import { prepareSavedSecretResourceCreateForOperation } from './hydrateSavedSecretCatalog';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -54,6 +56,205 @@ vi.mock('axios', async importOriginal => {
 afterEach(() => { vi.mocked(axios.get).mockReset(); vi.mocked(axios.post).mockReset(); vi.mocked(axios.request).mockReset(); vi.unstubAllGlobals(); });
 
 describe('personal Saved Secret key rotation', () => {
+    function finiteFixture(mode: 'plain' | 'e2ee' = 'plain') {
+        const accountId = 'secret-owner';
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const keys = tweetnacl.box.keyPair();
+        const credentials = { token, encryption: mode === 'plain' ? null
+            : { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey } };
+        const fingerprint = mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode, material: credentials.encryption!,
+                dataKeyPublicKey: keys.publicKey }).contentPublicKeyFingerprint);
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
+            serverHttpBaseUrl: 'https://finite.example.test', isCurrent: async () => true,
+            snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
+                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [] } });
+        const resources = Array.from({ length: 20 }, (_, index): SavedSecretResourceMaterialV1 => ({
+            resourceId: `item-${index}`, encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'Fixture', kind: 'apiKey', value: 'synthetic-fixture' } },
+            entry: SavedSecretCatalogEntryV1Schema.parse({ ref: formatSharedSavedSecretRefV1(`item-${index}`),
+                source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId, name: 'Fixture', kind: 'apiKey',
+                revision: 7, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
+        }));
+        if (mode === 'e2ee') {
+            for (const resource of resources) {
+                if (!('resourceId' in resource)) continue;
+                const created = prepareSavedSecretResourceCreateForOperation({ credentials, accountId, accountMode: mode,
+                    resourceId: resource.resourceId, displayName: 'Fixture', kind: 'apiKey', value: 'synthetic-fixture' });
+                const envelope = created.keyEnvelopes[0]!;
+                Object.assign(resource, { encryptionMode: mode, storedContent: created.storedContent,
+                    recipientEnvelope: { encryptedDataKey: envelope.encryptedDataKey,
+                        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
+            }
+        }
+        const reads: (readonly string[] | undefined)[] = [];
+        const started = new Set<string>();
+        let releaseSource: (() => void) | undefined;
+        let sourcePending: Promise<void> | undefined;
+        let profileAccountId = accountId;
+        let presentationInvalid = false;
+        vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} })));
+        vi.mocked(axios.get).mockImplementation(async (url, config) => {
+            const path = new URL(String(url)).pathname;
+            started.add(path);
+            if (path.endsWith('/resources/materials')) {
+                const selected = config?.params?.resourceIds as string[] | undefined;
+                reads.push(selected);
+                return { status: 200, data: { resources: resources.filter(row => 'resourceId' in row && (!selected || selected.includes(row.resourceId))) } };
+            }
+            if (path === '/v1/account/profile') return { status: 200, data: AccountProfileSchema.parse({ id: profileAccountId }) };
+            if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) return { status: 200, data: presentationInvalid
+                ? { status: 'present', revision: 1, content: { t: 'encrypted', c: 'invalid-fixture' } } : { status: 'absent' } };
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+            if (path.endsWith('/currentness')) return { status: 200, data: { mode, version: 1, settingsVersion: 0,
+                signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, updatedAt: 1,
+                recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
+            if (path === '/v2/account/settings') {
+                await sourcePending;
+                return { status: 200, data: { version: 0, content: { t: 'plain', v: {} } } };
+            }
+            if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+            if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,
+                complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
+            if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 1 } };
+            if (path === PROFILE_TRANSFER_ROUTE_V1 || path.startsWith('/v1/account/')) return { status: 200, data: { status: 'absent' } };
+            throw new Error('Unexpected fixture boundary');
+        });
+        return { credentials, operationContext, resources, reads, started,
+            holdSource() { sourcePending = new Promise<void>(resolve => { releaseSource = resolve; }); },
+            releaseSource() { releaseSource?.(); },
+            mismatchProfile() { profileAccountId = 'other-account'; },
+            invalidatePresentation() { presentationInvalid = true; },
+        };
+    }
+    it('reads each selected export resource at acquisition and settlement and preserves per-item refusals', async () => {
+        const fixture = finiteFixture();
+        const foreign = fixture.resources[3]!;
+        if ('resourceId' in foreign) foreign.entry = { ...foreign.entry, ownerAccountId: 'another-person', relationship: 'recipient' };
+        let writes = 0;
+        const source = await createSecretSourceHostFixture({ runtime: {
+            async acquire() { return { ok: true, value: 'synthetic-fixture' }; },
+            async store(input) { writes += 1; return { ok: true, account: input.account, reference: 'fixture://stored' }; },
+        } });
+        const revisions: number[] = [];
+        try {
+            const execute = createCliPersonalSavedSecretActionExecute({ ...fixture,
+                operationContext: createInvocationSavedSecretOperationContextV1({ credentials: fixture.credentials,
+                    snapshot: fixture.operationContext.readSnapshot()!, serverHttpBaseUrl: 'https://finite.example.test',
+                    isCurrent: async () => true, secretSources: source.host }),
+                home: async ({ input }) => {
+                    const request = SharedSavedSecretUpdateInputV1Schema.parse(input);
+                    revisions.push(request.expectedRevision);
+                    return request.resourceId === 'item-2'
+                        ? { ok: false, errorCode: 'revision_conflict', error: 'revision_conflict' }
+                        : { resourceId: request.resourceId, revision: 8 };
+                } });
+            const selected = [0, 1, 2, 3, 4].map(index => ({ secretId: `item-${index}`, expectedUpdatedAt: index === 4 ? 6 : 7 }));
+            const result = await execute({ actionId: 'secrets.export', input: { secrets: selected,
+                target: { contribution: source.contribution, account: 'fixture', vaultId: 'vault' } }, context: { surface: 'cli' } });
+            expect(result).toMatchObject({ results: [{ status: 'exported' }, { status: 'exported' },
+                { status: 'failed', code: 'revision_conflict' }, { status: 'failed', code: 'not_found' },
+                { status: 'failed', code: 'revision_conflict' }] });
+            expect(writes).toBe(3);
+            expect(revisions).toEqual([7, 7, 7]);
+            // Option A preserves fresh acquisition/settlement while keeping both reads resource-scoped.
+            expect(fixture.reads).toEqual([['item-0'], ['item-0'], ['item-1'], ['item-1'],
+                ['item-2'], ['item-2'], ['item-3'], ['item-4']]);
+        } finally { await source.dispose(); }
+    });
+    it('exports both E2EE items when native store refreshes and zeroes the operation catalog keys (K1)', async () => {
+        const fixture = finiteFixture('e2ee');
+        let writes = 0;
+        let retiredKey: Uint8Array | undefined;
+        const source = await createSecretSourceHostFixture({ runtime: {
+            async store(input) {
+                writes += 1;
+                if (writes === 1) {
+                    retiredKey = operationContext.readSnapshot()?.savedSecretResources?.[0]?.resourceDataKey ?? undefined;
+                    expect(retiredKey?.some(byte => byte !== 0)).toBe(true);
+                    await readSavedSecretCatalogForOperation({ operationContext, refreshCatalog: true,
+                        expectedScopeKey: resolveAccountSettingsScopeKeyForToken(fixture.credentials.token) });
+                    expect(retiredKey?.every(byte => byte === 0)).toBe(true);
+                }
+                return { ok: true, account: input.account, reference: 'fixture://stored' };
+            },
+        } });
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: fixture.credentials,
+            snapshot: fixture.operationContext.readSnapshot()!, serverHttpBaseUrl: 'https://finite.example.test',
+            isCurrent: async () => true, secretSources: source.host });
+        try {
+            const execute = createCliPersonalSavedSecretActionExecute({ ...fixture, operationContext,
+                home: async ({ input }) => {
+                    const request = SharedSavedSecretUpdateInputV1Schema.parse(input);
+                    return { resourceId: request.resourceId, revision: 8 };
+                } });
+            const result = await execute({ actionId: 'secrets.export', input: {
+                secrets: [0, 1].map(index => ({ secretId: `item-${index}`, expectedUpdatedAt: 7 })),
+                target: { contribution: source.contribution, account: 'fixture', vaultId: 'vault' } }, context: { surface: 'cli' } });
+            expect(retiredKey).toBeDefined();
+            expect(retiredKey!.every(byte => byte === 0)).toBe(true);
+            expect(result).toMatchObject({ results: [{ status: 'exported' }, { status: 'exported' }] });
+            expect(writes).toBe(2);
+        } finally { await source.dispose(); }
+    });
+    it('writes once and refuses the repeated revision before a second native write (K2)', async () => {
+        const fixture = finiteFixture();
+        let writes = 0;
+        const source = await createSecretSourceHostFixture({ runtime: {
+            async store(input) { writes += 1; return { ok: true, account: input.account, reference: 'fixture://stored' }; },
+        } });
+        try {
+            const execute = createCliPersonalSavedSecretActionExecute({ ...fixture,
+                operationContext: createInvocationSavedSecretOperationContextV1({ credentials: fixture.credentials,
+                    snapshot: fixture.operationContext.readSnapshot()!, serverHttpBaseUrl: 'https://finite.example.test',
+                    isCurrent: async () => true, secretSources: source.host }),
+                home: async ({ input }) => {
+                    const request = SharedSavedSecretUpdateInputV1Schema.parse(input);
+                    const resource = fixture.resources.find(row => 'resourceId' in row && row.resourceId === request.resourceId)!;
+                    resource.entry = { ...resource.entry, revision: 8 };
+                    return { resourceId: request.resourceId, revision: 8 };
+                } });
+            const result = await execute({ actionId: 'secrets.export', input: {
+                secrets: [{ secretId: 'item-0', expectedUpdatedAt: 7 }, { secretId: 'item-0', expectedUpdatedAt: 7 }],
+                target: { contribution: source.contribution, account: 'fixture', vaultId: 'vault' } }, context: { surface: 'cli' } });
+            expect(writes).toBe(1);
+            expect(result).toMatchObject({ results: [{ status: 'exported' }, { status: 'failed', code: 'revision_conflict' }] });
+        } finally { await source.dispose(); }
+    });
+    it('reads only one selected resource for update and refuses a stale expected revision before mutation', async () => {
+        const fixture = finiteFixture();
+        const home = vi.fn(async () => ({ resourceId: 'item-1', revision: 8 }));
+        const execute = createCliPersonalSavedSecretActionExecute({ ...fixture, home });
+        await expect(execute({ actionId: 'secrets.update', input: { secretId: 'item-1', expectedUpdatedAt: 6, name: 'Renamed' },
+            context: { surface: 'cli' } })).resolves.toMatchObject({ ok: false, errorCode: 'revision_conflict' });
+        expect(home).not.toHaveBeenCalled();
+        expect(fixture.reads).toEqual([['item-1']]);
+        await expect(execute({ actionId: 'secrets.update', input: { secretId: 'item-1', expectedUpdatedAt: 7, name: 'Renamed' },
+            context: { surface: 'cli' } })).resolves.toMatchObject({ secretId: 'item-1', updatedAt: 8 });
+        expect(fixture.reads).toEqual([['item-1'], ['item-1']]);
+    });
+    it('starts profile and presentation reads while source capture is pending', async () => {
+        const fixture = finiteFixture();
+        fixture.holdSource();
+        const execute = createCliPersonalSavedSecretActionExecute({ ...fixture, home: async () => { throw new Error('No mutation'); } });
+        const pending = execute({ actionId: 'secrets.usedBy', input: { ref: formatSharedSavedSecretRefV1('item-1') }, context: { surface: 'cli' } });
+        try {
+            await vi.waitFor(() => expect(fixture.started.has('/v2/account/settings')).toBe(true));
+            expect(fixture.started.has('/v1/account/profile')).toBe(true);
+            expect(fixture.started.has(CONNECTED_PRESENTATION_ROWS_ROUTE_V1)).toBe(true);
+        } finally { fixture.releaseSource(); await pending; }
+    });
+    it.each(['account', 'encryption'] as const)('refuses reference capture on %s mismatch without mutation', async kind => {
+        const fixture = finiteFixture();
+        if (kind === 'account') fixture.mismatchProfile(); else fixture.invalidatePresentation();
+        const home = vi.fn(async () => ({}));
+        const execute = createCliPersonalSavedSecretActionExecute({ ...fixture, home });
+        await expect(execute({ actionId: 'secrets.usedBy', input: { ref: formatSharedSavedSecretRefV1('item-1') }, context: { surface: 'cli' } }))
+            .resolves.toMatchObject({ ok: false, errorCode: kind === 'account' ? 'saved_secret_account_lifetime_changed' : 'secret_unavailable' });
+        expect(home).not.toHaveBeenCalled();
+    });
+
     it.each((['plain', 'e2ee'] as const).flatMap(mode =>
         (['unrelated', 'source', 'snapshot', 'unavailable', ...(mode === 'e2ee' ? ['unavailable-with-snapshot' as const] : [])] as const).map(target => ({ mode, target }))))(
         'deletes using the actual opaque Preset census: $mode $target', async ({ mode, target }) => {
