@@ -104,8 +104,8 @@ async function readUnacceptedDiscussionInputsInTx(tx: Tx, addresses: readonly Di
     const byLocalId = new Map(addresses.map(address => [deriveDiscussionFollowInputLocalIdV1(address), address]));
     if (!byLocalId.size) return new Set();
     const select = { localId: true, inputAdmissionReceipt: true } as const;
-    // Each address contributes at most one Session and one local-id binding.
-    for (const chunk of portableQueryChunks({ values: [...byLocalId.values()], bindingsPerValue: 2 })) {
+    // Each address contributes up to two identity bindings, in addition to Prisma's OFFSET bind.
+    for (const chunk of portableQueryChunks({ values: [...byLocalId.values()], bindingsPerValue: 2, fixedBindings: 1 })) {
         const where = { sessionId: { in: [...new Set(chunk.map(address => address.participantSessionId))] },
             localId: { in: chunk.map(deriveDiscussionFollowInputLocalIdV1) } };
         const settled = await Promise.all([tx.sessionPendingMessage.findMany({ where, select }), tx.sessionMessage.findMany({ where, select })]);
@@ -121,8 +121,8 @@ async function readUnacceptedDiscussionInputsInTx(tx: Tx, addresses: readonly Di
 export async function readPendingDiscussionFollowInputsInTx(tx: Tx, addresses: readonly DiscussionAddressingV1[]): Promise<Set<string>> {
     if (!addresses.length) return new Set();
     const frontier = new Map<string, number>();
-    // Two identity bindings per address and the fixed relation predicate.
-    for (const chunk of portableQueryChunks({ values: addresses, bindingsPerValue: 2, fixedBindings: 1 })) {
+    // Two identity bindings per address, plus relation and Prisma's OFFSET.
+    for (const chunk of portableQueryChunks({ values: addresses, bindingsPerValue: 2, fixedBindings: 2 })) {
         const edges = await tx.sessionFollowEdge.findMany({ where: {
             destinationSessionId: { in: [...new Set(chunk.map(address => address.participantSessionId))] },
             sourceDiscussionId: { in: [...new Set(chunk.map(address => address.discussionId))] }, relation: 'follower',

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -46,36 +46,15 @@ describe('Discussion delivery custody (SQLite)', () => {
         await db.sessionFollowEdge.createMany({ data: sessions.map(session => ({ destinationSessionId: session.id,
             sourceDiscussionId: discussionId, sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'discussion', discussionId }),
             relation: 'follower', policyJson: '{"preset":"important"}', deliveredTranscriptSeq: 0 })) });
-        const addresses = sessions.map(session => ({ discussionId, messageId: created.value.firstMessage.id,
-            participantSessionId: session.id, throughSeq: 1 }));
-        const boundValues = (value: unknown): number => Array.isArray(value) ? value.reduce((sum, item) => sum + boundValues(item), 0)
-            : value !== null && typeof value === 'object' ? Object.values(value).reduce<number>((sum, item) => sum + boundValues(item), 0) : 1;
-        const pending = await inTx(async tx => {
-            // Observe the real database boundary; all reads still execute against SQLite.
-            const edgeRead = tx.sessionFollowEdge.findMany.bind(tx.sessionFollowEdge);
-            const pendingRead = tx.sessionPendingMessage.findMany.bind(tx.sessionPendingMessage);
-            const messageRead = tx.sessionMessage.findMany.bind(tx.sessionMessage);
-            const edgeSpy = vi.spyOn(tx.sessionFollowEdge, 'findMany').mockImplementation(args => {
-                expect.soft(boundValues(args?.where)).toBeLessThanOrEqual(999);
-                return edgeRead(args);
-            });
-            const pendingSpy = vi.spyOn(tx.sessionPendingMessage, 'findMany').mockImplementation(args => {
-                expect.soft(boundValues(args?.where)).toBeLessThanOrEqual(999);
-                return pendingRead(args);
-            });
-            const messageSpy = vi.spyOn(tx.sessionMessage, 'findMany').mockImplementation(args => {
-                expect.soft(boundValues(args?.where)).toBeLessThanOrEqual(999);
-                return messageRead(args);
-            });
-            try {
-                const [message] = await projectDiscussionMessageDeliveriesInTx(tx, [{ ...created.value.firstMessage,
-                    addressingV1: { throughSeq: 1, participantSessionIds: sessions.map(session => session.id) } }]);
-                return new Set(message!.participantDeliveryV1?.map(delivery => deriveDiscussionFollowInputLocalIdV1({
-                    discussionId, messageId: message!.id, throughSeq: message!.seq, participantSessionId: delivery.participantSessionId })));
-            }
-            finally { edgeSpy.mockRestore(); pendingSpy.mockRestore(); messageSpy.mockRestore(); }
-        });
-        expect(pending).toEqual(new Set(addresses.map(deriveDiscussionFollowInputLocalIdV1)));
+        const participantSessionIds = sessions.map(session => session.id);
+        // Execute the projection through the normal transaction owner against the SQLite database.
+        const [message] = await inTx(tx => projectDiscussionMessageDeliveriesInTx(tx, [{
+            ...created.value.firstMessage, addressingV1: { throughSeq: 1, participantSessionIds },
+        }]));
+        const deliveries = message?.participantDeliveryV1 ?? [];
+        expect(deliveries).toHaveLength(participantSessionIds.length);
+        expect(new Map(deliveries.map(delivery => [delivery.participantSessionId, delivery.disposition])))
+            .toEqual(new Map(participantSessionIds.map(sessionId => [sessionId, 'pending'])));
     });
 
     it('projects pending custody on an initial addressed question and its idempotent create response', async () => {

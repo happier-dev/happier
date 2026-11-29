@@ -53,8 +53,9 @@ const replyKey = (key: ReplyKey) => JSON.stringify([key.sessionId, key.localId])
 async function readOriginals(tx: Tx, keys: readonly ReplyKey[]): Promise<ReadonlyMap<string, Original>> {
     const originals = new Map<string, Original>();
     const unique = [...new Map(keys.map(key => [replyKey(key), key])).values()];
-    for (const chunk of portableQueryChunks({ values: unique, bindingsPerValue: 2 })) {
-        const where = { OR: chunk.map(({ sessionId, localId }) => ({ sessionId, localId })) };
+    for (const chunk of portableQueryChunks({ values: unique, bindingsPerValue: 2, fixedBindings: 1 })) {
+        const where = { sessionId: { in: [...new Set(chunk.map(key => key.sessionId))] },
+            localId: { in: [...new Set(chunk.map(key => key.localId))] } };
         const [pendingRows, messages] = await Promise.all([
             tx.sessionPendingMessage.findMany({ where, select: { ...selection, sessionId: true, localId: true } }),
             tx.sessionMessage.findMany({ where, select: { ...selection, sessionId: true, localId: true, sidechainId: true, seq: true } }),

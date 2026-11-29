@@ -165,15 +165,19 @@ export async function readHeldDiscussionPendingInputsInTx(tx: Tx, addresses: rea
     if (!addresses.length) return new Set();
     const byLocalId = new Map(addresses.map(address => [deriveDiscussionFollowInputLocalIdV1(address), address]));
     const held = new Set<string>();
-    for (const chunk of portableQueryChunks({ values: [...byLocalId], bindingsPerValue: 2, fixedBindings: 3 })) {
+    // Each address binds two IDs. The three custody filters and Prisma's OFFSET bind are fixed.
+    for (const chunk of portableQueryChunks({ values: [...byLocalId], bindingsPerValue: 2, fixedBindings: 4 })) {
         const rows = await tx.sessionPendingMessage.findMany({ where: { status: 'queued', deliveryState: 'blocked',
-            deliveryBlockedReason: 'session_input_target_unavailable', OR: chunk.map(([localId, address]) => ({ localId, sessionId: address.participantSessionId })) },
+            deliveryBlockedReason: 'session_input_target_unavailable',
+            localId: { in: chunk.map(([localId]) => localId) },
+            sessionId: { in: [...new Set(chunk.map(([, address]) => address.participantSessionId))] } },
             select: { localId: true, sessionId: true, inputAdmissionReceipt: true, replyProgress: true } });
         for (const row of rows) {
             const address = byLocalId.get(row.localId);
+            if (!address || row.sessionId !== address.participantSessionId) continue;
             const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(row.inputAdmissionReceipt);
             const progress = createStoredReadSchema(SessionMessageReplyProgressV1Schema).safeParse(row.replyProgress);
-            if (address && row.sessionId === address.participantSessionId && receipt.success && receipt.data.issuer === 'authenticatedMachine'
+            if (receipt.success && receipt.data.issuer === 'authenticatedMachine'
                 && receipt.data.admittedTarget?.sessionId === address.participantSessionId && isDeepStrictEqual(receipt.data.discussionAddressing, address)
                 && progress.success && progress.data.disposition !== 'released' && isDeepStrictEqual(progress.data.discussion, address)) held.add(row.localId);
         }
