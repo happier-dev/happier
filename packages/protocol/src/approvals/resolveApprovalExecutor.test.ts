@@ -573,6 +573,37 @@ describe('resolveApprovalExecutor', () => {
     expect(resolveApprovalExecutor(request)).toEqual({ kind: 'unavailable', reason: 'legacy_request' });
   });
 
+  it('routes blocking installed-policy managed controls to the retained controller daemon instead of a live CLI room', () => {
+    for (const [actionId, actionArgs] of [
+      ['machines.managed.power.set', { homeId: 'home', managedId: 'guest', intent: 'start', when: 'now', expectedRevision: 1 }],
+      ['machines.managed.delete', { homeId: 'home', managedId: 'guest', intent: 'delete', when: 'now', expectedRevision: 1, reviewedDependencies: true }],
+    ] as const) {
+      const base = requestFor(actionId, actionArgs, 'cli');
+      const policy = ApprovalRequestV2Schema.parse({
+        ...base,
+        deciderRequirement: 'person',
+        approval: { flow: 'blocking', result: 'required' },
+        executionOriginV1: {
+          ...base.executionOriginV1,
+          authority: 'account_automation',
+          caller: { kind: 'host' },
+          machineId: 'retained-controller',
+          target: { kind: 'machine', machineId: 'retained-controller' },
+        },
+      });
+      const expected = { kind: 'live_invocation', daemonMachineId: 'retained-controller' } as const;
+      expect(resolveApprovalExecutor(policy)).toEqual(expected);
+      expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(projectApprovalRequestForPublicRead(policy))))
+        .toEqual(expected);
+      // Present-user terminal blocking requests without a retained policy authority keep live CLI routing.
+      const terminal = ApprovalRequestV2Schema.parse({
+        ...policy,
+        executionOriginV1: { ...policy.executionOriginV1, authority: 'present_user' },
+      });
+      expect(resolveApprovalExecutor(terminal)).toEqual({ kind: 'live_invocation' });
+    }
+  });
+
   it('routes contributed approvals by captured placement and preserves their private live input', () => {
     const request = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open',
       createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'system' }, requestedSurface: 'plugin',

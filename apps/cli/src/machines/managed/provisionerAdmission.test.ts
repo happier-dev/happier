@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createActionExecutor } from '@happier-dev/protocol';
+import {
+  ApprovalRequestV2Schema,
+  createActionExecutor,
+  createBlockingApprovalCoordinator,
+  type ApprovalRequestV2,
+} from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions';
 import { prepareCliManagedProvisionerAdmission } from './provisionerAdmission';
 import { ManagedGetOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -50,6 +55,26 @@ it('admits an accepted-input Start without feeding the opened E2EE Machine to th
     presetContent: { content: { t: 'encrypted', c: Buffer.alloc(48).toString('base64') }, recipientEnvelope: null } });
   const signal = new AbortController().signal;
   const runApproved = vi.fn(async () => machine);
+  const coordinator = createBlockingApprovalCoordinator();
+  let stored: ApprovalRequestV2 | undefined;
+  const published = Promise.withResolvers<string>();
+  const approvalDeps = {
+    isApprovalExecutionOriginCurrent: async () => true,
+    approvalsCreate: async ({ request }: { request: unknown }) => {
+      stored = ApprovalRequestV2Schema.parse(request);
+      published.resolve('opaque-start-ask');
+      return { artifactId: 'opaque-start-ask' };
+    },
+    approvalsGet: async () => stored ?? null,
+    approvalsUpdate: async ({ request }: { request: unknown }) => {
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { ok: true as const };
+    },
+    approvalsWaitForDecision: (args: Parameters<typeof coordinator.waitForDecision>[0]) =>
+      coordinator.waitForDecision({ ...args, readRequest: async () => stored ?? null }),
+    approvalsResolveBlockingDecision: (args: Parameters<typeof coordinator.resolveBlockingDecision>[0]) =>
+      coordinator.resolveBlockingDecision(args),
+  };
   const policy: Parameters<typeof executeManagedMachinePolicyAction<typeof machine>>[0] & {
     reviewedMachineRead: typeof reviewedMachineRead;
   } = {
@@ -57,15 +82,27 @@ it('admits an accepted-input Start without feeding the opened E2EE Machine to th
     purpose: { kind: 'accepted-input-start', target: { homeId: 'home', managedId: 'managed', controller,
       enrolledMachineId: 'guest', expectedIntentRevision: 2, reason: 'admitted-work', origin: { kind: 'session-input',
         session: { homeId: 'home', sessionId: 'session' }, pendingRequestId: 'send', requestedAt: 123 } } },
-    context: { surface: 'cli', signal, operationAcceptance: { operationId: 'operation', accept() {} },
+    context: { surface: 'cli', signal, runtimeAccountId: 'owner', serverIdentityId: 'home',
+      operationAcceptance: { operationId: 'operation', accept() {} },
       operationOwnerUpdate: { update() {} }, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
         approvalWaivedSurfaces: { 'machines.managed.power.set': ['cli'] } }) },
-    createExecutor: overrides => createActionExecutor({ ...overrides,
+    createExecutor: overrides => createActionExecutor({ ...approvalDeps, ...overrides,
       prepareHostReviewedChildren: request => prepareCliManagedProvisionerAdmission(request, {
         serverUrl: 'https://home.example', managedMachineAction: overrides.managedMachineAction,
       }),
     }),
   };
-  await expect(executeManagedMachinePolicyAction(policy)).resolves.toBe(machine);
-  expect(runApproved).toHaveBeenCalledOnce();
+  const pending = executeManagedMachinePolicyAction(policy);
+  try {
+    const artifactId = await published.promise;
+    expect(stored).toMatchObject({ deciderRequirement: 'person' });
+    await createActionExecutor(approvalDeps).execute('approval.request.decide',
+      { artifactId, decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home',
+        actionCaller: { kind: 'host' } });
+    await expect(pending).resolves.toBe(machine);
+    expect(runApproved).toHaveBeenCalledOnce();
+  } finally {
+    coordinator.dispose();
+  }
 });

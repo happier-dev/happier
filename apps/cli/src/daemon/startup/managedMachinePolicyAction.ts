@@ -50,6 +50,8 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
         && !context.externalActionExecutionAuthorization && !context.externalActionCredential
         ? deriveManagedStartApprovalRequestIdV1(actionInput)
         : context.actionRequestId;
+    const externalActionTarget = context.externalActionTarget
+        ?? (machine.controller ? { kind: 'machine' as const, machineId: machine.controller.machineId } : undefined);
     let settledMachine: Machine | undefined;
     let approvedFailure: Readonly<{ error: unknown }> | undefined;
     const result = await input.createExecutor({
@@ -72,7 +74,8 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
             return { kind: 'accepted', managedId: settledMachine.id, intentRevision: settledMachine.intentRevision, operation: { operationId } };
         },
     }).execute(actionId, actionInput, { ...context, actionRequestId, authority: 'account_automation',
-        actionCaller: { kind: 'host' }, serverId: input.serverId });
+        actionCaller: { kind: 'host' }, serverId: input.serverId, approvalDeciderRequirement: 'person',
+        ...(externalActionTarget ? { externalActionTarget } : {}) });
     if (!result.ok) {
         if (approvedFailure) throw approvedFailure.error;
         throw Object.assign(new Error(result.error), { code: result.errorCode, actionFailure: result });

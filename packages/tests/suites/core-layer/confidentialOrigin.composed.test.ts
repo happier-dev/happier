@@ -563,10 +563,11 @@ it('settles installed-policy Start when its terminal origin disconnects', async 
       lifetime.abort();
       await pending;
       const original = ApprovalRequestV2Schema.parse(await f.store.approvalsGet({ artifactId }));
-      expect(original).toMatchObject({ status: 'open', approval: { flow: 'blocking' },
+      expect(original).toMatchObject({ status: 'open', deciderRequirement: 'person', approval: { flow: 'blocking' },
         executionOriginV1: { caller: { kind: 'host' }, surface: 'cli',
+          target: { kind: 'machine', machineId: controller.machineId },
           requestId: deriveManagedStartApprovalRequestIdV1({ ...machine, managedId: machine.id, expectedRevision: 1 }) } });
-      expect(resolveApprovalExecutor(original)).toEqual({ kind: 'live_invocation' });
+      expect(resolveApprovalExecutor(original)).toEqual({ kind: 'live_invocation', daemonMachineId: controller.machineId });
       const otherAccount = await server.createHome({ configureHttp: () => {} });
       try {
         const otherStore = createCliApprovalsArtifactStore({
@@ -586,16 +587,19 @@ it('settles installed-policy Start when its terminal origin disconnects', async 
           token: f.credentials.token, serverUrl: f.serverUrl,
         }),
       });
+      expect(await deciding.execute('approval.request.decide', { artifactId, decision: 'approve' },
+        { ...f.context, surface: 'rpc', authority: 'account_automation', actionRequestId: 'automation-decision' }))
+        .toMatchObject({ ok: false, errorCode: 'present_user_required' });
       const decide = () => deciding.execute('approval.request.decide', { artifactId, decision: 'approve' },
         { ...f.context, surface: 'ui', authority: 'present_user', actionRequestId: 'app-decision' });
       await decide();
       const settled = ApprovalRequestV2Schema.parse(await f.store.approvalsGet({ artifactId }));
       expect(settled).toMatchObject({ status: 'failed', decision: { kind: 'approve' },
         execution: { ok: false, effectAttempted: false, errorCode: 'approval_origin_unavailable',
-          failureCause: { phase: 'approval.origin.decide', errorCode: 'target_unavailable', nativeErrorReason: 'unregistered' } } });
+          details: { reason: 'live_invocation_unavailable' } } });
       await decide();
       expect(ApprovalRequestV2Schema.parse(await f.store.approvalsGet({ artifactId }))).toEqual(settled);
-      expect(routes).toBe(1);
+      expect(routes).toBe(0);
       expect(startNative).not.toHaveBeenCalled();
     });
   } finally {
