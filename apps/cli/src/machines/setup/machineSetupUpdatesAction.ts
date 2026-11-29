@@ -91,10 +91,17 @@ export function createMachineSetupUpdatesAction(params: Readonly<{
       let nativeStarted = false;
       try {
         const reviewed = readMachineSetupEffectPlanV1(input.plan);
-        const planned = await prepareMachineSetupUpdatesPlanV1({ machineId: params.machineId, scope: input.scope, signal: cancellationSignal,
-          ...(reviewed?.basis.kind === 'updates' && reviewed.basis.hold ? { hold: reviewed.basis.hold } : {}) });
+        // A standalone hold already names the exact package and native manager.
+        // Recheck that operand here and publish the full update census after settlement.
+        const planned = reviewed?.basis.kind === 'updates' && reviewed.basis.hold
+          ? { plan: await checkMachineSetupEffectPlan({
+            basis: { ...reviewed.basis, machineId: params.machineId, scope: input.scope },
+            steps: reviewed.steps,
+            backend: createMachineSetupNativeBackend({ signal: cancellationSignal }),
+          }) }
+          : await prepareMachineSetupUpdatesPlanV1({ machineId: params.machineId, scope: input.scope, signal: cancellationSignal });
         if (cancellationSignal.aborted) return fail('cancelled');
-        if (!planned.plan) return fail(planned.observation.reason ?? 'required_fact_unavailable');
+        if (!planned.plan) return fail(planned.observation?.reason ?? 'required_fact_unavailable');
         if (!reviewed || reviewed.planDigest !== planned.plan.planDigest) return fail('plan_changed');
         const isActive = async () => !cancellationSignal.aborted;
         const administrator = params.apiMachine.captureMachineAdminAccess();

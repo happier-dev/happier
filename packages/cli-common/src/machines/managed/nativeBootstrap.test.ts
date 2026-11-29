@@ -170,6 +170,7 @@ describe('Session holder bootstrap in a managed guest', () => {
         const { spawn } = await import('node:child_process');
         const home = await mkdtemp(join(tmpdir(), 'holder-guest-'));
         const puts: string[] = [];
+        let placementCommands = 0;
         let tamperUpload = false;
         const io: ManagedNativeBootstrapIO = {
             putFile: async ({ path, bytes }) => {
@@ -179,6 +180,7 @@ describe('Session holder bootstrap in a managed guest', () => {
             exec: ({ command }) => command.startsWith('uname')
                 ? Promise.resolve({ status: 0, stdout: `${os === 'darwin' ? 'Darwin' : 'Linux'}\nx86_64\n${home}\n`, stderr: '' })
                 : new Promise((resolve, reject) => {
+                placementCommands++;
                 const child = spawn('sh', ['-c', command], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
                 let stdout = ''; let stderr = '';
                 child.stdout.on('data', (chunk: Buffer) => { stdout += chunk; });
@@ -187,7 +189,7 @@ describe('Session holder bootstrap in a managed guest', () => {
                 child.once('close', status => resolve({ status: status ?? 1, stdout, stderr }));
             }),
         };
-        return { home, io, puts, tamper: () => { tamperUpload = true; }, dispose: () => rm(home, { recursive: true, force: true }) };
+        return { home, io, puts, placementCommands: () => placementCommands, tamper: () => { tamperUpload = true; }, dispose: () => rm(home, { recursive: true, force: true }) };
     }
     const artifact = (text: string) => ({ bytes: new TextEncoder().encode(text), sha256: createHash('sha256').update(text).digest('hex') });
     const artifacts = { holder: artifact('#!/bin/sh\necho holder\n'), helper: artifact('#!/bin/sh\necho helper\n') };
@@ -201,10 +203,13 @@ describe('Session holder bootstrap in a managed guest', () => {
             expect(placed.helperPath).toBe(`${g.home}/.happier/holder/0.3.0-test/happier-process-custody`);
             expect(placed.socketDirectory).toBe(`${g.home}/.happier/holder/run`);
             expect(g.puts).toHaveLength(2);
+            const coldOperations = g.placementCommands() + g.puts.length;
             const run = await g.io.exec({ command: `"${placed.holderPath}"; stat -c %a "${placed.socketDirectory}"` });
             expect(run.stdout).toBe('holder\n700\n');
+            const beforeWarm = g.placementCommands() + g.puts.length;
             await ensureManagedGuestSessionHolder({ io: g.io, version: '0.3.0-test', resolveArtifacts: resolve });
             expect(g.puts).toHaveLength(2);
+            expect({ cold: coldOperations, warm: g.placementCommands() + g.puts.length - beforeWarm }).toEqual({ cold: 5, warm: 1 });
         } finally { await g.dispose(); }
     });
 

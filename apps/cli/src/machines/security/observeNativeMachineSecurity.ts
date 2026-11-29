@@ -73,30 +73,40 @@ export async function observeNativeMachineSecurity(input: Readonly<{
   };
   const adminGap = observedUnread(input.unavailableReason ?? 'needs_admin_to_check');
   try {
-    const tcp = await readNativeTcpListeners(output, { readExecutable: input.readExecutable, scope: input.privileged ? 'identity' : 'listeners',
-      assertExecutable: input.assertExecutable });
-    const remoteTcp = tcp.filter(listener => !isLoopback(listener.hostAddress));
-    const udp = await Promise.all(([4, 6] as const).map(async family => {
+    const readUdp = async (family: 4 | 6) => {
       const raw = await output('/usr/bin/ss', [`-${family}`, '-H', '-lun']);
       return raw.split('\n').filter(line => line.trim()).map(line => {
         const columns = line.trim().split(/\s+/);
         if (columns.length < 5) throw new MachineSetupEffectError('required_fact_unavailable');
         return parseNativeListenerAddress(columns[3]!, family, true);
       });
-    }));
-    const nonLoopbackListener = remoteTcp.length > 0 || udp.some(listeners => listeners.some(listener => !isLoopback(listener.hostAddress)));
+    };
+    const readFirewall = async (): Promise<unknown> => {
+      const rules: unknown = JSON.parse(await output('/usr/sbin/nft', ['-j', 'list', 'ruleset']));
+      if (await hasLegacyInputFirewall(input.readFile ?? readFile)) throw new MachineSetupEffectError('required_fact_unavailable');
+      return rules;
+    };
+    const [tcp, udp4, udp6, firewallProbe] = await Promise.allSettled([
+      readNativeTcpListeners(output, { readExecutable: input.readExecutable, scope: input.privileged ? 'identity' : 'listeners',
+        assertExecutable: input.assertExecutable }),
+      readUdp(4), readUdp(6), input.privileged ? readFirewall() : undefined,
+    ]);
+    if (tcp.status === 'rejected') throw tcp.reason;
+    if (udp4.status === 'rejected') throw udp4.reason;
+    if (udp6.status === 'rejected') throw udp6.reason;
+    if (input.signal?.aborted && firewallProbe.status === 'rejected') throw firewallProbe.reason;
+    input.signal?.throwIfAborted();
+    const remoteTcp = tcp.value.filter(listener => !isLoopback(listener.hostAddress));
+    const nonLoopbackListener = remoteTcp.length > 0
+      || [udp4.value, udp6.value].some(listeners => listeners.some(listener => !isLoopback(listener.hostAddress)));
     const base = { kind: 'observed', nonLoopbackListener } as const;
     if (!input.privileged) return { ...base, firewall: adminGap, ssh: remoteTcp.length ? adminGap : noSshListener };
 
-    let rules: unknown;
-    try {
-      rules = JSON.parse(await output('/usr/sbin/nft', ['-j', 'list', 'ruleset']));
-      if (await hasLegacyInputFirewall(input.readFile ?? readFile)) throw new MachineSetupEffectError('required_fact_unavailable');
-    } catch (error) {
-      if (input.signal?.aborted) throw error;
+    if (firewallProbe.status === 'rejected') {
       return { ...base, firewall: observedUnread('firewall_unobserved'),
         ssh: remoteTcp.some(listener => listener.ssh !== false) ? observedUnread('ssh_reachability_unobserved') : noSshListener };
     }
+    const rules = firewallProbe.value;
     const posture = readNativeFirewallInputPosture(rules);
     const firewall: Firewall = posture ? { kind: posture === 'effective' ? 'effective' : 'ineffective' }
       : observedUnread('firewall_unobserved');

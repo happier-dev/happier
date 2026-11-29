@@ -184,13 +184,16 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
       if (!agentIsolationMetadataFieldV1.equal(previous.policy, mutation.expectedPolicy)
         && !agentIsolationMetadataFieldV1.equal(previous.policy, desiredPolicy)) return MachineAgentIsolationSetResultV1Schema.parse({
           kind: 'conflict', policy: previous.policy, metadataVersion: before.metadataVersion });
-      const prepared = await prepare(mutation.expectedPolicy).catch(() => null);
-      if (!prepared) return failed('unavailable');
-      if (prepared.preview.plan.planDigest !== mutation.expectedPlanDigest) return await requireReview(prepared);
-      if (!operationId) return failed('unavailable');
-      const applyReviewedPolicy = async (initial: PreparedAgentIsolationEffects) => {
-        let prepared = initial;
-        let changed: NonNullable<typeof prepared> | null = null;
+      const prepareReviewedBasis = () => prepare(mutation.expectedPolicy).catch(() => null);
+      const needsReview = (basis: PreparedAgentIsolationEffects) => basis.preview.plan.planDigest !== mutation.expectedPlanDigest;
+      const reviewBeforeRefusal = async () => {
+        const basis = await prepareReviewedBasis();
+        return !basis ? failed('unavailable') : needsReview(basis) ? await requireReview(basis) : null;
+      };
+      if (!operationId) return await reviewBeforeRefusal() ?? failed('unavailable');
+      const applyReviewedPolicy = async () => {
+        let preparedForWrite: PreparedAgentIsolationEffects | undefined;
+        let changed: PreparedAgentIsolationEffects | undefined;
         let preservedCreationVersion: number | undefined;
         const result = await mutateMachineMetadataFieldV1({ expectedMetadataVersion: mutation.expectedMetadataVersion,
           expectedPolicy: mutation.expectedPolicy, policy: desiredPolicy, comparison: 'field' }, {
@@ -207,11 +210,14 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
                 return { status: 'unavailable' };
               }
             }
-            const current = await prepare(mutation.expectedPolicy).catch(() => null);
+            const current = await prepareReviewedBasis();
             if (!current) return { status: 'unavailable' };
-            if (current.preview.plan.planDigest !== mutation.expectedPlanDigest) { changed = current; return { status: 'unavailable' }; }
-            prepared = current;
-            return await verify() ? port.compareAndSwap(input) : { status: 'unavailable' };
+            if (needsReview(current)) { changed = current; return { status: 'unavailable' }; }
+            if (!await verify()) return { status: 'unavailable' };
+            preparedForWrite = current;
+            const answer = await port.compareAndSwap(input);
+            if (answer.status === 'conflict') preparedForWrite = undefined;
+            return answer;
           },
         }, agentIsolationMetadataFieldV1, { signal: context?.signal });
         if (preservedCreationVersion !== undefined) return MachineAgentIsolationSetResultV1Schema.parse({ kind: 'unchanged',
@@ -221,6 +227,15 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         if (result.status !== 'applied' && result.status !== 'satisfied' && result.status !== 'unchanged') {
           return failed(result.status === 'outcomeUnknown' ? 'outcome_unknown' : result.status);
         }
+        // A converged policy can bypass CAS, including after a losing attempt.
+        // Its native settlement still requires a review of the current basis.
+        if (!preparedForWrite) {
+          const basis = await prepareReviewedBasis();
+          if (!basis) return failed('unavailable');
+          if (needsReview(basis)) return await requireReview(basis);
+          preparedForWrite = basis;
+        }
+        const prepared = preparedForWrite;
         const publish = async (status: MachineAgentIsolationStatusV1) => {
           // The admitted apply owns its status through settlement. Cancellation
           // stops native work; it must still withdraw the applying publication.
@@ -236,7 +251,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           await publish({ kind: 'applying', phase: 'workspace' });
           const fresh = current ?? await prepare().catch(() => null);
           logger.warnLocalFile('[agent-isolation] Apply requires review', { operationId, stage,
-            ...(fresh && prepared ? { comparison: compareMachineSetupEffectPlansV1(prepared.setupPlan, fresh.setupPlan),
+            ...(fresh ? { comparison: compareMachineSetupEffectPlansV1(prepared.setupPlan, fresh.setupPlan),
               pendingFields: fresh.setupPlan.nativeFacts.flatMap((fact, index) => fact.status === 'satisfied' ? []
                 : [`nativeFacts[${index}].status`]) } : {}) });
           if (!fresh) {
@@ -253,7 +268,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           if (policy.status !== 'ready' || !agentIsolationMetadataFieldV1.equal(policy.policy, desiredPolicy)) return false;
           const intent = await resolveAgentIsolationEffectIntent(mutation.enabled, effects, undefined, undefined,
             mutation.memberProvisioning).catch(() => null);
-          return !!intent && prepared?.setupPlan.basis.kind === 'agentIsolation'
+          return !!intent && prepared.setupPlan.basis.kind === 'agentIsolation'
             && sameStrictJsonValue({ roots: intent.roots, ancestorAcls: intent.ancestorAcls, sessionsToReplace: intent.sessionsToReplace,
               ...(mutation.enabled && mutation.memberProvisioning ? { memberProvisioning: mutation.memberProvisioning } : {}) }, prepared.setupPlan.basis.review)
             && (mutation.enabled ? sameStrictJsonValue(intent.steps, prepared.setupPlan.steps)
@@ -337,9 +352,16 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         return await machineNativeEffectAdmission.run({
           operation: { operationId, kind: 'agentIsolation', signal: context?.signal },
           keys: [{ kind: 'machineSetup' }],
-        }, () => applyReviewedPolicy(prepared));
+        }, applyReviewedPolicy);
       } catch (error) {
-        if (error instanceof MachineNativeEffectAdmissionError) throw new RpcError(error.message, error.code);
+        if (error instanceof MachineNativeEffectAdmissionError) {
+          if (error.code === 'effect_in_progress') {
+            // Preserve a stale review response when contention refuses the slot.
+            const review = await reviewBeforeRefusal();
+            if (review) return review;
+          }
+          throw new RpcError(error.message, error.code);
+        }
         throw error;
       }
     };

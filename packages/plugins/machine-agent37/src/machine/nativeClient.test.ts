@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
+import { stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { createAgent37NativeClient } from './nativeClient.js';
@@ -49,31 +50,45 @@ describe('Agent37 native HTTP lifecycle', () => {
     const cap = 512 * 1024;
     let truncatedResponses = 0;
     let requests = 0;
+    let chunks = 0;
+    const staged: string[] = [];
     const request: typeof fetch = async (input, init) => {
       requests++;
-      const body = await new Request(input, init).json() as { command: string };
+      const bodyText = await new Request(input, init).text();
+      expect(Buffer.byteLength(bodyText)).toBeLessThanOrEqual(128 * 1024);
+      const body = JSON.parse(bodyText) as { command: string };
+      if (body.command.startsWith("printf '%s' '")) chunks++;
       const result = await promisify(execFile)('sh', ['-c', body.command], { maxBuffer: 8 * cap });
+      if (body.command === 'umask 077; mktemp') {
+        const path = result.stdout.trimEnd();
+        staged.push(path);
+        expect((await stat(path)).mode & 0o777).toBe(0o600);
+      }
       const truncate = (value: string) => value.length > cap
         ? value.slice(0, cap / 2) + '[output truncated]' + value.slice(-cap / 2) : value;
       const truncated = result.stdout.length > cap || result.stderr.length > cap;
       if (truncated) truncatedResponses++;
       return Response.json({ exit_code: 0, stdout: truncate(result.stdout), stderr: truncate(result.stderr), truncated });
     };
-    const stdout = 'x'.repeat(cap);
+    const bytes = Uint8Array.from({ length: 200_000 }, (_, index) => index % 256);
+    const stdout = Buffer.concat([bytes, Buffer.alloc(cap, 'x')]);
     const stderr = 'head\nAuthorization: Bearer ' + 'x'.repeat(cap)
       + '\npromotion: Permission denied\n';
     const result = await createAgent37NativeClient(request, new AbortController().signal, 1000).exec({ resource,
-      argv: ['sh', '-c', `head -c ${cap} /dev/zero | tr '\\000' x; { printf 'head\\nAuthorization: Bearer '; head -c ${cap} /dev/zero | tr '\\000' x; printf '\\npromotion: Permission denied\\n'; } >&2; exit ${exitCode}`],
+      inputBase64: encodeBase64(bytes),
+      argv: ['sh', '-c', `cat; head -c ${cap} /dev/zero | tr '\\000' x; { printf 'head\\nAuthorization: Bearer '; head -c ${cap} /dev/zero | tr '\\000' x; printf '\\npromotion: Permission denied\\n'; } >&2; exit ${exitCode}`],
     });
     expect(truncatedResponses).toBeGreaterThan(0);
     expect(result).toMatchObject({ termination: { observed: { kind: 'exit', exitCode } }, stdoutTruncated: false, stderrTruncated: false });
     if ('stdoutBase64' in result) {
-      expect(new TextDecoder().decode(decodeBase64(result.stdoutBase64))).toBe(stdout);
+      expect(Buffer.from(decodeBase64(result.stdoutBase64))).toEqual(stdout);
       expect(new TextDecoder().decode(decodeBase64(result.stderrBase64))).toBe(stderr);
-      // One preparation, one execution, one cleanup; reads scale with actual
-      // envelope bytes, with a final short/empty page proving completion.
+      // The two private spools, one execution and one cleanup are fixed.
+      // Remaining requests scale with actual input chunks and output pages.
       const envelopeBytes = JSON.stringify({ exitCode, stdoutBase64: result.stdoutBase64, stderrBase64: result.stderrBase64 }).length + 1;
-      expect(requests).toBe(3 + Math.floor(envelopeBytes / cap) + 1);
+      expect(chunks).toBe(3);
+      for (const path of staged) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(requests).toBe(chunks + 4 + Math.floor(envelopeBytes / cap) + 1);
       if (exitCode !== 0) {
         expect(() => assertMachineProvisionerGuestCommandSucceeded({ exitCode, stderr: decodeBase64(result.stderrBase64) }, details => {
           expect(details.nativeCause.stderr).toContain('promotion: Permission denied');
@@ -81,6 +96,26 @@ describe('Agent37 native HTTP lifecycle', () => {
           return new Error('guest failed');
         })).toThrow('guest failed');
       }
+    }
+  });
+  it.runIf(process.platform === 'linux')('cleans adapter-owned stdin when output staging fails before dispatch', async () => {
+    let inputPath: string | undefined;
+    const request: typeof fetch = async (input, init) => {
+      const { command } = await new Request(input, init).json() as { command: string };
+      if (command === 'umask 077; mktemp' && inputPath) {
+        return Response.json({ exit_code: 1, stdout: '', stderr: '', truncated: false });
+      }
+      const result = await promisify(execFile)('sh', ['-c', command]);
+      if (command === 'umask 077; mktemp') inputPath = result.stdout.trimEnd();
+      return Response.json({ exit_code: 0, ...result, truncated: false });
+    };
+    try {
+      await expect(createAgent37NativeClient(request, new AbortController().signal, 1000)
+        .exec({ resource, argv: ['cat'], inputBase64: 'YQ==' })).rejects.toMatchObject({ code: 'agent37_guest_command_failed' });
+      if (!inputPath) throw new Error('Expected staged input');
+      await expect(stat(inputPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      if (inputPath) await promisify(execFile)('rm', ['-f', '--', inputPath]);
     }
   });
   it.each(['stdin', 'upload', 'process-config', 'bootstrap', 'truncated-envelope'] as const)('retains safe %s failure diagnostics through the managed controller', async phase => {

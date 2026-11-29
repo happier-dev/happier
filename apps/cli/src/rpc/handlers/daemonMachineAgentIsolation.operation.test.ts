@@ -6,6 +6,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations';
 import { registerActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
+import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { createAgentIsolationEffectsBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { registerDaemonMachineAgentIsolationRpcHandlers } from './daemonMachineAgentIsolation';
 import { createMachineSetupNativeBackend } from '@happier-dev/cli-common/machineSetup';
@@ -78,11 +79,18 @@ it.skipIf(process.platform !== 'linux')('retains a missing ACL tool repair throu
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it.each([false, true])('settles reviewed member isolation without restarting its own daemon (group refresh required: %s)', async requiresRefresh => {
+it.each([
+  { requiresRefresh: false, retry: false, policyAlreadySelected: false },
+  { requiresRefresh: true, retry: false, policyAlreadySelected: false },
+  { requiresRefresh: false, retry: true, policyAlreadySelected: false },
+  { requiresRefresh: false, retry: false, policyAlreadySelected: true },
+])('checks the reviewed member basis once per attempt before native settlement (%j)', async ({ requiresRefresh, retry, policyAlreadySelected }) => {
   const target = { serverId: 'home', machineId: 'guest', installationId: 'installation', custodianAccountId: 'owner' };
   let policy: MachineAgentIsolationPolicyV1 = { enabled: false };
   let status: MachineAgentIsolationStatusV1 = { kind: 'disabled' };
   let metadataVersion = 1, publications = 0;
+  let previewLaunches = 0;
+  const preWriteChecks: number[] = [];
   const os = createAgentIsolationEffectsBoundary({ installationId: target.installationId,
     installedCli: '/opt/happier/cli/current/happier', readRoots: () => [], readSessionsToReplace: () => 0,
     publishStatus: async value => { status = value; } });
@@ -117,6 +125,11 @@ it.each([false, true])('settles reviewed member isolation without restarting its
       compareAndSwap: async input => {
         const parsed = readMachineAgentIsolationPolicyV1(input.metadata);
         if (parsed.status !== 'ready') throw new Error('Expected admitted policy');
+        preWriteChecks.push(native.launches.length - previewLaunches);
+        if (retry && preWriteChecks.length === 1) {
+          metadataVersion++;
+          return { status: 'conflict', metadataVersion, metadata: { agentIsolation: policy } };
+        }
         policy = parsed.policy; metadataVersion++; publications++;
         return { status: 'applied', metadataVersion, metadata: input.metadata };
       } }) });
@@ -124,6 +137,11 @@ it.each([false, true])('settles reviewed member isolation without restarting its
   const preview = MachineAgentIsolationPreviewResultV1Schema.parse(await rpc.invokeLocal('machines.agentIsolation.preview',
     desired, { rpcContext: context, localActionContext: { actionRequestId: 'member-preview' } }));
   if (preview.kind !== 'ready') throw new Error('Expected review');
+  previewLaunches = native.launches.length;
+  if (policyAlreadySelected) {
+    policy = { enabled: true, memberProvisioning: 'linuxUsersV1' };
+    metadataVersion++;
+  }
   const applied = await rpc.invokeLocal('machines.agentIsolation.set', { ...desired,
     expectedMetadataVersion: preview.metadataVersion, expectedPolicy: preview.policy, expectedPlanDigest: preview.plan.planDigest },
   { rpcContext: context, localActionContext: { actionRequestId: 'member-apply' } });
@@ -135,7 +153,10 @@ it.each([false, true])('settles reviewed member isolation without restarting its
       : { requiredFact: 'native_readiness' } } });
   expect(native.mutations).not.toContain('daemon-user-manager');
   expect(policy).toEqual({ enabled: true, memberProvisioning: 'linuxUsersV1' });
-  expect(publications).toBe(1);
+  expect(publications).toBe(policyAlreadySelected ? 0 : 1);
+  expect(preWriteChecks).toEqual(policyAlreadySelected ? [] : retry ? [1, 2] : [1]);
+  // One native APPLY and the distinct readiness CHECK follow the preparation.
+  expect(native.launches.length - previewLaunches).toBe(retry ? 4 : 3);
   expect(native.mutations.length).toBeGreaterThan(0);
 });
 
@@ -166,7 +187,7 @@ it('refuses a changed reviewed policy before direct RPC effects', async () => {
   expect(native.mutations).toEqual([]);
 });
 
-it.each(['rpc', 'owned'] as const)('retains a readable current isolation review through %s ingress', async ingress => {
+it.each(['rpc', 'owned', 'contended'] as const)('retains a readable current isolation review through %s ingress', async ingress => {
   const target = { serverId: 'home', machineId: 'guest', installationId: 'installation', custodianAccountId: 'owner' };
   const operations = createHostActionOperationRuntime({ serverId: target.serverId, machineId: target.machineId,
     resolveAccountId: async () => target.custodianAccountId, generateOperationId: () => 'isolation-review' });
@@ -198,7 +219,10 @@ it.each(['rpc', 'owned'] as const)('retains a readable current isolation review 
   const invoke = async (localActionContext?: RpcHandlerContext['localActionContext']) =>
     rpc.invokeLocal('machines.agentIsolation.set', input, { rpcContext: context,
       localActionContext: { actionRequestId: context.transportRequestId, ...localActionContext } });
-  const result = ingress === 'rpc' ? await invoke() : await operations.runActionOperation({
+  const result = ingress === 'contended'
+    ? await machineNativeEffectAdmission.run({ operation: { operationId: 'incumbent', kind: 'agentIsolation' },
+      keys: [{ kind: 'machineSetup' }] }, () => invoke())
+    : ingress === 'rpc' ? await invoke() : await operations.runActionOperation({
     actionId: 'machines.agentIsolation.set', input, context: { ...context, surface: 'rpc', serverId: target.serverId,
       actionRequestId: 'owned-request' }, execute: async owned => ({ ok: true, result: await invoke(owned) }),
   }).then(execution => { if (!execution.ok) throw new Error(execution.errorCode); return execution.result; });

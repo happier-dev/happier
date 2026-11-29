@@ -237,9 +237,11 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
         });
         return result.stdout;
     };
-    await run(`umask 077; mkdir -p ${q(directory)} ${q(socketDirectory)} && chmod 700 ${q(socketDirectory)}`);
-    const present = new Map((await input.io.exec({ command: `${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(directory)} && sha256_files ${Object.values(SESSION_HOLDER_FILES).map(q).join(' ')} 2>/dev/null`, signal: input.signal }))
-        .stdout.split('\n').map(line => line.trim().split(/\s+/u)).filter(parts => parts.length === 2).map(([digest, name]) => [name!, digest!]));
+    // Setup errors remain fatal. Digest inspection may return some rows and
+    // fail for missing files, so only its exit status is ignored.
+    const digests = await run(`umask 077; mkdir -p ${q(directory)} ${q(socketDirectory)} && chmod 700 ${q(socketDirectory)} && { (${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(directory)} && sha256_files ${Object.values(SESSION_HOLDER_FILES).map(q).join(' ')} 2>/dev/null) || :; }`);
+    const present = new Map(digests.split('\n').map(line => line.trim().split(/\s+/u))
+        .filter(parts => parts.length === 2).map(([digest, name]) => [name!, digest!]));
     for (const [key, name] of Object.entries(SESSION_HOLDER_FILES) as [keyof typeof SESSION_HOLDER_FILES, string][]) {
         const artifact = artifacts[key];
         if (present.get(name) === artifact.sha256) continue;

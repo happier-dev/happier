@@ -27,7 +27,12 @@ it.skipIf(process.platform !== 'linux')('projects live SSH and firewall evidence
   let listenerUnread = false;
   let conditionalPolicy = false;
   let rootKeyAllowed = false;
+  let activeProbes = 0, peakProbes = 0;
   const run = vi.fn(async (command: MachineSetupNativeCommand) => {
+    activeProbes++;
+    peakProbes = Math.max(peakProbes, activeProbes);
+    await Promise.resolve();
+    activeProbes--;
     switch (command.executable) {
       case '/usr/bin/ss': return command.args.includes('-ltnp') && command.args.includes('-4')
         ? listenerUnread ? { code: 1, stdout: '', stderr: '' } : ok(tcpListener) : ok();
@@ -67,6 +72,7 @@ it.skipIf(process.platform !== 'linux')('projects live SSH and firewall evidence
   await fixture.client.publishMachineSetupUpdates({ status: 'drifted', pendingAll: 1, pendingSecurity: 1, rebootNeeded: false });
   const homeReads = vi.mocked(axios.get).mock.calls.length;
   const first = await inspect(true);
+  expect(peakProbes).toBe(4);
   expect((await fixture.readInstalled()).updatesChecks ?? 0).toBe(0);
   expect(first.updates).toMatchObject({ pendingAll: 1, pendingSecurity: 1 });
   expect(run.mock.calls.find(([command]) => command.executable === '/usr/sbin/sshd')?.[0].args)

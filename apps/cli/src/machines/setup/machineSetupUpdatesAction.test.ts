@@ -14,8 +14,8 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 describe('reviewed Machine OS update Action', () => {
   it('returns one exact hold for individual Apply and refuses it as a Fleet upgrade target', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
-    packageOs.runNative = async ({ executable }) => executable === 'dpkg-query'
-      ? { code: 0, stdout: 'jq\tinstall ok installed\t0.5\tamd64\n', stderr: '' } : null;
+    const state = JSON.parse(await readFile(fixture.statePath, 'utf8'));
+    await writeFile(fixture.statePath, JSON.stringify({ ...state, installed: true, version: '0.5' }));
     const target = { homeId: 'srv_home', machineId: fixture.machine.id };
     const hold = { name: 'jq', operation: 'hold' as const };
     const scope = 'all';
@@ -31,7 +31,26 @@ describe('reviewed Machine OS update Action', () => {
     const input = { ...target, scope, plan: reviewed.updates?.plan };
     expect(MachineSetupUpdatesApplyInputV1Schema.safeParse(input).success).toBe(true);
     expect(MachineSetupUpdatesRolloutTargetV1Schema.safeParse(input).success).toBe(false);
+
     expect(fixture.rootLaunches).toEqual([]);
+  });
+
+  it('settles an already released package without rescanning the full update set before Apply', async () => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+    const state = JSON.parse(await readFile(fixture.statePath, 'utf8'));
+    await writeFile(fixture.statePath, JSON.stringify({ ...state, installed: true, version: '0.5' }));
+    const target = { homeId: 'srv_home', machineId: fixture.machine.id };
+    const scope = 'all';
+    const reviewed = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({
+      input: MachineSetupPlanInputV1Schema.parse({ ...target, mode: 'effects', updates: { scope, hold: { name: 'jq', operation: 'release' } } }),
+      context: fixture.context('machines.setup.plan'),
+    }));
+    expect(reviewed.updates?.plan?.nativeFacts).toEqual([expect.objectContaining({ status: 'satisfied', facts: expect.objectContaining({ held: false }) })]);
+    const apply = createMachineSetupUpdatesAction({ apiMachine: fixture.client, ...target, installation: fixture.installation });
+    expect(await apply({ input: MachineSetupUpdatesApplyInputV1Schema.parse({ ...target, scope, plan: reviewed.updates?.plan }),
+      context: fixture.context('machines.setup.updates.apply') })).toMatchObject({ operationId: expect.any(String) });
+    expect((await fixture.readInstalled()).effects).toEqual([]);
+    expect(JSON.parse(await readFile(fixture.statePath, 'utf8'))).toMatchObject({ updatesChecks: 2 });
   });
 
   it('cancels an admitted update through the operation owner and settles its native installation', async () => {

@@ -49,9 +49,16 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
     if (!path.startsWith('/') || /[\r\n\0]/u.test(path)) throw invalid();
     return path;
   }
-  async function binaryCommand(resource: Agent37Resource, shell: string) {
-    const path = await temporary(resource);
+  async function removeTemporary(resource: Agent37Resource, paths: readonly string[]) {
+    if (!paths.length) return;
+    try { await command(resource, 'rm -f -- ' + paths.map(quote).join(' ')); } catch { /* Best effort private-file cleanup. */ }
+  }
+  async function binaryCommand(resource: Agent37Resource, shell: string, inputPath?: string) {
+    const privatePaths = inputPath === undefined ? [] : [inputPath];
     try {
+      const path = await temporary(resource);
+      privatePaths.push(path);
+      if (inputPath !== undefined) shell = `trap ${quote('rm -f -- ' + quote(inputPath))} EXIT; (${shell}) < ${quote(inputPath)}`;
       // exec.md (observed 2026-11-14): each text stream is capped at 512 KB,
       // with its middle removed on overflow. Retain the complete SDK envelope
       // so truncation never loses the guest status or bytes needed for redaction.
@@ -69,10 +76,10 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
       }
       return result;
     } finally {
-      try { await command(resource, 'rm -f -- ' + quote(path)); } catch { /* Best effort private output-file cleanup. */ }
+      await removeTemporary(resource, privatePaths);
     }
   }
-  async function upload(resource: Agent37Resource, guestPath: string, bytes: Uint8Array, mode: number) {
+  async function stageUpload(resource: Agent37Resource, bytes: Uint8Array) {
     const path = await temporary(resource);
     try {
       const base64 = encodeBase64(bytes);
@@ -84,10 +91,9 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
       for (let offset = 0; offset < base64.length; offset += chunkLength) {
         await checked(resource, prefix + base64.slice(offset, offset + chunkLength) + suffix);
       }
-      await checked(resource, `chmod ${quote(mode.toString(8))} -- ${quote(path)} && mv -- ${quote(path)} ${quote(guestPath)}`);
+      return path;
     } catch (error) {
-      // The destination stays intact until every fragment has settled successfully.
-      try { await command(resource, 'rm -f -- ' + quote(path)); } catch { /* Best effort guest temporary-file cleanup. */ }
+      await removeTemporary(resource, [path]);
       throw error;
     }
   }
@@ -126,13 +132,9 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
       await checked(input.resource, ['env', ...Object.entries(input.processConfig.environment).map(([key, value]) => key + '=' + value), ...input.processConfig.detachedDaemonStartArgv].map(quote).join(' '));
       return { kind: 'process-configured' };
     }
-    let shell = buildMachineProvisionerShellCommand(input.argv);
-    if (input.inputBase64 !== undefined) {
-      const path = await temporary(input.resource);
-      await upload(input.resource, path, decodeBase64(input.inputBase64), 0o600);
-      shell = `trap ${quote('rm -f -- ' + quote(path))} EXIT; (${shell}) < ${quote(path)}`;
-    }
-    const result = await binaryCommand(input.resource, shell);
+    const shell = buildMachineProvisionerShellCommand(input.argv);
+    const inputPath = input.inputBase64 === undefined ? undefined : await stageUpload(input.resource, decodeBase64(input.inputBase64));
+    const result = await binaryCommand(input.resource, shell, inputPath);
     // The native shell/runtime can fail before our binary envelope is emitted.
     // Its exit and text streams are still a valid command result for the host.
     if (result.exit_code !== 0) return {
@@ -179,8 +181,17 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
       return { kind: 'native', transport: { contributionRef: CONTRIBUTION, schemaVersion: 1 }, daemonStartup: 'native-process' };
     },
     async putFile(input: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>): Promise<MachineProvisionerPowerResultV1> {
-      try { await upload(input.resource, input.guestPath, decodeBase64(input.bytesBase64), input.mode ?? 0o600); return { kind: 'confirmed' }; }
-      catch (error) { signal.throwIfAborted(); return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: safeCode(error) })); }
+      let path: string | undefined;
+      try {
+        path = await stageUpload(input.resource, decodeBase64(input.bytesBase64));
+        const mode = (input.mode ?? 0o600).toString(8);
+        await checked(input.resource, `chmod ${quote(mode)} -- ${quote(path)} && mv -- ${quote(path)} ${quote(input.guestPath)}`);
+        return { kind: 'confirmed' };
+      } catch (error) {
+        if (path !== undefined) await removeTemporary(input.resource, [path]);
+        signal.throwIfAborted();
+        return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: safeCode(error) }));
+      }
     },
   };
 }
