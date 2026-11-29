@@ -69,7 +69,8 @@ function collectionReadPosition(query: DeploymentCollectionQueryV1) {
     const key = (cursor: string | undefined, option?: 'includeTotal') => JSON.stringify(['collection', cursor ?? null,
         filters.machineId ?? null, environmentIds ?? null, filters.previewRepositoryId ?? null, previewPullRequestIds ?? null,
         filters.previewTemplateEnvironmentId ?? null, filters.previewRepository ?? null, filters.allPages ?? false, filters.limit ?? null,
-        filters.includeDeleted ?? false, filters.includeTotal ?? option ?? false, filters.includeDatabaseMoveCandidates ?? false]);
+        filters.includeDeleted ?? false, filters.includeTotal ?? option ?? false, filters.includeDatabaseMoveCandidates ?? false,
+        filters.namesOnly ?? false]);
     return { initialCursor, filters, environmentIds, previewPullRequestIds, key };
 }
 

@@ -108,7 +108,7 @@ async function readSelectedDatabase(account: LazyActionAccountContext, signal: A
     return { ok: true, value: { kind: detached ? 'detached' : 'managed', link } };
 }
 type EnvironmentPage = Extract<ReturnType<typeof DeploymentEnvironmentListResultV1Schema.parse>, { ok: true }>;
-export type DeploymentEnvironmentNamePage = Readonly<Pick<EnvironmentPage, 'nextCursor' | 'coverage'> & {
+export type DeploymentEnvironmentNamePage = Readonly<Pick<EnvironmentPage, 'nextCursor' | 'coverage' | 'totalCount'> & {
     items: readonly (EnvironmentPage['items'][number] & Readonly<{ name: string }>)[];
 }>;
 function readEnvironmentName(environment: EnvironmentPage['items'][number],
@@ -225,7 +225,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         return { ok: true as const, value: detail };
     };
     const readEnvironmentPageMetadata = async (scope: DeploymentReadScopeV1,
-        query: Omit<Parameters<DeploymentReadTransportV1['listEnvironments']>[1], 'includeDatabaseMoveCandidates'>
+        query: Omit<Parameters<DeploymentReadTransportV1['listEnvironments']>[1], 'includeDatabaseMoveCandidates' | 'namesOnly'>
             & Readonly<{ dataTargetLinks?: true }>,
         options: DeploymentReadOptionsV1) => {
         const parsed = DeploymentEnvironmentListResultV1Schema.safeParse(await execute('deployments.environments.list',
@@ -248,6 +248,25 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         }
         return { ok: true as const, value: page };
     };
+    async function readEnvironmentNamePage(scope: DeploymentReadScopeV1,
+        query: Parameters<typeof readEnvironmentPageMetadata>[1], options: DeploymentReadOptionsV1,
+        account: LazyActionAccountContext): Promise<DeploymentReadResultV1<DeploymentEnvironmentNamePage>> {
+        // A saved identity is named from the list the viewer can read, including a Team member with view access.
+        const metadata = await readEnvironmentPageMetadata(scope, query, options);
+        if (!metadata.ok) return metadata;
+        const page = metadata.value;
+        const headers = await readArtifactsByRow(page.items.map(row => row.contentArtifactId),
+            ids => account.readArtifactHeaders(ids, { signal: options.signal }));
+        const items: DeploymentEnvironmentNamePage['items'][number][] = [];
+        let coverage = page.coverage;
+        for (const [index, environment] of page.items.entries()) {
+            const label = readEnvironmentName(environment, headers[index]);
+            if (!label.ok) { coverage = 'partial'; continue; }
+            items.push({ ...environment, name: label.title });
+        }
+        return { ok: true, value: { items, nextCursor: page.nextCursor, coverage,
+            ...(page.totalCount === undefined ? {} : { totalCount: page.totalCount }) } };
+    }
     const readReceiptHeaders = async (environmentId: string,
         query: Parameters<DeploymentReadTransportV1['listHistory']>[2] & Readonly<{ limit?: number }>,
         options: DeploymentReadOptionsV1) => {
@@ -587,7 +606,13 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         listEnvironments: (scope, query, options): Promise<DeploymentReadResultV1<DeploymentEnvironmentCollectionV1>> => query.environmentIds?.length === 0 || query.previewPullRequestIds?.length === 0
             ? Promise.resolve({ ok: true, value: { items: [], nextCursor: null } })
             : scoped(scope, options, async account => {
-            const { includeDatabaseMoveCandidates, ...metadataQuery } = query;
+            const { includeDatabaseMoveCandidates, namesOnly, ...metadataQuery } = query;
+            if (namesOnly) {
+                const page = await readEnvironmentNamePage(scope, metadataQuery, options, account);
+                if (!page.ok) return page;
+                return { ok: true, value: { ...page.value,
+                    items: page.value.items.map(({ name: title, ...environment }) => ({ title, environment })) } };
+            }
             const metadata = await readEnvironmentPageMetadata(scope,
                 includeDatabaseMoveCandidates ? { ...metadataQuery, dataTargetLinks: true } : metadataQuery, options);
             if (!metadata.ok) return metadata;
@@ -804,24 +829,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 ...(platform ? { platform: readDeploymentTargetDisplayNameV1(platform) } : {}),
             } };
         }),
-        readEnvironmentNames: (scope, query, options) => scoped(scope, options, async account => {
-            // A saved identity is named from the list the person can read: an Environment they only view (a Team member's)
-            // refuses its detail read but still lists with its name.
-            const metadata = await readEnvironmentPageMetadata(scope, query.environmentId === undefined ? query
-                : { environmentIds: [query.environmentId] }, options);
-            if (!metadata.ok) return metadata;
-            const page = metadata.value;
-            const headers = await readArtifactsByRow(page.items.map(row => row.contentArtifactId),
-                ids => account.readArtifactHeaders(ids, { signal: options.signal }));
-            const items: DeploymentEnvironmentNamePage['items'][number][] = [];
-            let coverage = page.coverage;
-            for (const [index, environment] of page.items.entries()) {
-                const label = readEnvironmentName(environment, headers[index]);
-                if (!label.ok) { coverage = 'partial'; continue; }
-                items.push({ ...environment, name: label.title });
-            }
-            return { ok: true, value: { items, nextCursor: page.nextCursor, coverage } };
-        }),
+        readEnvironmentNames: (scope, query, options) => scoped(scope, options, account =>
+            readEnvironmentNamePage(scope, query.environmentId === undefined ? query
+                : { environmentIds: [query.environmentId] }, options, account)),
         readTargetLinks: (scope, targetLinks, options) => scoped(scope, options, account =>
             openTargetLinks(account, targetLinks, options.signal)),
         async listEnvironments(scope, query, options) {

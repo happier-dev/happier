@@ -129,7 +129,8 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     const nameDemand = React.useMemo(() => ({ mounted: needsNames, visible: needsNames, focused: needsNames }), [needsNames]);
     const readDemand = needsNames ? nameDemand : domainDemand;
     const controller = useDeploymentAccountController(lifetime, needsDomains || needsNames, readDemand);
-    const environmentPage = useDeploymentCollection(controller, nameDemand, { environmentIds: localEnvironmentIds });
+    const environmentPage = useDeploymentCollection(controller, nameDemand,
+        { environmentIds: localEnvironmentIds, namesOnly: true }, true);
     const environments = environmentPage.snapshot.value?.items;
     const environmentNames = React.useMemo(() => environments
         ? new Map(environments.map(row => [row.environment.id, row.title])) : undefined, [environments]);

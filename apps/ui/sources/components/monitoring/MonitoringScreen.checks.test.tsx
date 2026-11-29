@@ -1,5 +1,8 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
@@ -35,7 +38,7 @@ const healthCheckSummary = (id: string) => createAutomationDefinitionSummary({ i
 const checkRowId = (id: string) => `services.checks.row.${id}.${healthCheckSummary(id).triggers[0]!.id}`;
 
 /** The saved Check's private definition as the Home answers it (managedOperationalInventory.test's fixture shape). */
-async function healthCheckDetail(id: string) {
+async function healthCheckDetail(id: string, endpoint = 'https://shop.example/ready') {
   const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
   const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
   const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationEventDeclarationV1');
@@ -52,7 +55,7 @@ async function healthCheckDetail(id: string) {
       definition: { v: 1, sourceInstanceId: `health:shop:${id}`, displayLabel: `Check ${id}`,
         sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: 'shop' }, checks: [{ checkId: 'readiness',
           kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' }, binding: { kind: 'healthCheck' },
-          config: { endpoint: 'https://shop.example/ready', expectStatus: 204 }, periodMs: 300_000, consecutiveFailuresBeforeAlerting: 1 }] },
+          config: { endpoint, expectStatus: 204 }, periodMs: 300_000, consecutiveFailuresBeforeAlerting: 1 }] },
         filter: null, maximumObservationAgeMs: null },
     })) }] });
 }
@@ -121,4 +124,35 @@ it('opens content access for a known Check while refreshing its definition page'
     definitionPage.resolve();
   }
   await vi.waitFor(() => expect(screen.findHostByTestId(checkRowId('1'))).not.toBeNull());
+});
+
+it('names a Check for a local Environment with one Artifact header read', async () => {
+  const serverIdentityId = 'srv_monitoring_checks_name';
+  const detail = createDeploymentEnvironmentDetailV1({
+    environment: createDeploymentEnvironmentHeaderV1({ id: 'shop', serverId: serverIdentityId }),
+  });
+  const name = 'Shop Environment';
+  const { serverId } = await account.restore({ serverIdentityId, machines: [], httpAnswers: {
+    'POST /v3/automations/query': { body: { automations: [await healthCheckDetail('1', 'http://localhost/ready')], nextCursor: null } },
+    '/v1/deployments/environments': { body: { ok: true, items: [detail.environment], nextCursor: null } },
+  } });
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const writer = await captureLazyActionAccountContext(serverId);
+  try {
+    await writer.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: name },
+      body: JSON.stringify({ ...detail.content, name }) });
+  } finally {
+    writer.dispose();
+  }
+  const before = account.home.requests.length;
+  await act(async () => { storage.setState({ automations: { '1': healthCheckSummary('1') }, isDataReady: true,
+    automationDefinitionNextCursor: null }); });
+  const screen = await renderScreen(<InboxArtifactSourceBoundary>
+    <AppPaneProvider><MonitoringScreen /></AppPaneProvider>
+  </InboxArtifactSourceBoundary>);
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain(name));
+  const reads = account.home.requests.slice(before).filter(request => request.path === '/v1/artifacts/read'
+    && JSON.stringify(request.input).includes(detail.environment.contentArtifactId));
+  expect(reads.map(request => request.input)).toEqual([{ artifactIds: [detail.environment.contentArtifactId], projection: 'headers' }]);
 });
