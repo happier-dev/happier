@@ -1315,12 +1315,17 @@ export function createExternalSessionObservationReconciler(
                 existingLink.resource.changeObservation =
                     input.link.changeObservation;
             }
-            existingLink.identity = input.link;
+            // Grouping-only demand for this same link and occurrence reuses its
+            // hydrated descriptor. Clearing it here would drop the file watcher
+            // until redescription and lose changes after follow has been admitted.
+            if (input.link.changeObservation !== undefined || existingLink.identity.changeObservation === undefined) {
+                existingLink.identity = input.link;
+            }
             existingLink.demand = input.demand;
             existingLink.onFacts = input.onFacts;
             let initialRedescription: Promise<void> | null = null;
             if (
-                input.link.changeObservation === undefined
+                existingLink.identity.changeObservation === undefined
                 && (
                     input.awaitObserverAdmission
                     || isObserverDemanded(input.demand)
