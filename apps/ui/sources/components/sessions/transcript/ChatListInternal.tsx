@@ -157,6 +157,10 @@ import {
     type TranscriptNavigationRuntimeAnchor,
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationRuntimeAnchors';
 import { clearTranscriptNavigationVisibilityStore } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore';
+import { clearTranscriptLeadingRowStore } from '@/components/sessions/transcript/viewport/visibility/transcriptLeadingRowStore';
+import { TranscriptPlanStepPin } from '@/components/sessions/transcript/planSteps/TranscriptPlanStepPin';
+import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
+import type { TranscriptPlanStepUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import { TranscriptContentDemandProvider } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { useTranscriptPrependHost } from '@/components/sessions/transcript/viewport/prepend/host/useTranscriptPrependHost';
@@ -681,8 +685,11 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const {
         applyToolCallsGroupExpanded,
         expandedToolCallsAnchorMessageIds,
+        resolvePlanStepDisclosure,
         resolveThinkingExpanded,
+        resolveThinkingFolded,
         setExpandedToolCallsAnchorMessageIds,
+        setPlanStepExpanded,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
     } = useTranscriptExpansionState({
@@ -1007,6 +1014,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     );
     const itemsPipeline = useTranscriptItemsPipeline({
         showToolCalls: props.toolChromeCommon.showToolCalls,
+        toolRowsAreRuns: toolCallsGroupChromeVariant !== 'cards',
         activeTargetWindowTargetRef,
         activeThinkingMessageId: props.activeThinkingMessageId,
         canonicalWindowedItemsRef,
@@ -1025,6 +1033,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         preDecompositionItemsRef,
         renderWindowIndexMapRef,
         resolveThinkingExpanded,
+        resolveThinkingFolded,
         rowFontScaleKey: resolveFontScaleKey(),
         rowWidthBucket: listLayoutWidthBucket,
         sessionActive: props.sessionActive,
@@ -1034,6 +1043,8 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         targetWindowActiveRef,
         transcriptToolCallsCollapsedPreviewCountSetting,
         transcriptMarkers: props.transcriptMarkers,
+        planSteps: props.planSteps,
+        resolvePlanStepDisclosure,
     });
     const {
         buildRowShellSignature,
@@ -1047,10 +1058,12 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         listData,
         renderWindowProjection,
         resolveEntryRestoreOwnerAnchor,
-        resolveKindForMessageId,
         resolveNearestSurvivingViewportAnchorIndex,
         resolveNearestSurvivingViewportAnchorIndexFromItems,
         resolveRestoreAnchorRendererTargetFromLoadedItems,
+        resolveRunRowTrailingGapPx,
+        resolveRowInFoldBody,
+        runPitchPx,
         resolveSeqForMessageId,
         resolveSeqForViewportAnchor,
         resolveTargetWindowItemSeq,
@@ -1090,6 +1103,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         return () => {
             clearStreamingSessionUiTelemetryMarks(props.sessionId);
             clearTranscriptNavigationVisibilityStore(props.sessionId);
+            clearTranscriptLeadingRowStore(props.sessionId);
         };
     }, [props.sessionId]);
     const applyBlankRecoveryEffects = React.useCallback((effects: readonly TranscriptBlankRecoveryEffect[]): void => {
@@ -1179,8 +1193,10 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             item,
             toolCallsGroupChromeVariant,
             platformIsWeb: Platform.OS === 'web',
+            runPitchPx,
+            runRowTrailingGapPx: resolveRunRowTrailingGapPx(item.id),
         })
-    ), [buildRowShellSignature, getTurnMessageById, measurementReconciler, toolCallsGroupChromeVariant]);
+    ), [buildRowShellSignature, getTurnMessageById, measurementReconciler, resolveRunRowTrailingGapPx, runPitchPx, toolCallsGroupChromeVariant]);
     const getItemSizeVersion = React.useCallback((item: ChatTranscriptListItem): React.Key => (
         buildTranscriptItemHeightSignatureKey(buildRowShellSignature(item))
     ), [buildRowShellSignature]);
@@ -1358,7 +1374,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         platformOS: Platform.OS,
         sessionEntryShouldFollowBottom: entryShouldFollowBottomForRender,
     });
-    const toolTimelineChromeMode = useSetting('toolViewTimelineChromeMode');
     const initialRichContentPresentationEnabled =
         Platform.OS === 'web' &&
         props.isLoaded &&
@@ -1540,19 +1555,18 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         getMessageRevisionById: getTurnMessageRevisionById,
         handleRowLayoutMutation: handleRowLayoutMutationWithViewportOwnership,
         handleRowShellMeasured,
-        itemsRef,
         listData,
-        listOrientation,
         measurementReconciler,
         props,
-        resolveKindForMessageId,
+        resolveRunRowTrailingGapPx,
+        resolveRowInFoldBody,
         resolveThinkingExpanded,
         returnFocusToTranscriptViewport,
         resolveToolCallMessagesForIds,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        setPlanStepExpanded,
         toolRouteCommon: props.toolRouteCommon,
-        toolTimelineChromeMode,
     });
     const { renderItem, renderTranscriptItemAtIndex } = itemRenderer;
     // The row renderer reaches mounted cells through the renderer's per-cell subscription; only the selection
@@ -1919,7 +1933,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         afterLoad: waitForNextTranscriptVisualUpdate,
         jumpToTarget: (target, context) => jumpToTranscriptTarget(target, { preferTargetWindow: true, signal: context.signal }),
         reveal: (match, context) => revealTranscriptFindMatch(match, {
-            items: props.items, setToolCallsGroupExpanded, setThinkingExpanded,
+            items: props.items, setToolCallsGroupExpanded, setThinkingExpanded, setPlanStepExpanded,
             waitForVisualUpdate: waitForNextTranscriptVisualUpdate, jumpToTarget: jumpToTranscriptTarget,
             readClearancePx: () => findClearanceRef.current,
         }, context),
@@ -1998,6 +2012,22 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         // and stays inert for a genuinely detached viewport.
         listRef.current?.notifyViewportGeometryChanged?.();
     }, [observeMountSettleMetrics]);
+    // The pinned step title shares the transcript's one top banner slot; an older-page banner takes it first.
+    const { activePlanStepPin } = itemsPipeline;
+    const onPressPlanStepPin = React.useCallback((step: TranscriptPlanStepUnitItem) => {
+        if (step.seq === null) return;
+        fireAndForget(jumpToTranscriptTarget({ kind: 'seq', seq: step.seq }, {
+            align: { kind: 'top-with-item-offset', itemOffsetPx: itemsPipeline.runPitchPx + TRANSCRIPT_TOP_GUTTER_PX },
+        }), { tag: 'TranscriptPlanStepPin.jumpToHeader' });
+    }, [itemsPipeline.runPitchPx, jumpToTranscriptTarget]);
+    const planStepPinOverlay = React.useMemo(() => (
+        <TranscriptPlanStepPin
+            sessionId={props.sessionId}
+            step={activePlanStepPin.step}
+            sourceIndex={activePlanStepPin.sourceIndex}
+            onPress={onPressPlanStepPin}
+        />
+    ), [activePlanStepPin, onPressPlanStepPin, props.sessionId]);
     const transcriptItemsEdgeSlots = useTranscriptItemsEdgeSlots({
         serverId: props.sessionServerId,
         showToolCalls: props.toolChromeCommon.showToolCalls,
@@ -2217,7 +2247,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     onScrollToIndexFailed={onScrollToIndexFailed}
                     header={transcriptItemsEdgeSlots.edgeSlots.listHeaderNode}
                     footer={transcriptItemsEdgeSlots.edgeSlots.listFooterNode}
-                    olderLoadOverlay={transcriptItemsEdgeSlots.olderLoadOverlay}
+                    olderLoadOverlay={transcriptItemsEdgeSlots.olderLoadOverlay ?? planStepPinOverlay}
                     catchUpOverlay={transcriptItemsEdgeSlots.catchUpOverlay}
                     jumpToBottom={jumpToBottomAffordanceSlot}
                 />

@@ -94,6 +94,10 @@ import {
     useTranscriptNavigationVisibilityHasSubscribers,
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore';
 import {
+    getTranscriptLeadingRowStore,
+    publishTranscriptLeadingRow,
+} from '@/components/sessions/transcript/viewport/visibility/transcriptLeadingRowStore';
+import {
     publishTranscriptNavigationVisibility,
     readRendererVisibleSourceIndexRange,
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityPublish';
@@ -922,6 +926,11 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
             // be discarded as `unmeasured-viewport` and the rail never lights up.
             readVisibleSourceRange: () => readRendererVisibleSourceIndexRange(listRef.current),
             store: getTranscriptNavigationVisibilityStore(sessionId),
+        });
+        // The same frame's leading row, for the pinned plan-step title.
+        publishTranscriptLeadingRow({
+            readVisibleSourceRange: () => readRendererVisibleSourceIndexRange(listRef.current),
+            store: getTranscriptLeadingRowStore(sessionId),
         });
     }, [
         listRef,

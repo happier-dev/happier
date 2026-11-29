@@ -36,7 +36,7 @@ async function renderFooterRow(props: Record<string, unknown>) {
 }
 
 describe('ToolCallsGroupUnitFooterRow', () => {
-    it('renders the cards bottom cap with bottom radii, background, and the group bottom margin', async () => {
+    it('renders the cards bottom cap with bottom radii and background, leaving the space after the group to the list', async () => {
         const screen = await renderFooterRow({
             ...createTranscriptSessionCommonPropsFixture({
                 toolChromeCommon: { toolViewTimelineChromeMode: 'cards' },
@@ -46,19 +46,20 @@ describe('ToolCallsGroupUnitFooterRow', () => {
         const container = screen.findByTestId('transcript-tool-calls-unit-footer') as any;
         const style = flattenStyleProp(container?.props.style);
         expect(style.marginHorizontal).toBe(16);
-        expect(style.marginBottom).toBe(22);
+        expect(style.marginBottom).toBeUndefined();
         expect(style.borderBottomLeftRadius).toBe(37);
         expect(style.borderBottomRightRadius).toBe(37);
         expect(style.borderTopLeftRadius).toBeUndefined();
         expect(style.backgroundColor).toBeTruthy();
     });
 
-    it('renders a transparent feed bottom cap that still carries the group bottom margin', async () => {
+    it('renders a transparent feed bottom cap with no space of its own: the group ends as a run row', async () => {
         const screen = await renderFooterRow({});
 
         const container = screen.findByTestId('transcript-tool-calls-unit-footer') as any;
         const style = flattenStyleProp(container?.props.style);
-        expect(style.marginBottom).toBe(8);
+        expect(style.marginBottom).toBeUndefined();
+        expect(style.paddingBottom).toBeUndefined();
         expect(style.borderBottomLeftRadius).toBeUndefined();
         expect(style.backgroundColor ?? 'transparent').toBe('transparent');
     });

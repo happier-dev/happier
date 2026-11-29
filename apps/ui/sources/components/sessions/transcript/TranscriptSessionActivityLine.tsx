@@ -10,6 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { presentSessionAwarenessV1 } from '@/utils/sessions/sessionUtils';
+import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 
 /**
  * While a hidden-tools turn runs, the one live line that says what the agent is doing (60s4, lab `b-activity`).
@@ -27,39 +28,61 @@ export const TranscriptSessionActivityLine = React.memo(function TranscriptSessi
     sessionId: string;
     serverId: string;
 }>) {
-    const { theme } = useUnistyles();
     const { session, awareness, turnStartedAtMs } = useSessionAwareness(props.sessionId, props.serverId);
     if (!session || !awareness) return null;
     const status = presentSessionAwarenessV1({ ...awareness, viewer: session.viewer });
     if (!RUNNING_STATES.has(status.state)) return null;
     return (
-        <View
+        <TranscriptActivityLineRow
             testID="transcript-session-activity"
+            words={status.statusText}
+            sinceMs={turnStartedAtMs}
+            animate={awareness.freshness === 'live'}
+        />
+    );
+});
+
+/**
+ * The live line itself: a spinner, what is happening in words, and how long it has run. The Session's line above
+ * says what the agent is doing; a Tool calls group whose calls show no rows names its call in flight with the same
+ * line (`toolCallsGroupRunLine.ts`, #996).
+ */
+export const TranscriptActivityLineRow = React.memo(function TranscriptActivityLineRow(props: Readonly<{
+    testID: string;
+    words: string;
+    sinceMs: number | null;
+    animate: boolean;
+}>) {
+    const { theme } = useUnistyles();
+    return (
+        <View
+            testID={props.testID}
             style={stylesheet.row}
             accessibilityRole="text"
             accessibilityLiveRegion="polite"
             aria-live="polite"
         >
-            <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.tertiary} animationEnabled={awareness.freshness === 'live'} />
-            <Text testID="transcript-session-activity-status" style={stylesheet.words} numberOfLines={1}>
-                {status.statusText}
+            <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.tertiary} animationEnabled={props.animate} />
+            <Text testID={`${props.testID}-status`} style={stylesheet.words} numberOfLines={1}>
+                {props.words}
             </Text>
-            {turnStartedAtMs !== null ? (
+            {props.sinceMs !== null ? (
                 <>
                     <Text style={stylesheet.separator} aria-hidden>·</Text>
-                    <SessionElapsedClock sinceMs={turnStartedAtMs} testID="transcript-session-activity-timer" style={stylesheet.timer} />
+                    <SessionElapsedClock sinceMs={props.sinceMs} testID={`${props.testID}-timer`} style={stylesheet.timer} />
                 </>
             ) : null}
         </View>
     );
 });
 
-const stylesheet = StyleSheet.create((theme) => ({
+const stylesheet = StyleSheet.create((theme, rt) => ({
     row: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
-        minHeight: 28,
+        // A run row: the transcript's run pitch (`messageActionNeighbourGap.ts`).
+        minHeight: resolveTranscriptRunPitchPx(resolveTranscriptRhythmLayout(rt.breakpoint)),
     },
     words: {
         ...Typography.default(),

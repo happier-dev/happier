@@ -67,7 +67,7 @@ describe('pending row signatures are presentation-scoped', () => {
         const notice = pendingQueueItem([], [message]);
         const withdrawn = pendingQueueItem([], [{ ...message, pendingHostFollowInput: undefined }]);
         const height = (item: TranscriptRowShellItem) => estimateTranscriptRowHeightFromContent({
-            item, platformIsWeb: true, toolCallsGroupChromeVariant: 'feed_background', getMessageById: () => null,
+            item, platformIsWeb: true, runPitchPx: 32, runRowTrailingGapPx: null, toolCallsGroupChromeVariant: 'feed_background', getMessageById: () => null,
         })!;
         expect.soft(signatureFor(notice).structuralKey).not.toBe(signatureFor(withdrawn).structuralKey);
         expect.soft(height(notice)).toBeLessThan(height(withdrawn));
@@ -86,7 +86,7 @@ describe('pending row signatures are presentation-scoped', () => {
         const withdrawn = pendingQueueItem(messages.map(message => ({ ...message, pendingHostFollowInput: undefined })));
         const attention = pendingQueueItem(messages.map((message, i) => i === 1 ? { ...message, pendingHostFollowInput: ask } : message));
         const height = (item: TranscriptRowShellItem) => estimateTranscriptRowHeightFromContent({
-            item, platformIsWeb: true, toolCallsGroupChromeVariant: 'feed_background', getMessageById: () => null,
+            item, platformIsWeb: true, runPitchPx: 32, runRowTrailingGapPx: null, toolCallsGroupChromeVariant: 'feed_background', getMessageById: () => null,
         })!;
         expect.soft(signatureFor(folded).structuralKey).not.toBe(signatureFor(withdrawn).structuralKey);
         expect.soft(height(folded)).toBeLessThan(height(withdrawn));

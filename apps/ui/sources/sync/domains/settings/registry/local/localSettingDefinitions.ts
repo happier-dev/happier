@@ -18,12 +18,21 @@ import {
     ThemeProfilesLocalStateSchema,
 } from '@/theme/profiles/themeProfilePersistence';
 import { MachineStorageViewMapSchema } from './machineStorageViewSetting';
+import { TRANSCRIPT_DENSITY_PREFERENCES } from '../../transcriptDensity';
 
 const localSettingInputs = {
     chatLinkOpenLocation: {
         schema: z.catch(z.enum(['browser', 'embedded', 'managed']), 'browser'),
         default: 'browser',
         description: 'Where links from chats open on this device',
+        storageScope: 'local',
+    },
+    // #996: how much of each turn the transcript shows here. Auto is Compact on a phone-class window
+    // (`sync/domains/settings/transcriptDensity.ts`); the Account's transcript settings are never rewritten.
+    transcriptDensity: {
+        schema: z.catch(z.enum(TRANSCRIPT_DENSITY_PREFERENCES), 'auto'),
+        default: 'auto',
+        description: 'How much of each turn the transcript shows on this device',
         storageScope: 'local',
     },
     composerKeepFocusAfterSend: {

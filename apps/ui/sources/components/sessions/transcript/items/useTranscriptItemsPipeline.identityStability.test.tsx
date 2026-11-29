@@ -93,6 +93,7 @@ function buildDeps(members: ReturnType<typeof createStableMembers>): ItemsPipeli
         sessionId: 's1',
         sessionThinking: false,
         targetWindowState: inactiveWindowState,
+        toolRowsAreRuns: true,
         transcriptToolCallsCollapsedPreviewCountSetting: 3,
         transcriptMarkers: NO_TRANSCRIPT_MARKERS,
     } satisfies ItemsPipelineDeps;

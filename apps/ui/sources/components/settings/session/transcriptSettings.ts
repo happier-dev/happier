@@ -6,6 +6,14 @@ import { ACCOUNT_SETTING_DECLARATIONS_V1 } from '@happier-dev/protocol/actions/a
 export const TRANSCRIPT_SETTINGS = defineSettingsPage({
     pageId: 'transcript',
     sections: {
+        // #996: how much of each turn shows before it is opened, on this device. Leads the page: it decides
+        // what every section below it shows on a phone.
+        density: {
+            titleKey: 'session.transcriptDensity.title',
+            settings: {
+                density: {},
+            },
+        },
         layout: {
             titleKey: 'settingsSession.transcript.layoutTitle',
             settings: {

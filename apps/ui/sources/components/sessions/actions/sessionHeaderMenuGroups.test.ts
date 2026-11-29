@@ -7,7 +7,7 @@ import {
     SESSION_ACTION_TALK_ID, SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID, SESSION_ACTION_WORK_OPEN_ID,
 } from './sessionActionIds';
 import { getSessionActionMetadata } from './sessionActionMetadata';
-import { composeSessionHeaderMenu } from './sessionHeaderMenuGroups';
+import { composeSessionHeaderMenu, resolveSessionHeaderMenuCategoryTitles } from './sessionHeaderMenuGroups';
 
 describe('session header menu groups', () => {
     it('reads as groups in one order — open, this session, work, finish — whatever order the producers ran in', () => {
@@ -25,6 +25,20 @@ describe('session header menu groups', () => {
         expect(labels[1]).toBe(t('session.actionMenu.groups.session'));
         expect(labels[2]).toBe(labels[3]);
         expect(new Set(labels).size).toBe(4);
+    });
+
+    it('leads with how this transcript reads (density, #996) as its own untitled group, set apart from the open rows', () => {
+        const items = composeSessionHeaderMenu([
+            { group: 'open', item: { id: 'find', title: 'Find in chat' } },
+            { group: 'session', item: { id: 'rename', title: 'Rename session' } },
+            { group: 'display', item: { id: 'density', title: 'Transcript' } },
+        ]);
+        expect(items.map((item) => item.id)).toEqual(['density', 'find', 'rename']);
+        // Two untitled groups keep apart by key; only real group labels become headings.
+        expect(items[0]!.category).not.toBe(items[1]!.category ?? '');
+        const titles = resolveSessionHeaderMenuCategoryTitles(items);
+        expect(titles[items[0]!.category ?? '']).toBeUndefined();
+        expect(titles[items[2]!.category ?? '']).toBe(t('session.actionMenu.groups.session'));
     });
 
     it('closes the menu with every destructive operation, wherever its producer filed it', () => {
@@ -48,8 +62,12 @@ describe('session header menu groups', () => {
         expect(items[2]!.category).toBe(t('session.actionMenu.groups.behavior'));
         expect(items[2]!.category).toBe(items[3]!.category);
         expect(items[2]!.category).not.toBe(items[4]!.category);
-        for (const id of [SESSION_ACTION_MAKE_BOT_ID, SESSION_ACTION_MAKE_REGULAR_ID, SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID]) {
+        for (const id of [SESSION_ACTION_MAKE_BOT_ID, SESSION_ACTION_MAKE_REGULAR_ID]) {
             expect(getSessionActionMetadata(id)?.group).toBe('behavior');
+        }
+        // Whether the transcript shows tool calls is how it reads: it leads the menu with the density (#996).
+        for (const id of [SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID]) {
+            expect(getSessionActionMetadata(id)?.group).toBe('display');
         }
         expect(getSessionActionMetadata(SESSION_ACTION_TALK_ID)?.group).toBe('session');
     });

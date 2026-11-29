@@ -5,13 +5,17 @@ import { EXACT_TURN_AUTOMATION_HEADER_ACTION_ID } from '@/components/automations
 
 /**
  * The groups of a session's ⋯ menu, in reading order: what opens beside or inside the session, what
- * changes this session, how it behaves (a bot or a regular session, its tool calls: lab `b-promote`),
+ * changes this session, how it behaves (a bot or a regular session: lab `b-promote`),
  * what starts work from it, and what ends it. Every producer (session operations, Action specs, the
  * session view's extras, plugins) files its rows under one of these.
  */
-export type SessionHeaderMenuGroup = 'open' | 'session' | 'behavior' | 'work' | 'finish';
+export type SessionHeaderMenuGroup = 'display' | 'open' | 'session' | 'behavior' | 'work' | 'finish';
 
-const GROUP_ORDER: readonly SessionHeaderMenuGroup[] = ['open', 'session', 'behavior', 'work', 'finish'];
+/**
+ * `display` leads: how this transcript reads, one tap from it — whether it shows tool calls, then its density on this
+ * device (#996).
+ */
+const GROUP_ORDER: readonly SessionHeaderMenuGroup[] = ['display', 'open', 'session', 'behavior', 'work', 'finish'];
 
 const GROUP_LABEL_KEYS = {
     session: 'session.actionMenu.groups.session',
@@ -19,6 +23,21 @@ const GROUP_LABEL_KEYS = {
     work: 'session.actionMenu.groups.work',
     finish: 'session.actionMenu.groups.finish',
 } as const;
+
+/** The untitled key of the `display` group's rows; it never shows as a heading. */
+export const SESSION_HEADER_DISPLAY_CATEGORY = 'session.header.display';
+
+/**
+ * The headings of a composed menu: every group key that is a group label titles itself; the untitled keys
+ * (`display`, and the first or `open` rows) stay untitled sections, which the menu separates by a rule.
+ */
+export function resolveSessionHeaderMenuCategoryTitles(items: readonly DropdownMenuItem[]): Readonly<Record<string, string>> {
+    const titles: Record<string, string> = {};
+    for (const item of items) {
+        if (item.category && item.category !== SESSION_HEADER_DISPLAY_CATEGORY) titles[item.category] = item.category;
+    }
+    return titles;
+}
 
 /** Action-spec rows of the menu: where each sits and its mark (a spec carries neither). */
 export const SESSION_HEADER_MENU_SPEC_PRESENTATION: Readonly<Record<string, Readonly<{ group: SessionHeaderMenuGroup; icon: IconName }>>> = {
@@ -59,7 +78,9 @@ export function composeSessionHeaderMenu(
         const items = byGroup.get(group);
         if (!items || items.length === 0) continue;
         // The first group present opens the menu without a heading; later ones say what they hold.
-        const category = result.length === 0 || group === 'open' ? undefined : t(GROUP_LABEL_KEYS[group]);
+        // `display` is its own untitled group: its own key keeps it apart from the untitled `open` rows after it.
+        const category = group === 'display' ? SESSION_HEADER_DISPLAY_CATEGORY
+            : result.length === 0 || group === 'open' ? undefined : t(GROUP_LABEL_KEYS[group]);
         for (const item of items) {
             // A producer's own category never splits a group: the group decides the heading.
             const { category: _producerCategory, ...row } = item;

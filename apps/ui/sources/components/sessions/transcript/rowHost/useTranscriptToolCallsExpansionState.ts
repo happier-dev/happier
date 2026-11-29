@@ -8,13 +8,17 @@ export type ToolCallsGroupExpansionRequest = Readonly<{
     expanded: boolean;
 }>;
 
-/** Find and pending-request navigation reveal through the same group disclosure owner. */
+/** Find and pending-request navigation reveal through the same group (and plan step) disclosure owner. */
 export function expandTranscriptToolCallGroupsForMessage(messageId: string, items: readonly ChatTranscriptListItem[],
-    setExpanded: (request: ToolCallsGroupExpansionRequest) => void): void {
+    setExpanded: (request: ToolCallsGroupExpansionRequest) => void,
+    setPlanStepExpanded?: (stepId: string, expanded: boolean) => void): void {
     for (const item of items) {
         if (item.kind === 'turn') {
             for (const content of item.turn.content) {
-                if (content.kind === 'tool_calls' && content.toolMessageIds.includes(messageId)) {
+                const holdsMessage = content.kind === 'tool_calls'
+                    ? content.toolMessageIds.includes(messageId) : content.messageId === messageId;
+                if (holdsMessage && content.stepId !== undefined) setPlanStepExpanded?.(content.stepId, true);
+                if (content.kind === 'tool_calls' && holdsMessage) {
                     setExpanded({ toolCallsGroupId: content.id, toolMessageIds: content.toolMessageIds, expanded: true });
                 }
             }

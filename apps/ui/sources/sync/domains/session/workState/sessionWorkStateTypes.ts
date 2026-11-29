@@ -39,6 +39,9 @@ export type SessionWorkStateItem = Readonly<{
     createdAt?: number;
     startedAt?: number;
     completedAt?: number;
+    /** Transcript span of a task/todo step, stamped by the CLI work-state owner (`sessionWorkStateV1`). */
+    startedSeq?: number;
+    completedSeq?: number;
     updatedAt: number;
 }>;
 

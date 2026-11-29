@@ -9809,6 +9809,40 @@ const enSession = {
     workedFor: ({ duration }: { duration: string }) => `Worked for ${duration}`,
     stoppedAfter: ({ duration }: { duration: string }) => `Stopped after ${duration}`,
   },
+  transcriptThinking: {
+    thoughtFor: ({ duration }: { duration: string }) => `Thought for ${duration}`,
+  },
+  toolCallsDigest: {
+    separator: ', ',
+    read: ({ count }: { count: number }) => count === 1 ? 'read a file' : `read ${count} files`,
+    readCount: ({ count }: { count: number }) => `read ${count}`,
+    edit: ({ count }: { count: number }) => count === 1 ? 'edited a file' : `edited ${count} files`,
+    editCount: ({ count }: { count: number }) => `edited ${count}`,
+    search: ({ count }: { count: number }) => count === 1 ? 'searched once' : `searched ${count} times`,
+    searchCount: ({ count }: { count: number }) => `searched ${count} times`,
+    run: ({ count }: { count: number }) => count === 1 ? 'ran a command' : `ran ${count} commands`,
+    runCount: ({ count }: { count: number }) => `ran ${count}`,
+    web: ({ count }: { count: number }) => count === 1 ? 'looked something up' : `looked up ${count} things`,
+    webCount: ({ count }: { count: number }) => `looked up ${count}`,
+    other: ({ count }: { count: number }) => count === 1 ? 'used a tool' : `used ${count} tools`,
+    otherCount: ({ count }: { count: number }) => `used ${count} more`,
+  },
+  transcriptDensity: {
+    title: 'Density',
+    menuTitle: 'Transcript',
+    description: 'How much of each turn shows before you open it. Saved on this device only.',
+    menuSubtitle: 'On this device',
+    compact: 'Compact',
+    auto: 'Auto',
+    full: 'Full',
+    compactCaption: 'Answers first',
+    fullCaption: 'Every call inline',
+    autoCaptionCompact: 'Compact on this device',
+    autoCaptionFull: 'Full on this device',
+    autoMeansCompact: 'Auto is Compact here',
+    autoMeansFull: 'Auto is Full here',
+    toolsApplyInFull: 'Applies when density is Full.',
+  },
   transcriptNavigation: {
     title: 'Navigate',
     modeAll: 'All',
@@ -11060,6 +11094,8 @@ const enSession = {
     olderLoadContinueBody:
       'More messages are available. Load the next page to continue reading.',
     olderLoadContinueAction: 'Load older messages',
+    planStepPosition: ({ step, total }: { step: number; total: number }) => `${step} of ${total}`,
+    planStepPinA11y: ({ title, position }: { title: string; position: string }) => `Current step: ${title}, ${position}. Go to this step.`,
   },
 
   ...sessionResponsibilityTranslations.en,
@@ -16168,6 +16204,7 @@ const enSettingsSession = {
         allToolsTitle: 'All tools in turn',
         allToolsSubtitle:
           'Group all tool calls in a turn into a single Tool calls section.',
+        planStepsSubtitle: "Group a turn's work under the agent's plan steps. Turns without a plan group consecutive tools.",
       },
       toolCallsCollapsedPreviewCountTitle: 'Collapsed preview',
       toolCallsCollapsedPreviewCountSubtitle: ({ value }: { value: string }) =>

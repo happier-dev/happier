@@ -1,13 +1,12 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { ThinkingPulseLabel } from '@/components/sessions/transcript/motion/ThinkingPulseLabel';
 import { Typography } from '@/constants/Typography';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
+import { TranscriptFoldHeader } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
 
 export const ThinkingTimelineRow = React.memo(function ThinkingTimelineRow(props: {
     id: string;
@@ -38,19 +37,14 @@ export const ThinkingTimelineRow = React.memo(function ThinkingTimelineRow(props
 
     return (
         <View style={[styles.container, chrome === 'plain' ? styles.containerPlain : styles.containerCard]}>
-            <Pressable
+            <TranscriptFoldHeader
                 testID={props.headerTestID ?? 'transcript-thinking-header'}
-                accessibilityRole="button"
-                accessibilityState={{ expanded }}
-                aria-expanded={expanded}
-                onPress={() => setExpanded(!expanded)}
-                style={({ pressed }) => [styles.header, pressed && styles.headerPressed]}
-            >
-                <View style={styles.labelContainer}>
-                    <View style={styles.labelRow}>
-                        <View style={styles.labelGutter}>
-                            <Icon name={props.icon ?? 'sparkle'} size={16} color={theme.colors.text.secondary} />
-                        </View>
+                expanded={expanded}
+                onToggle={() => setExpanded(!expanded)}
+                pressFeedback="dim"
+                leading={<Icon name={props.icon ?? 'sparkle'} size={16} color={theme.colors.text.secondary} />}
+                title={(
+                    <>
                         <ThinkingPulseLabel
                             label={props.label}
                             enabled={props.pulseEnabled}
@@ -65,12 +59,9 @@ export const ThinkingTimelineRow = React.memo(function ThinkingTimelineRow(props
                                 {summaryWithEllipsis}
                             </Text>
                         ) : null}
-                    </View>
-                </View>
-                <View style={styles.headerRight}>
-                    <DisclosureCaret expanded={expanded} size={16} />
-                </View>
-            </Pressable>
+                    </>
+                )}
+            />
 
             {expanded ? (
                 <View style={styles.body}>
@@ -98,37 +89,9 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: 0,
         paddingHorizontal: 0,
     },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
-    },
-    headerPressed: {
-        opacity: motionTokens.press.opacitySubtle,
-    },
-    labelContainer: {
-        flex: 1,
-        minWidth: 0,
-    },
-    labelRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        minWidth: 0,
-        gap: theme.space.s8,
-    },
-    labelGutter: {
-        width: 18,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
     labelText: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
-    },
-    headerRight: {
-        width: 18,
-        alignItems: 'flex-end',
-        justifyContent: 'center',
     },
     summaryInline: {
         flex: 1,

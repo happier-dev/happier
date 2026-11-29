@@ -112,13 +112,13 @@ describe('estimateTranscriptRowHeightFromContent', () => {
 
     it('scales a text message estimate with its content instead of a flat scalar', () => {
         const short = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
             toolCallsGroupChromeVariant: 'feed_background',
             getMessageById: () => agentText('m1', 'hello'),
             item: { kind: 'message', id: 'i1', messageId: 'm1' } as TranscriptRowShellItem,
         });
         const giant = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
             toolCallsGroupChromeVariant: 'feed_background',
             getMessageById: () => agentText('m1', 'x'.repeat(14_000)),
             item: { kind: 'message', id: 'i1', messageId: 'm1' } as TranscriptRowShellItem,
@@ -139,7 +139,7 @@ describe('estimateTranscriptRowHeightFromContent', () => {
      */
     it('hands the pre-decomposition group shapes back to the renderer estimate', () => {
         const estimateFor = (item: TranscriptRowShellItem) => estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
             toolCallsGroupChromeVariant: 'feed_background',
             getMessageById: () => null,
             item,
@@ -168,7 +168,7 @@ describe('estimateTranscriptRowHeightFromContent', () => {
 
     it('returns undefined for unknown item shapes so the renderer fallback applies', () => {
         const estimate = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
             toolCallsGroupChromeVariant: 'feed_background',
             getMessageById: () => null,
             item: { kind: 'mystery', id: 'x' } as unknown as TranscriptRowShellItem,
@@ -213,46 +213,41 @@ describe('P · a tool row is sized by the chrome it actually paints', () => {
         item: TranscriptRowShellItem,
         toolCallsGroupChromeVariant: 'cards' | 'feed' | 'feed_background',
     ) => estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
         getMessageById: () => null,
         item,
         toolCallsGroupChromeVariant,
     });
 
-    const MEASURED_FEED_TOOL_ROW_PX = 28;
-
-    it('estimates compact desktop disclosure rows', () => {
-        const estimate = (kind: string, variant: 'feed' | 'feed_background') => estimateTranscriptRowHeightFromContent({
-            platformIsWeb: true, getMessageById: () => null,
-            item: toolUnitItem(kind, false), toolCallsGroupChromeVariant: variant,
+    /**
+     * Transcript rhythm (2026-11-28): every unit row draws at the run pitch with no padding of its own, and the
+     * space after it is decided from its neighbour (`transcriptRowRhythm.ts`). So an estimate is the row's own
+     * box plus that decided gap, at whichever pitch the layout draws.
+     */
+    it('sizes each unit row as its run-pitch box plus the gap decided from its neighbour', () => {
+        const estimate = (
+            item: TranscriptRowShellItem,
+            variant: 'feed' | 'feed_background',
+            runPitchPx: number,
+            runRowTrailingGapPx: number,
+        ) => estimateTranscriptRowHeightFromContent({
+            platformIsWeb: true, runPitchPx, runRowTrailingGapPx, getMessageById: () => null, item, toolCallsGroupChromeVariant: variant,
         });
-        expect(estimate('tool-group-header', 'feed')).toBe(28);
-        expect(estimate('tool-group-header', 'feed_background')).toBe(34);
-        expect(estimate('tool-group-expand', 'feed')).toBe(26);
-    });
-
-
-    it('reserves the normal message gap after visible tools, including collapsed previews', () => {
-        for (const expanded of [false, true]) {
-            const footer = { ...toolUnitItem('tool-group-footer', expanded), hasVisibleTools: true };
-            expect(estimateFor(footer, 'feed')).toBe(22);
-            expect(estimateFor(footer, 'feed_background')).toBe(34);
+        const headerOnlyFooter = toolUnitItem('tool-group-footer', false);
+        const bodyFooter = { ...toolUnitItem('tool-group-footer', false), hasVisibleTools: true } as TranscriptRowShellItem;
+        // Inside a run: the pitch alone, on a phone (28) and wider (32).
+        for (const pitch of [28, 32]) {
+            for (const kind of ['tool-group-header', 'tool-group-expand', 'tool-group-tool'] as const) {
+                expect(estimate(toolUnitItem(kind, false), 'feed', pitch, 0)).toBe(pitch);
+            }
         }
-    });
-
-
-    it('keeps the feed variants on their measured single-line caps', () => {
-        expect(estimateFor(toolUnitItem('tool-group-tool', false), 'feed')).toBe(MEASURED_FEED_TOOL_ROW_PX);
-        expect(estimateFor(toolUnitItem('tool-group-tool', false), 'feed_background')).toBe(MEASURED_FEED_TOOL_ROW_PX);
-        // Header-only groups: background groups close their card with the bodiless cap (padding + group gap);
-        // plain groups keep only the compact message gap.
-        expect(estimateFor(toolUnitItem('tool-group-header', false), 'feed')).toBe(27);
-        expect(estimateFor(toolUnitItem('tool-group-footer', false), 'feed')).toBe(8);
-        expect(estimateFor(toolUnitItem('tool-group-header', false), 'feed_background')).toBe(33);
-        expect(estimateFor(toolUnitItem('tool-group-footer', false), 'feed_background')).toBe(28);
-        // The "show N more" row is the same single-line cap in both (measured 28).
-        expect(estimateFor(toolUnitItem('tool-group-expand', false), 'feed')).toBe(28);
-        expect(estimateFor(toolUnitItem('tool-group-expand', false), 'feed_background')).toBe(28);
+        // The plain feed group ends with no box of its own: only the paragraph gap when prose follows.
+        expect(estimate(bodyFooter, 'feed', 28, 12)).toBe(12);
+        expect(estimate(headerOnlyFooter, 'feed', 32, 0)).toBe(0);
+        // The background card keeps its caps: header top padding, footer body + bottom padding.
+        expect(estimate(toolUnitItem('tool-group-header', false), 'feed_background', 32, 0)).toBe(38);
+        expect(estimate(bodyFooter, 'feed_background', 32, 16)).toBe(28);
+        expect(estimate(headerOnlyFooter, 'feed_background', 32, 16)).toBe(22);
     });
 
     /**
@@ -315,7 +310,7 @@ describe('P · a tool row is sized by the chrome it actually paints', () => {
     const messageItem = { kind: 'message', id: 'i1', messageId: 'm1' } as TranscriptRowShellItem;
     const estimateMessageFor = (variant: 'cards' | 'feed' | 'feed_background') => (
         estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
             getMessageById: () => toolMessage,
             item: messageItem,
             toolCallsGroupChromeVariant: variant,

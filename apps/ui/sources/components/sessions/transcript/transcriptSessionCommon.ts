@@ -22,6 +22,8 @@ import type { ReducerState } from "@happier-dev/session-core/reducer";
 import {
     useSetting,
 } from '@/sync/domains/state/storage';
+import { useTranscriptDensity, useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
+import type { TranscriptDensity } from '@/sync/domains/settings/transcriptDensity';
 
 export type TranscriptSessionCommonSettings = Pick<Settings,
     | 'sessionReplayEnabled'
@@ -69,6 +71,8 @@ export type TranscriptMessageDisplayCommon = Pick<TranscriptSessionCommonSetting
     | 'transcriptStreamingSettleDelayMs'
     | 'transcriptStreamingSmoothingEnabled'
 > & Readonly<{
+    /** This device's transcript density (`density/useTranscriptDensity.ts`); absent reads as Full. */
+    transcriptDensity?: TranscriptDensity;
     workspacePath: string | null;
     /**
      * Carried as a prop so the transcript list resolves it once for every row it hoists common
@@ -241,9 +245,9 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     const sessionReplayMaxSeedChars = useSetting('sessionReplayMaxSeedChars');
     const sessionReplayStrategy = useSetting('sessionReplayStrategy');
     const sessionReplaySummaryRunnerV1 = useSetting('sessionReplaySummaryRunnerV1');
-    const sessionThinkingDisplayMode = useSetting('sessionThinkingDisplayMode');
+    const sessionThinkingDisplayMode = useTranscriptSetting('sessionThinkingDisplayMode');
     const sessionThinkingInlineChrome = useSetting('sessionThinkingInlineChrome');
-    const sessionThinkingInlinePresentation = useSetting('sessionThinkingInlinePresentation');
+    const sessionThinkingInlinePresentation = useTranscriptSetting('sessionThinkingInlinePresentation');
     const toolViewTimelineChromeMode = useSetting('toolViewTimelineChromeMode');
     const transcriptMessageTimestampDisplayMode = useSetting('transcriptMessageTimestampDisplayMode');
     const transcriptMessageSelectionEnabled = useSetting('transcriptMessageSelectionEnabled');
@@ -259,7 +263,8 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     const transcriptStreamingPartialOutputEnabled = useSetting('transcriptStreamingPartialOutputEnabled');
     const transcriptStreamingSettleDelayMs = useSetting('transcriptStreamingSettleDelayMs');
     const transcriptStreamingSmoothingEnabled = useSetting('transcriptStreamingSmoothingEnabled');
-    const transcriptToolCallsCollapsedPreviewCount = useSetting('transcriptToolCallsCollapsedPreviewCount');
+    const transcriptToolCallsCollapsedPreviewCount = useTranscriptSetting('transcriptToolCallsCollapsedPreviewCount');
+    const transcriptDensity = useTranscriptDensity();
     const transcriptToolCallsGroupShowBackground = useSetting('transcriptToolCallsGroupShowBackground');
 
     const fork = React.useMemo<TranscriptForkCommon>(() => ({
@@ -303,6 +308,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
         transcriptStreamingPartialOutputEnabled,
         transcriptStreamingSettleDelayMs,
         transcriptStreamingSmoothingEnabled,
+        transcriptDensity,
         workspacePath,
     }), [
         accountActorViewerScope,
@@ -324,6 +330,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
         transcriptStreamingPartialOutputEnabled,
         transcriptStreamingSettleDelayMs,
         transcriptStreamingSmoothingEnabled,
+        transcriptDensity,
         debugInformationEnabled,
         workspacePath,
     ]);

@@ -336,6 +336,25 @@ describe('MessageView timestamps', () => {
         expect(screen.findAllByTestId('transcript-message-timestamp:u1')).toHaveLength(0);
     });
 
+    it('shows a thought\'s actions and time only while it is open, so a folded thought joins its run (#996)', async () => {
+        platformState.os = 'ios';
+        timestampDisplayMode = 'hover_web_always_mobile';
+        copyButtonsVisible = true;
+        const { MessageView } = await import('./MessageView');
+        const thought = { kind: 'agent-text' as const, id: 'thought-1', localId: null, createdAt: 1, text: 'Reading the config', isThinking: true };
+
+        const folded = await renderScreen(<MessageView sessionId="s1" metadata={null} message={thought}
+            thinkingExpanded={false} onThinkingExpandedChange={() => {}} />);
+        expect(folded.findByTestId('transcript-message-timestamp:thought-1')).toBeNull();
+        expect(folded.findByTestId('transcript-message-copy:thought-1')).toBeNull();
+        standardCleanup();
+
+        const opened = await renderScreen(<MessageView sessionId="s1" metadata={null} message={thought}
+            thinkingExpanded onThinkingExpandedChange={() => {}} />);
+        expect(opened.findByTestId('transcript-message-timestamp:thought-1')?.props.children).toBe('May 19, 2026, 4:30 PM');
+        expect(opened.findByTestId('transcript-message-copy:thought-1')).toBeTruthy();
+    });
+
     it('renders native message actions inline so text selection does not depend on long press', async () => {
         platformState.os = 'ios';
         timestampDisplayMode = 'hover_web_always_mobile';

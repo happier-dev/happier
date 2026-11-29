@@ -16,13 +16,16 @@ export async function revealTranscriptFindMatch(match: TranscriptFindMatch, inpu
     items: readonly ChatTranscriptListItem[];
     setToolCallsGroupExpanded(value: { toolCallsGroupId: string; toolMessageIds: readonly string[]; expanded: boolean }): void;
     setThinkingExpanded(messageId: string, expanded: boolean): void;
+    /** Opens the plan step holding the match (`by_plan_step`). */
+    setPlanStepExpanded?(stepId: string, expanded: boolean): void;
     waitForVisualUpdate(): Promise<void>;
     jumpToTarget(target: TranscriptJumpTarget, options: Readonly<{ signal: AbortSignal; align?: TranscriptViewportJumpAlignment; preferTargetWindow?: boolean; landingCue?: boolean }>): Promise<TranscriptJumpResult>;
     /** The top band the open Find capsule covers (D10 `findClearanceRef`). */
     readClearancePx(): number;
 }>, context: Readonly<{ signal: AbortSignal }>) {
     if (context.signal.aborted) return;
-    expandTranscriptToolCallGroupsForMessage(match.messageId, input.items, input.setToolCallsGroupExpanded);
+    expandTranscriptToolCallGroupsForMessage(match.messageId, input.items, input.setToolCallsGroupExpanded,
+        input.setPlanStepExpanded);
     if (match.message.kind === 'agent-text' && match.message.isThinking) input.setThinkingExpanded(match.messageId, true);
     await input.waitForVisualUpdate();
     if (context.signal.aborted) return;

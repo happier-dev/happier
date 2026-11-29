@@ -58,6 +58,7 @@ import { ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/
 import { useMessageComposerAttachments } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { useTranscriptMotion } from '@/components/sessions/transcript/motion/TranscriptMotionContext';
 import { ThinkingTimelineRow } from '@/components/sessions/transcript/thinking/ThinkingTimelineRow';
+import { resolveThinkingFoldPresentation } from '@/components/sessions/transcript/thinking/thinkingFoldPresentation';
 import { PeerMessageRow } from '@/components/sessions/transcript/peer/PeerMessageRow';
 import { TranscriptEventRow, TranscriptFailureNotice, TranscriptFollowSourceNotice, TranscriptHostWakeNotice } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import { projectWorkerCardDelivery } from '@/components/sessions/transcript/events/followWorkerCardDelivery';
@@ -1395,8 +1396,9 @@ function AgentTextBlock(props: {
   const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
   const findRevealId = find?.reveal?.blockId === 'text' ? find.reveal.requestId : undefined;
   React.useEffect(() => {
-    if (findRevealId !== undefined && props.message.isThinking) props.onThinkingExpandedChange?.(true);
-  }, [findRevealId, props.message.isThinking, props.onThinkingExpandedChange]);
+    if (findRevealId !== undefined && props.message.isThinking) setThinkingExpandedRef.current(true);
+  }, [findRevealId, props.message.isThinking]);
+  const setThinkingExpandedRef = React.useRef<(next: boolean) => void>(() => {});
   const { isHovered: isMessageHovered, hoverProps } = useRowActionHoverHost();
   const [isActionRowFocused, setIsActionRowFocused] = React.useState(false);
   const handleActionsFocus = React.useCallback(() => setIsActionRowFocused(true), []);
@@ -1554,6 +1556,18 @@ function AgentTextBlock(props: {
   const renderThinkingInline = props.message.isThinking === true && !renderThinkingAsToolCard;
     const normalizedThinkingInlinePresentation: 'full' | 'summary' =
       sessionThinkingInlinePresentation === 'full' ? 'full' : 'summary';
+  // The thought's open state: the list's when it owns it, this row's otherwise. A folded thought is one line with no
+  // action row, so it joins its run (`transcriptRowRhythm.ts`); opening it brings back its actions and band (#996).
+  const [ownThinkingExpanded, setOwnThinkingExpanded] = React.useState(normalizedThinkingInlinePresentation === 'full');
+  const thinkingExpanded = props.thinkingExpanded ?? ownThinkingExpanded;
+  const setThinkingExpanded = props.onThinkingExpandedChange ?? setOwnThinkingExpanded;
+  setThinkingExpandedRef.current = setThinkingExpanded;
+  const thinkingFolded = renderThinkingInline && !thinkingExpanded;
+  const thinkingFold = resolveThinkingFoldPresentation({
+    density: props.messageDisplayCommon.transcriptDensity ?? 'full',
+    streaming: props.activeThinkingMessageId === props.message.id,
+    message: props.message,
+  });
     const normalizedThinkingInlineChrome: 'plain' | 'card' =
       sessionThinkingInlineChrome === 'plain' ? 'plain' : 'card';
   const thinkingMarkdownTextStyle =
@@ -1716,6 +1730,7 @@ function AgentTextBlock(props: {
         style={[
           styles.agentMessageContainer,
           props.message.isThinking === true ? styles.agentMessageContainerThinking : null,
+          thinkingFolded ? styles.agentMessageContainerThinkingFolded : null,
           props.historical ? styles.historicalMessageContainer : null,
         ]}
       >
@@ -1773,13 +1788,13 @@ function AgentTextBlock(props: {
                 <ThinkingTimelineRow
                   id={props.message.id}
                   createdAt={props.message.createdAt}
-                  label={t('sessionInfo.thinking')}
+                  label={thinkingFold.label}
                   summary={deriveThinkingSummary(thinkingRenderMarkdown)}
                   expandedByDefault={normalizedThinkingInlinePresentation === 'full'}
                   pulseEnabled={thinkingPulseEnabled}
                   chrome={normalizedThinkingInlineChrome}
-                  expanded={props.thinkingExpanded}
-                  onExpandedChange={props.onThinkingExpandedChange}
+                  expanded={thinkingExpanded}
+                  onExpandedChange={setThinkingExpanded}
                 >
                   <MarkdownView
                     testID="transcript-thinking-body-markdown"
@@ -1892,7 +1907,7 @@ function AgentTextBlock(props: {
             mediaPreviewEnabled={props.canPreviewMedia}
           />
         ) : null}
-          {actionsRow}
+          {thinkingFolded ? null : actionsRow}
       </TranscriptJumpAttention>
     )}
     </CommittedMessageActions>
@@ -1988,12 +2003,11 @@ function ToolCallBlock(props: {
       mediaPreviewEnabled={props.interaction.canPreviewMedia === true}
     />
   ) : null;
+  // A feed tool row is a run row: it leaves no space of its own; its list decides the space after it from the
+  // row that follows (`transcriptRowRhythm.ts`).
   const containerStyle = [
     styles.toolContainer,
     props.layoutContext === 'tool_calls_group' ? styles.toolContainerEmbedded : null,
-    toolViewTimelineChromeMode === 'activity_feed'
-      ? (props.layoutContext === 'tool_calls_group' ? styles.toolContainerFeedEmbedded : styles.toolContainerFeed)
-      : styles.toolContainerCards,
   ];
   const containerContent = (
     <TranscriptFindMessageProvider messageId={props.message.id} routeMessageId={toolRouteMessageId}>
@@ -2215,6 +2229,10 @@ const styles = StyleSheet.create((theme) => ({
   agentMessageContainerThinking: {
     alignSelf: 'stretch',
   },
+  // Folded, a thought draws no action row and so reserves no band: the list sets the space after it.
+  agentMessageContainerThinkingFolded: {
+    paddingBottom: 0,
+  },
   eventHighlightSurface: {
     alignSelf: 'stretch',
   },
@@ -2227,15 +2245,6 @@ const styles = StyleSheet.create((theme) => ({
   structuredToolPinAction: {
     alignSelf: 'flex-end',
     marginTop: theme.space.s4,
-  },
-  toolContainerCards: {
-    paddingBottom: 0,
-  },
-  toolContainerFeed: {
-    paddingBottom: theme.transcript.messageGap,
-  },
-  toolContainerFeedEmbedded: {
-    paddingBottom: 0,
   },
   messageSelectionCheckboxSlot: {
     position: 'absolute',

@@ -249,23 +249,20 @@ function estimateWrappedLineCount(text: string): number {
  * a tool unit row does not paint a single-line timeline row at all — it paints a whole `ToolView`
  * card. A flat 28px against a real card is the undershoot direction, i.e. overlap.
  *
- * | variant           | header | expand | tool | footer |
- * |-------------------|--------|--------|------|--------|
- * | `feed`            |   27   |   28   |  28  |    8   |
- * | `feed_background` |   33   |   28   |  28  |   34   |
+ * Since the transcript rhythm (2026-11-28, `messageActionNeighbourGap.ts`) every unit row draws at the RUN
+ * PITCH (28 on a phone, 32 wider) with no vertical padding of its own, and the space after it is decided from
+ * the row that follows (0 before another run row, the paragraph gap otherwise) and carried by the row's
+ * signature. So each shape is `own box + trailing gap`, both supplied by their owners:
  *
- * Evidence basis: measured live in Chrome in the sibling repo (2026-07-29) by rendering the real
- * row components (`ToolCallsGroupUnit{Header,Expand,Tool,Footer}RowWithSessionCommon`) at the
- * default 850px content width, against the production estimator (per-row error 0 for every cap in
- * every variant). They transfer here because the row shells that paint them are the same code —
- * `ToolCallsGroupUnitExpandRow` / `ToolCallsGroupUnitFooterRow` are byte-identical across the two
- * repos, `ToolCallsGroupUnitHeaderRow` / `ToolCallsGroupUnitToolRow` differ only in an import path
- * and a pin-resolution detail, and every geometry-bearing style in `toolCallsGroupChrome`
- * (paddings, gaps, font sizes, gutter widths) is byte-identical. That is derived, not re-measured
- * here; any future divergence in those shells has to re-derive these caps.
+ * | variant           | header        | expand | tool  | footer                                    |
+ * |-------------------|---------------|--------|-------|-------------------------------------------|
+ * | `feed`            | pitch         | pitch  | pitch | 0                                         |
+ * | `feed_background` | cap 6 + pitch | pitch  | pitch | body 6 + cap 6 (header-only group: cap 6) |
  *
- * Plain feed footers reserve 8px for header-only groups and the 16px message gap plus 6px body padding after visible tools.
- * Background footers retain their rounded card cap; a header-only group's cap has no 6px body (28).
+ * Derived from the row styles (`toolCallsGroupChrome.tsx`, `ToolCallsGroupUnitFooterRow.tsx`,
+ * `ToolTimelineRowHeader.tsx`, `ToolCallsGroupExpandMoreChrome.tsx`), not re-measured live; a single-line
+ * row's 18px line sits inside the pitch. A wrapped tool title or a cause line grows a row past it, which the
+ * row's own onLayout supersedes.
  *
  * `cards` is deliberately NOT a key here: a tool GROUP cannot exist in that mode. Grouping is
  * gated on the same setting the variant is resolved from — `useChatListRootState` computes
@@ -282,7 +279,6 @@ function estimateWrappedLineCount(text: string): number {
  * unit row's painted height — expansion changes the row COUNT (`appendToolGroupUnits`), not any
  * row's height — so it is deliberately not an input here.
  */
-const ESTIMATE_TOOL_ROW_PX = 28;
 /**
  * One whole tool card, the shape a tool-call MESSAGE row paints in `cards` mode — the only tool
  * surface that mode has, since grouping is off there (see above). Its height is dominated by the
@@ -434,26 +430,24 @@ function estimatePendingQueueRowPx(
     return PENDING_QUEUE_TOP_INSET_PX + scrollBoxPx;
 }
 
-type ToolGroupUnitRowHeights = Readonly<{
-    header: number;
-    expand: number;
-    tool: number;
-    footer: number;
-}>;
-
 type ToolCallsGroupFeedChromeVariant = Exclude<ToolCallsGroupChromeVariant, 'cards'>;
 
-const TOOL_GROUP_UNIT_ROW_PX_BY_CHROME_VARIANT: Readonly<Record<ToolCallsGroupFeedChromeVariant, ToolGroupUnitRowHeights>> = {
-    feed: { header: 27, expand: 28, tool: ESTIMATE_TOOL_ROW_PX, footer: 8 },
-    feed_background: { header: 33, expand: 28, tool: ESTIMATE_TOOL_ROW_PX, footer: 34 },
-};
+/** `feed_background`'s rounded card caps: the header's top padding and the footer's body + bottom padding. */
+const FEED_BACKGROUND_CAP_PADDING_PX = 6;
+const FEED_BACKGROUND_FOOTER_BODY_PX = 6;
 
-/** `undefined` for `cards`: that mode builds no tool-group rows at all (see the table above). */
-function resolveToolGroupUnitRowHeights(
+/** A unit row's own box, before the space after it. `undefined` for `cards`: that mode builds no tool-group rows. */
+function estimateToolGroupUnitBoxPx(
+    item: Extract<TranscriptRowShellItem, { kind: 'tool-group-header' | 'tool-group-expand' | 'tool-group-tool' | 'tool-group-footer' }>,
     chromeVariant: ToolCallsGroupChromeVariant,
-): ToolGroupUnitRowHeights | undefined {
+    runPitchPx: number,
+): number | undefined {
     if (chromeVariant === 'cards') return undefined;
-    return TOOL_GROUP_UNIT_ROW_PX_BY_CHROME_VARIANT[chromeVariant];
+    const variant: ToolCallsGroupFeedChromeVariant = chromeVariant;
+    if (item.kind === 'tool-group-tool' || item.kind === 'tool-group-expand') return runPitchPx;
+    if (item.kind === 'tool-group-header') return variant === 'feed_background' ? FEED_BACKGROUND_CAP_PADDING_PX + runPitchPx : runPitchPx;
+    if (variant === 'feed') return 0;
+    return item.hasVisibleTools ? FEED_BACKGROUND_FOOTER_BODY_PX + FEED_BACKGROUND_CAP_PADDING_PX : FEED_BACKGROUND_CAP_PADDING_PX;
 }
 
 /**
@@ -502,7 +496,12 @@ function estimateTextBlockPx(text: string, chromePx: number): number {
     return chromePx + estimateWrappedLineCount(text) * transcriptMarkdownTextStyle.lineHeight;
 }
 
-function estimateMessagePx(message: Message | null, chromeVariant: ToolCallsGroupChromeVariant): number {
+function estimateMessagePx(
+    message: Message | null,
+    chromeVariant: ToolCallsGroupChromeVariant,
+    runPitchPx: number,
+    runRowTrailingGapPx: number | null,
+): number {
     if (!message) return ESTIMATE_COMPACT_ROW_PX;
     if (message.kind === 'user-text') {
         return estimateTextBlockPx(message.text, COMMITTED_USER_TEXT_CHROME_PX);
@@ -517,6 +516,8 @@ function estimateMessagePx(message: Message | null, chromeVariant: ToolCallsGrou
     if (message.kind === 'tool-call' && chromeVariant === 'cards') {
         return ESTIMATE_TOOL_CARD_ROW_PX;
     }
+    // A feed tool row is a run row: one pitch, plus the space its list decided after it.
+    if (message.kind === 'tool-call') return runPitchPx + (runRowTrailingGapPx ?? 0);
     return ESTIMATE_COMPACT_ROW_PX;
 }
 
@@ -529,7 +530,7 @@ function estimateMessagePx(message: Message | null, chromeVariant: ToolCallsGrou
  *
  * C-1: this value is a POSITION, so it carries no ceiling. Legend accumulates
  * (`positions[i + 1] = positions[i] + size_i`), which is why an overshoot is a literal gap under
- * a row (see `ESTIMATE_TOOL_ROW_PX`) — and, inverted, why an undershoot is a literal OVERLAP. A
+ * a row (see the tool-group table above) — and, inverted, why an undershoot is a literal OVERLAP. A
  * ceiling guarantees undershoot for every row taller than it, unconditionally. A 21,849px
  * markdown message sized by the former `ESTIMATE_MAX_ROW_PX = 20_000` placed the next row at
  * `A.top + 20000`, painting it 1,849px INSIDE row A, with that same 1,849px re-surfacing as a
@@ -554,11 +555,14 @@ export function estimateTranscriptRowHeightFromContent(params: Readonly<{
      * previous 20px estimate/paint split-brain stayed green.
      */
     platformIsWeb: boolean;
+    /** One run row's height (`resolveTranscriptRunPitchPx`), for the layout this list is drawn at. */
+    runPitchPx: number;
+    /** The space this row leaves before its neighbour when it is a run row (`transcriptRowRhythm.ts`), else `null`. */
+    runRowTrailingGapPx: number | null;
 }>): number | undefined {
     const { item, toolCallsGroupChromeVariant } = params;
-    const unitRowHeights = resolveToolGroupUnitRowHeights(toolCallsGroupChromeVariant);
     if (item.kind === 'message') {
-        return estimateMessagePx(params.getMessageById(item.messageId), toolCallsGroupChromeVariant);
+        return estimateMessagePx(params.getMessageById(item.messageId), toolCallsGroupChromeVariant, params.runPitchPx, params.runRowTrailingGapPx);
     }
     if (item.kind === 'pending-queue') {
         return estimatePendingQueueRowPx(item, params.platformIsWeb);
@@ -569,18 +573,17 @@ export function estimateTranscriptRowHeightFromContent(params: Readonly<{
     // into header/expand/tools/footer units, so neither shape survives into `listData` — the array
     // `getEstimatedItemSize` is called against. Their calibration is what accumulation gaps are
     // made of.
-    if (item.kind === 'tool-group-tool') return unitRowHeights?.tool;
-    if (item.kind === 'tool-group-expand') return params.platformIsWeb && unitRowHeights ? 26 : unitRowHeights?.expand;
-    if (item.kind === 'tool-group-header') {
-        if (params.platformIsWeb && toolCallsGroupChromeVariant !== 'cards') {
-            return toolCallsGroupChromeVariant === 'feed_background' ? 34 : 28;
-        }
-        return unitRowHeights?.header;
+    if (
+        item.kind === 'tool-group-tool'
+        || item.kind === 'tool-group-expand'
+        || item.kind === 'tool-group-header'
+        || item.kind === 'tool-group-footer'
+    ) {
+        const boxPx = estimateToolGroupUnitBoxPx(item, toolCallsGroupChromeVariant, params.runPitchPx);
+        return boxPx === undefined ? undefined : boxPx + (params.runRowTrailingGapPx ?? 0);
     }
-    if (item.kind === 'tool-group-footer') {
-        if (item.hasVisibleTools) return toolCallsGroupChromeVariant === 'feed' ? 22 : unitRowHeights?.footer;
-        // A header-only group's footer paints no body: background cap = cap padding 6 + group gap 22.
-        return toolCallsGroupChromeVariant === 'feed_background' ? 28 : unitRowHeights?.footer;
+    if (item.kind === 'transcript-plan-step') {
+        return params.runPitchPx + (params.runRowTrailingGapPx ?? 0);
     }
     if (
         item.kind === 'pending-user-action'

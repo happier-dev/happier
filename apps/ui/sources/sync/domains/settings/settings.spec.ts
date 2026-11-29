@@ -952,6 +952,13 @@ describe('settings', () => {
             }) as any).transcriptTurnToolCallsGroupStrategy).toBe('consecutive_tools');
         });
 
+        it('accepts plan-step grouping as a third tool-call grouping strategy without changing the default', () => {
+            expect((settingsParse({
+                transcriptTurnToolCallsGroupStrategy: 'by_plan_step',
+            }) as any).transcriptTurnToolCallsGroupStrategy).toBe('by_plan_step');
+            expect((settingsParse({}) as any).transcriptTurnToolCallsGroupStrategy).toBe('consecutive_tools');
+        });
+
         it('migrates the legacy transcript timestamp toggle to the display mode setting', () => {
             expect((settingsParse({ transcriptMessageTimestampsEnabled: true }) as any).transcriptMessageTimestampDisplayMode).toBe('always');
             expect((settingsParse({ transcriptMessageTimestampsEnabled: false }) as any).transcriptMessageTimestampDisplayMode).toBe('hover_web_hidden_mobile');

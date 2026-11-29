@@ -32,6 +32,8 @@ function isOpened(presence: SessionSurfacePresence): boolean {
 type CapturedOpen = Readonly<{
   sessionId: string;
   seq: number | null;
+  /** The Session's last row at the open, while a cursor is behind it. */
+  throughSeq: number | null;
   /** The stored Session existed at the open; when it did not (a list-row stand-in), its cursor is taken once it is stored. */
   stored: boolean;
   turnsKnown: boolean;
@@ -39,11 +41,13 @@ type CapturedOpen = Readonly<{
 }>;
 
 /** A caught-up cursor (nothing after it) draws no divider, so it reads as null and showing again changes nothing. */
-function readStoredCursor(sessionId: string): Readonly<{ stored: boolean; seq: number | null }> {
+function readStoredCursor(sessionId: string): Readonly<{ stored: boolean; seq: number | null; throughSeq: number | null }> {
   const stored = storage.getState().sessions[sessionId];
-  if (!stored) return { stored: false, seq: null };
+  if (!stored) return { stored: false, seq: null, throughSeq: null };
   const seq = resolveLastViewedSessionSeq(stored) ?? null;
-  return { stored: true, seq: seq !== null && seq < stored.seq ? seq : null };
+  return seq !== null && seq < stored.seq
+    ? { stored: true, seq, throughSeq: stored.seq }
+    : { stored: true, seq: null, throughSeq: null };
 }
 
 function readCommittedCoverage(sessionId: string) {
@@ -123,7 +127,7 @@ function useOpenedFacts(
       ? findLateSettled(settledTurnEnds, coverage)
       : captured.lateSettled;
     if (cursor.stored !== captured.stored || turnsKnown !== captured.turnsKnown) {
-      setCaptured({ ...captured, stored: cursor.stored, seq: cursor.seq, turnsKnown, lateSettled });
+      setCaptured({ ...captured, stored: cursor.stored, seq: cursor.seq, throughSeq: cursor.throughSeq, turnsKnown, lateSettled });
     }
   }
   React.useLayoutEffect(() => {
@@ -141,7 +145,8 @@ function useOpenedFacts(
         const next = capture();
         setCaptured((previous) => {
           if (previous?.sessionId !== next.sessionId) return next;
-          return previous.seq === next.seq && previous.stored === next.stored && previous.turnsKnown === next.turnsKnown
+          return previous.seq === next.seq && previous.throughSeq === next.throughSeq && previous.stored === next.stored
+            && previous.turnsKnown === next.turnsKnown
             ? previous : next;
         });
       }
@@ -174,8 +179,9 @@ export function useTranscriptMarkerInputs(
     ? state.sessionMessages[session.id]?.latestNonRenderableMessageSeq ?? null
     : null, { sessionMessages: trackAbsorbedEnd ? [session.id] : [] });
   const newDividerAfterSeq = opened?.seq ?? null;
+  const newDividerThroughSeq = opened?.throughSeq ?? null;
   return React.useMemo(
-    () => ({ newDividerAfterSeq, viewerScope, turnEnds, latestNonRenderableSeq }),
-    [newDividerAfterSeq, viewerScope, turnEnds, latestNonRenderableSeq],
+    () => ({ newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq }),
+    [newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq],
   );
 }

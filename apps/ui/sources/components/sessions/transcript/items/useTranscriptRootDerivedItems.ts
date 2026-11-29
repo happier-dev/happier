@@ -4,7 +4,8 @@ import { projectPendingTranscriptItems } from './projectPendingTranscriptItems';
 import { insertForkDividersIntoTranscriptItems, type ForkDividerTranscriptItem } from '@/components/sessions/transcript/forkContext/insertForkDividersIntoTranscriptItems';
 import { sync } from '@/sync/sync';
 import type { Message } from "@happier-dev/session-core/messages";
-import { buildTranscriptTurnsCached } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
+import { buildTranscriptTurnsCached, type TranscriptTurnToolCallsGroupStrategy } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
+import type { TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 import {
     foldWorkflowOriginRuns,
     groupWorkflowTranscriptTurns,
@@ -67,7 +68,9 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
     /** The Session's origin Runs; a turn-end firing that wrote no turn folds where it fired. */
     triggerRuns: readonly WorkflowRunSummaryV1[];
     workflowRunStarts?: TranscriptWorkflowRunStarts;
-    toolCallsGroupStrategy: 'all_tools_in_turn' | 'consecutive_tools';
+    toolCallsGroupStrategy: TranscriptTurnToolCallsGroupStrategy;
+    /** The Session's started plan steps, grouped by `by_plan_step`. */
+    planSteps?: TranscriptPlanSteps | null;
 }>) {
     const {
         discardedPendingMessages,
@@ -91,6 +94,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         triggerRuns,
         workflowRunStarts,
         toolCallsGroupStrategy,
+        planSteps,
     } = params;
     const syncTuning = sync.getSyncTuning();
     const derivedItemsCacheMaxSessions = resolveTranscriptDerivedItemsCacheMaxSessions(
@@ -129,9 +133,11 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                 forkBoundarySignature: forkAwareMessageDescriptors?.forkBoundarySignature,
                 forkMetadataByMessageId: forkAwareMessageDescriptors?.metadataByMessageId,
                 workflowRunStarts,
+                planSteps,
             });
         });
     }, [
+        planSteps,
         derivedItemsCacheEntry.turnsCache,
         discardedPendingMessages,
         forkAwareMessageDescriptors,

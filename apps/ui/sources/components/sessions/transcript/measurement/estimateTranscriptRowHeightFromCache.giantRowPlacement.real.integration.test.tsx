@@ -291,7 +291,7 @@ describe('the installed Legend positions a transcript row from this owner\'s siz
             reconciler,
             signature: item.signature,
         }) ?? estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
             getMessageById: (messageId) => messagesById.get(messageId) ?? null,
             item: item.item,
             toolCallsGroupChromeVariant: 'feed_background',
@@ -385,7 +385,7 @@ describe('the installed Legend positions a transcript row from this owner\'s siz
         // What the flat content model would say for this row — the fallback that owned this boundary
         // before the reconciler could serve a real measurement here.
         const contentEstimatePx = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
             getMessageById: (messageId) => messagesById.get(messageId) ?? null,
             item: messageItem('A'),
             toolCallsGroupChromeVariant: 'feed_background',
@@ -444,7 +444,7 @@ describe('the installed Legend positions a transcript row from this owner\'s siz
         const replyText = referenceReplyText();
         messagesById.set('msg:A', agentMessage('msg:A', replyText));
         const contentEstimatePx = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
             getMessageById: (messageId) => messagesById.get(messageId) ?? null,
             item: messageItem('A'),
             toolCallsGroupChromeVariant: 'feed_background',
@@ -488,7 +488,7 @@ describe('the installed Legend positions a transcript row from this owner\'s siz
         // 21,849px row A, whose character count was never recorded.
         messagesById.set('msg:A', agentMessage('msg:A', 'x'.repeat(72 * 910)));
         const giantEstimatePx = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
             getMessageById: (messageId) => messagesById.get(messageId) ?? null,
             item: messageItem('A'),
             toolCallsGroupChromeVariant: 'feed_background',

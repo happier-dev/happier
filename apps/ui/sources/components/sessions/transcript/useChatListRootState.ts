@@ -24,6 +24,8 @@ import { useStableValueBySignature } from '@/components/sessions/transcript/item
 import { preloadEnrichedMarkdownRuntime } from '@/components/markdown/enriched/preloadEnrichedMarkdownRuntime';
 import { useSessionManagedWorkflowRuns } from '@/components/workflows/run/useContextManagedWorkflowRuns';
 import { useTranscriptRootDerivedItems } from '@/components/sessions/transcript/items/useTranscriptRootDerivedItems';
+import { normalizeTranscriptTurnToolCallsGroupStrategy } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
+import { useTranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/useTranscriptPlanSteps';
 import { useTranscriptMarkerInputs } from '@/components/sessions/transcript/markers/useTranscriptMarkerInputs';
 import { projectTranscriptTurnEnds } from '@/components/sessions/transcript/markers/transcriptMarkers';
 import { useTranscriptRootNavigationState } from '@/components/sessions/transcript/navigation/useTranscriptRootNavigationState';
@@ -272,7 +274,11 @@ export function useChatListRootState(props: ChatListProps) {
         transcriptToolCallsCollapsedPreviewCount: toolVisibility.collapsedPreviewCount,
     }), [transcriptSessionCommon.toolChrome, toolVisibility.collapsedPreviewCount, toolVisibility.showToolCalls]);
     const toolCallsGroupStrategy =
-        transcriptTurnToolCallsGroupStrategy === 'all_tools_in_turn' ? 'all_tools_in_turn' : 'consecutive_tools';
+        normalizeTranscriptTurnToolCallsGroupStrategy(transcriptTurnToolCallsGroupStrategy);
+    // Only plan-step grouping reads the plan; other strategies never project it.
+    const planSteps = useTranscriptPlanSteps(
+        groupToolCalls && toolCallsGroupStrategy === 'by_plan_step' ? stableSessionMetadata : null,
+    );
 
     const latestCommittedActivityKey = resolveLatestCommittedActivityKey({
         messageIdsOldestFirst,
@@ -470,6 +476,7 @@ export function useChatListRootState(props: ChatListProps) {
         triggerRuns: originRuns.runs,
         workflowRunStarts,
         toolCallsGroupStrategy,
+        planSteps,
     });
     const onOpenPluginTranscriptActivityAction = React.useCallback((action: Readonly<{
         pluginId: string;
@@ -526,6 +533,7 @@ export function useChatListRootState(props: ChatListProps) {
             forkedTranscriptEnabled,
             items: groupedItems,
             transcriptMarkers,
+            planSteps,
             maxTurnEntriesPerListItem: transcriptMaxTurnEntriesPerListItem,
             transcriptNavigationEntries,
             messagePins: sessionMessagePins,

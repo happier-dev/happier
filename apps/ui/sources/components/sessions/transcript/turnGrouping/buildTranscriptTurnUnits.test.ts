@@ -6,6 +6,7 @@ import type { ChatListItem } from '@/components/sessions/chatListItems';
 import { buildTranscriptTurnsCached } from './buildTranscriptTurns';
 import type { TranscriptTurnUnitListItem, TranscriptTurnUnitSourceItem } from './buildTranscriptTurnUnits';
 import { buildTranscriptTurnUnits } from './buildTranscriptTurnUnits';
+import { projectTranscriptPlanSteps } from '../planSteps/transcriptPlanSteps';
 import { resolveTranscriptViewportAnchorIndex } from '../viewport/entryRestore/transcriptViewportAnchorResolution';
 
 function userMessage(id: string, createdAt: number, seq?: number): UserTextMessage {
@@ -863,5 +864,69 @@ describe('buildTranscriptTurnUnits', () => {
         expect(t1Index).toBeGreaterThanOrEqual(0);
         expect(beforeIds).not.toContain('msg:t1');
         expect(t1Index).toBeLessThan(t2Index);
+    });
+});
+
+describe('buildTranscriptTurnUnits plan steps', () => {
+    const messages: Message[] = [
+        userMessage('u1', 1_000, 1),
+        agentMessage('a2', 2_000, 2),
+        agentMessage('a3', 3_000, 3),
+        toolMessage('t4', 4_000, 4),
+        toolMessage('t5', 9_000, 5),
+        agentMessage('a6', 12_000, 6),
+        agentMessage('a7', 13_000, 7),
+    ];
+    const messagesById = indexMessages(messages);
+    const steps = projectTranscriptPlanSteps({
+        v: 1, backendId: 'claude', updatedAt: 1,
+        items: [
+            { id: 's1', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Reproduce', updatedAt: 1, startedSeq: 2, completedSeq: 4 },
+            { id: 's2', kind: 'todo', origin: 'vendor', status: 'active', title: 'Fix', updatedAt: 1, startedSeq: 4 },
+            { id: 's3', kind: 'todo', origin: 'vendor', status: 'pending', title: 'Verify', updatedAt: 1 },
+        ],
+    })!;
+    const turns = buildTranscriptTurnsCached({
+        cache: null, messageIdsOldestFirst: messages.map((m) => m.id), messagesById,
+        groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps: steps,
+    }).turns;
+    const items: TranscriptTurnUnitSourceItem[] = turns.map((turn) => ({ kind: 'turn', id: turn.id, turn }));
+    const build = (runningTurnId: string | null, expandedById: Readonly<Record<string, boolean>>) => buildTranscriptTurnUnits({
+        items,
+        getMessageById: lookupIn(messagesById),
+        isGroupExpanded: () => false,
+        collapsedPreviewCount: 3,
+        planSteps: {
+            steps,
+            runningTurnId,
+            resolveDisclosure: ({ step }) => ({ expanded: expandedById[step.id] ?? false, foldable: true }),
+        },
+    });
+
+    it('leads each step with its header row and leaves prose outside the plan as it is', () => {
+        const units = build(turns[0]!.id, { s1: false, s2: true });
+        expect(units.map((unit) => unit.kind === 'transcript-plan-step' ? `step:${unit.stepId}` : unit.id)).toEqual([
+            'msg:u1',
+            'msg:a2',
+            'step:s1',
+            'step:s2',
+            'toolCalls:turn:u1:t5#header',
+            'msg:t5',
+            'toolCalls:turn:u1:t5#footer',
+            'msg:a6',
+            'msg:a7',
+        ]);
+        const header = units.find((unit) => unit.kind === 'transcript-plan-step' && unit.stepId === 's2');
+        expect(header).toMatchObject({ title: 'Fix', position: 2, total: 3, expanded: true, toolMessageIds: ['t5'] });
+    });
+
+    it('draws the folded step as its header alone, and shows step durations only while the turn runs', () => {
+        const running = build(turns[0]!.id, { s1: true, s2: false });
+        expect(running.filter((unit) => unit.kind === 'transcript-plan-step').map((unit) => unit.kind === 'transcript-plan-step' && [unit.stepId, unit.durationMs]))
+            .toEqual([['s1', 1_000], ['s2', 4_000]]);
+        expect(running.some((unit) => unit.id === 'msg:a6')).toBe(false);
+        const settled = build(null, { s1: true, s2: false });
+        expect(settled.filter((unit) => unit.kind === 'transcript-plan-step').map((unit) => unit.kind === 'transcript-plan-step' && unit.durationMs))
+            .toEqual([null, null]);
     });
 });

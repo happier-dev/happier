@@ -31,6 +31,7 @@ import {
     type TranscriptRowLayoutMutation,
 } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { resolveTranscriptRowShellHeight } from '@/components/sessions/transcript/measurement/resolveTranscriptRowShellHeight';
+import { TranscriptFoldBody } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
 import {
     TRANSCRIPT_WEB_MESSAGE_PREPEND_ANCHOR_TEST_ID_PREFIX,
     TRANSCRIPT_WEB_PREPEND_ANCHOR_TEST_ID_PREFIX,
@@ -145,6 +146,10 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
     }>) => void;
     onRowMeasured?: (params: Readonly<{ itemId: string; rowKind: string; heightPx: number }>) => void;
     signature: TranscriptItemHeightValiditySignature;
+    /** Drawn inside the measured content: the space a run row leaves before its neighbour (`transcriptRowRhythm.ts`). */
+    contentStyle?: StyleProp<ViewStyle>;
+    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyRowIds`). */
+    foldBody?: boolean;
 }>) {
     const signatureKey = React.useMemo(
         () => buildTranscriptItemHeightSignatureKey(props.signature),
@@ -265,9 +270,17 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
                 style={shellStyle}
                 onLayout={handleLayout}
             >
-                <View testID={`transcript-row-content-${props.itemId}`} onLayout={handleContentLayout}>
-                    {props.children}
-                </View>
+                {props.foldBody === true ? (
+                    <TranscriptFoldBody>
+                        <View testID={`transcript-row-content-${props.itemId}`} style={props.contentStyle} onLayout={handleContentLayout}>
+                            {props.children}
+                        </View>
+                    </TranscriptFoldBody>
+                ) : (
+                    <View testID={`transcript-row-content-${props.itemId}`} style={props.contentStyle} onLayout={handleContentLayout}>
+                        {props.children}
+                    </View>
+                )}
             </View>
         </TranscriptRowLayoutMutationProvider>
     );

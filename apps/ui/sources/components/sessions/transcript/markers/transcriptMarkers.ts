@@ -29,6 +29,8 @@ export type TranscriptTurnEndFact = Readonly<{
 export type TranscriptMarkerInputs = Readonly<{
   /** The Session's read cursor as captured when this surface was opened; null draws no divider. */
   newDividerAfterSeq: number | null;
+  /** The Session's last row when this surface was opened, so "unread at the open" is the rows in between. */
+  newDividerThroughSeq?: number | null;
   viewerScope: ServerAccountScope | null;
   /** Settled turns, empty while "Show turn duration" is off. */
   turnEnds: readonly TranscriptTurnEndFact[];

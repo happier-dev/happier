@@ -7,10 +7,9 @@ import type { ExternalSessionOperationSharedPresentationV1 } from '@happier-dev/
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
 import { resolveTranscriptToolRouteMessageId } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { selectToolApprovalRequestsForMessages, useToolApprovalRequestsIndex } from '@/components/tools/shell/views/toolApprovalPromptMatching';
-import type { TranscriptListOrientation } from '@/components/sessions/transcript/listOrientation';
-import { resolveNewerNeighborRenderedIndex } from '@/components/sessions/transcript/listOrientation';
 import type { ChatListInternalProps, ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
 import { ChatListMessageRow, TranscriptRowShell } from '@/components/sessions/transcript/ChatListRows';
+import { runRowTrailingGapStyle } from './transcriptRowRhythm';
 import {
     ChatListFooterWithKeyboardInset,
     ListHeader,
@@ -18,6 +17,11 @@ import {
 import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
 import { ForkDividerRow } from '@/components/sessions/transcript/forkContext/ForkDividerRow';
 import { TranscriptMarkerRow } from '@/components/sessions/transcript/markers/TranscriptMarkerRow';
+import { TranscriptPlanStepRow } from '@/components/sessions/transcript/planSteps/TranscriptPlanStepRow';
+import {
+    resolveToolCallsGroupChromeVariant,
+    ToolCallsGroupUnitRowFrame,
+} from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { ToolCallsGroupRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/ToolCallsGroupRow';
@@ -67,7 +71,6 @@ import { collectMessageIdsFromTurn } from '../measurement/transcriptRowShellSign
 import { useCommittedTranscriptRef } from '../viewport/lifecycle/host/useCommittedTranscriptRef';
 import { areReactNodesStructurallyEqual } from '@/utils/react/areReactNodesStructurallyEqual';
 
-type Ref<T> = { current: T };
 
 type ToolCallsGroupExpansionRequest = Readonly<{
     expanded: boolean;
@@ -83,8 +86,6 @@ type ExternalSessionOperationFocusTransitionKind =
     | 'cancel'
     | 'discard';
 
-/** Stable, so the memoized message row is not re-rendered by a fresh style object. */
-const TIGHT_TOOL_STACK_ROW_STYLE = { marginBottom: -12 } as const;
 
 export type TranscriptItemRendererDeps = Readonly<{
     buildRowShellSignature: (item: ChatTranscriptListItem) => TranscriptItemHeightValiditySignature;
@@ -93,21 +94,26 @@ export type TranscriptItemRendererDeps = Readonly<{
     getMessageRevisionById: (messageId: string) => number | null;
     handleRowLayoutMutation: (params: Readonly<{ itemId: string; mutation: TranscriptRowLayoutMutation; rowKind: string }>) => void;
     handleRowShellMeasured: (params: Readonly<{ itemId: string; rowKind: string; heightPx: number }>) => void;
-    itemsRef: Ref<readonly ChatTranscriptListItem[]>;
     listData: readonly ChatTranscriptListItem[];
-    listOrientation: TranscriptListOrientation;
     measurementReconciler: TranscriptMeasurementReconciler;
     props: ChatListInternalProps;
-    resolveKindForMessageId: (messageId: string) => string | null;
+    /** The space after a run row, decided from its neighbour; `null` for a row that draws its own band. */
+    resolveRunRowTrailingGapPx: (itemId: string) => number | null;
+    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyRowIds`). */
+    resolveRowInFoldBody?: (itemId: string) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     /** Stable, mounted transcript viewport target for operation cards that retire themselves. */
     returnFocusToTranscriptViewport: () => void;
     resolveToolCallMessagesForIds: (toolMessageIds: readonly string[]) => ToolCallMessage[];
     setThinkingExpanded: (messageId: string, expanded: boolean) => void;
     setToolCallsGroupExpanded: (request: ToolCallsGroupExpansionRequest) => void;
-    toolTimelineChromeMode: unknown;
+    /** A person's open or close of a plan step (`useTranscriptExpansionState`). */
+    setPlanStepExpanded?: (stepId: string, expanded: boolean) => void;
     toolRouteCommon: ChatListInternalProps['toolRouteCommon'];
 }>;
+
+const NO_PLAN_STEP_DISCLOSURE = (): void => {};
+const NO_FOLD_BODY = (): boolean => false;
 
 export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
     const {
@@ -117,18 +123,17 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         getMessageRevisionById,
         handleRowLayoutMutation,
         handleRowShellMeasured,
-        itemsRef,
         listData,
-        listOrientation,
         measurementReconciler,
-        resolveKindForMessageId,
+        resolveRunRowTrailingGapPx,
+        resolveRowInFoldBody = NO_FOLD_BODY,
         resolveThinkingExpanded,
         returnFocusToTranscriptViewport,
         resolveToolCallMessagesForIds,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        setPlanStepExpanded = NO_PLAN_STEP_DISCLOSURE,
         toolRouteCommon,
-        toolTimelineChromeMode,
     } = deps;
     // ChatList re-renders pass a fresh props object literal with stable fields. Keep row
     // renderer identity derived only from the fields it consumes so unchanged rows retain
@@ -388,6 +393,8 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
             <TranscriptRowShell
                 reconciler={measurementReconciler}
                 itemId={item.id}
+                contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
+                foldBody={resolveRowInFoldBody(item.id)}
                 onRowLayoutMutation={handleRowLayoutMutation}
                 onRowMeasured={handleRowShellMeasured}
                 signature={signature}
@@ -395,7 +402,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 {node}
             </TranscriptRowShell>
         );
-    }, [buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler]);
+    }, [buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler, resolveRowInFoldBody, resolveRunRowTrailingGapPx]);
 
     const renderItemContent = React.useCallback(({ item, index }: { item: ChatTranscriptListItem; index: number }) => {
         if (item.kind === 'transcript-window-gap') {
@@ -417,6 +424,42 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         }
         if (item.kind === 'transcript-marker') {
             return wrapTranscriptItemForAnchor(item, <TranscriptMarkerRow marker={item.marker} />);
+        }
+        if (item.kind === 'transcript-plan-step') {
+            const stepToolMessageRefs = item.toolMessageIds.map((messageId) => ({
+                sessionId: forkMessageMetadataById?.[messageId]?.originSessionId ?? sessionId,
+                messageId,
+            }));
+            return (
+                <TranscriptLiveMessagesRowShell
+                    item={item}
+                    messageRefs={stepToolMessageRefs}
+                    initialMessages={resolveToolCallMessagesForIds(item.toolMessageIds)}
+                    buildRowShellSignature={buildRowShellSignature}
+                    contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
+                    foldBody={resolveRowInFoldBody(item.id)}
+                    measurementReconciler={measurementReconciler}
+                    onRowLayoutMutation={handleRowLayoutMutation}
+                    onRowMeasured={handleRowShellMeasured}
+                >
+                    {(messages) => (
+                        <ToolCallsGroupUnitRowFrame
+                            variant={resolveToolCallsGroupChromeVariant(toolChromeCommon)}
+                            position="header"
+                            unitTestID="transcript-plan-step-row"
+                        >
+                            <TranscriptPlanStepRow
+                                step={item}
+                                toolMessages={messages.filter((message): message is ToolCallMessage => message.kind === 'tool-call')}
+                                sessionId={sessionId}
+                                permissionDisabledReason={transcriptInteraction.permissionDisabledReason}
+                                approvalRequests={approvalRequests}
+                                onSetExpanded={setPlanStepExpanded}
+                            />
+                        </ToolCallsGroupUnitRowFrame>
+                    )}
+                </TranscriptLiveMessagesRowShell>
+            );
         }
         if (item.kind === 'pending-queue') {
             const createdAt = item.pendingMessages[0]?.createdAt ?? item.discardedMessages[0]?.createdAt ?? 0;
@@ -614,6 +657,8 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     messageRefs={messageRefs}
                     initialMessages={initialToolMessages}
                     buildRowShellSignature={buildRowShellSignature}
+                    contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
+                    foldBody={resolveRowInFoldBody(item.id)}
                     measurementReconciler={measurementReconciler}
                     onRowLayoutMutation={handleRowLayoutMutation}
                     onRowMeasured={handleRowShellMeasured}
@@ -677,6 +722,8 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     messageRefs={messageRefs}
                     initialMessages={toolMessage ? [toolMessage] : []}
                     buildRowShellSignature={buildRowShellSignature}
+                    contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
+                    foldBody={resolveRowInFoldBody(item.id)}
                     measurementReconciler={measurementReconciler}
                     onRowLayoutMutation={handleRowLayoutMutation}
                     onRowMeasured={handleRowShellMeasured}
@@ -725,26 +772,6 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         }
         if (item.kind === 'message') {
             const rowActiveThinkingMessageId = resolveTranscriptItemActiveThinkingMessageId(item, activeThinkingMessageId);
-            const toolChromeMode = toolTimelineChromeMode === 'activity_feed' ? 'activity_feed' : 'cards';
-            const neighborItems = listData[index]?.id === item.id
-                ? listData
-                : itemsRef.current;
-            const newerNeighborIndex = resolveNewerNeighborRenderedIndex(
-                index,
-                neighborItems.length,
-                listOrientation,
-            );
-            const next = newerNeighborIndex != null
-                ? neighborItems[newerNeighborIndex]
-                : undefined;
-            // A recycler cell paints inside its own box, so a row cannot be pulled above its top
-            // edge. A tool row followed by another tool row gives up part of its own trailing gap.
-            const shouldTightenToolStack =
-                toolChromeMode === 'activity_feed' &&
-                resolveKindForMessageId(item.messageId) === 'tool-call' &&
-                next?.kind === 'message' &&
-                resolveKindForMessageId(next.messageId) === 'tool-call';
-            const wrapperStyle = shouldTightenToolStack ? TIGHT_TOOL_STACK_ROW_STYLE : undefined;
             return wrapTranscriptItemForAnchor(item, (
                 <TranscriptEnterWrapper
                     id={item.id}
@@ -752,7 +779,6 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     paintedIds={resolveTranscriptRowPaintedIdentities(item, getMessageById)}
                 >
                     <ChatListMessageRow
-                        style={wrapperStyle}
                         sessionId={sessionId}
                         messageId={item.messageId}
                         messageOverride={item.originSessionId && (item.originSessionId !== sessionId || item.isReadOnlyContext === true)
@@ -786,9 +812,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         getMessageById,
         getMessageRevisionById,
         invokeExternalSessionOperationAction,
-        itemsRef,
         listData,
-        listOrientation,
         activeThinkingMessageId,
         approvalRequests,
         forkCommon,
@@ -815,13 +839,14 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         sessionId,
         sessionServerId,
         toolChromeCommon,
-        resolveKindForMessageId,
+        resolveRunRowTrailingGapPx,
+        resolveRowInFoldBody,
         resolveThinkingExpanded,
         resolveToolCallMessagesForIds,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        setPlanStepExpanded,
         toolRouteCommon,
-        toolTimelineChromeMode,
         wrapTranscriptItemForAnchor,
     ]);
     const renderItemElement = React.useCallback((info: { item: ChatTranscriptListItem; index: number }) => {

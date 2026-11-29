@@ -37,6 +37,7 @@ import type { AgentTextMessage, Message, ToolCallMessage, UserTextMessage } from
 import type { Settings } from '@/sync/domains/settings/settings';
 import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import { t } from '@/text';
+import { applyTranscriptDensityOverlay, type TranscriptDensity } from '@/sync/domains/settings/transcriptDensity';
 import { resolveThinkingDisplayChoiceDelta, type ThinkingDisplayChoice } from '@/components/settings/session/thinkingDisplayChoice';
 
 /**
@@ -209,6 +210,63 @@ export const TranscriptLayoutPreview = React.memo(function TranscriptLayoutPrevi
                 tools.map((tool) => <TranscriptRow key={tool.id} message={tool} toolChrome="activity_feed" />)
             )}
             <TranscriptRow message={agentMessage()} />
+        </PreviewStage>
+    );
+});
+
+/**
+ * A transcript density drawn by the real rows (#996): a thought, a turn's Tool calls group and the answer, as
+ * Compact folds them (one line each, a digest title) or as Full shows them (the summary and preview rows).
+ */
+export const TranscriptDensityPreview = React.memo(function TranscriptDensityPreview(props: Readonly<{ density: TranscriptDensity }>) {
+    const tools = React.useMemo(() => [
+        readToolMessage('density-read', 'relay/reconnect.ts'),
+        editToolMessage('density-edit', 'relay/reconnect.ts'),
+        toolMessage('density-test', 'yarn test reconnect'),
+    ], []);
+    const thought = React.useMemo<AgentTextMessage>(() => ({ ...thinkingMessage(), sourceCreatedAt: 0, sourceUpdatedAt: 6_000 }), []);
+    const display = React.useMemo<TranscriptMessageDisplayCommon>(() => ({
+        ...messageDisplayCommon(DEFAULT_THINKING),
+        transcriptDensity: props.density,
+    }), [props.density]);
+    const chrome = React.useMemo<TranscriptToolChromeCommon>(() => ({
+        ...toolChromeCommon('activity_feed'),
+        // The same overlay the transcript reads (`applyTranscriptDensityOverlay`): Compact previews no rows.
+        transcriptToolCallsCollapsedPreviewCount: applyTranscriptDensityOverlay('transcriptToolCallsCollapsedPreviewCount', 2, props.density),
+    }), [props.density]);
+    const row = (message: Message) => (
+        <MessageViewWithSessionCommon
+            key={message.id}
+            message={message}
+            metadata={null}
+            sessionId={PREVIEW_SESSION_ID}
+            interaction={READ_ONLY_INTERACTION}
+            forkCommon={FORK_COMMON}
+            messageDisplayCommon={display}
+            toolChromeCommon={chrome}
+            toolRouteCommon={TOOL_ROUTE_COMMON}
+            thinkingExpanded={false}
+            onThinkingExpandedChange={NOOP}
+        />
+    );
+    return (
+        <PreviewStage>
+            {row(thought)}
+            <ToolCallsGroupViewWithSessionCommon
+                id="density-group"
+                status="completed"
+                toolMessages={tools}
+                metadata={null}
+                sessionId={PREVIEW_SESSION_ID}
+                expanded={false}
+                setExpanded={NOOP}
+                interaction={READ_ONLY_INTERACTION}
+                forkCommon={FORK_COMMON}
+                messageDisplayCommon={display}
+                toolChromeCommon={chrome}
+                toolRouteCommon={TOOL_ROUTE_COMMON}
+            />
+            {row(agentMessage())}
         </PreviewStage>
     );
 });

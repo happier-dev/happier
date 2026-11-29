@@ -4,6 +4,8 @@ import type { Message } from "@happier-dev/session-core/messages";
 import type { WorkflowTranscriptTurnItem } from './workflowTranscriptTurns';
 import { resolveToolCallsGroupPresentation } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation';
 import { resolveTranscriptMessageItemId } from '@/components/sessions/transcript/events/contextCompactionLifecycleProjection';
+import type { TranscriptPlanStep, TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
+import type { TranscriptTurnContent } from './buildTranscriptTurns';
 
 type ForkMessageMetadata = Readonly<{
     originSessionId: string;
@@ -65,13 +67,53 @@ export type TranscriptToolGroupUnitItem =
         isReadOnlyContext?: boolean;
     };
 
+/**
+ * The header row of one plan step inside a turn (`by_plan_step`): the step's rows follow it while it is open and
+ * are left out while it is folded. A run row (`transcriptRowRhythm.ts`).
+ */
+export type TranscriptPlanStepUnitItem = {
+    kind: 'transcript-plan-step';
+    id: string; // `planStep:${turnId}:${stepId}`, `#n` for a later stretch of the same step in that turn
+    stepId: string;
+    title: string;
+    status: TranscriptPlanStep['status'];
+    position: number;
+    total: number;
+    /** Every row the step holds in this stretch, oldest first. */
+    memberMessageIds: string[];
+    /** Its tool calls, whose live outcomes the header reports. */
+    toolMessageIds: string[];
+    expanded: boolean;
+    /** False while a call waits for approval: the step cannot fold. */
+    foldable: boolean;
+    /** The step's turn is still running. */
+    turnRunning: boolean;
+    /** First to last row, while the turn runs; the turn's own "Worked for" is the only duration after it. */
+    durationMs: number | null;
+    createdAt: number;
+    seq: number | null;
+};
+
+export type TranscriptPlanStepUnitBuild = Readonly<{
+    steps: TranscriptPlanSteps;
+    /** The turn still running, if any; its steps show their duration. */
+    runningTurnId: string | null;
+    resolveDisclosure: (input: Readonly<{
+        step: TranscriptPlanStep;
+        memberMessageIds: readonly string[];
+        toolMessageIds: readonly string[];
+    }>) => Readonly<{ expanded: boolean; foldable: boolean }>;
+}>;
+
 export type TranscriptTurnUnitSourceItem =
     | ChatListItem
     | WorkflowTranscriptTurnItem
     // Already-decomposed unit items pass through unchanged, so callers holding the
     // wider transcript row union (e.g. ChatList) can feed the builder without narrowing.
-    | TranscriptToolGroupUnitItem;
+    | TranscriptToolGroupUnitItem
+    | TranscriptPlanStepUnitItem;
 export type TranscriptTurnUnitListItem = Exclude<ChatListItem, { kind: 'tool-calls-group' }> | TranscriptToolGroupUnitItem
+    | TranscriptPlanStepUnitItem
     | Extract<TranscriptTurnUnitSourceItem, { kind: 'turn' }>;
 
 function readMessageMetadata(
@@ -290,7 +332,54 @@ type TranscriptTurnUnitBuildParams = Readonly<{
     collapsedPreviewCount: number; // already-resolved K; <= 0 means no preview tail
     /** Producer-observed suppressed notifications only; absent/unknown facts keep ordinary rows. */
     quietWorkflowTurnIds?: ReadonlySet<string>;
+    /** Plan steps of `by_plan_step` turns; without it a step's rows render as ordinary rows. */
+    planSteps?: TranscriptPlanStepUnitBuild | null;
 }>;
+
+function collectContentMessageIds(contents: readonly TranscriptTurnContent[]): Readonly<{ members: string[]; tools: string[] }> {
+    const members: string[] = [];
+    const tools: string[] = [];
+    for (const content of contents) {
+        if (content.kind === 'message') {
+            members.push(content.messageId);
+            continue;
+        }
+        members.push(...content.toolMessageIds);
+        tools.push(...content.toolMessageIds);
+    }
+    return { members, tools };
+}
+
+function buildPlanStepUnit(params: Readonly<{
+    id: string;
+    step: TranscriptPlanStep;
+    contents: readonly TranscriptTurnContent[];
+    turnRunning: boolean;
+    build: TranscriptPlanStepUnitBuild;
+    getMessageById: (messageId: string) => Message | null;
+}>): TranscriptPlanStepUnitItem {
+    const { members, tools } = collectContentMessageIds(params.contents);
+    const first = params.getMessageById(members[0] ?? '');
+    const last = params.getMessageById(members[members.length - 1] ?? '');
+    const disclosure = params.build.resolveDisclosure({ step: params.step, memberMessageIds: members, toolMessageIds: tools });
+    return {
+        kind: 'transcript-plan-step',
+        id: params.id,
+        stepId: params.step.id,
+        title: params.step.title,
+        status: params.step.status,
+        position: params.step.position,
+        total: params.step.total,
+        memberMessageIds: members,
+        toolMessageIds: tools,
+        expanded: disclosure.expanded,
+        foldable: disclosure.foldable,
+        turnRunning: params.turnRunning,
+        durationMs: params.turnRunning ? Math.max(0, normalizeCreatedAt(last) - normalizeCreatedAt(first)) : null,
+        createdAt: normalizeCreatedAt(first),
+        seq: normalizeSeq(first),
+    };
+}
 
 /** Without quiet evidence every semantic turn is decomposed into ordinary rows. */
 export function buildTranscriptTurnUnits(
@@ -319,14 +408,14 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                     metadataByMessageId: params.metadataByMessageId,
                 }));
             }
-            for (const content of item.turn.content) {
+            const appendContent = (content: TranscriptTurnContent) => {
                 if (content.kind === 'message') {
                     output.push(buildMessageItem({
                         messageId: content.messageId,
                         getMessageById: params.getMessageById,
                         metadataByMessageId: params.metadataByMessageId,
                     }));
-                    continue;
+                    return;
                 }
                 appendToolGroupUnits({
                     output,
@@ -338,6 +427,33 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                     isGroupExpanded: params.isGroupExpanded,
                     collapsedPreviewCount,
                 });
+            };
+            const contents = item.turn.content;
+            const stretchesByStepId = new Map<string, number>();
+            for (let index = 0; index < contents.length;) {
+                const stepId = contents[index]!.stepId;
+                const step = stepId === undefined ? undefined : params.planSteps?.steps.byId.get(stepId);
+                if (!step || !params.planSteps) {
+                    appendContent(contents[index]!);
+                    index += 1;
+                    continue;
+                }
+                let end = index + 1;
+                while (end < contents.length && contents[end]!.stepId === stepId) end += 1;
+                const stretch = contents.slice(index, end);
+                const ordinal = (stretchesByStepId.get(step.id) ?? 0) + 1;
+                stretchesByStepId.set(step.id, ordinal);
+                const unit = buildPlanStepUnit({
+                    id: `planStep:${item.id}:${step.id}${ordinal > 1 ? `#${ordinal}` : ''}`,
+                    step,
+                    contents: stretch,
+                    turnRunning: params.planSteps.runningTurnId === item.id,
+                    build: params.planSteps,
+                    getMessageById: params.getMessageById,
+                });
+                output.push(unit);
+                if (unit.expanded) stretch.forEach(appendContent);
+                index = end;
             }
             continue;
         }

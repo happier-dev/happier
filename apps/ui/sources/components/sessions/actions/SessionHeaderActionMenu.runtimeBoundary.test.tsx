@@ -27,7 +27,9 @@ import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/dae
 import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey, buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { selectEffectiveSessionAppearanceColor } from '@/sync/store/selectors/sessionAppearance';
-import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID } from './sessionActionIds';
+import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_TOGGLE_ID } from './sessionActionIds';
+import { SESSION_HEADER_DISPLAY_CATEGORY } from './sessionHeaderMenuGroups';
+import { TRANSCRIPT_DENSITY_MENU_ID } from '@/components/sessions/transcript/density/transcriptDensityChoice';
 import { SessionHeaderActionMenu } from './SessionHeaderActionMenu';
 import { resolvePluginSessionHeaderActionPresentations } from './pluginHeaderActions';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
@@ -543,6 +545,19 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         expect(giveCopy()?.loading).toBe(true);
         await vi.waitFor(() => expect(giveCopy()?.loading).toBeUndefined());
         await screen.unmount();
+    });
+
+    // transcript-follow-1128 round 2 (#996): the transcript's density sits directly under Show tool calls, the two
+    // rows of how this transcript reads, leading the menu as its own untitled group.
+    it('leads with Show tool calls and the transcript density directly under it, in one display group', async () => {
+        const session = storage.getState().sessions.sess_1!;
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const rows: ReadonlyArray<{ id: string; category?: string }> = screen.findByType(DropdownMenu).props.items;
+        const toolCallsIndex = rows.findIndex((row) => row.id === SESSION_ACTION_TOOL_CALLS_TOGGLE_ID);
+        expect(toolCallsIndex).toBe(0);
+        expect(rows[toolCallsIndex + 1]?.id).toBe(TRANSCRIPT_DENSITY_MENU_ID);
+        expect(rows[toolCallsIndex + 1]?.category).toBe(rows[toolCallsIndex]?.category);
+        expect(rows[toolCallsIndex]?.category).toBe(SESSION_HEADER_DISPLAY_CATEGORY);
     });
 
     it('offers the shared window presentation from the Session header menu', async () => {

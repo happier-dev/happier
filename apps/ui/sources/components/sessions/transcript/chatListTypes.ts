@@ -10,6 +10,7 @@ import type { TranscriptNavigationEntry } from '@/components/sessions/transcript
 import type { TranscriptJumpResult } from '@/components/sessions/transcript/viewport/jump/transcriptJumpTargetTypes';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 import type { TranscriptMarkerInputs } from '@/components/sessions/transcript/markers/transcriptMarkers';
+import type { TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 import type { TranscriptSessionCommonProps } from '@/components/sessions/transcript/transcriptSessionCommon';
 import type { TranscriptRollbackAction, SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import type {
@@ -94,6 +95,8 @@ export type ChatListInternalProps = Readonly<{
     items: ChatTranscriptListItem[];
     /** Placed between rows after turn decomposition: the "New" divider and settled turns' duration lines. */
     transcriptMarkers: TranscriptMarkerInputs;
+    /** The Session's started plan steps (`by_plan_step` grouping and the pinned step title); null without a plan. */
+    planSteps?: TranscriptPlanSteps | null;
     maxTurnEntriesPerListItem: number;
     transcriptNavigationEntries: readonly TranscriptNavigationEntry[];
     messagePins: readonly PersistedSessionMessagePinV1[];

@@ -83,6 +83,7 @@ export const en = {
             thinkingFull: 'Full',
             strategyConsecutive: 'Consecutive',
             strategyWholeTurn: 'Whole turn',
+            strategyPlanSteps: "Plan steps",
             copyMarkdown: 'Markdown',
             copyMarkdownDescription: 'Copied messages keep their formatting and are labelled with who wrote them.',
             copyPlainDescription: 'Copied messages are plain text, without labels.',

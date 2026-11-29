@@ -70,6 +70,8 @@ function toUiWorkStateItem(item: SessionWorkStateItemV1): SessionWorkStateItem {
         ...(typeof item.createdAt === 'number' ? { createdAt: item.createdAt } : {}),
         ...(typeof item.startedAt === 'number' ? { startedAt: item.startedAt } : {}),
         ...(typeof item.completedAt === 'number' ? { completedAt: item.completedAt } : {}),
+        ...(typeof item.startedSeq === 'number' ? { startedSeq: item.startedSeq } : {}),
+        ...(typeof item.completedSeq === 'number' ? { completedSeq: item.completedSeq } : {}),
     };
 }
 

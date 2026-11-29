@@ -9,6 +9,7 @@ import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buil
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
 import { ToolTimelineRowHeader } from '@/components/tools/shell/views/timeline/ToolTimelineRowHeader';
 import { resolveToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import {
@@ -33,7 +34,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const { theme } = useUnistyles();
     const historicalAgentId = useHistoricalTranscriptAgentId(props.toolMessage.seq ?? null);
 
-    const toolViewDetailLevelDefault = useSetting('toolViewDetailLevelDefault');
+    const toolViewDetailLevelDefault = useTranscriptSetting('toolViewDetailLevelDefault');
     const toolViewDetailLevelDefaultLocalControl = useSetting('toolViewDetailLevelDefaultLocalControl');
     const toolViewDetailLevelByToolName = useSetting('toolViewDetailLevelByToolName');
 

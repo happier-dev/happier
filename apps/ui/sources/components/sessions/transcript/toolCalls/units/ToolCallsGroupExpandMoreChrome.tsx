@@ -1,9 +1,8 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { useCoarsePrimaryPointer } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
+import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -18,14 +17,12 @@ export const ToolCallsGroupExpandMoreChrome = React.memo(function ToolCallsGroup
     hiddenCount: number;
     onExpand: () => void;
 }>) {
-    const coarsePrimaryPointer = useCoarsePrimaryPointer();
     return (
         <HappierPressable
             testID="transcript-tool-calls-preview-more"
             onPress={props.onExpand}
             style={({ pressed }) => [
                 styles.previewMore,
-                Platform.OS === 'web' && !coarsePrimaryPointer ? styles.previewMoreDesktop : null,
                 pressed && styles.previewMorePressed,
             ]}
         >
@@ -36,15 +33,12 @@ export const ToolCallsGroupExpandMoreChrome = React.memo(function ToolCallsGroup
     );
 });
 
-const styles = StyleSheet.create((theme) => ({
+// A run row: the run pitch, no padding of its own, and the whole row presses.
+const styles = StyleSheet.create((theme, rt) => ({
     previewMore: {
-        paddingHorizontal: 0,
-        paddingTop: theme.space.s6,
-        paddingBottom: theme.space.s6,
-        alignSelf: 'flex-start',
-    },
-    previewMoreDesktop: {
-        paddingTop: theme.space.s2,
+        minHeight: resolveTranscriptRunPitchPx(resolveTranscriptRhythmLayout(rt.breakpoint)),
+        justifyContent: 'center',
+        alignSelf: 'stretch',
     },
     previewMorePressed: {
         opacity: motionTokens.press.opacitySubtle,

@@ -14,6 +14,7 @@ import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/T
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
+import { resolveToolCallsGroupRunLine } from '@/components/sessions/transcript/toolCalls/toolCallsGroupRunLine';
 import { resolveToolCallsGroupPresentation } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation';
 import {
     resolveTranscriptToolRouteMessageId,
@@ -80,6 +81,7 @@ export const ToolCallsGroupView = React.memo((props: ToolCallsGroupViewProps) =>
         transcriptSessionCommon.messageDisplay.transcriptStreamingSettleDelayMs,
         transcriptSessionCommon.messageDisplay.transcriptStreamingSmoothingEnabled,
         transcriptSessionCommon.messageDisplay.workspacePath,
+        transcriptSessionCommon.messageDisplay.transcriptDensity,
     ]);
     const toolChromeCommon = React.useMemo(() => transcriptSessionCommon.toolChrome, [
         transcriptSessionCommon.toolChrome.toolViewTimelineChromeMode,
@@ -132,6 +134,15 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
             showToolCalls: props.toolChromeCommon.showToolCalls });
     }, [expanded, previewCount, props.toolMessages, props.toolChromeCommon.showToolCalls]);
     const previewMessages = expanded ? EMPTY_PREVIEW_MESSAGES : presentation.visibleToolCalls;
+    const density = props.messageDisplayCommon.transcriptDensity ?? 'full';
+    const runLine = React.useMemo(() => resolveToolCallsGroupRunLine({
+        toolMessages: props.toolMessages,
+        metadata: props.metadata,
+        density,
+        expanded,
+        previewCount,
+        showToolCalls: props.toolChromeCommon.showToolCalls,
+    }), [density, expanded, previewCount, props.metadata, props.toolChromeCommon.showToolCalls, props.toolMessages]);
     const { hiddenCount, showExpandMore: showExpandButton, showBody } = presentation;
     const showCollapsedPreview = previewMessages.length > 0;
     const { setExpanded } = props;
@@ -175,9 +186,6 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
                 normalizedChromeMode === 'activity_feed'
                     ? (showFeedBackground ? feedBackgroundStyle : styles.containerFeed)
                     : styles.containerCards,
-                normalizedChromeMode === 'activity_feed' && !showFeedBackground && !expanded && !showCollapsedPreview
-                    ? styles.containerFeedHeaderOnly
-                    : null,
             ]}
         >
             <ToolCallsGroupHeaderChrome
@@ -188,6 +196,7 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
                 expanded={expanded}
                 onToggleExpanded={onToggleExpanded}
                 showToolCalls={props.toolChromeCommon.showToolCalls}
+                runLine={runLine}
             />
 
             {showBody ? <View style={[styles.contentRow, normalizedChromeMode === 'activity_feed' ? styles.contentRowFeed : styles.contentRowCards]}>
@@ -283,20 +292,17 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
 });
 
 const styles = StyleSheet.create((theme) => ({
+    // A group is a run: it leaves no space of its own below; its list decides the space after it from the
+    // row that follows (`transcriptRowRhythm.ts`).
     container: {
         marginHorizontal: theme.space.s16,
-        marginBottom: 22,
     },
     containerCards: {
         borderRadius: theme.borderRadius.xl,
         backgroundColor: glassContentFill(theme.colors.surface.inset, theme.colors),
         overflow: 'hidden',
     },
-    containerFeedHeaderOnly: {
-        marginBottom: theme.space.s8,
-    },
     containerFeed: {
-        marginBottom: theme.space.s16,
         borderRadius: 0,
         backgroundColor: 'transparent',
         overflow: 'visible',

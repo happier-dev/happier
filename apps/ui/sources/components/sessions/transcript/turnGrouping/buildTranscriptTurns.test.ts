@@ -4,6 +4,7 @@ import type { AgentTextMessage, Message, ModeSwitchMessage, ToolCallMessage, Use
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 
 import { buildTranscriptTurns, buildTranscriptTurnsCached } from './buildTranscriptTurns';
+import { projectTranscriptPlanSteps } from '../planSteps/transcriptPlanSteps';
 import { isToolCallMessageGroupableInTranscript } from '../toolCalls/isToolCallMessageGroupableInTranscript';
 
 function userMessage(id: string, createdAt: number): UserTextMessage {
@@ -1211,5 +1212,140 @@ describe('buildTranscriptTurnsCached', () => {
         });
         expect(built.turns[0]!.content).toEqual([{ kind: 'tool_calls', id: expect.any(String), toolMessageIds: tools.map((tool) => tool.id) }]);
         expect(envelopeReads).toBe(tools.length * readsPerDecision);
+    });
+});
+
+describe('buildTranscriptTurns by_plan_step', () => {
+    const seqd = <T extends Message>(message: T, seq: number): T => ({ ...message, seq });
+    // One planned turn: the plan row (t3) comes before step 1 starts; t6 and t7 are adjacent calls in different steps.
+    const planned: Message[] = [
+        seqd(userMessage('u1', 1), 1),
+        seqd(agentMessage('a2', 2), 2),
+        seqd(toolMessage({ id: 't3', createdAt: 3, state: 'completed' }), 3),
+        seqd(agentMessage('a4', 4), 4),
+        seqd(toolMessage({ id: 't5', createdAt: 5, state: 'completed' }), 5),
+        seqd(toolMessage({ id: 't6', createdAt: 6, state: 'completed' }), 6),
+        seqd(toolMessage({ id: 't7', createdAt: 7, state: 'completed' }), 7),
+        seqd(agentMessage('a8', 8), 8),
+        seqd(agentMessage('a9', 9), 9),
+        seqd(agentMessage('a10', 10), 10),
+    ];
+    const plannedById = Object.fromEntries(planned.map((m) => [m.id, m]));
+    const plannedIds = planned.map((m) => m.id);
+    const planSteps = projectTranscriptPlanSteps({
+        v: 1, backendId: 'claude', updatedAt: 1,
+        items: [
+            { id: 'todo:1', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Reproduce', updatedAt: 1, startedSeq: 3, completedSeq: 6 },
+            { id: 'todo:2', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Fix', updatedAt: 1, startedSeq: 6, completedSeq: 9 },
+            { id: 'todo:3', kind: 'todo', origin: 'vendor', status: 'pending', title: 'Verify', updatedAt: 1 },
+        ],
+    });
+
+    it('groups rows in each step span, keeps prose before and after the plan outside, and splits tool runs at a step boundary', () => {
+        const [turn] = buildTranscriptTurns({
+            messageIdsOldestFirst: plannedIds, messagesById: plannedById,
+            groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps,
+        });
+        expect(turn!.content.map((content) => [
+            content.kind === 'message' ? content.messageId : content.toolMessageIds.join('+'),
+            content.stepId ?? null,
+        ])).toEqual([
+            ['a2', null],
+            ['t3', null],
+            ['a4', 'todo:1'],
+            ['t5+t6', 'todo:1'],
+            ['t7', 'todo:2'],
+            ['a8', 'todo:2'],
+            ['a9', 'todo:2'],
+            ['a10', null],
+        ]);
+    });
+
+    it('absorbs the plan\'s own writes (TodoWrite, the ACP plan row, session.tasks.set) into the steps; the default grouping keeps them', () => {
+        const writes: Message[] = [
+            seqd(userMessage('u1', 1), 1),
+            seqd(toolMessage({ id: 'w-todo', createdAt: 2, state: 'completed', name: 'TodoWrite', input: { todos: [] } }), 2),
+            seqd(toolMessage({ id: 't3', createdAt: 3, state: 'completed' }), 3),
+            seqd(toolMessage({ id: 'w-acp', createdAt: 4, state: 'completed', name: 'TodoWrite' }), 4),
+            seqd(toolMessage({ id: 't5', createdAt: 5, state: 'completed' }), 5),
+            seqd(toolMessage({ id: 'w-tasks', createdAt: 6, state: 'completed', name: 'mcp__happier__session_tasks_set' }), 6),
+            seqd(agentMessage('a7', 7), 7),
+        ];
+        const writesById = Object.fromEntries(writes.map((m) => [m.id, m]));
+        const writeIds = writes.map((m) => m.id);
+        const [byStep] = buildTranscriptTurns({
+            messageIdsOldestFirst: writeIds, messagesById: writesById,
+            groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps,
+        });
+        expect(byStep!.content.map((content) => content.kind === 'message' ? content.messageId : content.toolMessageIds.join('+')))
+            .toEqual(['t3', 't5', 'a7']);
+        const [consecutive] = buildTranscriptTurns({
+            messageIdsOldestFirst: writeIds, messagesById: writesById,
+            groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools',
+        });
+        expect(consecutive!.content.map((content) => content.kind === 'message' ? content.messageId : content.toolMessageIds.join('+')))
+            .toEqual(['w-todo+t3+w-acp+t5+w-tasks', 'a7']);
+    });
+
+    it('falls back to the default grouping when the Session has no stamped plan', () => {
+        const byStep = buildTranscriptTurns({
+            messageIdsOldestFirst: plannedIds, messagesById: plannedById,
+            groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps: null,
+        });
+        const consecutive = buildTranscriptTurns({
+            messageIdsOldestFirst: plannedIds, messagesById: plannedById,
+            groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools',
+        });
+        expect(byStep).toEqual(consecutive);
+    });
+
+    it('regroups when a step boundary lands after its rows arrived', () => {
+        const openStep = projectTranscriptPlanSteps({
+            v: 1, backendId: 'claude', updatedAt: 1,
+            items: [{ id: 'todo:1', kind: 'todo', origin: 'vendor', status: 'active', title: 'Reproduce', updatedAt: 1, startedSeq: 3 }],
+        });
+        const first = buildTranscriptTurnsCached({
+            cache: null, messageIdsOldestFirst: plannedIds, messagesById: plannedById,
+            groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps: openStep,
+        });
+        expect(first.turns[0]!.content.at(-1)).toMatchObject({ kind: 'message', messageId: 'a10', stepId: 'todo:1' });
+        const next = buildTranscriptTurnsCached({
+            cache: first, messageIdsOldestFirst: plannedIds, messagesById: plannedById,
+            groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps,
+        });
+        expect(next.turns[0]!.content.at(-1)).toEqual({ kind: 'message', messageId: 'a10' });
+    });
+
+    it('touches only the last group when a row is appended to a 5,000-row planned transcript', () => {
+        const messagesById: Record<string, Message> = {};
+        const ids: string[] = [];
+        let seq = 0;
+        const push = (message: Message) => {
+            seq += 1;
+            messagesById[message.id] = { ...message, seq };
+            ids.push(message.id);
+        };
+        for (let turn = 0; turn < 1_000; turn += 1) {
+            push(userMessage(`u${turn}`, seq));
+            push(agentMessage(`a${turn}`, seq));
+            push(toolMessage({ id: `t${turn}a`, createdAt: seq, state: 'completed' }));
+            push(toolMessage({ id: `t${turn}b`, createdAt: seq, state: 'completed' }));
+            push(agentMessage(`b${turn}`, seq));
+        }
+        const steps = projectTranscriptPlanSteps({
+            v: 1, backendId: 'claude', updatedAt: 1,
+            items: [{ id: 'todo:live', kind: 'todo', origin: 'vendor', status: 'active', title: 'Live', updatedAt: 1, startedSeq: seq - 4 }],
+        });
+        const options = { groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step' as const, planSteps: steps };
+        const before = buildTranscriptTurnsCached({ cache: null, messageIdsOldestFirst: [...ids], messagesById: { ...messagesById }, ...options });
+        push(toolMessage({ id: 'tail', createdAt: seq, state: 'completed' }));
+        const after = buildTranscriptTurnsCached({ cache: before, messageIdsOldestFirst: [...ids], messagesById: { ...messagesById }, ...options });
+
+        expect(after.turns).toHaveLength(1_000);
+        expect(after.turns.slice(0, -1).every((turn, index) => turn === before.turns[index])).toBe(true);
+        const lastBefore = before.turns.at(-1)!.content;
+        const lastAfter = after.turns.at(-1)!.content;
+        expect(lastAfter.slice(0, -1).every((content, index) => content === lastBefore[index])).toBe(true);
+        expect(lastAfter.at(-1)).toMatchObject({ kind: 'tool_calls', toolMessageIds: ['tail'], stepId: 'todo:live' });
     });
 });

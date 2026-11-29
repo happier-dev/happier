@@ -422,16 +422,45 @@ const stylesheet = StyleSheet.create((theme) => ({
     segmentedRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: theme.space.s12,
         minHeight: MENU_ROW_METRICS.minHeightPx,
         paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
         paddingVertical: MENU_ROW_METRICS.paddingVerticalPx,
+    },
+    segmentedRowInlineBody: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: theme.space.s12,
+    },
+    // The leading column of every row (`MENU_ROW_METRICS`): the glyph's width, then the gap to the text edge.
+    segmentedRowLeading: {
+        alignSelf: 'flex-start',
+        minHeight: HAPPIER_MENU_ROW_TEXT.label.lineHeight,
+        justifyContent: 'center',
+        marginRight: MENU_ROW_METRICS.iconMarginRightPx,
     },
     segmentedRowTitle: {
         flexShrink: 1,
         color: theme.colors.text.primary,
         ...HAPPIER_MENU_ROW_TEXT.label,
+    },
+    // A segmented row that says what its choice means now (a transcript's density, #996): the name and that line,
+    // then the choice across the row at the full control height.
+    segmentedRowStacked: {
+        flexDirection: 'row',
+        paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
+        paddingVertical: MENU_ROW_METRICS.paddingVerticalPx,
+    },
+    segmentedRowStackedBody: {
+        flex: 1,
+        minWidth: 0,
+        gap: theme.space.s8,
+    },
+    segmentedRowSubtitle: {
+        marginTop: MENU_ROW_METRICS.subtitleGapPx,
+        color: theme.colors.text.secondary,
+        ...HAPPIER_MENU_ROW_TEXT.subtitle,
     },
     emptyText: {
         color: theme.colors.input.placeholder,
@@ -652,7 +681,8 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
         let renderedGroups = 0;
         for (const category of props.categories) {
             if (category.items.length > 0) {
-                if (props.separateCategories === true && renderedGroups > 0) chromeY += chrome(`${category.id}:separator`);
+                const untitled = category.title.trim().length === 0;
+                if (renderedGroups > 0 && (props.separateCategories === true || (showCategoryTitles && untitled))) chromeY += chrome(`${category.id}:separator`);
                 if (showCategoryTitles && category.title.trim().length > 0) chromeY += chrome(`${category.id}:title`);
             }
             chromeBefore.push(chromeY);
@@ -844,10 +874,21 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                     onPointerEnter={undefined}
                                     onLayout={getRowLayoutHandler(String(item.id), itemIndex)}
                                 >
-                                    <View testID={optionTestID} style={styles.segmentedRow}>
-                                        <Text style={styles.segmentedRowTitle} numberOfLines={1}>{item.title}</Text>
+                                    <View testID={optionTestID} style={item.subtitle ? styles.segmentedRowStacked : styles.segmentedRow}>
+                                        {/* Its mark sits in the section's leading column, so its words and choice keep the rows' text edge. */}
+                                        {left ? <View style={styles.segmentedRowLeading}>{left}</View> : null}
+                                        <View style={item.subtitle ? styles.segmentedRowStackedBody : styles.segmentedRowInlineBody}>
+                                        {item.subtitle ? (
+                                            <View>
+                                                <Text style={styles.segmentedRowTitle} numberOfLines={1}>{item.title}</Text>
+                                                <Text style={styles.segmentedRowSubtitle} numberOfLines={1}>{item.subtitle}</Text>
+                                            </View>
+                                        ) : (
+                                            <Text style={styles.segmentedRowTitle} numberOfLines={1}>{item.title}</Text>
+                                        )}
                                         <HappierSegmentedChoice
-                                            size="compact"
+                                            size={item.subtitle ? 'default' : 'compact'}
+                                            fill={item.subtitle ? true : undefined}
                                             accessibilityLabel={item.accessibilityLabel ?? item.title}
                                             testID={`${optionTestID}:segments`}
                                             colors={segmentColors}
@@ -861,6 +902,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                                 if (option !== undefined && option.id !== segments.selectedId) handlePressItem({ ...item, id: option.id });
                                             }}
                                         />
+                                        </View>
                                     </View>
                                 </SelectableMenuRowFrame>
                             ),
@@ -1055,7 +1097,9 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                 }
 
                 const decoration = props.categoryDecorations?.[category.title];
-                const separated = props.separateCategories === true && renderedCategories > 0;
+                // A group with no heading after another still starts with the rule, so it never reads as the group above.
+                const untitledAfterAnother = showCategoryTitles && renderedCategories > 0 && category.title.trim().length === 0;
+                const separated = renderedCategories > 0 && (props.separateCategories === true || untitledAfterAnother);
                 renderedCategories++;
                 return (
                     <View key={category.id}>

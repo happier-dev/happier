@@ -17,6 +17,8 @@ import {
 import { ToolTimelineIconFrame } from './ToolTimelineIconFrame';
 import { ICON_SIZE, Icon, type IconName } from '@/components/ui/icons/Icon';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
+import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
+import { TRANSCRIPT_FOLD_GUTTER_PX } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
 import type { TranscriptFindRowSnapshot } from '@/components/sessions/transcript/find/transcriptFindRowStore';
 
 export const TOOL_TIMELINE_ROW_REVEAL_SLOT_TEST_ID = 'tool-timeline-row-reveal-slot';
@@ -124,7 +126,6 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
                 disabled={!props.onPress}
                 style={({ pressed }) => [
                     styles.row,
-                    props.density === 'compact' ? styles.rowCompact : null,
                     pressed && styles.rowPressed,
                 ]}
             >
@@ -237,7 +238,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
     );
 });
 
-const styles = StyleSheet.create((theme, _runtime) => ({
+const styles = StyleSheet.create((theme, rt) => ({
     container: {
         flexDirection: 'row',
         // Phones recompose: when the title and how the call ended do not share one line, the outcome moves
@@ -272,7 +273,7 @@ const styles = StyleSheet.create((theme, _runtime) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
         // Under the title: the icon column and its gap, so the cause reads as part of the row.
-        paddingLeft: 18 + theme.space.s6,
+        paddingLeft: TRANSCRIPT_FOLD_GUTTER_PX + theme.space.s6,
         paddingBottom: theme.space.s4,
     },
     row: {
@@ -288,17 +289,16 @@ const styles = StyleSheet.create((theme, _runtime) => ({
         paddingVertical: 0,
         gap: theme.space.s6,
         borderRadius: 10,
-        minHeight: 30,
-    },
-    rowCompact: {
-        minHeight: 28,
+        // A run row: the transcript's one run pitch at every density, with no vertical padding
+        // (`messageActionNeighbourGap.ts`). Density sizes the glyph and title, not the row.
+        minHeight: resolveTranscriptRunPitchPx(resolveTranscriptRhythmLayout(rt.breakpoint)),
     },
     rowPressed: {
         backgroundColor: theme.colors.surface.pressedOverlay,
     },
     icon: {
-        width: 18,
-        height: 18,
+        width: TRANSCRIPT_FOLD_GUTTER_PX,
+        height: TRANSCRIPT_FOLD_GUTTER_PX,
         alignItems: 'center',
         justifyContent: 'center',
     },

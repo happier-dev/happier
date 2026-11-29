@@ -1,5 +1,8 @@
 import * as React from 'react';
 import { findNodeHandle, Platform, View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
+import { buildTranscriptRunRowTrailingGaps, createThinkingFoldedPredicate, runRowTrailingGapStyle } from '@/components/sessions/transcript/rowHost/transcriptRowRhythm';
+import { resolveTranscriptRhythmLayout } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 import { MessageViewWithSessionCommon } from '@/components/sessions/transcript/MessageView';
 import { ChatFooter } from '@/components/sessions/transcript/ChatFooter';
 import type { Message } from "@happier-dev/session-core/messages";
@@ -314,7 +317,26 @@ export const TranscriptList = React.memo((props: {
 
     const keyExtractor = React.useCallback((item: Message) => item.id, []);
     const getItemType = React.useCallback((item: Message): string => item.kind, []);
-    const renderItem = React.useCallback(({ item }: { item: Message }) => {
+    // The space after a run row is decided from the row after it, once over the list (`transcriptRowRhythm.ts`).
+    const { theme: rhythmTheme, rt: rhythmRuntime } = useUnistyles();
+    const rhythmLayout = resolveTranscriptRhythmLayout(rhythmRuntime.breakpoint);
+    const rhythmS4 = rhythmTheme.space.s4;
+    const rhythmS12 = rhythmTheme.space.s12;
+    const rhythmS16 = rhythmTheme.space.s16;
+    const toolRowsAreRuns = transcriptSessionCommon.toolChrome.toolViewTimelineChromeMode === 'activity_feed';
+    const runRowTrailingGaps = React.useMemo(() => {
+        const byId = new Map(listData.map((message) => [message.id, message]));
+        return buildTranscriptRunRowTrailingGaps({
+            items: listData.map((message) => ({ id: message.id, kind: 'message', messageId: message.id })),
+            orientation: listOrientation,
+            getMessageById: (messageId) => byId.get(messageId) ?? null,
+            toolRowsAreRuns,
+            isThinkingFolded: createThinkingFoldedPredicate(sessionThinkingDisplayMode, resolveThinkingExpanded),
+            layout: rhythmLayout,
+            space: { s4: rhythmS4, s12: rhythmS12, s16: rhythmS16 },
+        });
+    }, [listData, listOrientation, resolveThinkingExpanded, rhythmLayout, rhythmS4, rhythmS12, rhythmS16, sessionThinkingDisplayMode, toolRowsAreRuns]);
+    const renderMessage = React.useCallback((item: Message) => {
         const controlledThinking =
             item.kind === 'agent-text' &&
             item.isThinking === true &&
@@ -345,6 +367,11 @@ export const TranscriptList = React.memo((props: {
         transcriptSessionCommon.toolChrome,
         transcriptSessionCommon.toolRoute,
     ]);
+    const renderItem = React.useCallback(({ item }: { item: Message }) => {
+        const gapStyle = runRowTrailingGapStyle(runRowTrailingGaps.get(item.id));
+        const content = renderMessage(item);
+        return gapStyle ? <View style={gapStyle}>{content}</View> : content;
+    }, [renderMessage, runRowTrailingGaps]);
 
     return (
         <TranscriptMotionProvider key={props.datasetKey} sessionKey={props.datasetKey} config={motionConfig}>

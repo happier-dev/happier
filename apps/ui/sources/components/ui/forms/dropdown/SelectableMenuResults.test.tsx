@@ -135,6 +135,26 @@ describe('SelectableMenuResults', () => {
         expect(screen.findAllByType('Text')).toHaveLength(0);
     });
 
+    it('starts an untitled group after another with the group rule, so it never reads as the group above', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const separators = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+            screen.findAll((node) => typeof node.type === 'string' && (node.props as any).dataSet?.part === 'separator');
+        const render = (secondTitle: string) => renderScreen(<SelectableMenuResults
+            categories={[
+                { id: 'density', title: '', items: [{ id: 'a', title: 'A' }] },
+                { id: 'open', title: secondTitle, items: [{ id: 'b', title: 'B' }] },
+            ]}
+            selectedIndex={0}
+            onSelectionChange={() => {}}
+            onPressItem={() => {}}
+            rowVariant="slim"
+            showCategoryTitles
+        />);
+        expect(separators(await render(''))).toHaveLength(1);
+        // A titled group is set apart by its heading.
+        expect(separators(await render('This session'))).toHaveLength(0);
+    });
+
     it('renders nothing for empty results when emptyLabel is null', async () => {
         const { SelectableMenuResults } = await import('./SelectableMenuResults');
 

@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import type { HappierHitReach } from '@happier-dev/plugin-ui/environment';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
 
@@ -19,14 +18,15 @@ import { resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/
 import type { GroupedToolCallChromeMode } from './groupedToolCallRowRenderDecision';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { workStatusGlyphColor } from '@/components/work/status/workStatusTreatment';
 import { shouldShowToolCallsGroupStatusIndicator } from '../resolveToolCallsGroupPresentation';
 
 export type ToolCallsGroupChromeVariant = 'cards' | 'feed' | 'feed_background';
 export type ToolCallsGroupUnitPosition = 'header' | 'middle' | 'footer';
 import type { ToolCallsGroupStatus, ToolCallsGroupSummary } from '../resolveToolCallsGroupPresentation';
-import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
+import { TranscriptFoldHeader, TRANSCRIPT_FOLD_CARET_SIZE_PX } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
+import { TranscriptActivityLineRow } from '@/components/sessions/transcript/TranscriptSessionActivityLine';
+import { useHeldRunningCall, type ToolCallsGroupRunningCall } from '../toolCallsGroupRunLine';
 export { resolveToolCallsGroupSummary, type ToolCallsGroupStatus, type ToolCallsGroupSummary } from '../resolveToolCallsGroupPresentation';
 
 export function resolveToolCallsGroupChromeVariant(
@@ -57,14 +57,8 @@ export function resolveToolCallMessageForSession(
 export function resolveToolCallsGroupUnitContainerStyle(
     variant: ToolCallsGroupChromeVariant,
     position: ToolCallsGroupUnitPosition,
-    hasVisibleTools = false,
 ): StyleProp<ViewStyle> {
     const pieces: StyleProp<ViewStyle>[] = [unitStyles.container];
-    if (position === 'footer') {
-        pieces.push(variant === 'feed'
-            ? (hasVisibleTools ? unitStyles.containerFeedBodyFooterMargin : unitStyles.containerPlainFeedFooterMargin)
-            : unitStyles.containerFooterMargin);
-    }
     if (variant === 'cards') {
         pieces.push(unitStyles.unitCards);
         if (position === 'header') pieces.push(unitStyles.unitCardsHeaderCap);
@@ -90,7 +84,6 @@ export function resolveToolCallsGroupUnitContainerStyle(
 export function ToolCallsGroupUnitRowFrame(props: Readonly<{
     variant: ToolCallsGroupChromeVariant;
     position: ToolCallsGroupUnitPosition;
-    hasVisibleTools?: boolean;
     unitTestID: string;
     children: React.ReactNode;
 }>) {
@@ -101,7 +94,7 @@ export function ToolCallsGroupUnitRowFrame(props: Readonly<{
             <View style={[unitStyles.centeredContent, centeredContentMaxWidthStyle]}>
                 <View
                     testID={props.unitTestID}
-                    style={resolveToolCallsGroupUnitContainerStyle(props.variant, props.position, props.hasVisibleTools)}
+                    style={resolveToolCallsGroupUnitContainerStyle(props.variant, props.position)}
                 >
                     {props.children}
                 </View>
@@ -133,7 +126,7 @@ export function ToolCallsGroupUnitRowScaffold(props: Readonly<{ children: React.
  * ToolCallsGroupView and the per-unit header row.
  */
 /** One word per outcome: the header says what the failed row says, and both outcomes when the group has both. */
-function resolveGroupFailureLabel(outcomes: ToolCallsGroupSummary | undefined): string {
+export function resolveGroupFailureLabel(outcomes: ToolCallsGroupSummary | undefined): string {
     if (outcomes && outcomes.failed > 0 && outcomes.refused > 0) {
         if (outcomes.refusalLabel) return `${t('toolView.actionOutcome.failed')}: ${outcomes.failed} · ${outcomes.refusalLabel}: ${outcomes.refused}`;
         return t('toolView.actionOutcome.mixed', { failed: outcomes.failed, refused: outcomes.refused });
@@ -152,8 +145,14 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
     showToolCalls?: boolean;
     /** How far the header's hit area may reach past its drawn box, where a neighbour contends for the room. */
     hitReach?: HappierHitReach;
+    /** The group as one line (`toolCallsGroupRunLine.ts`, #996): a digest title, and the call in flight. */
+    runLine?: Readonly<{ title: string | null; count: number; running: ToolCallsGroupRunningCall | null }>;
 }>) {
     const { theme } = useUnistyles();
+    const title = props.runLine?.title ?? t('session.toolCalls');
+    const count = props.runLine?.count ?? props.count;
+    // A fast call keeps the line for its hold, so a run of quick calls reads as steady words.
+    const running = useHeldRunningCall(props.runLine?.running ?? null);
     const terminalStatusLabel =
         props.status === 'error'
             ? resolveGroupFailureLabel(props.outcomes)
@@ -164,89 +163,72 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
                 : props.status === 'stopped' ? t('machineGuard.session.stopped')
                 : null;
 
+    const status = shouldShowToolCallsGroupStatusIndicator(props) ? (
+        terminalStatusLabel ? (
+            <ToolOutcomeStatus
+                testID={`tool-calls-group-status:${props.status}`}
+                label={terminalStatusLabel}
+                glyph={props.status === 'error' ? 'warning-circle' : 'minus-circle'}
+                tone={props.status === 'refused' || props.status === 'stopped' ? 'quiet' : 'danger'}
+            />
+        ) : (
+            <View testID={`tool-calls-group-status:${props.status}`} style={chromeStyles.statusIconRight}>
+                {props.status === 'running' ? (
+                    <ActivitySpinner size={iconMatchedSpinnerSize(GROUP_STATUS_ICON_SIZE_PX)} color={workStatusGlyphColor(theme.colors, 'neutral')} />
+                ) : (
+                    // Done is quiet: the group's check stays in the ink.
+                    <Icon name="check-circle" size={GROUP_STATUS_ICON_SIZE_PX} color={workStatusGlyphColor(theme.colors, 'neutral')} />
+                )}
+            </View>
+        )
+    ) : null;
+
+    // The header is the group's disclosure in both states: the transcript's one fold row, its caret turned by its state.
+    // While no row shows the call in flight, one live line under it names that call and updates in place.
     return (
-        <HappierPressable
-            testID="transcript-tool-calls-header"
-            onPress={props.onToggleExpanded}
-            accessibilityRole="button"
-            accessibilityLabel={`${t('session.toolCalls')}: ${props.count}`}
-            expanded={props.expanded}
-            {...(props.hitReach === undefined ? {} : { hitReach: props.hitReach })}
-            style={({ pressed }) => [
-                chromeStyles.header,
-                pressed && (props.chromeMode === 'activity_feed' ? chromeStyles.headerFeedPressed : chromeStyles.headerCardsPressed),
-            ]}
-        >
-            <View style={chromeStyles.headerGutter}>
-                <Icon name="stack-simple" size={16} color={theme.colors.text.secondary} />
-            </View>
-            <Text style={chromeStyles.title}>
-                {t('session.toolCalls')}
-                <Text style={chromeStyles.subtitle}> · {props.count}</Text>
-            </Text>
-            <View style={chromeStyles.headerRight}>
-                {shouldShowToolCallsGroupStatusIndicator(props) ? (
-                    terminalStatusLabel ? (
-                        <ToolOutcomeStatus
-                            testID={`tool-calls-group-status:${props.status}`}
-                            label={terminalStatusLabel}
-                            glyph={props.status === 'error' ? 'warning-circle' : 'minus-circle'}
-                            tone={props.status === 'refused' || props.status === 'stopped' ? 'quiet' : 'danger'}
-                        />
-                    ) : (
-                        <View testID={`tool-calls-group-status:${props.status}`} style={chromeStyles.statusIconRight}>
-                            {props.status === 'running' ? (
-                                <ActivitySpinner size={iconMatchedSpinnerSize(GROUP_STATUS_ICON_SIZE_PX)} color={workStatusGlyphColor(theme.colors, 'neutral')} />
-                            ) : (
-                                // Done is quiet: the group's check stays in the ink.
-                                <Icon name="check-circle" size={GROUP_STATUS_ICON_SIZE_PX} color={workStatusGlyphColor(theme.colors, 'neutral')} />
-                            )}
-                        </View>
-                    )
-                ) : null}
-                {/* The header is the group's disclosure in both states: the one disclosure caret, turned by its state. */}
-                <DisclosureCaret
-                    testID="transcript-tool-calls-header-caret"
-                    expanded={props.expanded}
-                    size={GROUP_CARET_SIZE_PX}
+        <View>
+            <TranscriptFoldHeader
+                testID="transcript-tool-calls-header"
+                caretTestID="transcript-tool-calls-header-caret"
+                accessibilityLabel={`${title}: ${count}`}
+                expanded={props.expanded}
+                onToggle={props.onToggleExpanded}
+                pressFeedback={props.chromeMode === 'activity_feed' ? 'fill' : 'dim'}
+                {...(props.hitReach === undefined ? {} : { hitReach: props.hitReach })}
+                leading={<Icon name="stack-simple" size={16} color={theme.colors.text.secondary} />}
+                title={(
+                    <Text style={chromeStyles.title} numberOfLines={1}>
+                        {title}
+                        <Text style={chromeStyles.subtitle}> · {count}</Text>
+                    </Text>
+                )}
+                trailing={status}
+            />
+            {running ? (
+                <TranscriptActivityLineRow
+                    testID="transcript-tool-calls-running"
+                    words={running.name}
+                    sinceMs={running.startedAt}
+                    animate={true}
                 />
-            </View>
-        </HappierPressable>
+            ) : null}
+        </View>
     );
 });
 
 export { ToolCallsGroupExpandMoreChrome } from './ToolCallsGroupExpandMoreChrome';
 
 const GROUP_STATUS_ICON_SIZE_PX = 16;
-const GROUP_CARET_SIZE_PX = 14;
 
 /**
  * The header ends in its caret, so its status stops this far from the group's edge. The rows under it
  * end here too, which puts every outcome (header and rows) in one column.
  */
 export function groupTrailingColumnPx(space: Readonly<{ s8: number }>): number {
-    return GROUP_CARET_SIZE_PX + space.s8;
+    return TRANSCRIPT_FOLD_CARET_SIZE_PX + space.s8;
 }
 
 const chromeStyles = StyleSheet.create((theme) => ({
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingTop: theme.space.s4,
-        paddingBottom: theme.space.s6,
-        gap: theme.space.s8,
-    },
-    headerCardsPressed: {
-        opacity: motionTokens.press.opacitySubtle,
-    },
-    headerFeedPressed: {
-        backgroundColor: theme.colors.surface.pressedOverlay,
-    },
-    headerGutter: {
-        width: 18,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
     title: {
         flexGrow: 1,
         color: theme.colors.text.secondary,
@@ -256,11 +238,6 @@ const chromeStyles = StyleSheet.create((theme) => ({
     subtitle: {
         color: theme.colors.text.tertiary,
         ...Typography.variant('body'),
-    },
-    headerRight: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
     },
     statusIconRight: {
         width: GROUP_STATUS_ICON_SIZE_PX,
@@ -281,15 +258,6 @@ const unitStyles = StyleSheet.create((theme) => ({
     },
     container: {
         marginHorizontal: theme.space.s16,
-    },
-    containerPlainFeedFooterMargin: {
-        marginBottom: theme.space.s8,
-    },
-    containerFeedBodyFooterMargin: {
-        marginBottom: theme.space.s16,
-    },
-    containerFooterMargin: {
-        marginBottom: 22,
     },
     unitCards: {
         backgroundColor: glassContentFill(theme.colors.surface.inset, theme.colors),

@@ -23,6 +23,27 @@ describe('readSessionWorkStateFromMetadata', () => {
         expect(readSessionWorkStatePrimaryItemV1(snapshot?.items ?? [], snapshot?.primaryItemId)?.id).toBe('goal:codex');
     });
 
+    it('projects the transcript span stamped on plan steps', () => {
+        const snapshot = readSessionWorkStateFromMetadata({
+            sessionWorkStateV1: {
+                v: 1,
+                backendId: 'claude',
+                updatedAt: 10,
+                items: [
+                    { id: 'todo:1', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Reproduce', updatedAt: 9, startedSeq: 3, completedSeq: 8 },
+                    { id: 'todo:2', kind: 'todo', origin: 'vendor', status: 'active', title: 'Fix', updatedAt: 10, startedSeq: 8 },
+                    { id: 'todo:3', kind: 'todo', origin: 'vendor', status: 'pending', title: 'Verify', updatedAt: 10 },
+                ],
+            },
+        });
+
+        expect(snapshot?.items.map((item) => [item.id, item.startedSeq, item.completedSeq])).toEqual([
+            ['todo:1', 3, 8],
+            ['todo:2', 8, undefined],
+            ['todo:3', undefined, undefined],
+        ]);
+    });
+
     it('falls back defensively when primaryItemId is stale', () => {
         const snapshot = readSessionWorkStateFromMetadata({
             sessionWorkStateV1: {

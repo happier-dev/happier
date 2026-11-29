@@ -10,6 +10,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveAskUserQuestionAnsweredByLabel } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { resolveToolDisplayTitle } from '@happier-dev/session-core/tools';
 import type { KnownToolDefinition } from '@/components/tools/catalog/_types';
+import { resolveToolWorkKind } from './toolWorkKind';
 
 const KNOWN_TOOL_KEYS = Object.keys(knownTools);
 
@@ -66,6 +67,12 @@ function compactSubAgentRunSubtitle(subtitle: string | null, normalizedToolName:
     return null;
 }
 
+function readToolCallPurpose(description: string | null | undefined, title: string): string | null {
+    const purpose = typeof description === 'string' ? description.trim() : '';
+    if (!/\s/.test(purpose) || purpose === title.trim()) return null;
+    return purpose.startsWith('{') || purpose.startsWith('[') ? null : purpose;
+}
+
 export function resolveToolHeaderTextPresentation(params: {
     tool: ToolCall;
     metadata: Metadata | null;
@@ -77,6 +84,11 @@ export function resolveToolHeaderTextPresentation(params: {
     answeringAccountActor?: TranscriptAccountActor | null;
     /** The call's child transcript messages, for a subtitle that counts them. */
     messages?: readonly Message[];
+    /**
+     * Lead a work call with the agent's own purpose (`description`, #996). Default on. An approval passes
+     * `false`: the person decides on the call itself, never on the agent's account of it.
+     */
+    purposeLead?: boolean;
 }): ToolHeaderTextPresentation {
     const { tool, metadata } = params;
     const actor = tool.permission?.status === 'approved'
@@ -153,6 +165,21 @@ export function resolveToolHeaderTextPresentation(params: {
     }
 
     subtitle = compactSubAgentRunSubtitle(subtitle, normalizedToolName);
+
+    // A work call (read, edit, search, run, look up) leads with what the agent said it is for, when it said so in
+    // a phrase; what it touched (a path, the command) stays beside it. A bare word is a kind marker, not a purpose.
+    const purpose = params.purposeLead === false ? null : readToolCallPurpose(tool.description, title);
+    if (purpose && resolveToolWorkKind(normalizedToolName) !== 'other') {
+        return {
+            normalizedToolName,
+            usedInferenceFallback,
+            title: purpose,
+            subtitle: subtitle === purpose ? null : subtitle,
+            statusText,
+            answeredBy,
+            answeredByLabel,
+        };
+    }
 
     return {
         normalizedToolName,

@@ -106,6 +106,7 @@ import {
   SESSION_ACTION_RENAME_ID,
   SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
   SESSION_ACTION_RESUME_ID,
+  SESSION_ACTION_TOOL_CALLS_TOGGLE_ID,
   resolveManualReadStateFromSessionActionId,
 } from '@/components/sessions/actions/sessionActionIds';
 import { buildSessionMetadataStabilitySignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
@@ -158,6 +159,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
   SESSION_HEADER_MENU_SPEC_PRESENTATION,
   composeSessionHeaderMenu,
+  resolveSessionHeaderMenuCategoryTitles,
   resolveSessionHeaderExtraItemGroup,
   type SessionHeaderMenuGroup,
 } from './sessionHeaderMenuGroups';
@@ -167,6 +169,11 @@ import { useOpenSessionSimulatorPreview } from '@/components/sessions/simulator/
 import { SESSION_HEADER_TASK_MENU_ID_PREFIX, useSessionHeaderTaskLinks, type SessionHeaderTaskSession } from '@/components/sessions/shell/view/SessionHeaderTaskLinks';
 import { SessionHeaderOptionalEntriesFoldedContext } from '@/components/sessions/shell/view/sessionHeaderTitleCompact';
 import { buildSessionMenuCommands } from './sessionMenuCommands';
+import {
+  buildTranscriptDensityMenuItem,
+  readTranscriptDensityMenuSelection,
+  useTranscriptDensityChoice,
+} from '@/components/sessions/transcript/density/transcriptDensityChoice';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 
@@ -421,10 +428,12 @@ function SessionHeaderMenuDropdown(props: Omit<React.ComponentProps<typeof Dropd
 }>) {
   const { rows: store, ...menuProps } = props;
   const rows = React.useSyncExternalStore(store.subscribe, store.get, store.get);
+  const items = props.open ? rows?.items ?? NO_MENU_ROWS : NO_MENU_ROWS;
+  const categoryTitles = React.useMemo(() => resolveSessionHeaderMenuCategoryTitles(items), [items]);
   const onSelect = React.useCallback((actionId: string, selection?: DropdownMenuSelection) => {
     store.get()?.select(actionId, selection);
   }, [store]);
-  return <DropdownMenu {...menuProps} items={props.open ? rows?.items ?? NO_MENU_ROWS : NO_MENU_ROWS} onSelect={onSelect} />;
+  return <DropdownMenu {...menuProps} items={items} categoryTitles={categoryTitles} onSelect={onSelect} />;
 }
 
 type SessionHeaderMenuRowsProps = SessionHeaderActionMenuProps & Readonly<{
@@ -674,6 +683,8 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     });
   }, [daemonMergedProjection.inputs?.pluginProjectionV2, daemonMergedProjection.phase, externalSessionLink]);
   const accountShowToolCalls = useSetting('transcriptShowToolCalls');
+  // How much of each turn this device's transcript shows (#996): the first row of the menu, one tap away.
+  const transcriptDensityChoice = useTranscriptDensityChoice();
   // Rows mount on first open and stay: later opens list the Tasks at once, as the chip form would. Only a
   // folded header lists them; otherwise its facts line carries them as chips.
   const tasksFolded = React.useContext(SessionHeaderOptionalEntriesFoldedContext);
@@ -714,6 +725,17 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     const iconColor = theme.colors.chrome.header.foreground;
     const out: Array<Readonly<{ group: SessionHeaderMenuGroup; item: DropdownMenuItem }>> = [];
     const push = (group: SessionHeaderMenuGroup, item: DropdownMenuItem) => { out.push({ group, item }); };
+    // How this transcript reads on this device sits directly under Show tool calls, in the same `display` group;
+    // without that row (a Session whose display the viewer cannot change) it leads the group alone.
+    let densityPushed = false;
+    const pushDensity = () => {
+      densityPushed = true;
+      push('display', buildTranscriptDensityMenuItem({
+        preference: transcriptDensityChoice.preference,
+        autoDensity: transcriptDensityChoice.autoDensity,
+        icon: <Icon name="list" size={16} color={iconColor} />,
+      }));
+    };
     for (const link of taskLinks) {
       push('open', { id: `${SESSION_HEADER_TASK_MENU_ID_PREFIX}${link.key}`, title: `${t('boards.kinds.task')} · ${link.title}`,
         icon: <Icon name="check-square" size={16} color={iconColor} /> });
@@ -793,7 +815,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         archivePending,
       });
       if (item) push(getSessionActionMetadata(actionId)?.group ?? 'session', item);
+      if (item && actionId === SESSION_ACTION_TOOL_CALLS_TOGGLE_ID) pushDensity();
     }
+    if (!densityPushed) pushDensity();
 
 
     if (props.collaborationHeader) {
@@ -914,6 +938,8 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     reachableMachineId,
     sessionActionTarget,
     accountShowToolCalls,
+    transcriptDensityChoice.preference,
+    transcriptDensityChoice.autoDensity,
     workspaceOpen.presentationItems,
     props.pluginHeaderActionPlacement,
     props.pluginHeaderActions,
@@ -923,6 +949,12 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const handleActionError = (error: unknown) => showSessionHeaderActionError(error,
     props.commandsOnly ? getSessionName(session, sessionServerId) : undefined);
   const select = (actionId: string, selection?: DropdownMenuSelection) => {
+    const densityPreference = readTranscriptDensityMenuSelection(actionId);
+    if (densityPreference) {
+      // A segment changes the transcript in place; the menu stays open to show it.
+      transcriptDensityChoice.setPreference(densityPreference);
+      return;
+    }
     if (actionId === SESSION_ACTION_EDIT_TAGS_ID) {
       setOpen(false);
       return openSessionTagsEditor({ target: sessionActionTarget, sourceLabel: getSessionName(session), binding: organizationActions.binding });

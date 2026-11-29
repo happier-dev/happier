@@ -1986,7 +1986,7 @@ const ACCOUNT_TRANSCRIPT_AND_TOOL_CATALOG_DEFINITIONS = {
     transcriptGroupingMode: withAccountSettingAnalytics(accountPreference(z.enum(['linear', 'turns']), 'turns', 'transcript presentation'), trackAccountEnum),
     transcriptShowToolCalls: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptGroupToolCalls: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
-    transcriptTurnToolCallsGroupStrategy: withAccountSettingAnalytics(accountPreference(z.enum(['consecutive_tools', 'all_tools_in_turn']), 'consecutive_tools', 'transcript presentation'), trackAccountEnum),
+    transcriptTurnToolCallsGroupStrategy: withAccountSettingAnalytics(accountPreference(z.enum(['consecutive_tools', 'all_tools_in_turn', 'by_plan_step']), 'consecutive_tools', 'transcript presentation'), trackAccountEnum),
     transcriptToolCallsCollapsedPreviewCount: withAccountSettingAnalytics(accountPreference((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value): unknown => typeof value === 'number' && Number.isFinite(value)
         ? Math.max(0, Math.min(15, Math.trunc(value)))
         : value), accountNonNegativeInteger(15)), DEFAULT_TRANSCRIPT_TOOL_CALLS_COLLAPSED_PREVIEW_COUNT, 'transcript presentation'), {

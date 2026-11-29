@@ -1,7 +1,10 @@
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { TranscriptTurn } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import type { WorkflowOriginRunFold } from '@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns';
-import type { TranscriptToolGroupUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
+import type {
+    TranscriptPlanStepUnitItem,
+    TranscriptToolGroupUnitItem,
+} from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import type { TranscriptWindowGapItem } from '@/components/sessions/transcript/viewport/window/transcriptTargetWindowTypes';
 import {
     groupedToolCallRowPaintDependsOnGroupExpansion,
@@ -40,6 +43,7 @@ export type TranscriptRowShellItem =
         workflowRun?: WorkflowOriginRunFold;
     }
     | TranscriptToolGroupUnitItem
+    | TranscriptPlanStepUnitItem
     | TranscriptWindowGapItem;
 
 function isToolGroupUnitItem(item: TranscriptRowShellItem): item is TranscriptToolGroupUnitItem {
@@ -82,6 +86,7 @@ export function resolveTranscriptRowItemType(params: Readonly<{
     if (item.kind === 'plugin-transcript-activity') return 'pending-action';
     if (item.kind === 'fork-divider') return 'fork-divider';
     if (item.kind === 'transcript-marker') return 'transcript-marker';
+    if (item.kind === 'transcript-plan-step') return 'transcript-plan-step';
     if (item.kind === 'transcript-window-gap') return 'transcript-window-gap';
     if (item.kind === 'turn') {
         if (item.turn.content.some((content) => content.kind === 'tool_calls')) return 'turn:tool';
@@ -368,6 +373,16 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
             ...base,
             structuralKey: item.marker.type === 'turn-end' ? `turn-end:${item.marker.joinsChanges ? 'changes' : 'closing'}` : item.marker.type,
             expansionKey: 'tools:none|thinking:none',
+            rowState: 'stable',
+        };
+    }
+
+    if (item.kind === 'transcript-plan-step') {
+        // One fold row at the run pitch: its title is one line and its facts change words, never its height.
+        return {
+            ...base,
+            structuralKey: `${item.stepId}:${item.foldable ? 'foldable' : 'held'}`,
+            expansionKey: `step:${item.expanded ? 'open' : 'folded'}|thinking:none`,
             rowState: 'stable',
         };
     }
@@ -860,4 +875,19 @@ function buildStableJsonSignature(value: unknown): string {
     } catch {
         return String(value);
     }
+}
+
+/**
+ * A run row's height includes the space it leaves before its neighbour, so that space is part of the row's
+ * measured-height identity: when a new row arrives under it, its cached height is not reused.
+ */
+export function withRunRowTrailingGap(
+    signature: TranscriptItemHeightValiditySignature,
+    trailingGapPx: number | undefined,
+    /** Drawn in an open fold's body: indented, so narrower, and its height is its own (`TranscriptFoldBody`). */
+    foldBody = false,
+): TranscriptItemHeightValiditySignature {
+    if (trailingGapPx === undefined && !foldBody) return signature;
+    const tail = trailingGapPx === undefined ? '' : `|tail:${trailingGapPx}`;
+    return { ...signature, structuralKey: `${signature.structuralKey}${tail}${foldBody ? '|body:fold' : ''}` };
 }
