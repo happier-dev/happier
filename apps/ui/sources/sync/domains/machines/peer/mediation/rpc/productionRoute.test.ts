@@ -223,12 +223,109 @@ describe('production peer mediation machine RPC route adapter', () => {
         const result = await module.resolveProductionMachineRpcDirectRoute({
             serverId: 'server-a',
             accountId: 'account-other',
-            machineId: 'machine-1',
+            machineId: 'machine_1',
             method: RPC_METHODS.DAEMON_MEMORY_STATUS,
         });
 
         expect(result).toMatchObject({ kind: 'fallback', reasonCode: 'grant_missing' });
         expect(storageGetStateSpy).not.toHaveBeenCalled();
+    });
+
+    it('short-circuits non-local RPCs synchronously with 0 TokenStorage and 0 getReadyServerFeatures calls', async () => {
+        const module = await importProductionRoute();
+        if ('importError' in module) throw module.importError;
+
+        const remoteResult = await module.resolveProductionMachineRpcDirectRoute({
+            serverId: 'server-a',
+            accountId: 'account-1',
+            machineId: 'machine-remote',
+            method: RPC_METHODS.DAEMON_MEMORY_STATUS,
+        });
+        expect(remoteResult).toMatchObject({ kind: 'fallback', reasonCode: 'loopback_locality_unproven' });
+        expect(getCredentialsForServerUrlSpy).not.toHaveBeenCalled();
+        expect(getReadyServerFeaturesSpy).not.toHaveBeenCalled();
+        expect(storageGetStateSpy).not.toHaveBeenCalled();
+
+        // Simulate unproven local daemon status (mobile/browser or stopped local daemon)
+        publishLocalDaemonStatus(getSystemTasksRunner(), null);
+        const unprovenResult = await module.resolveProductionMachineRpcDirectRoute({
+            serverId: 'server-a',
+            accountId: 'account-1',
+            machineId: 'machine_1',
+            method: RPC_METHODS.DAEMON_MEMORY_STATUS,
+        });
+        expect(unprovenResult).toMatchObject({ kind: 'fallback', reasonCode: 'loopback_locality_unproven' });
+        expect(getCredentialsForServerUrlSpy).not.toHaveBeenCalled();
+        expect(getReadyServerFeaturesSpy).not.toHaveBeenCalled();
+        expect(storageGetStateSpy).not.toHaveBeenCalled();
+    });
+
+    it('skips OPTIONS probe only on warm read-only local calls and preserves OPTIONS on cold and mutating calls', async () => {
+        const { isReadOnlyMachineRpcMethod } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const readOnlyMethod = RPC_METHODS.DAEMON_MEMORY_STATUS;
+        const mutatingMethod = RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE;
+        expect(isReadOnlyMachineRpcMethod(readOnlyMethod)).toBe(true);
+        expect(isReadOnlyMachineRpcMethod(mutatingMethod)).toBe(false);
+
+        const now = Date.now();
+        const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+        storageSnapshot.state = { machines: { machine_1: { id: 'machine_1', daemonState: { peerMediation: { loopback: {
+            endpoint: { v: 1, routeKind: 'loopback_direct', url: 'http://127.0.0.1:46011',
+                endpointFingerprint: 'endpoint_1', expiresAt: now + 600_000 },
+        } } } } }, machineListByServerId: {} };
+
+        let optionsCount = 0;
+        let mintCount = 0;
+        const fetchSpy = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+            if (init?.method === 'OPTIONS') {
+                optionsCount += 1;
+                return new Response(null, { status: 204 });
+            }
+            mintCount += 1;
+            const body = JSON.parse(String(init?.body)) as { ephemeralPublicKeyBase64Url: string; scope: { allowedMethods: string[] } };
+            const grant = createDirectRequest().grant;
+            return responseJson({ ok: true, grant: { ...grant, payload: { ...grant.payload,
+                grantId: `grant-${mintCount}`, iat: Date.now(), exp: Date.now() + 60_000,
+                scope: { ...grant.payload.scope, allowedMethods: body.scope.allowedMethods },
+                ephemeralPublicKeyBase64Url: body.ephemeralPublicKeyBase64Url } } });
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const route = await import('./productionRoute');
+        const { clearMachineRpcDirectRouteGrants } = await import('./routeGrant');
+        clearMachineRpcDirectRouteGrants();
+        try {
+            // Cold read-only call -> OPTIONS runs once + grant minted
+            await expect(route.resolveProductionMachineRpcDirectRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: readOnlyMethod,
+            })).resolves.toMatchObject({ kind: 'selected' });
+            expect(optionsCount).toBe(1);
+            expect(mintCount).toBe(1);
+
+            // Warm read-only call -> OPTIONS skipped, warm grant reused
+            await expect(route.resolveProductionMachineRpcDirectRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: readOnlyMethod,
+            })).resolves.toMatchObject({ kind: 'selected' });
+            expect(optionsCount).toBe(1);
+            expect(mintCount).toBe(1);
+
+            // Cold mutating call -> OPTIONS runs + grant minted
+            await expect(route.resolveProductionMachineRpcDirectRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: mutatingMethod,
+            })).resolves.toMatchObject({ kind: 'selected' });
+            expect(optionsCount).toBe(2);
+            expect(mintCount).toBe(2);
+
+            // Warm mutating call -> OPTIONS MUST STILL RUN even with a warm grant
+            await expect(route.resolveProductionMachineRpcDirectRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: mutatingMethod,
+            })).resolves.toMatchObject({ kind: 'selected' });
+            expect(optionsCount).toBe(3);
+            expect(mintCount).toBe(2);
+        } finally {
+            clearMachineRpcDirectRouteGrants();
+            dateNowSpy.mockRestore();
+        }
     });
 
     it.each([

@@ -299,7 +299,37 @@ describe("registerPeerMediationGrantRoutes", () => {
                     ephemeralPublicKeyBase64Url: toBase64Url(irohEphemeralKeyPair.publicKey),
                 },
             },
+            targetEndpoint: {
+                endpointId: "b".repeat(64),
+            },
         });
+    });
+
+    it("returns the validated non-secret targetEndpoint descriptor on iroh_peer V2 grants without revision", async () => {
+        const route = createRouteWithIrohEndpointAuthority(async ({ machineId }) =>
+            machineId === "machine_1"
+                ? {
+                    endpointId: "b".repeat(64),
+                    directAddresses: ["10.0.0.2:7777"],
+                    relayUrls: ["https://relay.example.test"],
+                    revision: 11,
+                }
+                : null);
+
+        const { response } = await route.invoke({
+            userId: "account_1",
+            body: { ...irohBodyV2 },
+        });
+
+        expect(response).toMatchObject({
+            ok: true,
+            targetEndpoint: {
+                endpointId: "b".repeat(64),
+                directAddresses: ["10.0.0.2:7777"],
+                relayUrls: ["https://relay.example.test"],
+            },
+        });
+        expect((response as { targetEndpoint?: Record<string, unknown> }).targetEndpoint).not.toHaveProperty("revision");
     });
 
     it("rejects arbitrary and stale target EndpointIds that are not the synchronized Machine authority", async () => {

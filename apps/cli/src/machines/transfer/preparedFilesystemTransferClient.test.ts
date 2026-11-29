@@ -67,6 +67,45 @@ describe('headless prepared filesystem client', () => {
       destination: { serverId: 'home', machineId: 'receiver', rootPath: '/deployments', path: 'image.tar' },
       overwrite: false, recursive: false })).resolves.toMatchObject({ success: false, status: 'failed', errorCode });
   });
+
+  it('overlaps prepare RPC with openMachineTunnel and closes the tunnel cleanly when prepare returns an approval request', async () => {
+    let resolvePrepare!: (value: { ok: true; result: unknown }) => void;
+    let resolveTunnel!: (value: { localPort: number; observedPath: 'direct'; close: () => Promise<void> }) => void;
+    const closeTunnel = vi.fn(async () => undefined);
+    let prepareStarted = false;
+    let tunnelStarted = false;
+    const client = createPreparedFilesystemTransferClient({
+      openMachineTunnel: async () => {
+        tunnelStarted = true;
+        return await new Promise(resolve => { resolveTunnel = resolve; });
+      },
+      executeAction: async () => {
+        prepareStarted = true;
+        return await new Promise(resolve => { resolvePrepare = resolve; });
+      },
+    });
+    const pending = client.download({
+      targetMachineId: 'machine-1',
+      rootPath: '/repo',
+      path: 'file.bin',
+      destinationPath: '/tmp/out.bin',
+      asZip: false,
+    });
+    await Promise.resolve();
+    expect(prepareStarted).toBe(true);
+    expect(tunnelStarted).toBe(true);
+    resolveTunnel({ localPort: 48123, observedPath: 'direct', close: closeTunnel });
+    resolvePrepare({
+      ok: true,
+      result: {
+        kind: 'approval_request_created',
+        artifactId: 'approval-1',
+        actionId: 'daemon.filesystem.download',
+      },
+    });
+    await expect(pending).resolves.toMatchObject({ kind: 'approval_request_created', artifactId: 'approval-1' });
+    expect(closeTunnel).toHaveBeenCalledTimes(1);
+  });
   it('retains the original operation identity through native entry capture and binary export', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-native-entry-export-'));
     const sourcePath = join(directory, 'source.bin');

@@ -9,7 +9,7 @@ import {
 import {
     type MachineLiveStreamCodecIdV1} from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resolvePeerMediationDirectPreferencesForScope } from '@/sync/domains/settings/peerMediationPreferences';
@@ -93,6 +93,10 @@ export async function startProductionMachineLiveStream(input: Readonly<{
     streamFamily: string;
     sourceId?: string;
     sourceAdmission?: MachineLiveStreamSourceAdmissionV1;
+    /** Per-open shared credentials resolved by the stream opener (no cross-open TTL cache). */
+    credentials?: AuthCredentials;
+    /** Pre-resolved server features from the stream opener's parallel startup phase. */
+    serverFeatures?: FeaturesResponse | null;
     // Per-tab viewer socket id (W1-C-2). Threaded into the base start request so it reaches both
     // the server mint body and the signed start request; the protocol superRefine then asserts the
     // start request and the minted grant agree on it.
@@ -106,16 +110,21 @@ export async function startProductionMachineLiveStream(input: Readonly<{
     const server = resolveTargetServer(input.serverId);
     if (!server) return { ok: false, reasonCode: 'topology_unavailable' };
 
-    const serverFeatures = await resolveServerFeatures({
-        serverId: server.serverId,
-        timeoutMs: input.timeoutMs,
-        signal: input.signal,
-    });
+    const [serverFeatures, credentials] = await Promise.all([
+        input.serverFeatures !== undefined
+            ? Promise.resolve(input.serverFeatures)
+            : resolveServerFeatures({
+                serverId: server.serverId,
+                timeoutMs: input.timeoutMs,
+                signal: input.signal,
+            }),
+        input.credentials !== undefined
+            ? Promise.resolve(input.credentials)
+            : TokenStorage.getCredentialsForServerUrl(server.serverUrl, {
+                serverId: server.serverId,
+            }),
+    ]);
     if (!serverFeatures) return { ok: false, reasonCode: 'server_features_unavailable' };
-
-    const credentials = await TokenStorage.getCredentialsForServerUrl(server.serverUrl, {
-        serverId: server.serverId,
-    });
     if (!credentials) return { ok: false, reasonCode: 'grant_missing' };
 
     let accountId: string;

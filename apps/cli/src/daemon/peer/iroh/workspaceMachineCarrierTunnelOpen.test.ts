@@ -244,6 +244,74 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     expect(mintGrant.mock.calls[1]?.[0].scope).toEqual({ kind: 'bounded_transfer', mode: 'carrier' });
   });
 
+  it('consumes server-returned targetEndpoint from POST /route-grants to avoid a 2nd readTargetMachine GET', async () => {
+    const signingKeyPair = tweetnacl.sign.keyPair();
+    const localEndpointId = 'a'.repeat(64);
+    const targetEndpointId = 'b'.repeat(64);
+    const target = {
+      id: 'machine-target',
+      operationProtocolCapabilitiesRevision: 7,
+      operationProtocolCapabilities: { irohMachineEndpoint: {
+        protocolVersions: [1], endpointId: targetEndpointId, directAddresses: ['10.0.0.2:7777'],
+      } },
+    };
+    const readTargetMachine = vi.fn(async () => target);
+    const mintGrant = vi.fn(async (request: DirectRouteGrantRequestV2) => {
+      const { kind, ttlMs: _ttlMs, ...binding } = request;
+      const payload = {
+        ...binding,
+        grantId: 'grant-1',
+        accountId: 'account-1',
+        iat: 1_000,
+        exp: 301_000,
+        aud: 'happier-daemon-route-grant' as const,
+        proofKind: kind,
+      };
+      return {
+        grant: {
+          payload,
+          signature: {
+            keyId: 'key-1',
+            alg: 'Ed25519' as const,
+            valueBase64Url: base64url(tweetnacl.sign.detached(
+              Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
+              signingKeyPair.secretKey,
+            )),
+          },
+        },
+        targetEndpoint: {
+          endpointId: targetEndpointId,
+          directAddresses: ['10.0.0.2:8888'],
+        },
+      };
+    });
+    const openTunnel = vi.fn(async () => ({
+      localPort: 48123,
+      localCapability: 'd'.repeat(64),
+      remoteEndpointId: targetEndpointId,
+      observedPath: 'direct' as const,
+      close: async () => undefined,
+    }));
+    const open = createWorkspaceMachineCarrierTunnelOpen({
+      accountId: 'account-1',
+      localMachineId: 'machine-source',
+      runtime: { available: true, endpoint: { endpointId: localEndpointId }, openTunnel } as never,
+      resolveTrustRoots: () => [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }],
+      readTargetMachine,
+      mintGrant,
+      nowMs: () => 2_000,
+    });
+
+    await expect(open({
+      operationId: 'operation-1', sourceMachineId: 'machine-source', targetMachineId: 'machine-target', flow: 'workspace_sync',
+    })).resolves.toMatchObject({ localPort: 48123, observedPath: 'direct' });
+    expect(readTargetMachine).toHaveBeenCalledTimes(1);
+    expect(openTunnel).toHaveBeenCalledWith(
+      expect.anything(),
+      { endpointId: targetEndpointId, directAddresses: ['10.0.0.2:8888'] },
+    );
+  });
+
   it('settles promptly on cancellation while a native dial is pending and closes a late tunnel handle', async () => {
     const signingKeyPair = tweetnacl.sign.keyPair();
     const localEndpointId = 'a'.repeat(64);

@@ -435,6 +435,7 @@ export async function prepareDirectImportSession(params: Readonly<{
 > {
     const timeoutMs = resolveDirectTransferRequestTimeoutMs(params.timeoutMs);
     let prepare: unknown;
+    let preacquiredCarrierOutcome: PromiseSettledResult<MachineCarrierHttpLease | null> | undefined;
     if (params.preparedImport) prepare = { success: true, ...params.preparedImport };
     else if (params.request.t === 'session_file_upload_v1') {
         const sourceId = params.filesystemCopyInput?.source.sourceId ?? randomUUID();
@@ -455,19 +456,52 @@ export async function prepareDirectImportSession(params: Readonly<{
             ? { success: true, ...receipt.data.prepared }
             : { success: false, error: isObject(response) && typeof response.error === 'string' ? response.error : unsupportedPrepareResponseError(response),
                 errorCode: isObject(response) && typeof response.errorCode === 'string' ? response.errorCode : DIRECT_IMPORT_PREPARE_INVALID_ERROR_CODE };
+    } else if (params.acquirePreparedCarrier) {
+        const [prepareOutcome, carrierOutcome] = await Promise.allSettled([
+            callGuardedMachineRpcWithPolicy<DirectTransferImportPrepareResponse, DirectTransferImportOpenRequest>({
+                machineId: params.machineId,
+                ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
+                ...(typeof params.preferScoped === 'boolean' ? { preferScoped: params.preferScoped } : {}),
+                method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE,
+                payload: params.request,
+                ...(params.timeoutMs == null ? {} : { timeoutMs }),
+                ...(params.signal ? { signal: params.signal } : {}),
+            }),
+            params.acquirePreparedCarrier({
+                operationId: randomUUID(),
+                ...(params.signal ? { signal: params.signal } : {}),
+            }),
+        ]);
+        preacquiredCarrierOutcome = carrierOutcome;
+        if (prepareOutcome.status === 'rejected') {
+            if (carrierOutcome.status === 'fulfilled' && carrierOutcome.value) {
+                await Promise.resolve(carrierOutcome.value.release()).catch(() => undefined);
+            }
+            throw prepareOutcome.reason;
+        }
+        prepare = prepareOutcome.value;
     } else {
-    prepare = await callGuardedMachineRpcWithPolicy<DirectTransferImportPrepareResponse, DirectTransferImportOpenRequest>({
-        machineId: params.machineId,
-        ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
-        ...(typeof params.preferScoped === 'boolean' ? { preferScoped: params.preferScoped } : {}),
-        method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE,
-        payload: params.request,
-        ...(params.timeoutMs == null ? {} : { timeoutMs }),
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
+        prepare = await callGuardedMachineRpcWithPolicy<DirectTransferImportPrepareResponse, DirectTransferImportOpenRequest>({
+            machineId: params.machineId,
+            ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
+            ...(typeof params.preferScoped === 'boolean' ? { preferScoped: params.preferScoped } : {}),
+            method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE,
+            payload: params.request,
+            ...(params.timeoutMs == null ? {} : { timeoutMs }),
+            ...(params.signal ? { signal: params.signal } : {}),
+        });
     }
 
+    const releasePreacquiredCarrier = async (): Promise<void> => {
+        if (preacquiredCarrierOutcome?.status === 'fulfilled' && preacquiredCarrierOutcome.value) {
+            const lease = preacquiredCarrierOutcome.value;
+            preacquiredCarrierOutcome = undefined;
+            await Promise.resolve(lease.release()).catch(() => undefined);
+        }
+    };
+
     if (!isObject(prepare)) {
+        await releasePreacquiredCarrier();
         return {
             success: false,
             error: unsupportedPrepareResponseError(prepare),
@@ -475,6 +509,7 @@ export async function prepareDirectImportSession(params: Readonly<{
         };
     }
     if (prepare.success !== true) {
+        await releasePreacquiredCarrier();
         return typeof prepare.error === 'string'
             ? {
                 success: false,
@@ -490,6 +525,7 @@ export async function prepareDirectImportSession(params: Readonly<{
 
     const uploadId = typeof prepare.uploadId === 'string' ? prepare.uploadId.trim() : '';
     const failOwnedSession = async (failure: DirectImportPrepareFailure): Promise<DirectImportPrepareFailure> => {
+        await releasePreacquiredCarrier();
         if (!uploadId) {
             return failure;
         }
@@ -522,7 +558,18 @@ export async function prepareDirectImportSession(params: Readonly<{
     }
 
     let preparedCarrier: Awaited<ReturnType<NonNullable<typeof params.acquirePreparedCarrier>>> | null = null;
-    if (params.acquirePreparedCarrier) {
+    if (preacquiredCarrierOutcome) {
+        const outcome = preacquiredCarrierOutcome;
+        preacquiredCarrierOutcome = undefined;
+        if (outcome.status === 'rejected') {
+            return await failOwnedSession({
+                success: false,
+                error: 'Direct import machine carrier unavailable',
+                errorCode: 'machine_carrier_transport_failed',
+            });
+        }
+        preparedCarrier = outcome.value;
+    } else if (params.acquirePreparedCarrier) {
         try {
             preparedCarrier = await params.acquirePreparedCarrier({
                 operationId: uploadId,

@@ -137,17 +137,23 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       let destinationClosed = false;
       try {
         const destinationId = input.destinationId ?? randomUUID();
-        const admission = await invoke('daemon.filesystem.download', {
-          rootPath: input.rootPath, path: input.path, asZip: input.asZip, destination: { destinationId },
-        }, input.targetMachineId, input.serverId, input.signal);
+        const [admissionOutcome, tunnelOutcome] = await Promise.allSettled([
+          invoke('daemon.filesystem.download', {
+            rootPath: input.rootPath, path: input.path, asZip: input.asZip, destination: { destinationId },
+          }, input.targetMachineId, input.serverId, input.signal),
+          params.openMachineTunnel({ targetMachineId: input.targetMachineId, ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.signal ? { signal: input.signal } : {}) }),
+        ]);
+        if (tunnelOutcome.status === 'fulfilled') tunnel = tunnelOutcome.value;
+        if (admissionOutcome.status === 'rejected') throw admissionOutcome.reason;
+        const admission = admissionOutcome.value;
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(admission);
         if (approval.success) return approval.data;
         const accepted = FilesystemDownloadOutputSchema.parse(admission);
         if (!accepted.success || accepted.status !== 'accepted') return accepted;
         receipt = accepted;
         if (receipt.destinationId !== destinationId) throw new Error('Prepared download destination identity does not match');
-        tunnel = await params.openMachineTunnel({ targetMachineId: input.targetMachineId, ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.signal ? { signal: input.signal } : {}) });
-        const localPort = tunnel.localPort;
+        if (tunnelOutcome.status === 'rejected') throw tunnelOutcome.reason;
+        const localPort = tunnelOutcome.value.localPort;
         const candidates = receipt.prepared.endpointCandidates.map(candidate => ({ ...candidate, kind: 'http' as const,
           url: carrierUrl(candidate.url, localPort) }));
         const result = await requestDirectPeerTransferToFile({ transferId: receipt.prepared.transferId, endpointCandidates: candidates,
@@ -222,8 +228,14 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
     let sourceClosed = false;
     try {
       const destinationId = randomUUID();
-      const admission = await invoke('daemon.filesystem.download', { rootPath: input.source.rootPath, path: input.source.path,
-        asZip: false, format: 'entry_tree', destination: { destinationId } }, input.source.machineId, input.source.serverId, input.signal);
+      const [admissionOutcome, sourceTunnelOutcome] = await Promise.allSettled([
+        invoke('daemon.filesystem.download', { rootPath: input.source.rootPath, path: input.source.path,
+          asZip: false, format: 'entry_tree', destination: { destinationId } }, input.source.machineId, input.source.serverId, input.signal),
+        openCopyTunnel('source', { serverId: input.source.serverId, targetMachineId: input.source.machineId, signal: input.signal }),
+      ]);
+      if (sourceTunnelOutcome.status === 'fulfilled') sourceTunnel = sourceTunnelOutcome.value;
+      if (admissionOutcome.status === 'rejected') throw admissionOutcome.reason;
+      const admission = admissionOutcome.value;
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(admission);
       if (approval.success) return approval.data;
       const receipt = FilesystemDownloadOutputSchema.parse(admission);
@@ -235,8 +247,8 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       if ('kind' in input.source && input.source.kind === 'entry_tree' && (input.source.sizeBytes !== receipt.prepared.sizeBytes
         || `sha256:${input.source.sha256.toLowerCase()}` !== receipt.prepared.manifestHash.toLowerCase()
         || JSON.stringify(input.source.entryTree) !== JSON.stringify(receipt.entryTree))) throw new Error('Prepared entry source identity changed');
-      sourceTunnel = await openCopyTunnel('source', { serverId: input.source.serverId, targetMachineId: input.source.machineId, signal: input.signal });
-      const sourcePort = sourceTunnel.localPort;
+      if (sourceTunnelOutcome.status === 'rejected') throw sourceTunnelOutcome.reason;
+      const sourcePort = sourceTunnelOutcome.value.localPort;
       const payloads = [{ transferId: receipt.entryTree.operationId, sizeBytes: receipt.prepared.sizeBytes, manifestHash: receipt.prepared.manifestHash }, ...receipt.entryTree.blobs];
       const sourceFiles = new Map<string, string>();
       for (const payload of payloads) {

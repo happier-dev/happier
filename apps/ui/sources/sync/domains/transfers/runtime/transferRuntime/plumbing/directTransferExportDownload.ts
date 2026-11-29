@@ -335,11 +335,18 @@ async function acquirePreparedDirectTransferRoute(params: Readonly<{
     prepare: Extract<DirectTransferExportPrepareResponse, { success: true }>;
     httpOriginOverride?: string | null;
     acquirePreparedCarrier?: ((prepared: Readonly<{ operationId: string }>) => Promise<MachineCarrierHttpLease | null>) | null;
+    preacquiredCarrier?: MachineCarrierHttpLease | null;
 }>): Promise<DirectTransferCarrierRouteResult> {
-    let carrier: MachineCarrierHttpLease | null = null;
+    let carrier: MachineCarrierHttpLease | null = params.preacquiredCarrier ?? null;
     try {
         let effectiveOrigin = params.httpOriginOverride ?? null;
-        if (params.acquirePreparedCarrier) {
+        if (params.preacquiredCarrier !== undefined) {
+            if (typeof params.prepare.sizeBytes !== 'number' || !Number.isSafeInteger(params.prepare.sizeBytes) || params.prepare.sizeBytes < 0) {
+                if (carrier) await Promise.resolve(carrier.release()).catch(() => undefined);
+                return { ok: false, error: 'Direct export prepare returned no bounded size' };
+            }
+            if (carrier?.kind === 'native_http') effectiveOrigin = carrier.localOrigin;
+        } else if (params.acquirePreparedCarrier) {
             if (typeof params.prepare.sizeBytes !== 'number' || !Number.isSafeInteger(params.prepare.sizeBytes) || params.prepare.sizeBytes < 0) {
                 return { ok: false, error: 'Direct export prepare returned no bounded size' };
             }
@@ -503,13 +510,39 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
         return await returnCanceled();
     }
 
-    const prepared: DirectTransferPrepareResult = params.acceptedReceipt
-        ? { ok: true, prepare: { success: true, ...params.acceptedReceipt.prepared }, releaseExport: async () => {},
-            filesystemDestinationId: params.acceptedReceipt.destinationId }
-        : params.preparedExport
-        ? { ok: true, prepare: { success: true, ...params.preparedExport }, releaseExport: async () => {} }
-        : await prepareDirectTransferExport(params);
+    let preacquiredCarrierOutcome: PromiseSettledResult<MachineCarrierHttpLease | null> | undefined;
+    const overlapCarrierWithPrepare = !params.acceptedReceipt
+        && !params.preparedExport
+        && !params.onInit
+        && params.request.t !== 'workspace_file_download_v1'
+        && Boolean(params.acquirePreparedCarrier);
+    let prepared: DirectTransferPrepareResult;
+    if (params.acceptedReceipt) {
+        prepared = { ok: true, prepare: { success: true, ...params.acceptedReceipt.prepared }, releaseExport: async () => {},
+            filesystemDestinationId: params.acceptedReceipt.destinationId };
+    } else if (params.preparedExport) {
+        prepared = { ok: true, prepare: { success: true, ...params.preparedExport }, releaseExport: async () => {} };
+    } else if (overlapCarrierWithPrepare && params.acquirePreparedCarrier) {
+        const [prepareResult, carrierResult] = await Promise.allSettled([
+            prepareDirectTransferExport(params),
+            params.acquirePreparedCarrier({ operationId: randomUUID() }),
+        ]);
+        preacquiredCarrierOutcome = carrierResult;
+        prepared = prepareResult.status === 'fulfilled'
+            ? prepareResult.value
+            : toDirectTransferExportPrepareFailure(prepareResult.reason);
+    } else {
+        prepared = await prepareDirectTransferExport(params);
+    }
+    const releasePreacquiredCarrier = async (): Promise<void> => {
+        if (preacquiredCarrierOutcome?.status === 'fulfilled' && preacquiredCarrierOutcome.value) {
+            const lease = preacquiredCarrierOutcome.value;
+            preacquiredCarrierOutcome = undefined;
+            await Promise.resolve(lease.release()).catch(() => undefined);
+        }
+    };
     if (!prepared.ok) {
+        await releasePreacquiredCarrier();
         await cleanupFailedDestination(new Error(prepared.error));
         return {
             ok: false,
@@ -526,6 +559,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     let failure: Readonly<{ error: string; errorCode?: string }> = { error: 'Download did not complete' };
     try {
     if (typeof prepare.name !== 'string' || typeof prepare.sizeBytes !== 'number' || !Number.isFinite(prepare.sizeBytes) || prepare.sizeBytes < 0) {
+        await releasePreacquiredCarrier();
         failure = { error: 'Direct export prepare returned invalid file metadata' };
         await cleanupFailedDestination(new Error('Direct export prepare returned invalid file metadata'));
         return { ok: false, error: 'Direct export prepare returned invalid file metadata' };
@@ -552,20 +586,35 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
 
     const initialDestinationFailure = await initializeDestination();
     if (initialDestinationFailure) {
+        await releasePreacquiredCarrier();
         failure = { error: initialDestinationFailure.error };
         await cleanupFailedDestination(new Error(initialDestinationFailure.error));
         return { ok: false, error: initialDestinationFailure.error };
     }
     if (params.signal?.aborted) {
+        await releasePreacquiredCarrier();
         return await returnCanceled();
     }
 
     const recipientKeyPair = createTransferRecipientKeyPair();
-    const acquiredRoute = await acquirePreparedDirectTransferRoute({
-        prepare,
-        ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
-        ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
-    });
+    let acquiredRoute: DirectTransferCarrierRouteResult;
+    if (preacquiredCarrierOutcome) {
+        const outcome = preacquiredCarrierOutcome;
+        preacquiredCarrierOutcome = undefined;
+        acquiredRoute = outcome.status === 'rejected'
+            ? toDirectTransferExportPrepareFailure(outcome.reason)
+            : await acquirePreparedDirectTransferRoute({
+                prepare,
+                ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
+                preacquiredCarrier: outcome.value,
+            });
+    } else {
+        acquiredRoute = await acquirePreparedDirectTransferRoute({
+            prepare,
+            ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
+            ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
+        });
+    }
     if (!acquiredRoute.ok) {
         failure = { error: acquiredRoute.error, ...(acquiredRoute.errorCode ? { errorCode: acquiredRoute.errorCode } : {}) };
         await cleanupFailedDestination(new Error(acquiredRoute.error));
@@ -830,8 +879,26 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
     httpOriginOverride?: string | null;
     acquirePreparedCarrier?: ((prepared: Readonly<{ operationId: string }>) => Promise<MachineCarrierHttpLease | null>) | null;
 }>): Promise<DirectTransferJsonDownloadResponse<TPayload>> {
-    const prepared = await prepareDirectTransferExport(params);
+    const overlapCarrierWithPrepare = params.request.t !== 'workspace_file_download_v1'
+        && Boolean(params.acquirePreparedCarrier);
+    let preacquiredCarrierOutcome: PromiseSettledResult<MachineCarrierHttpLease | null> | undefined;
+    let prepared: DirectTransferPrepareResult;
+    if (overlapCarrierWithPrepare && params.acquirePreparedCarrier) {
+        const [prepareResult, carrierResult] = await Promise.allSettled([
+            prepareDirectTransferExport(params),
+            params.acquirePreparedCarrier({ operationId: randomUUID() }),
+        ]);
+        preacquiredCarrierOutcome = carrierResult;
+        prepared = prepareResult.status === 'fulfilled'
+            ? prepareResult.value
+            : toDirectTransferExportPrepareFailure(prepareResult.reason);
+    } else {
+        prepared = await prepareDirectTransferExport(params);
+    }
     if (!prepared.ok) {
+        if (preacquiredCarrierOutcome?.status === 'fulfilled' && preacquiredCarrierOutcome.value) {
+            await Promise.resolve(preacquiredCarrierOutcome.value.release()).catch(() => undefined);
+        }
         return {
             ok: false,
             error: prepared.error,
@@ -844,11 +911,19 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
 
     const jsonMaxBytes = resolveBulkTransferJsonMaxBytes(null);
     const recipientKeyPair = createTransferRecipientKeyPair();
-    const acquiredRoute = await acquirePreparedDirectTransferRoute({
-        prepare,
-        ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
-        ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
-    });
+    const acquiredRoute = preacquiredCarrierOutcome
+        ? (preacquiredCarrierOutcome.status === 'rejected'
+            ? toDirectTransferExportPrepareFailure(preacquiredCarrierOutcome.reason)
+            : await acquirePreparedDirectTransferRoute({
+                prepare,
+                ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
+                preacquiredCarrier: preacquiredCarrierOutcome.value,
+            }))
+        : await acquirePreparedDirectTransferRoute({
+            prepare,
+            ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
+            ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
+        });
     if (!acquiredRoute.ok) {
         return {
             ok: false,

@@ -4349,8 +4349,8 @@ export async function startDaemon(
                 localMachineId: registeredMachineId,
                 runtime: machineIrohRuntime,
                 resolveTrustRoots: resolvePeerMediationTrustRoots,
-                readTargetMachine: async (targetMachineId, signal) => await api.getMachine(targetMachineId, { signal }),
-                mintGrant: async (request, signal) => await api.mintPeerMediationRouteGrant(request, { signal }),
+                readTargetMachine: async (targetMachineId, signal) => await api.getMachineOperationCapabilities(targetMachineId, { signal }),
+                mintGrant: async (request, signal) => await api.mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
               })
               : undefined;
             const { createProductionDaemonWorkspaceSyncRuntime } = await import('./startup/createProductionDaemonWorkspaceSyncRuntime');
@@ -4409,8 +4409,8 @@ export async function startDaemon(
                   const requesterApi = ApiClient.create(requesterCredentials);
                   return createWorkspaceMachineCarrierTunnelOpen({ accountId, localMachineId: registeredMachineId,
                     runtime: workspaceMachineIrohRuntime, resolveTrustRoots: resolvePeerMediationTrustRoots,
-                    readTargetMachine: async (machineId, signal) => (await requesterApi).getMachine(machineId, { signal }),
-                    mintGrant: async (request, signal) => (await requesterApi).mintPeerMediationRouteGrant(request, { signal }),
+                    readTargetMachine: async (machineId, signal) => (await requesterApi).getMachineOperationCapabilities(machineId, { signal }),
+                    mintGrant: async (request, signal) => (await requesterApi).mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
                   });
                 },
               } : {}),

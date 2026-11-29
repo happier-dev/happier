@@ -10,7 +10,7 @@ import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolv
 import { createServerAccountScope, areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { serverFetch } from '@/sync/http/client';
-import { getIrohApplicationEndpoint, probeIrohMachineTransferLifecycleAvailability, startIrohMachineTransferTunnel } from '@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle';
+import { getIrohApplicationEndpoint, probeIrohMachineTransferLifecycleAvailability, startIrohMachineTransferTunnel, type IrohApplicationEndpoint } from '@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle';
 import { resolveBrowserIrohHostDecision } from '@/sync/runtime/browserIroh/hostEligibility';
 import { readHomeApplicationCarrierEligibility } from '@/sync/runtime/homeCarrierPolicy';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
@@ -126,17 +126,37 @@ export async function resolveMachineCarrierRoute(machineId: string, serverId?: s
     const retainedMachine = readPeerEndpointForServerScope({
         state: storage.getState(), serverId: server.serverId, machineId, select: machine => machine,
     });
+    const hasSettledMachine = Boolean(retainedMachine && readMachineInventoryRowReadiness(retainedMachine) !== 'pending');
+    const settledTargetEndpoint = hasSettledMachine && retainedMachine ? readCurrentMachineIrohEndpoint({
+        capabilities: retainedMachine.operationProtocolCapabilities,
+        revision: retainedMachine.operationProtocolCapabilitiesRevision,
+        active: retainedMachine.active,
+        revokedAt: retainedMachine.revokedAt,
+    }) : null;
+    const initialHost = resolveMachineCarrierHostEligibility({ browserIroh: resolveBrowserIrohHostDecision(), nativeLifecycleAvailable: false });
+    const shouldProbeNativeLifecycle = initialHost.kind === 'native'
+        && applicationCarrierEligibility !== 'standard_only'
+        && (!hasSettledMachine || Boolean(settledTargetEndpoint));
+
     // Consume inventory readiness before reading the daemon declaration. Only
     // cold or pending content demands Sync; settled rows remain local reads.
-    const machineProjection = retainedMachine && readMachineInventoryRowReadiness(retainedMachine) !== 'pending'
-        ? retainedMachine
-        : await getSyncSingleton().ensureMachineInventoryTarget({ serverId: server.serverId, machineId });
-    const targetEndpoint = machineProjection ? readCurrentMachineIrohEndpoint({
-        capabilities: machineProjection.operationProtocolCapabilities,
-        revision: machineProjection.operationProtocolCapabilitiesRevision,
-        active: machineProjection.active,
-        revokedAt: machineProjection.revokedAt,
-    }) : null;
+    const [machineProjection, probedNativeLifecycle, serverFeatures] = await Promise.all([
+        hasSettledMachine
+            ? Promise.resolve(retainedMachine)
+            : getSyncSingleton().ensureMachineInventoryTarget({ serverId: server.serverId, machineId }),
+        shouldProbeNativeLifecycle
+            ? probeIrohMachineTransferLifecycleAvailability()
+            : Promise.resolve(false),
+        getReadyServerFeatures({ serverId: server.serverId }),
+    ]);
+    const targetEndpoint = hasSettledMachine
+        ? settledTargetEndpoint
+        : (machineProjection ? readCurrentMachineIrohEndpoint({
+            capabilities: machineProjection.operationProtocolCapabilities,
+            revision: machineProjection.operationProtocolCapabilitiesRevision,
+            active: machineProjection.active,
+            revokedAt: machineProjection.revokedAt,
+        }) : null);
     const machineDaemonState = machineProjection?.daemonState;
     // A Runner publishes no daemon state at all, so its reachability comes from
     // the strict Machine declaration; persistent daemons declare their current
@@ -153,11 +173,9 @@ export async function resolveMachineCarrierRoute(machineId: string, serverId?: s
     if (!finiteTransferApplicationSupported) {
         return { kind: 'unavailable', error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE };
     }
-    let host = resolveMachineCarrierHostEligibility({ browserIroh: resolveBrowserIrohHostDecision(), nativeLifecycleAvailable: false });
-    if (host.kind === 'native' && targetEndpoint && applicationCarrierEligibility !== 'standard_only') {
-        host = { kind: 'native', lifecycleAvailable: await probeIrohMachineTransferLifecycleAvailability() };
-    }
-    const serverFeatures = await getReadyServerFeatures({ serverId: server.serverId });
+    const host = initialHost.kind === 'native' && targetEndpoint && applicationCarrierEligibility !== 'standard_only'
+        ? { kind: 'native' as const, lifecycleAvailable: probedNativeLifecycle }
+        : initialHost;
     const preselection = resolveMachineCarrierPreselection({
         ...requirements,
         applicationCarrierEligibility,
@@ -298,12 +316,14 @@ export const acquireMachineCarrierHttpLease: AcquireMachineCarrierHttpLease = as
     if (readHomeApplicationCarrierEligibility() === 'standard_only') {
         throw new Error(MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR);
     }
+    let resolvedApplicationEndpoint: IrohApplicationEndpoint | undefined;
     const minted = await mintSignedMachineCarrierHandshake({
         machineId: input.machineId,
         serverId: input.serverId,
         accountLifetime: input.accountLifetime,
         resolveInitiatorEndpointId: async (relayUrls) => {
             const applicationEndpoint = await getIrohApplicationEndpoint({ relayUrls });
+            resolvedApplicationEndpoint = applicationEndpoint;
             return applicationEndpoint.endpointId;
         },
     });
@@ -313,6 +333,7 @@ export const acquireMachineCarrierHttpLease: AcquireMachineCarrierHttpLease = as
         directAddresses: minted.currentTargetDirectAddresses,
         relayUrls: minted.currentTargetRelayUrls,
         handshakeJson: minted.handshakeJson,
+        ...(resolvedApplicationEndpoint ? { applicationEndpoint: resolvedApplicationEndpoint } : {}),
     });
     return { kind: 'native_http', ...lease };
 };

@@ -9,6 +9,8 @@ import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/med
 import { PeerLoopbackEndpointCandidateV1Schema, type PeerLoopbackEndpointCandidateV1 } from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
 import { PeerMachineRpcDirectResponseV2Schema, type PeerMachineRpcDirectRequestV2, type PeerMachineRpcDirectResponseV2 } from '@happier-dev/protocol/machines/peer/mediation/rpc/directV2';
 import type { PeerMachineRpcDirectFallbackReasonCodeV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/directV1';
+import { isMachineRpcDirectRoutePolicy, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import { isReadOnlyMachineRpcMethod } from '@happier-dev/protocol/actions/actionSpecs';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 
@@ -34,7 +36,7 @@ import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDri
 import { readPeerEndpointForServerScope } from '../readPeerEndpointForServerScope';
 import { MachineRpcDirectIdentityError, resolveDirectRpcUrl, type MachineRpcDirectRouteResolution } from './client';
 import { resolveMachineRpcDirectRoutePreflight } from './directRoutePreflight';
-import { resolveMachineRpcDirectRouteGrant } from './routeGrant';
+import { hasWarmMachineRpcDirectRouteGrant, resolveMachineRpcDirectRouteGrant } from './routeGrant';
 
 type TargetServer = Readonly<{
     serverId: string;
@@ -110,6 +112,22 @@ async function requestMachineRpcRouteGrantV2(input: Readonly<{
 }
 
 
+function buildMachineRpcRouteAdmissionKey(input: Readonly<{
+    server: TargetServer;
+    credentials: AuthCredentials;
+    accountId: string;
+    machineId: string;
+    method: string;
+    endpointUrl: string;
+    endpointFingerprint: string;
+}>): string {
+    // The immutable credential fingerprint separates present-user and automation
+    // bearer authority. The issuer signs that authority into each admission.
+    return JSON.stringify([input.server.serverId, input.server.serverUrl, input.accountId,
+        resolveAuthCredentialsScopeKey(input.credentials), input.machineId, input.method,
+        input.endpointUrl, input.endpointFingerprint]);
+}
+
 function resolveMachineRpcRouteAdmission(input: Readonly<{
     server: TargetServer;
     credentials: AuthCredentials;
@@ -119,12 +137,9 @@ function resolveMachineRpcRouteAdmission(input: Readonly<{
     endpointUrl: string;
     endpointFingerprint: string;
     timeoutMs?: number;
+    key?: string;
 }>): Promise<OperationResult<Admission>> {
-    // The immutable credential fingerprint separates present-user and automation
-    // bearer authority. The issuer signs that authority into each admission.
-    const key = JSON.stringify([input.server.serverId, input.server.serverUrl, input.accountId,
-        resolveAuthCredentialsScopeKey(input.credentials), input.machineId, input.method,
-        input.endpointUrl, input.endpointFingerprint]);
+    const key = input.key ?? buildMachineRpcRouteAdmissionKey(input);
     return resolveMachineRpcDirectRouteGrant({ key, admit: async () => {
         const proofHandle = createEphemeralPeerRouteProofHandleV2({ randomBytes: getRandomBytes });
         try {
@@ -295,63 +310,89 @@ export async function resolveProductionMachineRpcDirectRoute(input: Readonly<{
     const server = resolveTargetServer(input.serverId);
     if (!server) return fallback('topology_unavailable');
 
-    const expectedAccountId = normalizeId(input.accountId);
-    let credentials: AuthCredentials | null = null;
-    if (expectedAccountId) {
-        credentials = await TokenStorage.getCredentialsForServerUrl(server.serverUrl, {
-            serverId: server.serverId,
-        });
-        if (!credentials) return fallback('grant_missing');
-        let credentialAccountId = '';
-        try {
-            credentialAccountId = parseToken(credentials.token);
-        } catch {
-            return fallback('grant_missing');
+    // A daemon advert describes its host's loopback, never the browser's.
+    // Check synchronous locality before awaiting TokenStorage or server features
+    // so mobile, browser, and remote-machine RPCs incur 0 async setup hops.
+    const localRunner = getSystemTasksRunner();
+    const local = localRunner.mode === 'tauri'
+        ? readLocalDaemonSharedState<LocalDaemonStatusData>(localRunner).status : null;
+    if (local?.machineId !== input.machineId
+        || isDaemonOnActiveRelay({ activeRelayUrl: server.serverUrl, daemonRelayUrl: local.daemonServerUrl }) !== true) {
+        return fallback('loopback_locality_unproven');
+    }
+
+    const routeServerProfile = getServerProfileById(server.serverId);
+    const routeScopeServerId = routeServerProfile ? resolveServerProfileScopeId(routeServerProfile) : server.serverId;
+    if (local.daemonAccountId) {
+        const localRouteScope = {
+            serverId: routeScopeServerId,
+            accountId: local.daemonAccountId,
+            machineId: input.machineId,
+            route: 'loopback_direct' as const,
+        };
+        if (readMachineRequestReachabilityObservation(localRouteScope, input.machineId, localRouteScope.route)?.outcome === 'failed') {
+            return fallback('topology_unavailable');
         }
-        if (credentialAccountId !== expectedAccountId) return fallback('grant_missing');
+    }
+
+    const expectedAccountId = normalizeId(input.accountId);
+    let cachedEndpoint: PeerLoopbackEndpointCandidateV1 | null | undefined;
+    if (!expectedAccountId || expectedAccountId === local.daemonAccountId) {
+        const endpointCandidate = readEndpointFromMachineState({
+            serverId: server.serverId,
+            machineId: input.machineId,
+        });
+        cachedEndpoint = endpointCandidate;
+        if ((!endpointCandidate || endpointCandidate.expiresAt <= Date.now())
+            && isMachineRpcDirectRoutePolicy(resolveMachineRpcRoutePolicy(input.method))) {
+            const localPrefs = local.daemonAccountId
+                ? resolvePeerMediationDirectPreferencesForScope({
+                    scope: { serverId: server.serverId, accountId: local.daemonAccountId },
+                    machineId: input.machineId,
+                    flowKind: 'machine_rpc',
+                })
+                : null;
+            if (localPrefs?.accountMachinePreference !== 'disabled' && localPrefs?.accountDefaultPreference !== 'disabled') {
+                return fallback('topology_unavailable');
+            }
+        }
     }
 
     const featuresTimeoutMs = input.resolveRemainingTimeoutMs?.() ?? input.timeoutMs;
     if (featuresTimeoutMs !== undefined && featuresTimeoutMs <= 0) return fallback('topology_unavailable');
-    const serverFeatures = await getReadyServerFeatures({
-        serverId: server.serverId,
-        timeoutMs: featuresTimeoutMs,
-        signal: input.signal,
-    }).catch(() => null);
-    const policyPreflight = resolveMachineRpcDirectRoutePreflight({
-        method: input.method,
-        serverFeatures,
-    });
-    if (policyPreflight.kind === 'fallback') return policyPreflight;
-    if (policyPreflight.kind !== 'credentials_required') return fallback('grant_invalid');
-    credentials ??= await TokenStorage.getCredentialsForServerUrl(server.serverUrl, {
-        serverId: server.serverId,
-    });
+
+    const [credentials, serverFeatures] = await Promise.all([
+        TokenStorage.getCredentialsForServerUrl(server.serverUrl, {
+            serverId: server.serverId,
+        }),
+        getReadyServerFeatures({
+            serverId: server.serverId,
+            timeoutMs: featuresTimeoutMs,
+            signal: input.signal,
+        }).catch(() => null),
+    ]);
     if (!credentials) return fallback('grant_missing');
     let accountId: string;
     try { accountId = parseToken(credentials.token); } catch { return fallback('grant_missing'); }
+    if (expectedAccountId && accountId !== expectedAccountId) return fallback('grant_missing');
+
     const directPreferences = resolvePeerMediationDirectPreferencesForScope({
         scope: { serverId: server.serverId, accountId },
         machineId: input.machineId,
         flowKind: 'machine_rpc',
     });
-    const identityPreflight = resolveMachineRpcDirectRoutePreflight({
-        method: input.method,
-        serverFeatures,
-        credentials,
-        ...directPreferences,
-    });
-    if (identityPreflight.kind === 'fallback') return identityPreflight;
-    if (identityPreflight.kind !== 'endpoint_required') return fallback('grant_invalid');
+    const endpointCandidate = cachedEndpoint !== undefined
+        ? cachedEndpoint
+        : readEndpointFromMachineState({
+            serverId: server.serverId,
+            machineId: input.machineId,
+        });
     const routePreflight = resolveMachineRpcDirectRoutePreflight({
         method: input.method,
         serverFeatures,
         credentials,
         ...directPreferences,
-        endpoint: readEndpointFromMachineState({
-            serverId: server.serverId,
-            machineId: input.machineId,
-        }),
+        endpoint: endpointCandidate,
     });
     if (routePreflight.kind !== 'direct_eligible') {
         return routePreflight.kind === 'fallback'
@@ -359,38 +400,45 @@ export async function resolveProductionMachineRpcDirectRoute(input: Readonly<{
             : fallback('topology_unavailable');
     }
     const endpoint = routePreflight.endpoint;
-    // A daemon advert describes its host's loopback, never the browser's.
-    // Reuse an already observed desktop status; no probe can establish locality.
-    const localRunner = getSystemTasksRunner();
-    const local = localRunner.mode === 'tauri'
-        ? readLocalDaemonSharedState<LocalDaemonStatusData>(localRunner).status : null;
-    if (local?.machineId !== input.machineId || local.daemonAccountId !== accountId
-        || isDaemonOnActiveRelay({ activeRelayUrl: server.serverUrl, daemonRelayUrl: local.daemonServerUrl }) !== true) {
+    if (local.daemonAccountId !== accountId) {
         return fallback('loopback_locality_unproven');
     }
-    const routeServerProfile = getServerProfileById(server.serverId);
-    const routeScope = { serverId: routeServerProfile ? resolveServerProfileScopeId(routeServerProfile) : server.serverId,
+    const routeScope = { serverId: routeScopeServerId,
         accountId, machineId: input.machineId, route: 'loopback_direct' as const };
     if (readMachineRequestReachabilityObservation(routeScope, input.machineId, routeScope.route)?.outcome === 'failed') {
         return fallback('topology_unavailable');
     }
 
-    // Check the eligible same-host endpoint before asking Home for a grant;
-    // a stopped listener must not consume the relay's entire setup budget.
-    // This existing harmless probe also distinguishes an unsent request from
-    // a lost POST reply, which browsers expose as the same network TypeError.
-    const readinessTimeoutMs = input.resolveRemainingTimeoutMs?.() ?? input.timeoutMs;
-    if (readinessTimeoutMs !== undefined && readinessTimeoutMs <= 0) return fallback('topology_unavailable');
-    try {
-        await fetchJson({ url: resolveDirectRpcUrl(endpoint.url), init: { method: 'OPTIONS' },
-            timeoutMs: readinessTimeoutMs, signal: input.signal });
-    } catch (error) {
-        if (error instanceof CredentialRequestRedirectError) throw error;
-        if (input.signal?.aborted) throw error;
-        recordMachineRequestFailed(routeScope);
-        return fallback('topology_unavailable');
+    const admissionKey = buildMachineRpcRouteAdmissionKey({
+        server,
+        credentials,
+        accountId,
+        machineId: input.machineId,
+        method: input.method,
+        endpointUrl: endpoint.url,
+        endpointFingerprint: endpoint.endpointFingerprint,
+    });
+    const skipWarmReadOnlyProbe = isReadOnlyMachineRpcMethod(input.method)
+        && hasWarmMachineRpcDirectRouteGrant(admissionKey);
+
+    if (!skipWarmReadOnlyProbe) {
+        // Check the eligible same-host endpoint before asking Home for a grant;
+        // a stopped listener must not consume the relay's entire setup budget.
+        // This existing harmless probe also distinguishes an unsent request from
+        // a lost POST reply, which browsers expose as the same network TypeError.
+        const readinessTimeoutMs = input.resolveRemainingTimeoutMs?.() ?? input.timeoutMs;
+        if (readinessTimeoutMs !== undefined && readinessTimeoutMs <= 0) return fallback('topology_unavailable');
+        try {
+            await fetchJson({ url: resolveDirectRpcUrl(endpoint.url), init: { method: 'OPTIONS' },
+                timeoutMs: readinessTimeoutMs, signal: input.signal });
+        } catch (error) {
+            if (error instanceof CredentialRequestRedirectError) throw error;
+            if (input.signal?.aborted) throw error;
+            recordMachineRequestFailed(routeScope);
+            return fallback('topology_unavailable');
+        }
+        recordMachineRequestSucceeded(routeScope);
     }
-    recordMachineRequestSucceeded(routeScope);
 
     {
         try {
@@ -405,6 +453,7 @@ export async function resolveProductionMachineRpcDirectRoute(input: Readonly<{
                 endpointUrl: endpoint.url,
                 endpointFingerprint: endpoint.endpointFingerprint,
                 timeoutMs: grantTimeoutMs,
+                key: admissionKey,
             });
             if (!admission.ok) return fallback(admission.reasonCode);
             const { grant, proof } = admission.value;

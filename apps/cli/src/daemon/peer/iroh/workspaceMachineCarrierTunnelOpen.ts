@@ -133,12 +133,28 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
         },
       });
       request.signal?.throwIfAborted();
-      const grant = await runStage('grant_mint', async () => {
+      const grantEnvelope = await runStage('grant_mint', async () => {
         const grantRequestResult = request.signal
           ? input.mintGrant(grantRequest, request.signal)
           : input.mintGrant(grantRequest);
-        return SignedDirectRouteGrantV2Schema.parse(await awaitMachineCarrierControlPlane(grantRequestResult, request.signal));
+        return await awaitMachineCarrierControlPlane(grantRequestResult, request.signal);
       });
+      const hasGrantEnvelope = typeof grantEnvelope === 'object' && grantEnvelope !== null && 'grant' in grantEnvelope;
+      const grant = SignedDirectRouteGrantV2Schema.parse(
+        hasGrantEnvelope ? (grantEnvelope as { grant: unknown }).grant : grantEnvelope,
+      );
+      const serverTargetEndpointRaw = hasGrantEnvelope
+        ? (grantEnvelope as { targetEndpoint?: unknown }).targetEndpoint
+        : undefined;
+      if (serverTargetEndpointRaw !== undefined) {
+        const parsedTargetEndpoint = IrohEndpointDescriptorV1Schema.safeParse(serverTargetEndpointRaw);
+        if (
+          parsedTargetEndpoint.success
+          && parsedTargetEndpoint.data.endpointId === grant.payload.iroh?.target.endpointId
+        ) {
+          return { endpoint: parsedTargetEndpoint.data, grant };
+        }
+      }
       const current = await runStage('endpoint_revalidation', async () => {
         const currentRead = request.signal
           ? input.readTargetMachine(request.targetMachineId, request.signal)

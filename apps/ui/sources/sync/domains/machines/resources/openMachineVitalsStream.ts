@@ -8,13 +8,25 @@ import {
 
 import { randomUUID } from '@/platform/randomUUID';
 import { decodeUTF8 } from '@/encryption/text';
-import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
+import {
+    captureServerCredentialAccountScopeLifetime,
+    readBoundServerCredentials,
+    resolveServerCredentialAccountScope,
+} from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveServerScopedMachineLiveStreamRelaySocket } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineLiveStreamRelaySocket';
 import { resolveMachineDaemonReadServerId } from '../useMachineDaemonReadTarget';
 import { createMachineLiveStreamGrantRenewal, openMachineLiveStreamRelayClient, type MachineLiveStreamRelayClientInput } from '../peer/mediation/stream/relayClient';
+import { requestMachineLiveStreamSourceAdmission } from '../peer/mediation/stream/sourceAdmission';
 import type { MachineVitalsReadInput } from './machineRpc';
 
 type StreamOutcome = Readonly<{ kind: 'closed' | 'unsupported'; reasonCode: string }>;
+
+function isUnsupportedVitalsStreamReason(reason: string): boolean {
+    return reason === 'capture_source_unavailable' || reason === 'live_stream_relay_start_unavailable'
+        || reason === 'stream_unsupported' || reason === 'server_relay_disabled' || reason === 'relay_cap_missing'
+        || reason === 'agent_isolation_unavailable' || reason === 'computer_display_unavailable';
+}
 
 export async function openMachineVitalsStream(input: MachineVitalsReadInput & Readonly<{
     onDispatched(): void;
@@ -27,13 +39,36 @@ export async function openMachineVitalsStream(input: MachineVitalsReadInput & Re
         return { kind: 'closed', reasonCode: 'grant_missing' };
     }
     const account = captureServerCredentialAccountScopeLifetime(resolution);
-    const transport = await resolveServerScopedMachineLiveStreamRelaySocket({
-        machineId, serverId: account.scope.serverId, accountLifetime: account, signal,
-    });
+    const openCredentials = readBoundServerCredentials(resolution);
+    const sourceId = MACHINE_VITALS_STREAM_SOURCES[input.view];
+    const [transport, serverFeatures, sourceAdmissionResult] = await Promise.all([
+        resolveServerScopedMachineLiveStreamRelaySocket({
+            machineId, serverId: account.scope.serverId, accountLifetime: account, signal,
+        }),
+        getReadyServerFeatures({
+            serverId: account.scope.serverId,
+            signal,
+        }).catch(() => null),
+        requestMachineLiveStreamSourceAdmission({
+            serverId: account.scope.serverId,
+            accountId: account.scope.accountId,
+            sourceMachineId: machineId,
+            streamFamily: MACHINE_VITALS_STREAM_FAMILY,
+            sourceId,
+            signal,
+        }),
+    ]);
     const viewerSocketId = transport.socketId;
     if (signal?.aborted || !account.isCurrent() || !viewerSocketId) {
         await transport.disconnect();
         return { kind: 'closed', reasonCode: 'viewer_closed' };
+    }
+    if (!sourceAdmissionResult.ok) {
+        await transport.disconnect();
+        return {
+            kind: isUnsupportedVitalsStreamReason(sourceAdmissionResult.reasonCode) ? 'unsupported' : 'closed',
+            reasonCode: sourceAdmissionResult.reasonCode,
+        };
     }
 
     const streamId = randomUUID();
@@ -44,7 +79,7 @@ export async function openMachineVitalsStream(input: MachineVitalsReadInput & Re
     const client: MachineLiveStreamRelayClientInput = {
         serverId: account.scope.serverId, expectedAccountId: account.scope.accountId,
         sourceMachineId: machineId, targetMachineId: machineId, viewerSocketId, streamId,
-        streamFamily: MACHINE_VITALS_STREAM_FAMILY, sourceId: MACHINE_VITALS_STREAM_SOURCES[input.view],
+        streamFamily: MACHINE_VITALS_STREAM_FAMILY, sourceId,
         caps: {}, signal: controller.signal,
     };
     let finish!: (outcome: StreamOutcome) => void;
@@ -90,6 +125,9 @@ export async function openMachineVitalsStream(input: MachineVitalsReadInput & Re
     const accountRetirement = account.onRetire(onAbort);
     const opening = openMachineLiveStreamRelayClient({
         ...client,
+        ...(openCredentials ? { credentials: openCredentials } : {}),
+        serverFeatures,
+        sourceAdmission: sourceAdmissionResult.sourceAdmission,
         onAuthorized: request => {
             if (ended) return;
             if (request.authorization) renewal.schedule(request.authorization.payload.exp);
@@ -101,10 +139,7 @@ export async function openMachineVitalsStream(input: MachineVitalsReadInput & Re
         const reason = result.reasonCode;
         // Older daemons send unknown source families through Computer admission.
         // A missing Desktop or requester isolation there says nothing about Vitals access.
-        close(reason, reason === 'capture_source_unavailable' || reason === 'live_stream_relay_start_unavailable'
-            || reason === 'stream_unsupported' || reason === 'server_relay_disabled' || reason === 'relay_cap_missing'
-            || reason === 'agent_isolation_unavailable' || reason === 'computer_display_unavailable'
-            ? 'unsupported' : 'closed');
+        close(reason, isUnsupportedVitalsStreamReason(reason) ? 'unsupported' : 'closed');
     }, () => close('live_stream_relay_start_failed'));
     try {
         return await completed;

@@ -1,8 +1,8 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolvePublishedMachineEncryptionContext, MachineContentKeyUnavailableError } from './machine/machineDataEncryptionKey';
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
-import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -1021,6 +1021,24 @@ export class ApiClient {
     return this.getOwnMachine(machineId, options);
   }
 
+  /**
+   * Reads non-secret machine operation capabilities without decrypting E2EE metadata or daemonState.
+   */
+  async getMachineOperationCapabilities(machineId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{
+    id: string;
+    operationProtocolCapabilities?: unknown;
+    operationProtocolCapabilitiesRevision?: unknown;
+  }> | null> {
+    options?.signal?.throwIfAborted();
+    const raw = await this.readPublishedMachineRow(machineId, options);
+    if (!raw || raw.id !== machineId) return null;
+    return {
+      id: raw.id,
+      operationProtocolCapabilities: raw.operationProtocolCapabilities,
+      operationProtocolCapabilitiesRevision: raw.operationProtocolCapabilitiesRevision,
+    };
+  }
+
   private async getOwnMachine(
     machineId: string,
     options?: Readonly<{ signal?: AbortSignal }>,
@@ -1239,9 +1257,9 @@ export class ApiClient {
     }
   }
 
-  async mintPeerMediationRouteGrant(request: unknown, options?: Readonly<{
+  async mintPeerMediationRouteGrantWithTargetEndpoint(request: unknown, options?: Readonly<{
     signal?: AbortSignal; authorizationHeaders?: Readonly<Record<string, string>>;
-  }>): Promise<unknown> {
+  }>): Promise<Readonly<{ grant: unknown; targetEndpoint?: unknown }>> {
     options?.signal?.throwIfAborted();
     const response = await axios.post(
       `${resolveServerHttpBaseUrl()}/v1/machines/peer/mediation/route-grants`,
@@ -1265,7 +1283,17 @@ export class ApiClient {
         ...(reasonCode ? { reasonCode } : {}),
       });
     }
-    return response.data.grant;
+    return {
+      grant: response.data.grant,
+      ...(response.data.targetEndpoint !== undefined ? { targetEndpoint: response.data.targetEndpoint } : {}),
+    };
+  }
+
+  async mintPeerMediationRouteGrant(request: unknown, options?: Readonly<{
+    signal?: AbortSignal; authorizationHeaders?: Readonly<Record<string, string>>;
+  }>): Promise<unknown> {
+    const result = await this.mintPeerMediationRouteGrantWithTargetEndpoint(request, options);
+    return result.grant;
   }
 
   async openTeamCredentialProviderBroker(

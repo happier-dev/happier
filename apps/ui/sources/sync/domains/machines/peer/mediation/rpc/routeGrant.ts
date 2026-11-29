@@ -11,6 +11,12 @@ export function clearMachineRpcDirectRouteGrants(): void {
     admissions.clear();
 }
 
+/** True only when a settled, unexpired direct-route grant already exists for this exact key. */
+export function hasWarmMachineRpcDirectRouteGrant(key: string): boolean {
+    const cached = admissions.get(key);
+    return cached !== undefined && cached.expiresAt !== null && cached.expiresAt > Date.now();
+}
+
 /** Keep socket invalidation independent of the requester/authentication import graph. */
 export function resolveMachineRpcDirectRouteGrant(input: Readonly<{
     key: string;

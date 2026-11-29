@@ -12,6 +12,7 @@ import { desktopHostKind, invokeDesktopHost } from '@/utils/platform/desktopHost
 import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 
 export type IrohApplicationEndpoint = Readonly<{ endpointId: string }>;
+const mobileApplicationEndpointHandles = new WeakMap<IrohApplicationEndpoint, string>();
 export type IrohApplicationEndpointConfiguration = Readonly<{
     policy?: 'automatic' | 'disabled';
     relayUrls?: readonly string[];
@@ -107,6 +108,7 @@ function createOwnedMachineTransferLeaseRelease(
  */
 export const irohMachineTransferRuntimeActivity = Object.freeze({
     markSuspended(): void {
+        invalidateIrohMachineTransferLifecycleAvailability();
         for (const owned of [...ownedMachineTransferLeases.values()]) {
             // A failed stop remains in the retained cleanup map and is retried
             // by the next start or global Iroh disposal.
@@ -184,6 +186,7 @@ async function readLease(
 }
 
 let desktopAvailability: boolean | null = null;
+let desktopAvailabilityHostKind: ReturnType<typeof desktopHostKind> = null;
 let desktopAvailabilityProbe: Promise<boolean> | null = null;
 const desktopAvailabilityListeners = new Set<() => void>();
 
@@ -194,13 +197,22 @@ function publishDesktopAvailability(available: boolean): void {
     for (const listener of desktopAvailabilityListeners) listener();
 }
 
+/** Invalidates the settled desktop availability cache on pushed change, error, or endpoint restart (no TTL). */
+export function invalidateIrohMachineTransferLifecycleAvailability(): void {
+    desktopAvailability = null;
+    desktopAvailabilityHostKind = null;
+}
+
 export function subscribeIrohMachineTransferLifecycleAvailability(listener: () => void): () => void {
     desktopAvailabilityListeners.add(listener);
     return () => desktopAvailabilityListeners.delete(listener);
 }
 
 export function isIrohMachineTransferLifecycleAvailable(): boolean {
-    if (desktopHostKind() !== null) return desktopAvailability === true;
+    const hostKind = desktopHostKind();
+    if (hostKind !== null) {
+        return desktopAvailabilityHostKind === hostKind && desktopAvailability === true;
+    }
     const native = getOptionalHappierIrohNativeModule();
     return Boolean(
         native?.getAvailability?.().available === true
@@ -211,7 +223,11 @@ export function isIrohMachineTransferLifecycleAvailable(): boolean {
 
 /** Probes the real loaded host/native boundary before route selection. */
 export async function probeIrohMachineTransferLifecycleAvailability(): Promise<boolean> {
-    if (desktopHostKind() === null) return isIrohMachineTransferLifecycleAvailable();
+    const hostKind = desktopHostKind();
+    if (hostKind === null) return isIrohMachineTransferLifecycleAvailable();
+    if (desktopAvailability !== null && desktopAvailabilityHostKind === hostKind) {
+        return desktopAvailability;
+    }
     desktopAvailabilityProbe ??= (async () => {
         let available = false;
         try {
@@ -222,6 +238,7 @@ export async function probeIrohMachineTransferLifecycleAvailability(): Promise<b
         } catch {
             available = false;
         }
+        desktopAvailabilityHostKind = hostKind;
         publishDesktopAvailability(available);
         return available;
     })().finally(() => {
@@ -242,10 +259,20 @@ export async function getIrohApplicationEndpoint(
     configuration: IrohApplicationEndpointConfiguration = {},
 ): Promise<IrohApplicationEndpoint> {
     if (desktopHostKind() !== null) {
-        return readEndpoint(await invokeDesktopHost('iroh_get_application_endpoint', { request: configuration }));
+        try {
+            return readEndpoint(await invokeDesktopHost('iroh_get_application_endpoint', { request: configuration }));
+        } catch (error) {
+            invalidateIrohMachineTransferLifecycleAvailability();
+            throw error;
+        }
     }
     const native = await requireMobileModule();
-    return readEndpoint(await ensureIrohApplicationEndpoint(native, configuration));
+    const ensured = await ensureIrohApplicationEndpoint(native, configuration);
+    const endpoint = readEndpoint(ensured);
+    if (typeof ensured.endpointHandle === 'string' && ensured.endpointHandle.length > 0) {
+        mobileApplicationEndpointHandles.set(endpoint, ensured.endpointHandle);
+    }
+    return endpoint;
 }
 
 export type IrohMachineTunnelStartInput = Readonly<{
@@ -254,6 +281,8 @@ export type IrohMachineTunnelStartInput = Readonly<{
     relayUrls?: readonly string[];
     policy?: 'automatic' | 'disabled';
     handshakeJson: string;
+    /** Already-resolved application endpoint to avoid a 2nd ensureIrohApplicationEndpoint on mobile. */
+    applicationEndpoint?: IrohApplicationEndpoint;
     /** A guest-safe preview listener; its signed mux open stays in native custody. */
     nativeHttpLease?: Readonly<{ openJson: string }>;
 }>;
@@ -274,7 +303,14 @@ async function startMachineTunnel(input: IrohMachineTunnelStartInput, http: bool
     // this never disturbs a lease an in-flight transfer still uses.
     await releaseRetainedIrohMachineTransferLeases();
     if (desktopHostKind() !== null) {
-        const started = await invokeDesktopHost<unknown>(http ? 'iroh_start_machine_http_tunnel' : 'iroh_start_machine_tunnel', { request: input });
+        const { applicationEndpoint: _applicationEndpoint, ...desktopRequest } = input;
+        let started: unknown;
+        try {
+            started = await invokeDesktopHost<unknown>(http ? 'iroh_start_machine_http_tunnel' : 'iroh_start_machine_tunnel', { request: desktopRequest });
+        } catch (error) {
+            invalidateIrohMachineTransferLifecycleAvailability();
+            throw error;
+        }
         const record = typeof started === 'object' && started !== null
             ? started as Record<string, unknown>
             : {};
@@ -303,14 +339,17 @@ async function startMachineTunnel(input: IrohMachineTunnelStartInput, http: bool
     if (input.nativeHttpLease && !native.waitMachineTunnelClosed) {
         throw new Error('Iroh native preview lifecycle observation is unavailable');
     }
-    const endpoint = await ensureIrohApplicationEndpoint(native, {
+    const reusedEndpointHandle = input.applicationEndpoint
+        ? mobileApplicationEndpointHandles.get(input.applicationEndpoint)
+        : undefined;
+    const endpointHandle = reusedEndpointHandle ?? (await ensureIrohApplicationEndpoint(native, {
         ...(input.policy ? { policy: input.policy } : {}),
         ...(input.relayUrls ? { relayUrls: input.relayUrls } : {}),
-    });
+    })).endpointHandle;
     const start = http ? native.startMachineHttpTunnel : native.startMachineTunnel;
     if (!start) throw new Error('Iroh machine tunnel carrier is unavailable');
     const started = await start.call(native, {
-        endpointHandle: endpoint.endpointHandle,
+        endpointHandle,
         endpointId: input.endpointId,
         directAddresses: input.directAddresses,
         relayUrls: input.relayUrls,

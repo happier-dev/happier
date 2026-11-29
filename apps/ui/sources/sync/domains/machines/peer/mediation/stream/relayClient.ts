@@ -1,5 +1,7 @@
-import type { MachineLiveStreamCapsV1, MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import type { MachineLiveStreamCapsV1, MachineLiveStreamSourceAdmissionV1, MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import type { MachineLiveStreamCodecIdV1} from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 
 import type { ProductionMachineLiveStreamStartResult } from './productionRoute';
 import type { MachineLiveStreamRelayStartRpcResult } from './relayStartRpc';
@@ -15,6 +17,9 @@ type StartProductionMachineLiveStreamInput = Readonly<{
     streamId: string;
     streamFamily: string;
     sourceId?: string;
+    sourceAdmission?: MachineLiveStreamSourceAdmissionV1;
+    credentials?: AuthCredentials;
+    serverFeatures?: FeaturesResponse | null;
     viewerSocketId?: string | null;
     caps: MachineLiveStreamCapsV1;
     codecId?: MachineLiveStreamCodecIdV1;
@@ -78,6 +83,9 @@ export type MachineLiveStreamRelayClientInput = Readonly<{
     streamId: string;
     streamFamily: string;
     sourceId?: string;
+    sourceAdmission?: MachineLiveStreamSourceAdmissionV1;
+    credentials?: AuthCredentials;
+    serverFeatures?: FeaturesResponse | null;
     /** Exact mounted source occurrence, checked by the capture owner (not a relay grant). */
     sourceOccurrenceId?: string;
     viewerSocketId?: string | null;
@@ -105,6 +113,9 @@ export async function renewMachineLiveStreamRelayClient(input: MachineLiveStream
         streamId: input.streamId,
         streamFamily: input.streamFamily,
         ...(input.sourceId ? { sourceId: input.sourceId } : {}),
+        ...(input.sourceAdmission ? { sourceAdmission: input.sourceAdmission } : {}),
+        ...(input.credentials ? { credentials: input.credentials } : {}),
+        ...(input.serverFeatures !== undefined ? { serverFeatures: input.serverFeatures } : {}),
         ...(input.viewerSocketId ? { viewerSocketId: input.viewerSocketId } : {}),
         caps: input.caps,
         ...(input.codecId ? { codecId: input.codecId } : {}),
@@ -137,7 +148,8 @@ export function createMachineLiveStreamGrantRenewal(
             // The relay returns the exact new expiry in grant_expiring.
             timer = setTimeout(() => {
                 timer = undefined;
-                void renewMachineLiveStreamRelayClient(input).then(result => {
+                const { credentials: _c, serverFeatures: _f, sourceAdmission: _s, ...renewalInput } = input;
+                void renewMachineLiveStreamRelayClient(renewalInput).then(result => {
                     if (closed) return;
                     if (!result.ok) { fail(result.reasonCode, result.failureCause, result.effectAttempted); return; }
                     send(result.startRequest);

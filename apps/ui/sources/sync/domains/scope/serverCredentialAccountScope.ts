@@ -1,4 +1,4 @@
-import { TokenStorage, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
+import { TokenStorage, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
@@ -146,6 +146,17 @@ type SettledServerCredentialAccountScopeResolution = Exclude<ServerCredentialAcc
  * retry forgets it, so a read begun before the change is never handed to a reader after it.
  */
 const inFlightCredentialReads = new Map<string, Promise<SettledServerCredentialAccountScopeResolution>>();
+/** Per-resolution credential binding (no cross-open TTL cache; GC'd with the resolution). */
+const boundResolutionCredentials = new WeakMap<
+    Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }>,
+    AuthCredentials
+>();
+
+export function readBoundServerCredentials(
+    resolution: Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }>,
+): AuthCredentials | undefined {
+    return boundResolutionCredentials.get(resolution);
+}
 
 subscribeHomeCredentialMutations(() => inFlightCredentialReads.clear());
 
@@ -192,7 +203,16 @@ async function readServerCredentialAccountScope(
             canonicalServerId,
             credentials ? parseToken(credentials.token) : null,
         );
-        return scope && credentials ? { kind: 'bound', scope, credentialKey: resolveAuthCredentialsScopeKey(credentials) } : { kind: 'signed_out' };
+        if (scope && credentials) {
+            const bound: Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }> = {
+                kind: 'bound',
+                scope,
+                credentialKey: resolveAuthCredentialsScopeKey(credentials),
+            };
+            boundResolutionCredentials.set(bound, credentials);
+            return bound;
+        }
+        return { kind: 'signed_out' };
     } catch {
         // A malformed credential cannot establish an Account binding.
         return { kind: 'signed_out' };
