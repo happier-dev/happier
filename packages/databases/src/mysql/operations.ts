@@ -124,50 +124,84 @@ export function compileMysqlFilter(filter: DatabaseFilterV1, statement: MysqlCom
     }
 }
 
-async function structure(query: MysqlQuery, relation: DatabaseRelationV1, projection: 'full' | 'edit' | 'rows'): Promise<DatabaseRelationStructureV1> {
-    const values = [relation.schema, relation.name];
-    const identity = await query({ text: 'SELECT t.TABLE_TYPE,t.ENGINE,e.TRANSACTIONS FROM information_schema.TABLES t LEFT JOIN information_schema.ENGINES e ON e.ENGINE=t.ENGINE WHERE t.TABLE_SCHEMA=? AND t.TABLE_NAME=?', values });
-    if (!identity.rows[0]) unavailable('relation_missing');
-    const kind = scalar(identity.rows[0], 0) === 'VIEW' ? 'view' : 'table';
-    const transactional = identity.rows[0][2] === 'YES';
-    const columns = await query({ text: 'SELECT COLUMN_NAME,DATA_TYPE,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION', values });
-    const primaryOnly = projection === 'rows';
-    const indexes = await query({ text: `SELECT INDEX_NAME,NON_UNIQUE,COLUMN_NAME,COLLATION,EXPRESSION FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=?${primaryOnly ? " AND INDEX_NAME='PRIMARY'" : ''} ORDER BY INDEX_NAME,SEQ_IN_INDEX`, values });
-    const includeIncoming = projection === 'full';
-    const readIncoming = includeIncoming && kind === 'table';
-    const incoming = readIncoming ? `
+async function structure(query: MysqlQuery, relation: DatabaseRelationV1, full = false): Promise<DatabaseRelationStructureV1> {
+    const details = full ? `
         UNION ALL
-        SELECT 1,CONSTRAINT_NAME,TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,REFERENCED_COLUMN_NAME,ORDINAL_POSITION
-        FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_SCHEMA=? AND REFERENCED_TABLE_NAME=?` : '';
-    const foreign = primaryOnly ? [] : (await query({ text: `SELECT 0 AS incoming,CONSTRAINT_NAME,
-        REFERENCED_TABLE_SCHEMA AS peer_schema,REFERENCED_TABLE_NAME AS peer_table,
-        COLUMN_NAME,REFERENCED_COLUMN_NAME,ORDINAL_POSITION
-        FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND REFERENCED_TABLE_NAME IS NOT NULL
-        ${incoming}
-        ORDER BY incoming,CONSTRAINT_NAME,peer_schema,peer_table,ORDINAL_POSITION`,
-        values: readIncoming ? [...values, ...values] : values })).rows;
-    const foreignKeys: Array<DatabaseRelationStructureV1['foreignKeys'][number]> = [];
+        SELECT 3,k.CONSTRAINT_NAME,k.REFERENCED_TABLE_SCHEMA,k.REFERENCED_TABLE_NAME,
+            k.COLUMN_NAME,k.REFERENCED_COLUMN_NAME,NULL,k.ORDINAL_POSITION
+        FROM selected t JOIN information_schema.KEY_COLUMN_USAGE k USING (TABLE_SCHEMA,TABLE_NAME)
+        WHERE k.REFERENCED_TABLE_NAME IS NOT NULL
+        UNION ALL
+        SELECT 4,k.CONSTRAINT_NAME,k.TABLE_SCHEMA,k.TABLE_NAME,k.COLUMN_NAME,k.REFERENCED_COLUMN_NAME,NULL,k.ORDINAL_POSITION
+        FROM selected t JOIN information_schema.KEY_COLUMN_USAGE k
+            ON k.REFERENCED_TABLE_SCHEMA=t.TABLE_SCHEMA AND k.REFERENCED_TABLE_NAME=t.TABLE_NAME
+        WHERE t.TABLE_TYPE<>'VIEW'
+        UNION ALL
+        SELECT 5,v.VIEW_DEFINITION,NULL,NULL,NULL,NULL,NULL,0
+        FROM selected t JOIN information_schema.VIEWS v USING (TABLE_SCHEMA,TABLE_NAME)` : '';
+    const { rows } = await query({ text: `WITH selected AS (
+        SELECT TABLE_SCHEMA,TABLE_NAME,TABLE_TYPE,ENGINE FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA=? AND TABLE_NAME=?
+    )
+    SELECT * FROM (
+        SELECT 0 AS section,t.TABLE_TYPE AS a,e.TRANSACTIONS AS b,NULL AS c,NULL AS d,NULL AS e,NULL AS f,0 AS ordinal
+        FROM selected t LEFT JOIN information_schema.ENGINES e ON e.ENGINE=t.ENGINE
+        UNION ALL
+        SELECT 1,c.COLUMN_NAME,c.DATA_TYPE,c.COLUMN_TYPE,c.IS_NULLABLE,c.COLUMN_DEFAULT,c.EXTRA,c.ORDINAL_POSITION
+        FROM selected t JOIN information_schema.COLUMNS c USING (TABLE_SCHEMA,TABLE_NAME)
+        UNION ALL
+        SELECT 2,i.INDEX_NAME,CAST(i.NON_UNIQUE AS CHAR),i.COLUMN_NAME,i.COLLATION,i.EXPRESSION,NULL,i.SEQ_IN_INDEX
+        FROM selected t JOIN information_schema.STATISTICS i USING (TABLE_SCHEMA,TABLE_NAME)
+        ${full ? '' : "WHERE i.INDEX_NAME='PRIMARY'"}
+        ${details}
+    ) catalog
+    ORDER BY section,CASE WHEN section BETWEEN 2 AND 4 THEN a END,
+        CASE WHEN section IN (3,4) THEN b END,CASE WHEN section IN (3,4) THEN c END,ordinal`,
+    values: [relation.schema, relation.name] });
+    const [identity, ...metadata] = rows;
+    if (!identity) unavailable('relation_missing');
+    const kind = scalar(identity, 1) === 'VIEW' ? 'view' : 'table';
+    const transactional = identity[2] === 'YES';
+    const columns: Array<DatabaseRelationStructureV1['columns'][number]> = [];
+    const primaryKey: string[] = [];
+    const structureIndexes: Array<Omit<DatabaseRelationStructureV1['indexes'][number], 'columns'> & {
+        columns: Array<DatabaseRelationStructureV1['indexes'][number]['columns'][number]>;
+    }> = [];
+    const foreignKeys: Array<Omit<DatabaseRelationStructureV1['foreignKeys'][number], 'columns' | 'targetColumns'> & {
+        columns: string[]; targetColumns: string[];
+    }> = [];
     const incomingForeignKeys: DatabaseIncomingForeignKeyV1[] = [];
-    const result: DatabaseRelationStructureV1 = { relation, kind,
-        columns: columns.rows.map(row => ({ name: scalar(row, 0), nativeType: scalar(row, 2), semanticType: mysqlSemanticType(scalar(row, 1)), nullable: row[3] === 'YES',
-            defaultExpression: row[4] === null ? null : scalar(row, 4), generated: /(?:VIRTUAL|STORED) GENERATED/iu.test(scalar(row, 5)) })),
-        primaryKey: [], indexes: [], foreignKeys, ...(includeIncoming ? { incomingForeignKeys } : {}),
-        capabilities: [{ operation: 'rows.read', available: true },
-            kind !== 'table' ? { operation: 'edits.apply', available: false, code: 'database_relation_read_only', reason: 'relation_read_only' }
-                : transactional ? { operation: 'edits.apply', available: true }
-                    : { operation: 'edits.apply', available: false, code: 'database_operation_unavailable', reason: 'nontransactional_storage_engine' }],
-    };
-    for (const row of indexes.rows) {
-        const name = scalar(row, 0);
-        let index = result.indexes.find(item => item.name === name);
-        if (!index) { index = { name, unique: scalar(row, 1) === '0', primary: name === 'PRIMARY', columns: [] }; result.indexes.push(index); }
-        const direction = row[3] === 'D' ? 'desc' : 'asc';
-        index.columns.push(row[2] === null ? { kind: 'expression', expression: scalar(row, 4), direction } : { kind: 'column', column: scalar(row, 2), direction });
-        if (index.primary && row[2] !== null) result.primaryKey.push(scalar(row, 2));
-    }
     const keyColumns = new Map<string, { sourceColumns: string[]; targetColumns: string[] }>();
-    for (const row of foreign) {
-        const incoming = scalar(row, 0) === '1';
+    let viewDefinition: string | undefined;
+    for (const row of metadata) {
+        const section = Number(row[0]);
+        if (section === 1) {
+            columns.push({ name: scalar(row, 1), nativeType: scalar(row, 3), semanticType: mysqlSemanticType(scalar(row, 2)),
+                nullable: row[4] === 'YES', defaultExpression: row[5] === null ? null : scalar(row, 5),
+                generated: /(?:VIRTUAL|STORED) GENERATED/iu.test(scalar(row, 6)) });
+            continue;
+        }
+        if (section === 2) {
+            const name = scalar(row, 1);
+            const primary = name === 'PRIMARY';
+            if (primary && row[3] !== null) primaryKey.push(scalar(row, 3));
+            if (full) {
+                let index = structureIndexes.at(-1);
+                if (index?.name !== name) {
+                    index = { name, unique: scalar(row, 2) === '0', primary, columns: [] };
+                    structureIndexes.push(index);
+                }
+                const direction = row[4] === 'D' ? 'desc' : 'asc';
+                index.columns.push(row[3] === null ? { kind: 'expression', expression: scalar(row, 5), direction }
+                    : { kind: 'column', column: scalar(row, 3), direction });
+            }
+            continue;
+        }
+        if (section === 5) {
+            if (row[1] != null) viewDefinition = scalar(row, 1);
+            continue;
+        }
+        const incoming = section === 4;
         const name = scalar(row, 1);
         const peer = { schema: scalar(row, 2), name: scalar(row, 3) };
         const identity = JSON.stringify([incoming, peer.schema, peer.name, name]);
@@ -181,11 +215,12 @@ async function structure(query: MysqlQuery, relation: DatabaseRelationV1, projec
         key.sourceColumns.push(scalar(row, 4));
         key.targetColumns.push(scalar(row, 5));
     }
-    if (!primaryOnly && kind === 'view') {
-        const view = await query({ text: 'SELECT VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA=? AND TABLE_NAME=?', values });
-        if (view.rows[0]?.[0] !== null && view.rows[0]?.[0] !== undefined) result.viewDefinition = scalar(view.rows[0], 0);
-    }
-    return result;
+    return { relation, kind, columns, primaryKey, indexes: structureIndexes, foreignKeys,
+        ...(full ? { incomingForeignKeys } : {}), ...(viewDefinition === undefined ? {} : { viewDefinition }),
+        capabilities: [{ operation: 'rows.read', available: true },
+            kind !== 'table' ? { operation: 'edits.apply', available: false, code: 'database_relation_read_only', reason: 'relation_read_only' }
+                : transactional ? { operation: 'edits.apply', available: true }
+                    : { operation: 'edits.apply', available: false, code: 'database_operation_unavailable', reason: 'nontransactional_storage_engine' }] };
 }
 function nullsFirst(order: DatabaseOrderV1): boolean { return order.nulls ? order.nulls === 'first' : order.direction === 'asc'; }
 function keysetPredicate(order: readonly DatabaseOrderV1[], cells: readonly DatabaseNamedCellV1[], statement: MysqlCompiledStatement, backward: boolean): string {
@@ -276,7 +311,7 @@ export function compileMysqlEdit(relation: DatabaseRelationV1, change: DatabaseE
     return statement;
 }
 async function readCell(query: MysqlQuery, input: DatabaseCellReadInputV1): Promise<DatabaseOperationResultV1> {
-    const metadata = await structure(query, input.relation, 'rows');
+    const metadata = await structure(query, input.relation);
     if (!metadata.primaryKey.length || input.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column);
     if (!definition) invalid('unknown_column');
@@ -330,9 +365,9 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
             return { ok: true, operation: input.operation, relations: rows.map(row => ({ relation: { schema: input.schema, name: scalar(row, 0) }, kind: row[1] === 'VIEW' ? 'view' : 'table', ...(row[2] == null ? {} : { estimatedRows: scalar(row, 2) }),
                 ...(row[5] == null ? {} : { size: statsSize({ table_bytes: row[3], index_bytes: row[4], size_bytes: row[5] }, 'table_bytes_estimate') }) })), completeness: native.rows.length > rows.length ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, schema: input.schema, ...(input.database ? { database: input.database } : {}), ...(input.search ? { search: input.search } : {}), after: scalar(rows.at(-1)!, 0) } } : { complete: true } };
         }
-        case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation, 'full') };
+        case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation, true) };
         case 'rows.read': {
-            const metadata = await structure(query, input.relation, 'rows'); const plan = compileMysqlRowsRead(input, metadata);
+            const metadata = await structure(query, input.relation); const plan = compileMysqlRowsRead(input, metadata);
             return { ok: true, operation: input.operation, result: decodeMysqlRowsRead(input, metadata, plan, await query(plan.statement)) };
         }
         case 'statement.run': {
@@ -355,7 +390,7 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
             return { ok: true, operation: input.operation, format: input.mode === 'analyze' ? 'text' : 'json', plan: native.rows.map(row => scalar(row, 0)).join('\n'), completeness: { complete: true } };
         }
         case 'edits.apply': {
-            const metadata = await structure(query, input.relation, 'edit');
+            const metadata = await structure(query, input.relation);
             // Compile every change before the first mutation, using the one metadata result.
             const statements = input.changes.map(change => compileMysqlEdit(input.relation, change, metadata));
             let inserted = 0n; let updated = 0n; let deleted = 0n;

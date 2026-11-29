@@ -175,72 +175,88 @@ export function compilePostgresqlFilter(filter: DatabaseFilterV1, statement: Pos
     }
 }
 
+function catalogRows(value: string | null | undefined): Array<Array<string | null>> {
+    if (value == null) return [];
+    const rows: unknown = JSON.parse(value);
+    if (!Array.isArray(rows) || !rows.every(row => Array.isArray(row)
+        && row.every(cell => typeof cell === 'string' || cell === null))) {
+        throw new Error('PostgreSQL returned invalid catalog metadata');
+    }
+    return rows;
+}
+
 async function readRelationMetadata(query: PostgresqlQuery, relation: DatabaseRelationV1, options: {
-    primaryOnly?: boolean; missing?: DatabaseFailureV1;
+    full?: boolean; missing?: DatabaseFailureV1;
 } = {}) {
-    const identity = await query({ text: postgresqlWorkbenchReadSql("SELECT c.relkind,c.oid::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind IN ('r','p','v','m')"), values: [relation.schema, relation.name] });
-    if (!identity.rows[0]) {
+    const primaryColumns = `(SELECT pg_catalog.json_agg(COALESCE(a.attname,'') ORDER BY u.ord)::text
+        FROM pg_catalog.unnest(i.indkey::smallint[]) WITH ORDINALITY u(num,ord)
+        LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=u.num
+        WHERE u.ord<=i.indnkeyatts)`;
+    const fullIndexes = `(SELECT pg_catalog.json_agg(pg_catalog.json_build_array(ci.relname,i.indisunique::text,i.indisprimary::text,
+            (SELECT pg_catalog.json_agg(pg_catalog.pg_get_indexdef(i.indexrelid,k,true) ORDER BY k)::text
+                FROM pg_catalog.generate_series(1,i.indnkeyatts) k),
+            pg_catalog.pg_get_expr(i.indpred,i.indrelid),${primaryColumns},
+            (SELECT pg_catalog.json_agg(CASE WHEN (i.indoption[k-1] & 1)=1 THEN 'desc' ELSE 'asc' END ORDER BY k)::text
+                FROM pg_catalog.generate_series(1,i.indnkeyatts) k)) ORDER BY ci.relname)
+        FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ci ON ci.oid=i.indexrelid WHERE i.indrelid=selected.oid)`;
+    // A source partition's copy describes the same rows as its parent's key.
+    const fullForeign = `(SELECT pg_catalog.json_agg(pg_catalog.json_build_array(f.conname,n.nspname,c.relname,
+            (SELECT pg_catalog.json_agg(a.attname ORDER BY u.ord)::text FROM pg_catalog.unnest(f.conkey) WITH ORDINALITY u(num,ord)
+                JOIN pg_catalog.pg_attribute a ON a.attrelid=f.conrelid AND a.attnum=u.num),
+            (SELECT pg_catalog.json_agg(a.attname ORDER BY u.ord)::text FROM pg_catalog.unnest(f.confkey) WITH ORDINALITY u(num,ord)
+                JOIN pg_catalog.pg_attribute a ON a.attrelid=f.confrelid AND a.attnum=u.num),
+            f.outgoing::text) ORDER BY f.conname,n.nspname,c.relname)
+        FROM (
+            SELECT f.*,true AS outgoing FROM pg_catalog.pg_constraint f WHERE f.contype='f' AND f.conrelid=selected.oid
+            UNION ALL
+            SELECT f.*,false FROM pg_catalog.pg_constraint f
+            LEFT JOIN pg_catalog.pg_constraint parent ON parent.oid=f.conparentid
+            WHERE selected.relkind IN ('r','p') AND f.contype='f' AND f.confrelid=selected.oid AND parent.confrelid IS DISTINCT FROM f.confrelid
+        ) f
+        JOIN pg_catalog.pg_class c ON c.oid=CASE WHEN f.outgoing THEN f.confrelid ELSE f.conrelid END
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace)`;
+    const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT selected.relkind,
+        (SELECT pg_catalog.json_agg(pg_catalog.json_build_array(a.attname,a.atttypid::text,pg_catalog.format_type(a.atttypid,a.atttypmod),
+            a.attnotnull::text,pg_catalog.pg_get_expr(d.adbin,d.adrelid),(a.attgenerated<>'' OR a.attidentity='a')::text) ORDER BY a.attnum)
+         FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+         WHERE a.attrelid=selected.oid AND a.attnum>0 AND NOT a.attisdropped),
+        (SELECT ${primaryColumns} FROM pg_catalog.pg_index i WHERE i.indrelid=selected.oid AND i.indisprimary)
+        ${options.full ? `,${fullIndexes},${fullForeign},
+            CASE WHEN selected.relkind IN ('v','m') THEN pg_catalog.pg_get_viewdef(selected.oid,true) END` : ''}
+        FROM pg_catalog.pg_class selected JOIN pg_catalog.pg_namespace ns ON ns.oid=selected.relnamespace
+        WHERE ns.nspname=$1 AND selected.relname=$2 AND selected.relkind IN ('r','p','v','m')`), values: [relation.schema, relation.name] });
+    const row = native.rows[0];
+    if (!row) {
         if (options.missing) throw new PostgresqlOperationError(options.missing);
         unavailable('relation_missing');
     }
-    const nativeKind = scalar(identity.rows[0], 0);
+    const nativeKind = scalar(row, 0);
     const kind: DatabaseRelationStructureV1['kind'] = nativeKind === 'v' ? 'view' : nativeKind === 'm' ? 'materialized_view' : 'table';
-    const columns = await query({ text: postgresqlWorkbenchReadSql(`SELECT a.attname, a.atttypid::text, pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull::text,
-        pg_catalog.pg_get_expr(d.adbin,d.adrelid), (a.attgenerated<>'' OR a.attidentity='a')::text
-        FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
-        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-        LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
-        WHERE n.nspname=$1 AND c.relname=$2 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`), values: [relation.schema, relation.name] });
-    const indexes = await query({ text: postgresqlWorkbenchReadSql(`SELECT ci.relname,i.indisunique::text,i.indisprimary::text,
-        (SELECT json_agg(pg_catalog.pg_get_indexdef(i.indexrelid,k,true) ORDER BY k)::text FROM generate_series(1,i.indnkeyatts) k),
-        pg_catalog.pg_get_expr(i.indpred,i.indrelid),
-        (SELECT json_agg(COALESCE(a.attname,'') ORDER BY ord)::text FROM unnest(i.indkey::smallint[]) WITH ORDINALITY u(num,ord) LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=u.num WHERE ord<=i.indnkeyatts),
-        (SELECT json_agg(CASE WHEN (i.indoption[k-1] & 1)=1 THEN 'desc' ELSE 'asc' END ORDER BY k)::text FROM generate_series(1,i.indnkeyatts) k)
-        FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid=i.indrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-        JOIN pg_catalog.pg_class ci ON ci.oid=i.indexrelid WHERE n.nspname=$1 AND c.relname=$2${options.primaryOnly ? ' AND i.indisprimary' : ''} ORDER BY ci.relname`), values: [relation.schema, relation.name] });
-    const primary = indexes.rows.find(row => scalar(row, 2) === 'true');
     return {
-        oid: scalar(identity.rows[0], 1), kind,
-        columns: columns.rows.map(row => ({ name: scalar(row, 0), nativeType: scalar(row, 2),
+        kind,
+        columns: catalogRows(row[1]).map(row => ({ name: scalar(row, 0), nativeType: scalar(row, 2),
             semanticType: postgresqlSemanticType(Number(scalar(row, 1))), nullable: scalar(row, 3) !== 'true',
             defaultExpression: row[4] ?? null, generated: scalar(row, 5) === 'true' })),
-        primaryKey: primary ? stringArray(scalar(primary, 5)) : [],
-        indexes: indexes.rows,
+        primaryKey: row[2] == null ? [] : stringArray(row[2]),
+        indexes: catalogRows(row[3]),
+        foreign: catalogRows(row[4]),
+        viewDefinition: row[5],
     };
 }
 
-async function structure(query: PostgresqlQuery, relation: DatabaseRelationV1, options: {
-    includeIncoming?: boolean; missing?: DatabaseFailureV1;
-} = {}): Promise<DatabaseRelationStructureV1> {
-    const { oid, kind, columns, primaryKey, indexes } = await readRelationMetadata(query, relation, options);
-    // A source partition's copy of its parent's key describes the same rows as the parent's key.
-    const incoming = options.includeIncoming && kind === 'table' ? `
-        UNION ALL
-        SELECT f.*,false FROM pg_catalog.pg_constraint f
-        LEFT JOIN pg_catalog.pg_constraint parent ON parent.oid=f.conparentid
-        WHERE f.contype='f' AND f.confrelid=$1::oid AND parent.confrelid IS DISTINCT FROM f.confrelid` : '';
-    const foreign = await query({ text: postgresqlWorkbenchReadSql(`SELECT f.conname,n.nspname,c.relname,
-        (SELECT json_agg(a.attname ORDER BY u.ord)::text FROM unnest(f.conkey) WITH ORDINALITY u(num,ord) JOIN pg_catalog.pg_attribute a ON a.attrelid=f.conrelid AND a.attnum=u.num),
-        (SELECT json_agg(a.attname ORDER BY u.ord)::text FROM unnest(f.confkey) WITH ORDINALITY u(num,ord) JOIN pg_catalog.pg_attribute a ON a.attrelid=f.confrelid AND a.attnum=u.num),
-        f.outgoing
-        FROM (
-            SELECT f.*,true AS outgoing FROM pg_catalog.pg_constraint f WHERE f.contype='f' AND f.conrelid=$1::oid
-            ${incoming}
-        ) f
-        JOIN pg_catalog.pg_class c ON c.oid=CASE WHEN f.outgoing THEN f.confrelid ELSE f.conrelid END
-        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-        ORDER BY f.conname,n.nspname,c.relname`), values: [oid] });
+async function structure(query: PostgresqlQuery, relation: DatabaseRelationV1): Promise<DatabaseRelationStructureV1> {
+    const { kind, columns, primaryKey, indexes, foreign, viewDefinition } = await readRelationMetadata(query, relation, { full: true });
     const foreignKeys: Array<DatabaseRelationStructureV1['foreignKeys'][number]> = [];
     const incomingForeignKeys: DatabaseIncomingForeignKeyV1[] = [];
-    for (const row of foreign.rows) {
+    for (const row of foreign) {
         const name = scalar(row, 0);
         const peer = { schema: scalar(row, 1), name: scalar(row, 2) };
         const sourceColumns = stringArray(scalar(row, 3));
         const targetColumns = stringArray(scalar(row, 4));
-        if (row[5] === 't') foreignKeys.push({ name, target: peer, columns: sourceColumns, targetColumns });
+        if (row[5] === 'true') foreignKeys.push({ name, target: peer, columns: sourceColumns, targetColumns });
         else incomingForeignKeys.push({ name, source: peer, sourceColumns, targetColumns });
     }
-    const result: DatabaseRelationStructureV1 = {
+    return {
         relation, kind, columns, primaryKey,
         indexes: indexes.map(row => {
             const expressions = stringArray(scalar(row, 3)); const names = stringArray(scalar(row, 5)); const directions = stringArray(scalar(row, 6));
@@ -248,15 +264,10 @@ async function structure(query: PostgresqlQuery, relation: DatabaseRelationV1, o
                 columns: expressions.map((expression, index) => ({ ...(names[index] ? { kind: 'column' as const, column: names[index]! } : { kind: 'expression' as const, expression }), direction: directions[index] === 'desc' ? 'desc' as const : 'asc' as const })),
                 ...(row[4] === null ? {} : { predicate: scalar(row, 4) }) };
         }),
-        foreignKeys, ...(options.includeIncoming ? { incomingForeignKeys } : {}),
+        foreignKeys, incomingForeignKeys, ...(viewDefinition == null ? {} : { viewDefinition }),
         capabilities: [{ operation: 'rows.read', available: true },
             kind === 'table' ? { operation: 'edits.apply', available: true } : { operation: 'edits.apply', available: false, code: 'database_relation_read_only', reason: 'Views are read-only in the workbench' }],
     };
-    if (kind !== 'table') {
-        const definition = await query({ text: postgresqlWorkbenchReadSql('SELECT pg_catalog.pg_get_viewdef($1::regclass,true)'), values: [qualified(relation)] });
-        return { ...result, viewDefinition: scalar(definition.rows[0]!, 0) };
-    }
-    return result;
 }
 
 function keysetPredicate(order: readonly DatabaseOrderV1[], values: readonly DatabaseNamedCellV1[], statement: PostgresqlCompiledStatement, backward: boolean): string {
@@ -277,7 +288,7 @@ function keysetPredicate(order: readonly DatabaseOrderV1[], values: readonly Dat
     return `(${alternatives.join(' OR ')})`;
 }
 async function readRows(query: PostgresqlQuery, input: DatabaseRowsReadInputV1): Promise<DatabaseOperationResultV1> {
-    const metadata = await readRelationMetadata(query, input.relation, { primaryOnly: true });
+    const metadata = await readRelationMetadata(query, input.relation);
     const selected = input.columns.length ? input.columns : metadata.columns.map(column => column.name);
     const order = [...input.order];
     for (const column of metadata.primaryKey) if (!order.some(item => item.column === column)) order.push({ column, direction: 'asc' });
@@ -317,7 +328,7 @@ async function readRows(query: PostgresqlQuery, input: DatabaseRowsReadInputV1):
 }
 
 async function readCell(query: PostgresqlQuery, input: DatabaseCellReadInputV1): Promise<DatabaseOperationResultV1> {
-    const metadata = await readRelationMetadata(query, input.relation, { primaryOnly: true });
+    const metadata = await readRelationMetadata(query, input.relation);
     if (!metadata.primaryKey.length || input.key.length !== metadata.primaryKey.length
         || metadata.primaryKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column);
@@ -374,7 +385,7 @@ async function readCell(query: PostgresqlQuery, input: DatabaseCellReadInputV1):
     };
 }
 
-function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: DatabaseRelationStructureV1): PostgresqlCompiledStatement {
+function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<DatabaseRelationStructureV1, 'columns' | 'primaryKey'>): PostgresqlCompiledStatement {
     const statement: PostgresqlCompiledStatement = { text: '', values: [] };
     if (change.kind !== 'insert') {
         if (!metadata.primaryKey.length) unavailable('primary_key_required');
@@ -462,7 +473,7 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
                 ...(row[6] == null ? {} : { size: statsSize({ relation_bytes: row[3], table_bytes: row[4], index_bytes: row[5], size_bytes: row[6] }, 'database_bytes') }) })), completeness: native.rows.length > rows.length
                 ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, schema: input.schema, ...(input.database ? { database: input.database } : {}), ...(input.search ? { search: input.search } : {}), after: scalar(rows.at(-1)!, 0) } } : { complete: true } };
         }
-        case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation, { includeIncoming: true }) };
+        case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation) };
         case 'rows.read': return readRows(query, input);
         case 'statement.run': {
             const statements = input.mode === 'read' ? [input.statement] : input.statements;
@@ -486,7 +497,7 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             return { ok: true, operation: input.operation, format: 'text', plan: plan.rows.map(row => scalar(row, 0)).join('\n'), completeness: { complete: true } };
         }
         case 'edits.apply': {
-            const metadata = await structure(query, input.relation, { missing: { ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 0, reason: 'relation_changed' } });
+            const metadata = await readRelationMetadata(query, input.relation, { missing: { ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 0, reason: 'relation_changed' } });
             if (metadata.kind !== 'table') unavailable('relation_read_only');
             let inserted = 0n; let updated = 0n; let deleted = 0n;
             for (const [changeIndex, change] of input.changes.entries()) {

@@ -69,10 +69,10 @@ it.skipIf(!postgresUrl)('returns distinct ordered PostgreSQL incoming keys in th
         const result = await read(fixture.relation);
         expect(result.foreignKeys).toEqual(fixture.outgoing);
         expect(result.incomingForeignKeys).toEqual(fixture.incoming);
-        expect(calls).toBe(4);
+        expect(calls).toBe(1);
         calls = 0;
         expect((await read(fixture.left)).incomingForeignKeys).toEqual([]);
-        expect(calls).toBe(4);
+        expect(calls).toBe(1);
 
         const schema = fixture.relation.schema;
         await client.query(`CREATE TABLE ${schema}.partitioned_parent(id INT PRIMARY KEY) PARTITION BY LIST (id);
@@ -109,10 +109,10 @@ it.skipIf(!mysqlUrl)('returns distinct ordered MySQL incoming keys across databa
         const result = await read(fixture.relation);
         expect(result.foreignKeys).toEqual(fixture.outgoing);
         expect(result.incomingForeignKeys).toEqual(fixture.incoming);
-        expect(calls).toBe(4);
+        expect(calls).toBe(1);
         calls = 0;
         expect((await read(fixture.left)).incomingForeignKeys).toEqual([]);
-        expect(calls).toBe(4);
+        expect(calls).toBe(1);
     } finally {
         try {
             await client.query(`DROP DATABASE IF EXISTS ${schemaB}`);
@@ -155,8 +155,8 @@ it('resolves SQLite implicit composite keys and finds only references from the s
             { name: 'left_child_fk_0', source: { schema: 'scope', name: 'left_child' }, sourceColumns: ['beta', 'alpha'], targetColumns: ['second_id', 'first_id'] },
             { name: 'right_child_fk_0', source: { schema: 'scope', name: 'right_child' }, sourceColumns: ['right_id', 'left_id'], targetColumns: ['second_id', 'first_id'] },
         ]);
-        // Identity, columns, indexes, one FK lookup, and two reads for the PK index.
-        expect(calls).toBe(6);
+        // Identity, columns, all index details, and one FK lookup.
+        expect(calls).toBe(4);
         calls = 0;
         expect(read('left_child').incomingForeignKeys).toEqual([]);
         expect(calls).toBe(4);

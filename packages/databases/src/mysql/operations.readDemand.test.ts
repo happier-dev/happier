@@ -11,10 +11,13 @@ describe('MySQL page and cell demand', () => {
             queries.push(text);
             let rows: MysqlNativeResult['rows'];
             const fields = text.startsWith('SELECT `id`') ? [{ name: 'id', columnType: 8, characterSet: 63 }] : [];
-            if (text.includes('information_schema.TABLES')) rows = [['BASE TABLE', 'InnoDB', 'YES']];
-            else if (text.includes('information_schema.COLUMNS')) rows = [['id', 'bigint', 'bigint', 'NO', null, ''], ['body', 'text', 'text', 'YES', null, '']];
-            else if (text.includes('information_schema.STATISTICS')) rows = [['PRIMARY', 0, 'id', 'A', null]];
-            else if (text.includes('information_schema.KEY_COLUMN_USAGE')) rows = [[0, 'items_parent', 'app', 'parent', 'id', 'id', 1]];
+            if (text.includes('WITH selected AS')) rows = [
+                [0, 'BASE TABLE', 'YES', null, null, null, null, 0],
+                [1, 'id', 'bigint', 'bigint', 'NO', null, '', 1],
+                [1, 'body', 'text', 'text', 'YES', null, '', 2],
+                [2, 'PRIMARY', '0', 'id', 'A', null, null, 1],
+                ...(text.includes('information_schema.KEY_COLUMN_USAGE') ? [[3, 'items_parent', 'app', 'parent', 'id', 'id', null, 1]] : []),
+            ];
             else if (text.startsWith('SELECT `id`')) rows = [['7'], ['8']];
             else if (text.startsWith('SELECT SUBSTRING')) rows = [[Buffer.from('hi'), '2']];
             else throw new Error('Unexpected MySQL statement');
@@ -23,18 +26,28 @@ describe('MySQL page and cell demand', () => {
 
         const structure = await executeMysqlOperation({ operation: 'relation.structure', target, relation }, query);
         expect(structure).toMatchObject({ ok: true, structure: { primaryKey: ['id'], foreignKeys: [{ name: 'items_parent' }] } });
-        expect(queries.splice(0)).toHaveLength(4);
+        expect.soft(queries.splice(0)).toHaveLength(1);
 
         const page = await executeMysqlOperation({ operation: 'rows.read', target, relation, columns: ['id'], order: [], page: { rows: 1 } }, query);
         expect(page).toMatchObject({ ok: true, result: {
             rows: [{ identity: { key: [{ column: 'id', value: { type: 'integer', value: '7' } }] } }],
             completeness: { continuation: { kind: 'keyset' } },
         } });
-        expect.soft(queries.splice(0)).toHaveLength(4);
+        expect.soft(queries.splice(0)).toHaveLength(2);
 
         const cell = await executeMysqlOperation({ operation: 'cell.read', target, relation, column: 'body',
             key: [{ column: 'id', value: { type: 'integer', value: '7' } }], range: { unit: 'utf8_bytes', offset: 0, length: 2 } }, query);
         expect(cell).toMatchObject({ ok: true, value: { type: 'text', value: 'hi' }, completeness: { complete: true } });
-        expect(queries).toHaveLength(4);
+        expect.soft(queries.splice(0)).toHaveLength(2);
+        const applied = await executeMysqlOperation({ operation: 'edits.apply', target, relation,
+            changes: [{ kind: 'insert', values: [] }] }, async statement => {
+            if (statement.text.startsWith('INSERT ')) {
+                queries.push(statement.text);
+                return { fields: [], rows: [], affectedRows: 1 };
+            }
+            return query(statement);
+        });
+        expect(applied).toMatchObject({ ok: true, inserted: '1' });
+        expect(queries).toHaveLength(2);
     });
 });
