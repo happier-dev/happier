@@ -521,7 +521,7 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
   const sharedRoots = [];
   if (!candidates.length) return sharedRoots;
   const retired = [];
-  await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'retirement' }, async () => {
+  const qualify = async () => {
     // Refresh the narrow canonical pin records after expensive qualification.
     // Every publisher/adopter uses this same custody; no await separates a
     // candidate's final pin check from the atomic removal of its reusable name.
@@ -552,7 +552,10 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
       if (dryRun) continue;
       retired.push({ ...candidate, directory: retireSourceDirectory(candidate.directory) });
     }
-  });
+  };
+  // A preview observes current pins without acquiring a filesystem lock.
+  if (dryRun) await qualify();
+  else await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'retirement' }, qualify);
   for (const candidate of retired) {
     try {
       removeOwnedDirectorySync(candidate.directory);
@@ -567,7 +570,7 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
 
 async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = false, privateStackNames,
   reclaimShared = !privateStackNames, signal }) {
-  await mkdir(bundleRoot, { recursive: true });
+  if (!dryRun) await mkdir(bundleRoot, { recursive: true });
   const references = [newest];
   const candidates = [];
   const privateWeb = [];
@@ -575,7 +578,7 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
   // Completion and selection share publication custody. Allocation names bind
   // unfinished graphs to existing fingerprint custody, so cancellation leaves
   // no new ledger and a later publication can reclaim an abandoned allocation.
-  for (const entry of await readdir(bundleRoot, {withFileTypes:true})) {
+  for (const entry of await readdir(bundleRoot, {withFileTypes:true}).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error))) {
     if (!entry.isDirectory() || !/^(?:\.retired-)?(?:bundle|runtime|web)-/.test(entry.name)) continue;
     const directory = join(bundleRoot, entry.name);
     const info = sourceRetentionStat(directory);
@@ -677,8 +680,22 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
       || liveCommands.includes(directory + sep) || liveCommands.includes(canonicalDirectory + sep);
   };
   // Dry-run qualifies shared products exactly like a real run, without retiring them.
-  const nominations = (!reclaimShared ? [] : candidates)
+  let nominations = (!reclaimShared ? [] : candidates)
     .filter(candidate => !isPinned(candidate.directory));
+  // Reuse the filesystem reclamation owner's descriptor, mapping and inode
+  // observation: a live reader need not name its open bundle in argv.
+  const sharedNominations = nominations.filter(candidate => dirname(candidate.directory) === bundleRoot);
+  if (process.platform !== 'linux') nominations = nominations.filter(candidate => dirname(candidate.directory) !== bundleRoot);
+  else if (sharedNominations.length) {
+    const qualified = new Set();
+    const observation = reapHistoricalTempRoots(bundleRoot, '/proc', {
+      candidateNames: sharedNominations.map(candidate => basename(candidate.directory)),
+      minimumAgeMs: null, dryRun: true,
+      retainCandidate: directory => { qualified.add(directory); return false; },
+    });
+    if (observation.observationUnavailable) return { observationUnavailable: true, stacks: [] };
+    nominations = nominations.filter(candidate => dirname(candidate.directory) !== bundleRoot || qualified.has(candidate.directory));
+  }
   const stacks = [];
   for (const group of privateWeb) {
     const candidateNames = group.active ? [] : group.names.filter(name => !isPinned(join(group.parent, name)));

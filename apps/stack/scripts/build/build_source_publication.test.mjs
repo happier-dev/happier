@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import fs, { existsSync } from 'node:fs';
-import { mkdir, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -21,6 +21,49 @@ async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourc
   await utimes(recordPath, completedMs / 1000, completedMs / 1000);
   return { directory, entrypoint };
 }
+
+test('reload settlement reclaims retired bundles but retains selections, rollback, builds and open files',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-bundle-settlement-' });
+    const stacksRoot = fixture.path('stacks');
+    const stackBaseDir = join(stacksRoot, 'consumer');
+    const bundles = {};
+    for (const name of ['retired', 'selected', 'rollback', 'building', 'opened', 'newest']) {
+      bundles[name] = await completedBundle(stacksRoot, name, name === 'newest' ? Date.now() : 1000);
+    }
+    await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
+    await writeRunningStackState(t, stackBaseDir);
+    await writeFile(join(stackBaseDir, 'source-runtime/selected-server.json'), JSON.stringify(bundles.selected));
+    const rollbackPath = join(stackBaseDir, 'source-runtime/rollback.json');
+    await writeFile(rollbackPath, JSON.stringify({ selections: { server: bundles.rollback } }));
+    const fingerprint = 'b'.repeat(64);
+    await writeFile(join(bundles.building.directory, 'source-bundle.json'), JSON.stringify({
+      component: 'server', entrypoint: bundles.building.entrypoint, reuseFingerprint: fingerprint,
+    }));
+    await utimes(join(bundles.building.directory, 'source-bundle.json'), 1, 1);
+    const handle = await open(bundles.opened.entrypoint);
+    t.after(() => handle.close());
+    // Observe real descriptors in this process; other processes are outside this fixture.
+    const asyncRead = fs.promises.readdir;
+    const syncRead = fs.readdirSync;
+    t.mock.method(fs.promises, 'readdir', async (path, ...args) =>
+      String(path) === '/proc' ? [String(process.pid)] : asyncRead(path, ...args));
+    t.mock.method(fs, 'readdirSync', (path, ...args) =>
+      String(path) === '/proc' ? [String(process.pid)] : syncRead(path, ...args));
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+    const { settleSourceSelectionRollback } = await import('../runtime/shared/source_selection_rollback.mjs');
+    await withWorkspaceBundleLock(async () => {
+      await reclaimSourceBundles({ stacksRoot, dryRun: false });
+      assert.equal(existsSync(bundles.opened.entrypoint), true, 'an open descriptor pins its bundle');
+      assert.equal(existsSync(bundles.rollback.entrypoint), true, 'unsettled rollback pins its incumbent');
+      await settleSourceSelectionRollback({ stackBaseDir });
+      assert.equal(existsSync(bundles.rollback.directory), false, 'settlement reclaims the released incumbent');
+      for (const name of ['selected', 'building', 'opened', 'newest']) assert.equal(existsSync(bundles[name].entrypoint), true, name);
+      assert.equal(existsSync(bundles.retired.directory), false);
+    }, { lockPath: sourceBundleBuildLockPath(join(stacksRoot, 'source-bundles'), fingerprint) });
+  });
 
 test('shared bundle maintenance reclaims obsolete products without changing selections or private outputs',
   { skip: process.platform !== 'linux' }, async t => {
@@ -50,7 +93,12 @@ test('shared bundle maintenance reclaims obsolete products without changing sele
     syncBuiltinESMExports();
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
-    const preview = await reclaimSourceBundles({ stacksRoot });
+    // A host preview must not create even a temporary publication lock.
+    let preview;
+    const mkdirMock = t.mock.method(fs.promises, 'mkdir', async () => { throw new Error('dry-run attempted a filesystem write'); });
+    syncBuiltinESMExports();
+    try { preview = await reclaimSourceBundles({ stacksRoot }); }
+    finally { mkdirMock.mock.restore(); syncBuiltinESMExports(); }
     assert.equal(existsSync(obsolete.entrypoint), true, 'maintenance defaults to dry-run');
     const reclaimable = [obsolete.directory, oldRevision.directory, overlay.directory].sort();
     assert.deepEqual(preview.sharedRoots.sort(), reclaimable, 'dry-run preserves the newest committed publication');
@@ -89,6 +137,8 @@ test('a stopped Stack releases its selection pins; a running Stack keeps them',
     await recordSourceSelectionRollback({ stackBaseDir: stoppedStack });
     await writeFile(stoppedSelection, JSON.stringify({ entrypoint: stopped.entrypoint }));
     await releasePendingSourceSelection({ stackBaseDir: stoppedStack });
+    assert.equal(existsSync(stopped.directory), false, 'terminal stop settles and reclaims its selection');
+    assert.equal(existsSync(rollback.directory), false, 'terminal stop releases its rollback incumbent');
     // Process discovery is the OS boundary; retain the real pin and retirement owners.
     const readdir = fs.promises.readdir;
     t.mock.method(fs.promises, 'readdir', async (path, ...args) =>
@@ -97,7 +147,7 @@ test('a stopped Stack releases its selection pins; a running Stack keeps them',
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
     const preview = await reclaimSourceBundles({ stacksRoot, dryRun: true });
-    assert.deepEqual(preview.sharedRoots.sort(), [stopped.directory, rollback.directory].sort());
+    assert.deepEqual(preview.sharedRoots, []);
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     const remaining = (await fs.promises.readdir(join(stacksRoot, 'source-bundles'))).filter(name => name.startsWith('runtime-')).sort();
     assert.deepEqual(remaining, ['runtime-live', 'runtime-newest'], 'only the running Stack selection and the newest fallback stay');
@@ -329,7 +379,12 @@ test('a concurrent publication and reclaim preserve separate revision graphs wit
 
     const afterFiles = await Promise.all([first, second].flatMap(({ directory }) =>
       payloadPaths.map(path => stat(join(directory, path)))));
-    assert.equal(allocated(afterFiles), allocated(beforeFiles) / 2, 'digest-equal payloads occupy one allocation');
+    for (let index = 0; index < payloadPaths.length; index++) {
+      assert.deepEqual([afterFiles[index].dev, afterFiles[index].ino],
+        [afterFiles[index + payloadPaths.length].dev, afterFiles[index + payloadPaths.length].ino],
+        'digest-equal payloads share the same filesystem allocation');
+    }
+    assert.ok(allocated(afterFiles) < allocated(beforeFiles), 'sharing reduces allocated bytes');
     t.diagnostic(`six equal-size payload files across two retained revisions: ${allocated(beforeFiles)} → ${allocated(afterFiles)} allocated bytes`);
     for (const { directory } of [first, second]) {
       for (const path of payloadPaths) {

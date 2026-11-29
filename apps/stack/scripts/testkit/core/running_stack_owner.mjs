@@ -11,7 +11,8 @@ export async function startRunningStackOwner(t, stackBaseDir) {
   await mkdir(stackBaseDir, { recursive: true });
   await writeFile(join(stackBaseDir, 'env'), '');
   const owner = spawnTestProcess(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
-    env: { ...process.env, HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: join(stackBaseDir, 'env') } });
+    env: { ...process.env, HAPPIER_STACK_PROCESS_KIND: undefined,
+      HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: join(stackBaseDir, 'env') } });
   t.after(() => owner.kill('SIGKILL'));
   let fingerprint = null;
   for (let attempt = 0; attempt < 200 && !fingerprint; attempt++) {
