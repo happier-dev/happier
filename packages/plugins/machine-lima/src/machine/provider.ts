@@ -329,10 +329,8 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
           // upstream and discard the exact native scope needed for recovery.
           throw Object.assign(new Error('allocated Lima creation facts differ'), { code: 'resource_mismatch' });
         }
-        if (String(limaInstanceField(created.instance, 'status')).toLowerCase() !== 'running') {
-          const started = await changeLimaPower({ executor, ...expected, intent: 'start' });
-          if (started.status.toLowerCase() !== 'running') throw Object.assign(new Error('Lima startup is unconfirmed'), { code: 'lima_start_unconfirmed' });
-        }
+        const started = await changeLimaPower({ executor, ...expected, intent: 'start', observedInstance: created.instance });
+        if (started.status.toLowerCase() !== 'running') throw Object.assign(new Error('Lima startup is unconfirmed'), { code: 'lima_start_unconfirmed' });
         return { kind: 'bound' as const, resource: { origin: 'created' as const, contributionRef, schemaVersion: 1, value: expected } };
       } catch (error) {
         return { kind: 'unknown' as const, recovery: { reference: `${expected.store}/${expected.instance}`, reason: refusalCode(error) },

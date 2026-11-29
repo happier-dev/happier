@@ -167,20 +167,25 @@ export async function inspectLimaInstance({ executor, instance: rawInstance, sto
   return decodeLimaInstanceOutput(result.out, { instance, store });
 }
 
+function limaStatus(instance) {
+  return String(limaInstanceField(instance, 'status') ?? 'Unknown');
+}
+
 export async function getLimaStatus(options) {
   const instance = await inspectLimaInstance(options);
-  return instance ? { exists: true, status: String(limaInstanceField(instance, 'status') ?? 'Unknown'), instance }
+  return instance ? { exists: true, status: limaStatus(instance), instance }
     : { exists: false, status: 'Absent', instance: null };
 }
 
-export async function changeLimaPower({ executor, instance: rawInstance, store, intent, force = false }) {
+export async function changeLimaPower({ executor, instance: rawInstance, store, intent, force = false, observedInstance }) {
   const instance = validateLimaInstanceName(rawInstance);
   if (intent !== 'start' && intent !== 'stop') throw limaError('LIMA_UNSUPPORTED_INTENT', 'unsupported native power operation');
   const options = { executor, instance, store };
-  const current = await getLimaStatus(options);
-  if (!current.exists) throw limaError('MANAGED_LIMA_INSTANCE_ABSENT', `retained instance ${instance} does not exist`);
-  if ((intent === 'start') === (current.status.toLowerCase() === 'running')) return { changed: false, status: current.status };
-  if (current.status.toLowerCase() === 'broken') throw limaError('MANAGED_LIMA_INSTANCE_BROKEN', `retained instance ${instance} is broken`);
+  const current = observedInstance ?? await inspectLimaInstance(options);
+  if (!current) throw limaError('MANAGED_LIMA_INSTANCE_ABSENT', `retained instance ${instance} does not exist`);
+  const status = limaStatus(current);
+  if ((intent === 'start') === (status.toLowerCase() === 'running')) return { changed: false, status };
+  if (status.toLowerCase() === 'broken') throw limaError('MANAGED_LIMA_INSTANCE_BROKEN', `retained instance ${instance} is broken`);
   // `start NAME` can silently create a default guest after an intervening
   // deletion. v2.1.0 restartAction only inspects; StopGracefully(isRestart=true)
   // permits a stopped guest, then starts that existing instance without Create.

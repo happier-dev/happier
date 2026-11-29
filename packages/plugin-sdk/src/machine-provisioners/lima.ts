@@ -18,7 +18,7 @@ export const runLimaCommand: typeof native.runLimaCommand = native.runLimaComman
 export const inspectLimaCapabilities: (options: { executor: LimaExecutor }) => Promise<{ hostOS: string; hostArch: string; vmTypes: readonly string[];
   limaHome?: string; defaultTemplate?: Readonly<Record<string, unknown>> }> = native.inspectLimaCapabilities;
 export const inspectLimaInstance: (options: LimaInstanceOptions) => Promise<LimaInstance | null> = native.inspectLimaInstance;
-export const changeLimaPower: (options: LimaInstanceOptions & { intent: 'start' | 'stop'; force?: boolean }) => Promise<{ changed: boolean; status: string }> = native.changeLimaPower;
+export const changeLimaPower: typeof native.changeLimaPower = native.changeLimaPower;
 export const createLimaInstance: (options: LimaInstanceOptions & { createArgs: readonly string[] }) => Promise<{ created: boolean; reconciled: boolean; instance: LimaInstance }> = native.createLimaInstance;
 export const deleteLimaInstance: (options: LimaInstanceOptions) => Promise<{ kind: 'absent' | 'unknown' }> = native.deleteLimaInstance;
 export const execLimaGuest: <TResult extends LimaCommandResult>(options: LimaIdentity & { executor: LimaExecutor<TResult>; argv: readonly string[]; input?: string | Uint8Array }) => Promise<TResult> = native.execLimaGuest;

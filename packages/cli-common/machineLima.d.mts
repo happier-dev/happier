@@ -20,7 +20,8 @@ export function inspectLimaCapabilities(options: { executor: LimaExecutor }): Pr
   limaHome?: string; defaultTemplate?: Readonly<Record<string, unknown>> }>;
 export function inspectLimaInstance(options: LimaInstanceOptions): Promise<LimaInstance | null>;
 export function getLimaStatus(options: LimaInstanceOptions): Promise<{ exists: boolean; status: string; instance: LimaInstance | null }>;
-export function changeLimaPower(options: LimaInstanceOptions & { intent: 'start' | 'stop'; force?: boolean }): Promise<{ changed: boolean; status: string }>;
+/** observedInstance is the shared adapter's just-read observation of this exact store and instance in the same operation. */
+export function changeLimaPower(options: LimaInstanceOptions & { intent: 'start' | 'stop'; force?: boolean; observedInstance?: LimaInstance }): Promise<{ changed: boolean; status: string }>;
 export function createLimaInstance(options: LimaInstanceOptions & { createArgs: readonly string[] }): Promise<{ created: boolean; reconciled: boolean; instance: LimaInstance }>;
 export function deleteLimaInstance(options: LimaInstanceOptions): Promise<{ kind: 'absent' | 'unknown' }>;
 export function runLimaGuestCommand<TResult extends LimaCommandResult>(options: LimaIdentity & { executor: LimaExecutor<TResult>; argv: readonly string[]; input?: string | Uint8Array; workdir?: string; interactive?: boolean }): Promise<TResult>;

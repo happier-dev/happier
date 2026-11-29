@@ -82,7 +82,7 @@ describe('public Lima native leaf', () => {
     }
     let present = false;
     let status = 'Stopped';
-    const { executor } = processBoundary((args, options) => {
+    const { executor, reads } = processBoundary((args, options) => {
       expect(options?.env?.LIMA_HOME).toBe(target.store);
       expect(options?.cwd).toBe(target.store);
       if (args[0] === 'clone') {
@@ -106,6 +106,8 @@ describe('public Lima native leaf', () => {
     } });
     const acquired = await provider.acquire({ managedId, launch: selected });
     expect(acquired).toMatchObject({ kind: 'bound', resource: { value: target } });
+    // Observe absence, the allocated guest, and the completed restart once each.
+    expect(reads.filter(args => args[0] === 'list' && args.at(-1) === target.instance)).toHaveLength(3);
     expect(await provider.reconcile({ managedId, launch: selected })).toMatchObject({ kind: 'bound', resource: { value: target } });
     expect(await provider.exec(target, ['true'])).toMatchObject({ exitCode: 0 });
     expect(await provider.stream(target, ['true'])).toBe('channel');
