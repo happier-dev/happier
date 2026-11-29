@@ -198,6 +198,27 @@ function getActiveProjectionCache(projection: ActiveFeatureProjection): AsyncTtl
     return projection === 'authenticated' ? authenticatedCache : cache;
 }
 
+/**
+ * Keys of reads currently in flight, per projection. The first read of a Home
+ * learns its identity, which renames the same Home (URL-derived id -> identity
+ * id) and notifies id-keyed consumers before that read publishes. A request
+ * under the renamed id is the same Home's read, so it joins the in-flight one
+ * instead of reading again. A different Home never matches.
+ */
+const pendingReadKeysByProjection: Record<ActiveFeatureProjection, Set<string>> = {
+    public: new Set(),
+    authenticated: new Set(),
+};
+
+function resolveSameHomeReadKey(projection: ActiveFeatureProjection, cacheKey: string): string {
+    const pending = pendingReadKeysByProjection[projection];
+    if (pending.has(cacheKey)) return cacheKey;
+    for (const key of pending) {
+        if (areServerProfileIdentifiersEquivalent(key, cacheKey)) return key;
+    }
+    return cacheKey;
+}
+
 function writeActiveProjectionSnapshot(
     projection: ActiveFeatureProjection,
     cacheKey: string,
@@ -294,27 +315,6 @@ function getCacheKey(serverId?: string): string {
     return resolveServerProfileScopeIdForIdentifier(requested);
 }
 
-function joinBaseAndPath(baseUrl: string, path: string): string {
-    const base = String(baseUrl ?? '').replace(/\/+$/, '');
-    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-    return `${base}${normalizedPath}`;
-}
-
-/**
- * Explicit endpoint probes are keyed by their stable URL and effective request
- * origin rather than the focused server id. Keep the namespace separate from
- * id-scoped entries in the legacy active-server cache; a URL is allowed to be
- * unknown to the local profile store.
- */
-function getEndpointCacheKey(
-    endpointUrl: string,
-    runtimeOrigin: string,
-    homeCarrier?: HomeCarrier,
-    expectedServerIdentityId?: string,
-): string {
-    return `endpoint:${endpointUrl}\u0000identity:${expectedServerIdentityId ?? 'unknown'}\u0000runtime:${runtimeOrigin}\u0000carrier:${homeCarrier?.endpointId ?? 'url'}`;
-}
-
 /**
  * What a read of this Home's features answers without any I/O: its fresh cached success. A forced read and a
  * stale or missing entry return null and go through the read. Features are Home facts, so every consumer that
@@ -351,6 +351,28 @@ function requiresExplicitTransportDrain(serverId: string | undefined): boolean {
     return getServerProfileById(resolveServerProfileScopeIdForIdentifier(requested))?.homeConnectionDescriptor?.endpoints
         .some((endpoint) => endpoint.kind === 'iroh') === true;
 }
+
+function joinBaseAndPath(baseUrl: string, path: string): string {
+    const base = String(baseUrl ?? '').replace(/\/+$/, '');
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+    return `${base}${normalizedPath}`;
+}
+
+/**
+ * Explicit endpoint probes are keyed by their stable URL and effective request
+ * origin rather than the focused server id. Keep the namespace separate from
+ * id-scoped entries in the legacy active-server cache; a URL is allowed to be
+ * unknown to the local profile store.
+ */
+function getEndpointCacheKey(
+    endpointUrl: string,
+    runtimeOrigin: string,
+    homeCarrier?: HomeCarrier,
+    expectedServerIdentityId?: string,
+): string {
+    return `endpoint:${endpointUrl}\u0000identity:${expectedServerIdentityId ?? 'unknown'}\u0000runtime:${runtimeOrigin}\u0000carrier:${homeCarrier?.endpointId ?? 'url'}`;
+}
+
 function normalizeExplicitEndpointUrl(raw: unknown): string {
     const value = String(raw ?? '').trim();
     if (!value) return '';
@@ -446,7 +468,7 @@ async function getServerFeaturesSnapshotWithRetry(
     const force = params?.force ?? false;
     const projection = params?.projection ?? 'public';
     const projectionCache = getActiveProjectionCache(projection);
-    const cacheKey = getCacheKey(params?.serverId);
+    let cacheKey = getCacheKey(params?.serverId);
     const requestedServerId = String(params?.serverId ?? '').trim();
     let activeSnapshot = getActiveServerSnapshot();
     // Read at request time, not once: the focused Home's transport publication
@@ -479,7 +501,18 @@ async function getServerFeaturesSnapshotWithRetry(
     const known = readKnownFreshSnapshot(projection, cacheKey, force);
     if (known) return known;
 
-    return await projectionCache.runDedupe(cacheKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
+    const readKey = resolveSameHomeReadKey(projection, cacheKey);
+    const pendingReadKeys = pendingReadKeysByProjection[projection];
+    return await projectionCache.runDedupe(readKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
+        pendingReadKeys.add(readKey);
+        try {
+            return await readServerFeaturesSnapshot({ signal, isCurrent });
+        } finally {
+            pendingReadKeys.delete(readKey);
+        }
+    }, { signal: params?.signal });
+
+    async function readServerFeaturesSnapshot({ signal, isCurrent }: Readonly<{ signal: AbortSignal; isCurrent: () => boolean }>): Promise<ServerFeaturesSnapshot> {
         const publishSnapshot = (value: ServerFeaturesSnapshot, key = cacheKey): ServerFeaturesSnapshot => {
             return isCurrent()
                 ? writeActiveProjectionSnapshot(projection, key, value, getCacheTtlMs(value),
@@ -666,21 +699,20 @@ async function getServerFeaturesSnapshotWithRetry(
                     const current = getActiveServerSnapshot();
                     const activeChanged = current.serverId !== activeSnapshot.serverId
                         || current.generation !== activeSnapshot.generation;
-                    // A Home-scoped reader must not adopt its successor or write the successor's
-                    // capabilities under the retired Home's key. An unscoped reader follows focus.
-                    if (!isExplicitServerRequest && projection === 'public' && requestedServerId
-                        && (serverSwitchFailure || (aborted && activeChanged))
-                        && !areServerProfileIdentifiersEquivalent(requestedServerId, current.serverId)) {
-                        return { status: 'error', reason: 'network' };
-                    }
-                    if (!isExplicitServerRequest && projection === 'public' && serverSwitchFailure) {
-                        // A different cache key must enter its own dedupe owner. A generation-only
-                        // change keeps this entry; re-entering it would await the current probe.
+                    if (!isExplicitServerRequest && projection === 'public'
+                        && (serverSwitchFailure || (aborted && activeChanged))) {
+                        // Only unscoped readers can follow focus to a different Home.
+                        if (requestedServerId && !areServerProfileIdentifiersEquivalent(requestedServerId, current.serverId)) {
+                            return { status: 'error', reason: 'network' };
+                        }
                         if (activeChanged) {
-                            if (getCacheKey(params?.serverId) !== cacheKey) {
+                            if (!areServerProfileIdentifiersEquivalent(readKey, current.serverId)) {
                                 return await getServerFeaturesSnapshotWithRetry({ ...params, signal });
                             }
+                            // The shared read survives a same-Home rekey. Re-entering dedupe
+                            // would join this producer, so retry here and publish under the new key.
                             activeSnapshot = current;
+                            cacheKey = current.serverId;
                             continue;
                         }
                         await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -688,13 +720,6 @@ async function getServerFeaturesSnapshotWithRetry(
                     }
 
                     if (aborted) {
-                        if (!isExplicitServerRequest && projection === 'public' && activeChanged) {
-                            if (getCacheKey(params?.serverId) !== cacheKey) {
-                                return await getServerFeaturesSnapshotWithRetry({ ...params, signal });
-                            }
-                            activeSnapshot = current;
-                            continue;
-                        }
                         // Likely cancelled upstream (e.g. unmount). Do not cache.
                         return { status: 'error', reason: 'network' };
                     }
@@ -781,7 +806,7 @@ async function getServerFeaturesSnapshotWithRetry(
                 if (releaseExplicitTransport) await releaseExplicitTransport();
             }
         }
-    }, { signal: params?.signal });
+    }
 }
 
 async function waitForServerFeaturesSnapshot(
@@ -1144,6 +1169,8 @@ export function resetServerFeaturesClientForTests(): void {
     authenticatedCache.clear();
     endpointCache.clear();
     transientRetryAtByProjectionKey.clear();
+    pendingReadKeysByProjection.public.clear();
+    pendingReadKeysByProjection.authenticated.clear();
     for (const key of getPersistenceStorage().getAllKeys()) {
         if (key.startsWith(PUBLIC_SNAPSHOT_STORAGE_PREFIX)) getPersistenceStorage().delete(key);
     }

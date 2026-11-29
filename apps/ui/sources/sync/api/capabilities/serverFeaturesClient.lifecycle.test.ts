@@ -8,7 +8,14 @@ import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@h
 import { resolveAccountStoredContentCompatibilityHeaders } from '@/sync/http/accountStoredContentCompatibility';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { abortServerFetches } from '@/sync/http/client';
-import { adoptHomeProfile, getServerProfileById, resetServerProfilesRuntimeForTests, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import {
+    adoptHomeProfile,
+    getActiveServerSnapshot,
+    getServerProfileById,
+    resetServerProfilesRuntimeForTests,
+    setServerProfileIdentityForUrl,
+    upsertServerProfile,
+} from '@/sync/domains/server/serverProfiles';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -533,6 +540,53 @@ it('recovers through three same-Home transport cancellations while a cancelled w
     expect(await retired).toEqual({ status: 'error', reason: 'network' });
     expect(await patient).toMatchObject({ status: 'ready' });
     expect(switches).toBe(3);
+});
+
+it('shares a same-Home feature read across an identity change and recovers when its transport retires', async () => {
+    const origin = 'https://feature-rekey.example.test';
+    const identity = 'srv_feature_rekey';
+    await upsertAndActivateServer({ serverUrl: origin });
+    const originalKey = getActiveServerSnapshot().serverId;
+    const firstRead = createDeferred<void>();
+    let featureReads = 0;
+    boundary.fetch.mockImplementation(async (url, init) => {
+        if (!String(url).endsWith('/v1/features')) return Response.json({ ok: true });
+        featureReads += 1;
+        if (featureReads === 1) {
+            return await new Promise<Response>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => reject(new DOMException('Transport retired', 'AbortError')), { once: true });
+                firstRead.resolve();
+            });
+        }
+        return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: identity },
+        } }));
+    });
+
+    vi.useFakeTimers();
+    const caller = new AbortController();
+    try {
+        const first = getServerFeaturesSnapshot({ serverId: originalKey, signal: caller.signal });
+        await firstRead.promise;
+        await setServerProfileIdentityForUrl(origin, identity);
+        const canonicalKey = getActiveServerSnapshot().serverId;
+        expect(canonicalKey).not.toBe(originalKey);
+
+        const observer = getServerFeaturesSnapshot({ serverId: canonicalKey, signal: caller.signal });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(featureReads).toBe(1);
+
+        abortServerFetches();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(featureReads).toBe(2);
+        const [recovered, shared] = await Promise.all([first, observer]);
+        expect(recovered).toMatchObject({ status: 'ready', serverIdentityId: identity });
+        expect(shared).toBe(recovered);
+        expect(getCachedServerFeaturesSnapshot({ serverId: canonicalKey })).toBe(recovered);
+        expect(featureReads).toBe(2);
+    } finally {
+        caller.abort();
+    }
 });
 
 it('does not publish the successor Home into a retired focused-Home observation cache', async () => {
