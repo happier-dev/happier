@@ -46,7 +46,11 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
       || (domain.customEnvironmentId ?? undefined) !== (environment.kind === 'custom' ? environment.id : undefined)
       || typeof domain.verified !== 'boolean') return fail('target_mismatch');
   }
+  const configUrl = new URL(vercelEndpoint(`/v6/domains/${encodeURIComponent(hostname)}/config`, account));
+  configUrl.searchParams.set('projectIdOrName', project);
+  const readConfig = () => request(configUrl.href, ['read', 'GET']);
   let response;
+  let configRead: PromiseSettledResult<Awaited<ReturnType<typeof readConfig>>> | undefined;
   let verificationFailure: PluginError | undefined;
   if (operation === 'add') {
     response = await request(vercelEndpoint(`/v10/projects/${encodeURIComponent(project)}/domains`, account), ['write', 'POST'], {
@@ -94,7 +98,12 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
       observeAbsent: async () => await readCurrent() === null,
     });
     return { v: 1, hostname, state: 'removed', dns: [] };
-  } else response = await request(endpoint, ['read', 'GET']);
+  } else {
+    const [domainRead, configResult] = await Promise.allSettled([request(endpoint, ['read', 'GET']), readConfig()]);
+    if (domainRead.status === 'rejected') throw domainRead.reason;
+    response = domainRead.value;
+    configRead = configResult;
+  }
   const domain = check(response);
   selected(domain);
   if (verificationFailure && domain.verified) throw verificationFailure;
@@ -103,9 +112,9 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
     if (record(value) && typeof value.type === 'string' && typeof value.domain === 'string' && typeof value.value === 'string')
       dns.push({ type: value.type, name: value.domain, value: value.value });
   }
-  const configUrl = new URL(vercelEndpoint(`/v6/domains/${encodeURIComponent(hostname)}/config`, account));
-  configUrl.searchParams.set('projectIdOrName', project);
-  const config = check(await request(configUrl.href, ['read', 'GET']));
+  // Exact Domain selection remains the primary result when both reads fail.
+  if (configRead?.status === 'rejected') throw configRead.reason;
+  const config = check(configRead?.value ?? await readConfig());
   if (!record(config) || typeof config.misconfigured !== 'boolean') return fail('provider_response_invalid');
   if (config.misconfigured) {
     // Vercel ranks alternatives; A and CNAME cannot coexist on the same name.

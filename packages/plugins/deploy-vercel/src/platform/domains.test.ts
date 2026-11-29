@@ -63,6 +63,31 @@ it.each(['already absent', 'DELETE returns 404'] as const)('settles Domain remov
   finally { await kit.dispose(); }
 });
 
+it('starts both exact Domain reads in one provider round-trip stage', async () => {
+  const pending = new Map<string, () => void>();
+  let released = false;
+  let signalFirstStart!: () => void;
+  const firstStart = new Promise<void>(resolve => { signalFirstStart = resolve; });
+  const http = createPluginHttpFixture({ async request(request) {
+    const path = new URL(request.url).pathname;
+    if (!released) await new Promise<void>(resolve => { pending.set(path, resolve); signalFirstStart(); });
+    const body = path.endsWith('/config') ? { misconfigured: false }
+      : { name: input.domain.hostname, projectId: 'prj_exact', gitBranch: 'main', verified: true };
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
+  const result = kit.invokeAction('domains-read', input);
+  await firstStart;
+  const firstStage = [...pending.keys()];
+  // Release requests even on RED so the losing serial path can finish.
+  released = true;
+  for (const release of pending.values()) release();
+  try {
+    await expect(result).resolves.toMatchObject({ state: 'active', dns: [] });
+    expect(firstStage).toEqual(['/v9/projects/prj_exact/domains/app.example.test', '/v6/domains/app.example.test/config']);
+  } finally { await kit.dispose(); }
+});
+
 it('keeps Domain removal uncertain when Vercel acknowledges DELETE but still returns the Domain', async () => {
   const http = createPluginHttpFixture({ async request(request) {
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(request.method === 'DELETE' ? 'removed'
