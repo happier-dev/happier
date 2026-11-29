@@ -20,7 +20,7 @@ function Content(props: Readonly<{ close: () => void }>) {
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
-async function renderButton(hoverPreview = false, options: Pick<React.ComponentProps<typeof SidebarFooterPopoverButton>, 'destination' | 'onOpenIntent'> = {}) {
+async function renderButton(hoverPreview = false, options: Pick<React.ComponentProps<typeof SidebarFooterPopoverButton>, 'destination' | 'onOpenIntent' | 'selected'> = {}) {
     await act(async () => {
         root.render(
             <SidebarFooterPopoverButton
@@ -61,6 +61,14 @@ describe('SidebarFooterPopoverButton', () => {
         container.remove();
         vi.useRealTimers();
         vi.restoreAllMocks();
+    });
+
+    it('announces only the selected destination as the current page', async () => {
+        const destination = { href: '/usage', onOpen: vi.fn() };
+        const button = await renderButton(false, { destination, selected: true });
+        expect(button.getAttribute('aria-current')).toBe('page');
+        await renderButton(false, { destination, selected: false });
+        expect(button.hasAttribute('aria-current')).toBe(false);
     });
 
     it('opens from the keyboard, and Escape closes it and returns focus to the button', async () => {

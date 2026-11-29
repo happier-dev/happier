@@ -125,6 +125,26 @@ it does not return with the page. `PaneColumnsHost` sizes overlays: a phone
 overlay takes its region's width and draws no resize handle; a desktop details
 overlay keeps its handle, and dragging it back under its dock budget docks it.
 
+## Keyboard entry (0.3 development)
+
+`compactAppDestinationCatalog` supplies bindable `app.destination:<encoded-id>`
+commands to Keyboard settings and the mounted Search provider. Execution uses
+`useActivateAppDestination`; Search and Settings retain their existing command
+IDs. Overflow destinations keep the same command, while unavailable destinations
+remain editable in Keyboard settings without acquiring an execution handler.
+
+`rightSidebarDestinationMetadata` supplies the built-in tab identities and
+shortcut labels to the right-sidebar catalog and portable keyboard declarations.
+Session, Project and Discussion consumers register only their admitted tabs and
+delegate command execution to their existing selection owner.
+
+The named `panes.focus.*` commands use `paneRegionFocus`. A region restores its
+last reachable target or enters its current control. The session list enters its
+existing keyboard zone, which retains its cursor and Alt+arrow navigation.
+Vertical rails reuse the Plugin UI tab-key resolver for Up/Down and Home/End;
+movement changes focus and Enter or Space activates the focused destination.
+Rail and panel controls expose effective shortcut hints through their command ID.
+
 ## Destination windows (0.3 development)
 
 Native `app_window.rs` owns Session window creation, readiness, reuse, teardown

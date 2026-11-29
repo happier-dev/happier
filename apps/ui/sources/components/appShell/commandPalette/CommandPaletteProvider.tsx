@@ -193,6 +193,10 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
         [compactAppDestinations],
     );
     const activateCompactAppDestination = useActivateAppDestination();
+    const destinationKeyboardHandlers = useMemo<KeyboardShortcutHandlers>(() => Object.fromEntries(
+        compactAppDestinations.flatMap(destination => destination.availability === 'available' && destination.shortcut?.startsWith('app.destination:')
+            ? [[destination.shortcut, () => activateCompactAppDestination(destination)]] : []),
+    ), [compactAppDestinations, activateCompactAppDestination]);
     const applySettings = useApplySettings();
     const applyLocalSettings = useApplyLocalSettings();
     const keyboardPlatform = useMemo(resolveKeyboardPlatform, []);
@@ -203,6 +207,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
     );
     const labelHandlers = useMemo<KeyboardShortcutHandlers>(
         () => ({
+            ...destinationKeyboardHandlers,
             ...Object.fromEntries(sessionPanelKeyboardCommands.map(command => [command.id, () => undefined])),
             'sessionList.source.toggle': () => undefined,
             'permission.open': () => undefined,
@@ -228,7 +233,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             'search.symbols': () => undefined,
             'commandPalette.open': () => undefined,
         }),
-        [workflowsEnabled, derivedKeyboardCommands],
+        [workflowsEnabled, derivedKeyboardCommands, destinationKeyboardHandlers],
     );
     const shortcutLabels = useMemo(
         () => buildKeyboardShortcutLabels(keyboardPlatform, Platform.OS === 'web' ? 'web' : 'native', {
@@ -663,6 +668,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
     const toggleTheme = useToggleThemeMode();
     const keyboardHandlers = useMemo<KeyboardShortcutHandlers>(
         () => ({
+            ...destinationKeyboardHandlers,
             ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, (invocation?: import('@/keyboard/runtime').KeyboardActionInvocation) => executeCommandPaletteKeyboardCommand(command.id, invocation)])),
             'commandPalette.open': showCommandPalette,
             'project.script.pick': () => {
@@ -698,7 +704,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 router.push('/settings' as any);
             },
         }),
-        [commandContextSessionId, workflowsEnabled, derivedKeyboardCommands, fileViewControls, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, router, showCommandPalette, toggleTheme, togglePaneArrangement],
+        [commandContextSessionId, workflowsEnabled, derivedKeyboardCommands, destinationKeyboardHandlers, fileViewControls, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, router, showCommandPalette, toggleTheme, togglePaneArrangement],
     );
     return (
         <UniversalSearchRuntimeProvider value={universalSearchRuntime}>

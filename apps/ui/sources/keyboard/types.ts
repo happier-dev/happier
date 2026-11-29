@@ -1,10 +1,13 @@
 import type { TranslationKeyNoParams } from '@/text';
 import type { DerivedKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import type { SESSION_ACTION_METADATA } from '@happier-dev/protocol/sessions/actions/sessionActionMetadata';
+import type { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
+import type { RIGHT_SIDEBAR_DESTINATION_METADATA } from '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata';
 
 export type KeyboardPlatform = 'macos' | 'ios' | 'windows' | 'linux' | 'android' | 'web';
 
 export type KeyboardCommandId =
+    | `app.destination:${string}`
     | 'project.script.pick'
     | 'project.script.runLast'
     | DerivedKeyboardCommandId
@@ -39,13 +42,14 @@ export type KeyboardCommandId =
     | 'annotation.cropApply'
     | `annotation.nudge${'Left' | 'Right' | 'Up' | 'Down'}${'' | 'Large'}`
     | 'shell.column.toggle'
-    | `session.panel.${'git' | 'review' | 'files' | 'navigation' | 'agents'}.open`
+    | `session.panel.${(typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['id']}.open`
     | 'sessionList.source.toggle'
     | 'panes.main.toggle'
     | 'panes.side.toggle'
     | 'panes.arrangement.toggle'
     | 'panes.region.next'
     | 'panes.region.previous'
+    | (typeof PANE_FOCUS_KEYBOARD_COMMAND_METADATA)[number]['id']
     | 'review.change.next'
     | 'review.change.previous'
     | 'review.change.keep'
@@ -158,7 +162,7 @@ type SessionKeyboardCommandTitleKey = Extract<
     TranslationKeyNoParams
 >;
 
-export type KeyboardCommandSettingsTitleKey = SessionKeyboardCommandTitleKey | 'settingsKeyboard.groupApp' | Extract<
+export type KeyboardCommandSettingsTitleKey = SessionKeyboardCommandTitleKey | (typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['titleKey'] | (typeof PANE_FOCUS_KEYBOARD_COMMAND_METADATA)[number]['titleKey'] | 'settingsKeyboard.groupApp' | Extract<
     TranslationKeyNoParams,
     | 'settingsKeyboard.runScript'
     | 'settingsKeyboard.runLastScript'
@@ -336,6 +340,8 @@ export type KeyboardCommand = Readonly<{
     settingsTitle?: string;
     /** Consume an explicitly configured chord through the existing native keyboard bridge. */
     nativeConsumable?: boolean;
+    /** Catalog availability is descriptive; only offered destinations register an activation handler. */
+    available?: boolean;
     /** A registered focused editor owns these keys, independent of app-wide shortcut opt-ins. */
     singleKeyScope?: 'focused';
     allowInEditable?: boolean;

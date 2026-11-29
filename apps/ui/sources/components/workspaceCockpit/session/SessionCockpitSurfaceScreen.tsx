@@ -13,6 +13,7 @@ import {
     useSessionCockpitChromeRegister,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { selectSessionCockpitSurface } from '@/components/navigation/mobile/chrome/cockpitSelection';
+import { useRightSidebarKeyboardCommands } from '@/components/appShell/rightSidebar/useRightSidebarKeyboardCommands';
 import { SessionCockpitTabBar, SessionPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/SessionCockpitTabBar';
 import { usePresentedDetailNavigation, type DetailPhoneChrome } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
 import type { DetailPageNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
@@ -700,6 +701,12 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     // Cockpit phones may keep page tabs at the top: one strip under the Session header on every surface.
     const selectPage = React.useCallback((surface: SessionMobileSurface) => selectSessionCockpitSurface(executeNavigation,
         { catalog: mobileCatalog, readColumn }, surface), [executeNavigation, mobileCatalog, readColumn]);
+    const keyboardTabs = React.useMemo(() => mobileCatalog.map(entry => entry.tab), [mobileCatalog]);
+    const selectKeyboardTab = React.useCallback((id: string) => {
+        const surface = mobileCatalog.find(entry => entry.tab.id === id)?.id;
+        if (surface) selectPage(surface);
+    }, [mobileCatalog, selectPage]);
+    useRightSidebarKeyboardCommands(keyboardTabs, selectKeyboardTab, isFocused && surfaceNavigation !== null);
     const pageStrip = React.useMemo(() => cockpit ? <SessionPhonePageStrip sessionId={props.sessionId} serverId={servicesServerId}
         catalog={mobileCatalog} activeSurface={props.surface} openDetailsTabCount={openDetailsTabCount}
         onSurfacePress={selectPage} /> : undefined, [cockpit, mobileCatalog, openDetailsTabCount, props.sessionId, props.surface, selectPage, servicesServerId]);

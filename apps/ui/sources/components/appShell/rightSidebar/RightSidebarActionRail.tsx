@@ -18,6 +18,9 @@ import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
+import { useVerticalRailNavigation } from '@/components/ui/navigation/useVerticalRailNavigation';
+import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { resolveNavigationOverflow, resolveNavigationPlacements, type DetailNavigationAddress, type NavigationDefaultPlacement, type NavigationPlacement, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
@@ -255,6 +258,13 @@ function OverflowTrigger(props: Readonly<{ actions: readonly RightSidebarRailAct
 
 export function RightSidebarActionRail(props: RightSidebarActionRailProps): React.ReactElement {
     const { preferences } = useNavigationSurfacePlacement(props.surfaceId);
+    const railContext = React.useContext(PaneActionRailContext);
+    const presented = useLayoutPresentationActive();
+    const moreHostRef = React.useRef<HTMLElement | null>(null);
+    moreHostRef.current = railContext?.vacantMoreHost ?? null;
+    const focusBoundary = usePaneRegionFocusBoundary(
+        'rightTabs', Platform.OS === 'web' && presented && (railContext?.visible ?? true), moreHostRef,
+    );
     const customize = (resolvedActions: readonly RightSidebarRailAction[]) => {
         if (props.onOpenCustomizer) { props.onOpenCustomizer(); return; }
         const staticActions = resolvedActions.map(({ pluginCount, badge: _badge, tooltipContent: _tooltip, renderBadgeSignal: _signal, ...action }) => ({ ...action,
@@ -275,7 +285,7 @@ export function RightSidebarActionRail(props: RightSidebarActionRailProps): Reac
         }), { tag: 'RightSidebarActionRail.customize' });
     };
     return <PluginContextualResourceStoreProvider><PluginCountActions actions={props.actions} preferences={preferences}>
-        {actions => <RightSidebarActionRailView {...props} actions={actions} preferences={preferences} onCustomize={customize} />}
+        {actions => <RightSidebarActionRailView {...props} actions={actions} preferences={preferences} onCustomize={customize} focusBoundary={focusBoundary} />}
     </PluginCountActions></PluginContextualResourceStoreProvider>;
 }
 
@@ -387,7 +397,9 @@ function useRailCellPresence(catalog: readonly RightSidebarRailAction[], shown: 
 /** Controlled controls reused by the live rail and its static customization preview. */
 export function RightSidebarActionRailView(props: RightSidebarActionRailProps & Readonly<{
     preferences: NavigationPlacementPreferences; onCustomize: (actions: readonly RightSidebarRailAction[]) => void;
+    focusBoundary?: ReturnType<typeof usePaneRegionFocusBoundary>;
 }>): React.ReactElement {
+    const railRef = useVerticalRailNavigation(props.focusBoundary?.ref);
     const prefix = props.testIDPrefix ?? 'right-sidebar-action-rail';
     // The rail mirrors with its column (Editor first puts it at the window's left edge).
     const railContext = React.useContext(PaneActionRailContext);
@@ -442,12 +454,15 @@ export function RightSidebarActionRailView(props: RightSidebarActionRailProps & 
     return (
         <View
             testID={props.testID ?? 'right-sidebar-action-rail'}
+            ref={railRef}
+            onFocus={props.focusBoundary?.onFocus}
             accessibilityRole="toolbar"
             accessibilityLabel={t('common.actions')}
             style={styles.rail}
             // A vacant rail's hidden column reports no height; its last one stands until it returns.
             onLayout={(event) => { const next = event.nativeEvent.layout.height; if (next > 0) setHeight(next); }}
-            {...(Platform.OS === 'web' ? { onContextMenu: (event: { preventDefault(): void }) => { event.preventDefault(); customize(); } } : {})}
+            {...(Platform.OS === 'web' ? { onFocusCapture: props.focusBoundary?.onFocusCapture,
+                onContextMenu: (event: { preventDefault(): void }) => { event.preventDefault(); customize(); } } : {})}
         >
             <View style={[styles.actions, onCanvas ? styles.actionsOnCanvas : null]}>
             {/* On the canvas the rail paints nothing of its own: it stands on the canvas the app rail stands on. */}

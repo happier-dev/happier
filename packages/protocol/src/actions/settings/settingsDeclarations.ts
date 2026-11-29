@@ -10,7 +10,7 @@ import { getFeatureAliases, isFeatureId } from '../../features/catalog.js';
 import type { SettingNumberDisplayV1 } from './settingNumberDisplay.js';
 import { lazyActionSpecArray, memoizeActionSpecValue } from '../lazyActionSpecValue.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
-import { readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from './keyboardCommandMetadata.js';
+import { readAppDestinationKeyboardCommandId, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from './keyboardCommandMetadata.js';
 
 export type PortableSettingStorageV1 = Readonly<{
   scope: 'account' | 'local' | 'home' | 'team' | 'project';
@@ -74,11 +74,12 @@ export function readBuiltInSettingDeclarationV1(anchor: unknown): PortableSettin
   const prefix = 'keyboard.action:';
   const commandId = anchor.slice('keyboard.'.length);
   const savedWorkflowId = readSavedWorkflowKeyboardCommandId(commandId);
+  const appDestinationId = readAppDestinationKeyboardCommandId(commandId);
   const catalogAction = readCatalogActionKeyboardCommandMetadata(commandId);
-  if (!catalogAction && savedWorkflowId === null && (!anchor.startsWith(prefix) || !parseQualifiedPluginActionId(anchor.slice(prefix.length)))) return null;
+  if (!catalogAction && savedWorkflowId === null && appDestinationId === null && (!anchor.startsWith(prefix) || !parseQualifiedPluginActionId(anchor.slice(prefix.length)))) return null;
   // Shortcuts are personal preferences. Execution stays with their existing Action and Workflow owners.
   return { anchor, pageId: 'keyboard', sectionId: 'keyboard.commands.general',
-    titleKey: 'settingsKeyboard.groupApp', title: catalogAction?.title ?? savedWorkflowId ?? anchor.slice(prefix.length), sectionTitleKey: 'settingsKeyboard.groupApp',
+    titleKey: 'settingsKeyboard.groupApp', title: catalogAction?.title ?? savedWorkflowId ?? appDestinationId ?? anchor.slice(prefix.length), sectionTitleKey: 'settingsKeyboard.groupApp',
     storage: { scope: 'account', kind: 'owner', access: 'read_write', owner: 'commandStorage', options: [commandId] },
     targetKinds: [], sensitive: false };
 }

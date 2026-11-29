@@ -1,15 +1,16 @@
 import type { KeyboardCommand, KeyboardCommandId, KeyboardCommandSettingsTitleKey, KeybindingRule } from './types';
 import { DERIVED_KEYBOARD_COMMAND_METADATA, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
+import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readAppDestinationKeyboardCommand } from './appDestinationCommands';
+import { RIGHT_SIDEBAR_DESTINATION_METADATA } from '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata';
 
 /** Session panel commands share their destination and title across Settings, palette and tab controls. */
-export const sessionPanelKeyboardCommands = [
-    { id: 'session.panel.git.open', tabId: 'git', settingsTitleKey: 'session.rightPanel.tabs.git' },
-    { id: 'session.panel.review.open', tabId: 'review', settingsTitleKey: 'files.toolbar.review' },
-    { id: 'session.panel.files.open', tabId: 'files', settingsTitleKey: 'common.files' },
-    { id: 'session.panel.navigation.open', tabId: 'navigation', settingsTitleKey: 'session.transcriptNavigation.title' },
-    { id: 'session.panel.agents.open', tabId: 'agents', settingsTitleKey: 'sessionWork.title' },
-] as const satisfies readonly (Pick<KeyboardCommand, 'id' | 'settingsTitleKey'> & { tabId: string })[];
+export const sessionPanelKeyboardCommands = RIGHT_SIDEBAR_DESTINATION_METADATA.map(tab => ({
+    id: `session.panel.${tab.id}.open` as const,
+    tabId: tab.id,
+    settingsTitleKey: tab.titleKey,
+}));
 
 /** Focus-owned triage commands share discovery between Keyboard settings and Search. */
 export const triageKeyboardCommands: readonly KeyboardCommand[] = [
@@ -37,6 +38,12 @@ export const triageKeyboardCommands: readonly KeyboardCommand[] = [
 ];
 
 export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
+    ...PANE_FOCUS_KEYBOARD_COMMAND_METADATA.map(({ id, titleKey }): KeyboardCommand => ({
+        id,
+        settingsTitleKey: titleKey,
+        allowInEditable: true,
+        nativeConsumable: true,
+    })),
     { id: 'project.script.pick', settingsTitleKey: 'settingsKeyboard.runScript', allowInEditable: true, nativeConsumable: true },
     { id: 'project.script.runLast', settingsTitleKey: 'settingsKeyboard.runLastScript', allowInEditable: true, nativeConsumable: true },
     ...triageKeyboardCommands,
@@ -911,6 +918,8 @@ const keyboardCommandsById: ReadonlyMap<string, KeyboardCommand> = new Map(defau
 export function getKeyboardCommand(commandId: string): KeyboardCommand | undefined {
     const command = keyboardCommandsById.get(commandId);
     if (command) return command;
+    const destinationCommand = readAppDestinationKeyboardCommand(commandId);
+    if (destinationCommand) return destinationCommand;
     const catalogAction = readCatalogActionKeyboardCommandMetadata(commandId);
     if (catalogAction) return { id: catalogAction.id, settingsTitleKey: catalogAction.titleKey,
         settingsTitle: catalogAction.title, nativeConsumable: true, allowInEditable: true };

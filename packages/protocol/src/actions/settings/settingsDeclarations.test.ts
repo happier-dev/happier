@@ -23,7 +23,8 @@ it('keeps anchor-level access and Agent safety for fields in the same Account se
 });
 
 it('declares catalog-derived keyboard shortcuts through the existing command preference owner', () => {
-  for (const commandId of ['action:review.start', 'action:session.stop', 'session.action:ui.session.rename', 'action:acme.tools/actions/run']) {
+  for (const commandId of ['action:review.start', 'action:session.stop', 'session.action:ui.session.rename', 'action:acme.tools/actions/run',
+    'session.panel.discussionDetails.open', 'panes.focus.right', 'app.destination:plugin%3Aacme.tools%3Apage']) {
     const declaration = readBuiltInSettingDeclarationV1(`keyboard.${commandId}`);
     expect(declaration).toMatchObject({ storage: { owner: 'commandStorage', options: [commandId] } });
     if (!declaration) throw new Error('Derived shortcut is not declared');
@@ -35,6 +36,9 @@ it('declares catalog-derived keyboard shortcuts through the existing command pre
 it('refuses shortcuts for catalog Actions without a UI execution surface and unknown host ids', () => {
   expect(readBuiltInSettingDeclarationV1('keyboard.action:webhooks.call')).toBeNull();
   expect(readBuiltInSettingDeclarationV1('keyboard.action:unknown.host.action')).toBeNull();
+  for (const invalid of ['app.destination:', 'app.destination:%', 'app.destination:%20tools', 'app.destination:tools%2fpage']) {
+    expect(readBuiltInSettingDeclarationV1(`keyboard.${invalid}`)).toBeNull();
+  }
 });
 
 it('lets Settings Actions configure the existing Connected Account quota summaries', () => {

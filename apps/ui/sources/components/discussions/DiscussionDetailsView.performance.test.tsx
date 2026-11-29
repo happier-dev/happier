@@ -1393,9 +1393,13 @@ it('replaces a dismissable refused Discussion post with the reviewed Workflow qu
 });
 
 it('detail-navigation.T2 demands the real Discussion companion only while open and publishes no unrelated Discussion chrome commits', async () => {
+    const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+    let command: ReturnType<typeof useKeyboardCommand>;
+    function Commands() { command = useKeyboardCommand(); return null; }
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
     const { serverId, accountLifetime, repository } = await prepareLongDiscussion();
+    vi.stubGlobal('window', new EventTarget());
     const publication: { current: ReturnType<typeof usePresentedDetailNavigationChrome> } = { current: null };
     let commits = 0;
     function Chrome() {
@@ -1410,9 +1414,9 @@ it('detail-navigation.T2 demands the real Discussion companion only while open a
         return <DiscussionPaneHost discussionId="committed-thread" scope={accountLifetime.scope} phoneSurface={surface}
             onSurfaceChange={next => { selected.push(next); setSurface(next); }} main={main} />;
     }
-    const screen = await renderScreen(<PresentedDetailNavigationProvider><AppPaneProvider>
-        <MountedDiscussion /><Chrome />
-    </AppPaneProvider></PresentedDetailNavigationProvider>);
+    const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><PresentedDetailNavigationProvider><AppPaneProvider>
+        <Commands /><MountedDiscussion /><Chrome />
+    </AppPaneProvider></PresentedDetailNavigationProvider></KeyboardShortcutProvider>);
     await vi.waitFor(() => expect(publication.current?.identity).toBe('committed-thread'));
     await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
     await flushHookEffects();
@@ -1428,13 +1432,15 @@ it('detail-navigation.T2 demands the real Discussion companion only while open a
     expect(publication.current!.readColumn('main').openNavigationCustomizer).toBeTypeOf('function');
     expect(await invokeScopeAction('shell.column.get', { column: 'main' }, undefined, read('main')))
         .toMatchObject({ tabs: ['chat'], activeTab: 'chat' });
-    await act(async () => { await invokeScopeAction('shell.column.set', { column: 'side', visible: true, tab: 'discussionParticipants' }, undefined, read('side')); });
+    await act(async () => { expect(command('session.panel.discussionParticipants.open')).toBe(true); });
+    await vi.waitFor(() => expect(selected).toEqual(['participants']));
+    expect(command('session.panel.git.open')).toBe(false);
     expect(selected).toEqual(['participants']);
     expect(screen.findHostByTestId('discussion-participants-tab')).not.toBeNull();
     expect(screen.findHostByTestId('discussion-agents-tab')).toBeNull();
     expect(screen.root.findByType(AgentInput)).toBe(input);
-    await act(async () => { await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'chat' }, undefined, read('main')); });
-    expect(selected).toEqual(['participants', 'chat']);
+    await act(async () => { expect(command('session.panel.chat.open')).toBe(true); });
+    await vi.waitFor(() => expect(selected).toEqual(['participants', 'chat']));
     expect(screen.findHostByTestId('discussion-participants-tab')).toBeNull();
     expect(screen.root.findByType(AgentInput)).toBe(input);
     expect(homes.requestsFor('/v1/discussions/committed-thread/participants')).toHaveLength(rosterReads);

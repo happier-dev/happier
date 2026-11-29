@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
-import { HappierTabs, type HappierTabDescriptor } from '../presentation/navigation/Tabs.js';
+import { HappierTabs, resolveHappierTabKeySelection, type HappierTabDescriptor } from '../presentation/navigation/Tabs.js';
 import { Tabs, Text, useTabPanelActivity } from './index.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 
@@ -21,6 +21,20 @@ beforeEach(() => { vi.stubGlobal('requestAnimationFrame', undefined); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('controlled Tabs', () => {
+  it('moves vertical rails with Up/Down independent of RTL and skips disabled destinations', () => {
+    const tabs = [{}, { disabled: true }, {}];
+    const select = (key: string, currentIndex: number, rtl = false) => resolveHappierTabKeySelection({
+      tabs, key, currentIndex, rtl, orientation: 'vertical',
+    });
+    expect(select('ArrowDown', 0)).toBe(2);
+    expect(select('ArrowUp', 0, true)).toBe(2);
+    expect(select('ArrowDown', 2, true)).toBe(0);
+    expect(select('Home', 2)).toBe(0);
+    expect(select('End', 0)).toBe(2);
+    expect(select('ArrowRight', 0)).toBeNull();
+    expect(resolveHappierTabKeySelection({ tabs, key: 'ArrowRight', currentIndex: 0, rtl: false })).toBe(2);
+    expect(resolveHappierTabKeySelection({ tabs, key: 'ArrowDown', currentIndex: 0, rtl: false })).toBeNull();
+  });
   it('includes a text-only active panel in tab order and yields to asynchronously arriving controls', async () => {
     let showControl: (value: boolean) => void = () => {};
     function Body() {

@@ -14,5 +14,5 @@ export const ProjectGitActionRailBadge = React.memo((props: Readonly<{ scope: Wo
 
 // The tooltip mounts on hover/focus and reads the same scoped cached summary.
 export function ProjectGitActionRailTooltip(props: Readonly<{ scope: WorkspaceScopeBase }>) {
-    return <GitActionRailTooltip scmStatus={useWorkspaceScmStatus(props.scope)} />;
+    return <GitActionRailTooltip scmStatus={useWorkspaceScmStatus(props.scope)} shortcutCommandId="session.panel.git.open" />;
 }

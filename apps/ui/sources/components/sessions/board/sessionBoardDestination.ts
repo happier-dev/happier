@@ -1,4 +1,5 @@
 import type { IconName } from '@/components/ui/icons/Icon';
+import { RIGHT_SIDEBAR_DESTINATION_METADATA } from '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata';
 
 /**
  * The ONE Board destination descriptor.
@@ -18,7 +19,7 @@ export const SESSION_BOARD_DESTINATION = Object.freeze({
     id: 'board' as const,
     icon: 'squares-four' as IconName,
     /** Resolved through `t(...)` by each entry point so copy stays localized. */
-    labelKey: 'sessionBoard.title' as const,
+    labelKey: RIGHT_SIDEBAR_DESTINATION_METADATA.find(destination => destination.id === 'board')!.titleKey,
     /** The canonical feature decision every entry point applies. */
     featureId: 'sessions.board' as const,
 });

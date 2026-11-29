@@ -1,4 +1,4 @@
-import type { TranslationKey } from '@/text';
+import { RIGHT_SIDEBAR_DESTINATION_METADATA } from '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata';
 import type { PluginUiDestinationPlacementV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginSurfaceDestinationBadge, PluginSurfaceDestinationCounts } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
@@ -11,32 +11,7 @@ import type { NavigationDefaultPlacement, NavigationPlacement } from '@/sync/dom
 export type RightSidebarScope = 'session' | 'project' | 'app' | 'discussion';
 export type RightSidebarPresentation = 'desktop' | 'mobile';
 
-export type RightSidebarBuiltInTabId =
-    | 'chat'
-    | 'tabs'
-    | 'companion'
-    | 'review'
-    | 'computer'
-    | 'info'
-    | 'git'
-    | 'files'
-    | 'problems'
-    | 'references'
-    | 'scripts'
-    | 'navigation'
-    | 'agents'
-    | 'automations'
-    | 'connections'
-    | 'collaboration'
-    | 'skills'
-    | 'board'
-    | 'terminal'
-    | 'browser'
-    | 'services'
-    | 'widgets'
-    | 'discussionParticipants'
-    | 'discussionAgents'
-    | 'discussionDetails';
+export type RightSidebarBuiltInTabId = (typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['id'];
 
 export type RightSidebarMobileSurface = 'chat' | 'tabs' | 'companion' | 'agents' | 'automations' | 'connections' | 'collaboration' | 'skills' | 'participants' | 'details' | 'browse' | 'git' | 'scripts' | 'navigation' | 'board' | 'terminal' | 'browser' | 'services' | 'plugin';
 
@@ -80,7 +55,7 @@ export type RightSidebarContentFacts = Readonly<{
 export type RightSidebarBuiltinTabDefinition = RightSidebarTabBase & Readonly<{
     id: RightSidebarBuiltInTabId;
     owner: 'builtin';
-    labelKey: TranslationKey;
+    labelKey: (typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['titleKey'];
     railGroup: RightSidebarRailGroup;
     /** The full Project page showing this same domain, if the domain has a page. */
     projectPage?: ProjectPageV1;
@@ -143,26 +118,25 @@ export type RightSidebarAvailabilityInput = Readonly<{
     codeIntelligenceAvailable?: boolean;
 }>;
 
-export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefinition[] = [
-    { id: 'skills', owner: 'builtin', railGroup: 'session', labelKey: 'capabilities.skills.title', icon: 'lightbulb', order: 9,
+export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefinition[] = ([
+    { id: 'skills', owner: 'builtin', railGroup: 'session', icon: 'lightbulb', order: 9,
         scopes: ['session'], defaultPlacement: 'overflow', mobileSurfaces: { session: 'skills' },
         navigation: { kind: 'companion', companion: 'skills' }, phonePlacement: 'more' },
-    { id: 'chat', owner: 'builtin', railGroup: 'session', labelKey: 'phoneNav.rail.chatPane', icon: 'chat-circle', order: -3,
+    { id: 'chat', owner: 'builtin', railGroup: 'session', icon: 'chat-circle', order: -3,
         scopes: ['session', 'discussion'], defaultPlacement: 'hidden', mobileSurfaces: { session: 'chat', discussion: 'chat' },
         navigation: { kind: 'page', page: 'chat', desktop: 'tabs' }, phonePlacement: 'bar', phoneOrder: 0 },
-    { id: 'tabs', owner: 'builtin', railGroup: 'code', labelKey: 'phoneNav.bar.openFiles', icon: 'files', order: -2,
+    { id: 'tabs', owner: 'builtin', railGroup: 'code', icon: 'files', order: -2,
         scopes: ['session'], defaultPlacement: 'hidden', mobileSurfaces: { session: 'tabs' },
         navigation: { kind: 'page', page: 'tabs', desktop: 'none' }, phonePlacement: 'more', phoneOrder: 3 },
-    { id: 'companion', owner: 'builtin', railGroup: 'session', labelKey: 'sessionBoard.companion.title', icon: 'stack-simple', order: -1,
+    { id: 'companion', owner: 'builtin', railGroup: 'session', icon: 'stack-simple', order: -1,
         scopes: ['session'], defaultPlacement: 'hidden', mobileSurfaces: { session: 'companion' },
         navigation: { kind: 'companion', companion: 'companion' }, phonePlacement: 'bar', phoneOrder: 4 },
-    { id: 'review', owner: 'builtin', railGroup: 'code', labelKey: 'files.toolbar.review', icon: 'file-diff', order: 11,
+    { id: 'review', owner: 'builtin', railGroup: 'code', icon: 'file-diff', order: 11,
         scopes: ['session'], defaultPlacement: 'overflow', phonePlacement: 'none' },
-    { id: 'computer', owner: 'builtin', railGroup: 'machine', labelKey: 'computerUse.presentation.sourceComputer', icon: 'desktop', order: 70,
+    { id: 'computer', owner: 'builtin', railGroup: 'machine', icon: 'desktop', order: 70,
         scopes: ['session'], defaultPlacement: 'overflow', phonePlacement: 'none' },
     {
-        id: 'info', owner: 'builtin', railGroup: 'session', labelKey: 'common.info',
-        icon: 'info', order: 4, scopes: ['session'], defaultPlacement: 'pinned',
+        id: 'info', owner: 'builtin', railGroup: 'session', icon: 'info', order: 4, scopes: ['session'], defaultPlacement: 'pinned',
         allowedPlacements: ['pinned', 'overflow'],
     },
     // A Discussion page's rail (lab T2-A participants panel, owner 2026-10-23): the people who read and post,
@@ -173,7 +147,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         defaultPlacement: 'pinned',
         owner: 'builtin',
         railGroup: 'session',
-        labelKey: 'session.collaboration.discussion.participants.title',
         icon: 'users',
         order: 1,
         scopes: ['discussion'],
@@ -186,7 +159,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         defaultPlacement: 'pinned',
         owner: 'builtin',
         railGroup: 'session',
-        labelKey: 'session.collaboration.discussion.participants.agentsGroup',
         icon: 'robot',
         order: 2,
         scopes: ['discussion'],
@@ -199,7 +171,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         defaultPlacement: 'pinned',
         owner: 'builtin',
         railGroup: 'session',
-        labelKey: 'common.details',
         icon: 'sliders-horizontal',
         order: 3,
         scopes: ['discussion'],
@@ -212,7 +183,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         projectPage: 'changes',
         owner: 'builtin',
         railGroup: 'code',
-        labelKey: 'session.rightPanel.tabs.git',
         icon: 'git-branch',
         order: 10,
         scopes: ['session', 'project'],
@@ -228,7 +198,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         projectPage: 'code',
         owner: 'builtin',
         railGroup: 'code',
-        labelKey: 'common.files',
         icon: 'folder',
         order: 20,
         scopes: ['session', 'project'],
@@ -244,7 +213,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         readContent: facts => facts.problems,
         owner: 'builtin',
         railGroup: 'code',
-        labelKey: 'files.pane.intelligence.problemsTitle',
         icon: 'warning-circle',
         order: 22,
         scopes: ['session', 'project'],
@@ -257,7 +225,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         readContent: facts => facts.references,
         owner: 'builtin',
         railGroup: 'code',
-        labelKey: 'files.pane.intelligence.referencesTitle',
         icon: 'list',
         order: 23,
         scopes: ['session', 'project'],
@@ -271,7 +238,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         projectPage: 'scripts',
         owner: 'builtin',
         railGroup: 'code',
-        labelKey: 'projects.pages.scripts',
         icon: 'terminal',
         order: 25,
         scopes: ['project', 'session'],
@@ -287,7 +253,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         projectPage: 'overview',
         owner: 'builtin',
         railGroup: 'code',
-        labelKey: 'widgetAdd.areaProjectTitle',
         icon: 'squares-four',
         order: 27,
         scopes: ['project'],
@@ -298,7 +263,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         defaultPlacement: 'pinned',
         owner: 'builtin',
         railGroup: 'session',
-        labelKey: 'sessionWork.title',
         icon: 'tree-structure',
         order: 5,
         scopes: ['session'],
@@ -311,7 +275,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         defaultPlacement: 'pinned',
         owner: 'builtin',
         railGroup: 'session',
-        labelKey: 'session.collaboration.title',
         icon: 'users',
         order: 6,
         scopes: ['session'],
@@ -320,14 +283,12 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         mobileSurfaces: { session: 'collaboration' },
     },
     {
-        id: 'automations', owner: 'builtin', railGroup: 'session', labelKey: 'sessionWork.comingUp.automations',
-        icon: 'calendar', order: 5.5, scopes: ['session'], defaultPlacement: 'pinned',
+        id: 'automations', owner: 'builtin', railGroup: 'session', icon: 'calendar', order: 5.5, scopes: ['session'], defaultPlacement: 'pinned',
         mobileSurfaces: { session: 'automations' },
         available: input => input.sessionAutomationsAvailable === true,
     },
     {
-        id: 'connections', owner: 'builtin', railGroup: 'session', labelKey: 'sessionWork.connections.title',
-        icon: 'path', order: 6.5, scopes: ['session'], defaultPlacement: 'pinned',
+        id: 'connections', owner: 'builtin', railGroup: 'session', icon: 'path', order: 6.5, scopes: ['session'], defaultPlacement: 'pinned',
         mobileSurfaces: { session: 'connections' },
     },
     {
@@ -335,7 +296,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         defaultPlacement: 'overflow',
         owner: 'builtin',
         railGroup: 'session',
-        labelKey: 'session.transcriptNavigation.title',
         icon: 'list',
         order: 7,
         scopes: ['session'],
@@ -354,7 +314,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         readContent: facts => facts.boardItems,
         owner: 'builtin',
         railGroup: 'session',
-        labelKey: SESSION_BOARD_DESTINATION.labelKey,
         icon: SESSION_BOARD_DESTINATION.icon,
         order: 8,
         scopes: ['session'],
@@ -368,7 +327,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         defaultPlacement: 'pinned',
         owner: 'builtin',
         railGroup: 'machine',
-        labelKey: 'settings.terminal',
         icon: 'terminal',
         order: 40,
         scopes: ['session', 'project'],
@@ -384,7 +342,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         defaultPlacement: 'overflow',
         owner: 'builtin',
         railGroup: 'machine',
-        labelKey: 'browserSurface.title',
         icon: 'globe',
         order: 50,
         scopes: ['session', 'project'],
@@ -403,7 +360,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         projectPage: 'services',
         owner: 'builtin',
         railGroup: 'machine',
-        labelKey: 'localServices.inventory.title',
         icon: 'hard-drives',
         order: 60,
         scopes: ['session', 'project'],
@@ -412,4 +368,6 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
             project: 'services',
         },
     },
-];
+] satisfies readonly Omit<RightSidebarBuiltinTabDefinition, 'labelKey'>[]).map(tab => ({
+    ...tab, labelKey: RIGHT_SIDEBAR_DESTINATION_METADATA.find(destination => destination.id === tab.id)!.titleKey,
+}));

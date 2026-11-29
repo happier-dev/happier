@@ -9,12 +9,12 @@ export const paneRegionLabels = {
 } as const satisfies Pick<Record<SupportedLanguage, Readonly<Record<'rail' | 'navigation' | 'right' | 'details' | 'main' | 'bottom', string>>>, 'en'>;
 
 export type PaneKeyboardCopy = Readonly<{
-  commands: Readonly<{ shellColumnToggle: string; panesMainToggle: string; panesSideToggle: string; panesArrangementToggle: string; panesRegionNext: string; panesRegionPrevious: string }>;
+  commands: Readonly<{ shellColumnToggle: string; panesMainToggle: string; panesSideToggle: string; panesArrangementToggle: string; panesRegionNext: string; panesRegionPrevious: string; panesFocusRail: string; panesFocusNavigation: string; panesFocusRight: string; panesFocusMain: string }>;
   groups: Readonly<{ panes: string; terminal: string; search: string; review: string; files: string; code: string }>;
   desktop: string;
   browser: string;
 }>;
 
 export const paneKeyboardTranslations = {
-  en: { commands: { shellColumnToggle: 'Show or hide navigation', panesMainToggle: 'Show or hide main column', panesSideToggle: 'Show or hide side panel', panesArrangementToggle: 'Switch pane arrangement', panesRegionNext: 'Focus next region', panesRegionPrevious: 'Focus previous region' }, groups: { panes: 'Panes', terminal: 'Terminal', search: 'Search', review: 'Review', files: 'Files and editor', code: 'Code intelligence' }, desktop: 'Desktop app', browser: 'Browser' },
+  en: { commands: { panesFocusRail: 'Focus left rail', panesFocusNavigation: 'Focus session list', panesFocusRight: 'Focus right panel tabs', panesFocusMain: 'Focus main content', shellColumnToggle: 'Show or hide navigation', panesMainToggle: 'Show or hide main column', panesSideToggle: 'Show or hide side panel', panesArrangementToggle: 'Switch pane arrangement', panesRegionNext: 'Focus next region', panesRegionPrevious: 'Focus previous region' }, groups: { panes: 'Panes', terminal: 'Terminal', search: 'Search', review: 'Review', files: 'Files and editor', code: 'Code intelligence' }, desktop: 'Desktop app', browser: 'Browser' },
 } as const satisfies Pick<Record<SupportedLanguage, PaneKeyboardCopy>, 'en'>;

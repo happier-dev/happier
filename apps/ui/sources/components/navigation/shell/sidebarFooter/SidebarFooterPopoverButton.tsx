@@ -8,6 +8,7 @@ import { FloatingOverlay, type FloatingOverlayScrollProps } from '@/components/u
 import { Popover } from '@/components/ui/popover';
 import { useHoverPreviewPopover } from '@/components/ui/popover/useHoverPreviewPopover';
 import { readPressFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
+import type { KeyboardCommandId } from '@/keyboard/types';
 
 import {
     SIDEBAR_FOOTER_GAP_PX,
@@ -44,6 +45,7 @@ export function SidebarFooterPopoverButton(props: Readonly<{
     label: string;
     hoverPreview?: boolean;
     destination?: SidebarFooterDestination;
+    shortcutCommandId?: KeyboardCommandId;
     onLongPress?: () => void;
     /** Where the popover opens: above a footer icon, or beside a rail icon. */
     placement?: 'top' | 'right';
@@ -115,6 +117,7 @@ export function SidebarFooterPopoverButton(props: Readonly<{
     return (
         <View ref={anchorRef} collapsable={false} style={styles.anchor} {...hoverProps}>
             {props.renderTrigger ? props.renderTrigger({ onPress, open: mode !== 'closed', destinationHref }) : <IconButton
+                shortcutCommandId={props.shortcutCommandId}
                 testID={props.testID}
                 variant="plain"
                 size={props.buttonSizePx ?? SIDEBAR_FOOTER_ICON_BUTTON_SIZE_PX}
@@ -122,6 +125,7 @@ export function SidebarFooterPopoverButton(props: Readonly<{
                 interactiveTargetEdgesPx={props.interactiveTargetEdgesPx}
                 accessibilityLabel={props.label}
                 accessibilityRole={destinationHref ? 'link' : undefined}
+                current={destinationHref && props.selected === true ? 'page' : undefined}
                 // A previewing button needs no tooltip: resting on it shows the popover itself.
                 tooltip={hoverPreview ? undefined : props.label}
                 tooltipHidden={mode !== 'closed'}

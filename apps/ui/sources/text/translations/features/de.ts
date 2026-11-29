@@ -2524,7 +2524,7 @@ const paneRegionLabels = {
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<Record<'rail' | 'navigation' | 'right' | 'details' | 'main' | 'bottom', string>>>, "de">;
 
 const paneKeyboardTranslations = {
-  "de": { commands: { shellColumnToggle: 'Navigation ein- oder ausblenden', panesMainToggle: 'Hauptspalte ein- oder ausblenden', panesSideToggle: 'Seitenbereich ein- oder ausblenden', panesArrangementToggle: 'Bereichsanordnung wechseln', panesRegionNext: 'Nächsten Bereich fokussieren', panesRegionPrevious: 'Vorherigen Bereich fokussieren' }, groups: { panes: 'Bereiche', terminal: 'Terminal', search: 'Suche', review: 'Überprüfung', files: 'Dateien und Editor', code: 'Codeanalyse' }, desktop: 'Desktop-App', browser: 'Browser' },
+  "de": { commands: { panesFocusRail: 'Linke Navigation fokussieren', panesFocusNavigation: 'Sitzungsliste fokussieren', panesFocusRight: 'Rechte Panel-Tabs fokussieren', panesFocusMain: 'Hauptinhalt fokussieren', shellColumnToggle: 'Navigation ein- oder ausblenden', panesMainToggle: 'Hauptspalte ein- oder ausblenden', panesSideToggle: 'Seitenbereich ein- oder ausblenden', panesArrangementToggle: 'Bereichsanordnung wechseln', panesRegionNext: 'Nächsten Bereich fokussieren', panesRegionPrevious: 'Vorherigen Bereich fokussieren' }, groups: { panes: 'Bereiche', terminal: 'Terminal', search: 'Suche', review: 'Überprüfung', files: 'Dateien und Editor', code: 'Codeanalyse' }, desktop: 'Desktop-App', browser: 'Browser' },
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Shared_paneKeyboardTranslations.PaneKeyboardCopy>, "de">;
 
 return { paneArrangementTranslations, paneRegionLabels, paneKeyboardTranslations };

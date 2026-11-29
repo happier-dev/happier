@@ -54,7 +54,8 @@ import type { RightSidebarPluginTabDefinition } from '@/components/appShell/righ
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
-import type { KeyboardCommandId } from '@/keyboard/types';
+import type { KeyboardCommand, KeyboardCommandId } from '@/keyboard/types';
+import { appDestinationKeyboardCommandId } from '@/keyboard/appDestinationCommands';
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { getStorage, selectSessionDisplayNameSource, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { t, tLoose, type TranslationKeyNoParams } from '@/text';
@@ -168,6 +169,8 @@ export type CompactAppDestinationVisibility = 'visible' | 'hidden';
 
 type CompactAppDestinationCommon = Readonly<{
     title: string;
+    /** The same destination command is used by controls, Settings and Search. */
+    shortcut?: KeyboardCommandId;
     icon: IconName;
     order: number;
     placement: AppDestinationPlacement;
@@ -202,8 +205,6 @@ export type CompactAppBuiltinDestination = CompactAppDestinationCommon & Readonl
      * rdMach-fUpdp/fActp).
      */
     mainScreenRoutePaths?: readonly string[];
-    /** The keyboard command that also opens it, shown beside its title. */
-    shortcut?: KeyboardCommandId;
     /** A live count the rail marks on its icon, read only by that badge's own leaf. */
     signal?: CompactAppDestinationSignal;
     /** Offered by the command palette before anything is typed. */
@@ -521,7 +522,7 @@ export function resolveCompactAppDestinations(input: Readonly<{
             ...(row.column === undefined ? {} : { column: row.column }),
             ...(row.currentRoutePatterns === undefined ? {} : { currentRoutePatterns: row.currentRoutePatterns }),
             ...(row.mainScreenRoutePaths === undefined ? {} : { mainScreenRoutePaths: row.mainScreenRoutePaths }),
-            ...(row.shortcut === undefined ? {} : { shortcut: row.shortcut }),
+            shortcut: appDestinationKeyboardCommandId(row),
             ...(row.signal === undefined ? {} : { signal: row.signal }),
             ...(row.suggested === undefined ? {} : { suggested: row.suggested }),
             ...(row.railControl === undefined ? {} : { railControl: row.railControl }),
@@ -538,6 +539,7 @@ export function resolveCompactAppDestinations(input: Readonly<{
             kind: 'plugin',
             container: 'appPage',
             id: page.id,
+            shortcut: appDestinationKeyboardCommandId(page),
             destination: Object.freeze({ pluginId: page.pluginId, localId: page.localId }),
             title: page.label,
             icon: page.icon,
@@ -573,6 +575,7 @@ export function resolveCompactAppDestinations(input: Readonly<{
             kind: 'plugin',
             container: 'rightSidebarTab',
             id: `rightSidebarTab:${tab.id}`,
+            shortcut: appDestinationKeyboardCommandId({ id: `rightSidebarTab:${tab.id}` }),
             destination,
             title: tab.label,
             icon: tab.icon,
@@ -603,6 +606,21 @@ export function resolveCompactAppDestinations(input: Readonly<{
         reconcilePluginUiProjectionValue(previousById.get(destination.id), Object.freeze({ ...destination, order })));
     return input.baseline && input.baseline.length === ordered.length && ordered.every((row, index) => row === input.baseline?.[index])
         ? input.baseline : Object.freeze(ordered);
+}
+
+/** Include feature-unavailable builtins in assignment without changing navigation discovery. */
+export function readAppDestinationKeyboardCommands(catalog: readonly CompactAppDestination[]): readonly KeyboardCommand[] {
+    const byId = new Map(catalog.map(destination => [destination.id, destination]));
+    return [
+        ...readBuiltinDestinationRows().filter(row => row.shortcut === undefined).map((row): KeyboardCommand => ({
+            id: appDestinationKeyboardCommandId(row), settingsTitleKey: 'settingsKeyboard.groupApp',
+            settingsTitle: t(row.titleKey), available: byId.get(row.id)?.availability === 'available', nativeConsumable: true,
+        })),
+        ...catalog.filter(destination => destination.kind === 'plugin').map((destination): KeyboardCommand => ({
+            id: appDestinationKeyboardCommandId(destination), settingsTitleKey: 'settingsKeyboard.groupApp',
+            settingsTitle: destination.title, available: destination.availability === 'available', nativeConsumable: true,
+        })),
+    ];
 }
 
 export type CompactAppDestinationSources = Pick<AppShellPluginUiDeclarationSources, 'projection' | 'accountLifetime' | 'ready'> & Readonly<{

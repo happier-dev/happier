@@ -22,8 +22,16 @@ export function readCatalogActionKeyboardCommandMetadata(commandId: string): Rea
 
 /** Shortcut preferences retain only an exact saved definition identity, never recipe inputs or consent. */
 export function readSavedWorkflowKeyboardCommandId(commandId: string): string | null {
-    if (!commandId.startsWith('workflow:')) return null;
-    const encoded = commandId.slice('workflow:'.length);
+    return readEncodedKeyboardCommandIdentity(commandId, 'workflow:');
+}
+
+export function readAppDestinationKeyboardCommandId(commandId: string): string | null {
+    return readEncodedKeyboardCommandIdentity(commandId, 'app.destination:');
+}
+
+function readEncodedKeyboardCommandIdentity(commandId: string, prefix: string): string | null {
+    if (!commandId.startsWith(prefix)) return null;
+    const encoded = commandId.slice(prefix.length);
     try {
         const id = decodeURIComponent(encoded);
         return id.length > 0 && id.trim() === id && encodeURIComponent(id) === encoded ? id : null;

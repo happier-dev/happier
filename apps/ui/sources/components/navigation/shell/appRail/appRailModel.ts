@@ -175,7 +175,7 @@ export function buildAppRailEntries(catalog: readonly CompactAppDestination[], o
         account,
         footerDestinations: {
             // Usage is a shortcut into Settings and shares its selection identity.
-            'app-rail-usage': settings && { ...settings, routePath: SETTINGS_ROUTES.usage },
+            'app-rail-usage': settings && { ...settings, routePath: SETTINGS_ROUTES.usage, shortcut: undefined },
             'app-rail-machines': catalog.find(entry => entry.id === 'machines' && isRailControlDestination(entry)),
         },
         bots: (options?.botHomes ?? []).flatMap(home => home.organization.railPinnedSessionIds.flatMap<AppRailBotSlot>(sessionId => {

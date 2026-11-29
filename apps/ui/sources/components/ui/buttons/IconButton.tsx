@@ -178,6 +178,8 @@ export function IconButton(props: Readonly<{
     busy?: boolean;
     /** Whether this toggle-style action is currently selected. */
     selected?: boolean;
+    /** The destination this link currently presents, using the shared pressable semantic. */
+    current?: HappierPressableProps['current'];
     /** Disable the resting selection fill when the caller supplies another selection marker. */
     selectedBackground?: boolean;
     /** Opt into a concrete toggle semantic such as checkbox or switch. */
@@ -332,6 +334,7 @@ export function IconButton(props: Readonly<{
             onDisabledPress={props.onDisabledPress ?? (disabledReason ? revealReason : undefined)}
             busy={props.busy}
             selected={props.selected}
+            current={props.current}
             checked={props.checked}
             expanded={props.expanded}
             hasPopup={props.hasPopup}

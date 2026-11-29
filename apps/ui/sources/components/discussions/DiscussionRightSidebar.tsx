@@ -9,6 +9,8 @@ import { AppPaneScopeHost } from '@/components/appShell/panes/AppPaneScopeHost';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
+import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
+import { useRightSidebarKeyboardCommands } from '@/components/appShell/rightSidebar/useRightSidebarKeyboardCommands';
 import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/workspace/DetailsSplitWorkspace';
 import { DetailsSurfaceHost } from '@/components/appShell/panes/details/surfaces/DetailsSurfaceHost';
 import { createDetailsSurfacePaneCallbacks } from '@/components/appShell/panes/details/surfaces/detailsSurfaceRegistry';
@@ -120,6 +122,7 @@ function DiscussionRightSidebarActionRail(props: Readonly<{ scopeId: string }>):
         actions={tabs.map((tab) => ({
             id: tab.id,
             label: getRightSidebarTabLabel(tab),
+            shortcutCommandId: sessionPanelKeyboardCommands.find(command => command.tabId === tab.id)?.id,
             icon: tab.icon,
             defaultPlacement: tab.defaultPlacement,
             allowedPlacements: tab.allowedPlacements,
@@ -168,6 +171,9 @@ export function DiscussionPaneHost(props: Readonly<{
             else if (column === 'side') { if (visible) pane.openRight(); else pane.closeRight(); }
         },
     });
+    const execute = useMountedScopeActionCommand(navigation.scope);
+    const selectKeyboardTab = React.useCallback((id: string) => selectDiscussionNavigationItem(execute, navigation, id), [execute, navigation]);
+    useRightSidebarKeyboardCommands(navigation.items, selectKeyboardTab, phone || props.paneEnabled !== false);
     const adapters = React.useMemo(() => {
         const render = ({ scopeId }: Readonly<{ scopeId: string }>) => <DiscussionNavigationContext.Provider value={navigation}>
             <DiscussionRightSidebar scopeId={scopeId} store={store} /></DiscussionNavigationContext.Provider>;

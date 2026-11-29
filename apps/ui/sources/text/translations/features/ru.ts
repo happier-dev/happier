@@ -2516,7 +2516,7 @@ const paneRegionLabels = {
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<Record<'rail' | 'navigation' | 'right' | 'details' | 'main' | 'bottom', string>>>, "ru">;
 
 const paneKeyboardTranslations = {
-  "ru": { commands: { shellColumnToggle: 'Показать или скрыть навигацию', panesMainToggle: 'Показать или скрыть основную колонку', panesSideToggle: 'Показать или скрыть боковую панель', panesArrangementToggle: 'Изменить расположение панелей', panesRegionNext: 'Перейти к следующей области', panesRegionPrevious: 'Перейти к предыдущей области' }, groups: { panes: 'Панели', terminal: 'Терминал', search: 'Поиск', review: 'Проверка', files: 'Файлы и редактор', code: 'Анализ кода' }, desktop: 'Приложение для компьютера', browser: 'Браузер' },
+  "ru": { commands: { panesFocusRail: 'Фокус на левой панели', panesFocusNavigation: 'Фокус на списке сессий', panesFocusRight: 'Фокус на вкладках правой панели', panesFocusMain: 'Фокус на основном содержимом', shellColumnToggle: 'Показать или скрыть навигацию', panesMainToggle: 'Показать или скрыть основную колонку', panesSideToggle: 'Показать или скрыть боковую панель', panesArrangementToggle: 'Изменить расположение панелей', panesRegionNext: 'Перейти к следующей области', panesRegionPrevious: 'Перейти к предыдущей области' }, groups: { panes: 'Панели', terminal: 'Терминал', search: 'Поиск', review: 'Проверка', files: 'Файлы и редактор', code: 'Анализ кода' }, desktop: 'Приложение для компьютера', browser: 'Браузер' },
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Shared_paneKeyboardTranslations.PaneKeyboardCopy>, "ru">;
 
 return { paneArrangementTranslations, paneRegionLabels, paneKeyboardTranslations };

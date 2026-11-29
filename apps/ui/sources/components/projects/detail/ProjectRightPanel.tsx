@@ -1,4 +1,6 @@
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
+import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
+import { useRightSidebarKeyboardCommands } from '@/components/appShell/rightSidebar/useRightSidebarKeyboardCommands';
 import type { ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import { useOptionalProjectPageCatalog } from '@/components/projects/navigation/useProjectPageCatalog';
 import { ProjectGitActionRailBadge, ProjectGitActionRailTooltip } from './ProjectGitActionRailBadge';
@@ -330,6 +332,11 @@ const ProjectRightSidebarContext = React.createContext<ReturnType<typeof useProj
 
 export function ProjectRightSidebarProvider(props: React.PropsWithChildren<ProjectRightPanelProps>): React.ReactElement {
     const model = useProjectRightSidebarModel(props);
+    const executeNavigation = useMountedScopeActionCommand(model.pluginProjection.accountLifetime?.scope ?? null);
+    const selectKeyboardTab = React.useCallback((tab: string) => executeNavigation('shell.column.set',
+        { column: 'side', visible: true, tab }, { kind: 'shell.column', column: 'side',
+            read: () => readProjectRightSidebarColumn(model) }), [executeNavigation, model]);
+    useRightSidebarKeyboardCommands(model.rightPanelTabs, selectKeyboardTab);
     // The Project page and this pane each head their column with the checkout's reachability line; surfaces beneath inherit it.
     return <ProjectRightSidebarContext.Provider value={model}>
         <CheckoutReachabilityScope scope={model.workspaceScope}>{props.children}</CheckoutReachabilityScope>
@@ -360,6 +367,7 @@ export function ProjectRightSidebarRail(): React.ReactElement | null {
             actions={model.launcherTabs.map((tab) => ({
                 id: tab.id,
                 label: getRightSidebarTabLabel(tab),
+                shortcutCommandId: sessionPanelKeyboardCommands.find(command => command.tabId === tab.id)?.id,
                 icon: tab.icon,
                 group: tab.owner === 'builtin' ? tab.railGroup : 'plugins',
                 defaultPlacement: tab.defaultPlacement ?? (tab.owner === 'plugin' ? 'overflow' : undefined),

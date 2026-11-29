@@ -50,13 +50,18 @@ describe('right-sidebar catalog defaults', () => {
 });
 
 describe('right-sidebar tab placement', () => {
-  it('presents the session catalog group beside the composer only in Editor first', () => {
-    const context = { scope: 'session', browserFeatureEnabled: true, arrangement: 'editor' } as const;
-    const tabs = resolveRightSidebarTabs({ ...context, boardFeatureEnabled: true, sessionSharingAvailable: true });
-    const placements = tabs.map(tab => [tab.id, resolveRightSidebarTabPlacement(tab, context)]);
-    expect(placements.filter(([, placement]) => placement === 'main').map(([id]) => id).sort()).toEqual(['agents', 'board', 'collaboration', 'info', 'navigation']);
-    for (const input of [{ scope: 'session', browserFeatureEnabled: true, arrangement: 'session' }, { scope: 'session', browserFeatureEnabled: true, arrangement: 'editor', presentation: 'mobile' }, { scope: 'project', browserFeatureEnabled: true, arrangement: 'editor' }] as const) {
-      for (const tab of resolveRightSidebarTabs(input)) expect(resolveRightSidebarTabPlacement(tab, input)).toBe('side');
+  it('routes the transcript page back to the main column', () => {
+    expect(resolveRightSidebarTabPlacement(getRightSidebarBuiltinTab('chat'), { scope: 'session', arrangement: 'editor' })).toBe('main');
+  });
+  it('keeps pages in the main column and companions in the side column across presentations', () => {
+    for (const [context, infoColumn] of [
+      [{ scope: 'session', arrangement: 'editor' }, 'main'],
+      [{ scope: 'session', arrangement: 'session' }, 'side'],
+      [{ scope: 'session', arrangement: 'editor', presentation: 'mobile' }, 'side'],
+    ] as const) {
+      const tabs = resolveRightSidebarTabs(context);
+      expect(resolveRightSidebarTabPlacement(tabs.find(tab => tab.id === 'info')!, context)).toBe(infoColumn);
+      expect(resolveRightSidebarTabPlacement(tabs.find(tab => tab.id === 'files')!, context)).toBe('side');
     }
   });
 });

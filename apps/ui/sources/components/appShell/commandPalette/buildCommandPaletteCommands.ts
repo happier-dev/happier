@@ -458,7 +458,7 @@ export function buildCommandPaletteCommands(
         subtitle: resolveCompactAppDestinationCommandSubtitle(destination),
         icon: destination.icon,
         category: t('commandPalette.commands.navigationCategory'),
-        ...(builtin?.shortcut ? { shortcut: params.shortcutLabels?.[builtin.shortcut] } : {}),
+        ...(destination.shortcut ? { shortcut: params.shortcutLabels?.[destination.shortcut] } : {}),
         action: () => params.onActivateCompactAppDestination(destination),
       });
     }

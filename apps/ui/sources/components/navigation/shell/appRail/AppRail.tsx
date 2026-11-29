@@ -16,6 +16,7 @@ import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { SelectableRow } from '@/components/ui/lists/SelectableRow';
 import { useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
+import { useVerticalRailNavigation } from '@/components/ui/navigation/useVerticalRailNavigation';
 import { Modal } from '@/modal';
 import { resolveNavigationOverflow, resolveNavigationPlacements, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 import { describeUpdatesEntry, UpdatesPopoverButton } from '@/components/updates/UpdatesPopoverButton';
@@ -165,6 +166,7 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
     const materialColor = useHappierMaterialColorResolver();
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const { entries, activeId, onOpen: open } = props;
+    const railRef = useVerticalRailNavigation(props.focusBoundary?.ref);
     const botNeighbors = React.useMemo(() => {
         const byHome = new Map<string, AppRailBotSlot[]>();
         for (const bot of entries.bots) byHome.set(bot.serverId, [...(byHome.get(bot.serverId) ?? []), bot]);
@@ -222,7 +224,7 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
     // The rail is a dock: its popovers and its column peeks answer one hover intent.
     return (<AppRailHoverScope>
         <View testID="app-rail" style={[styles.rail, { backgroundColor: materialColor(theme.colors.background.canvas, 'transparent') }]} onLayout={onRailLayout}
-            ref={props.focusBoundary?.ref} onFocus={props.focusBoundary?.onFocus}
+            ref={railRef} onFocus={props.focusBoundary?.onFocus}
             focusable={props.focusBoundary ? true : undefined} accessibilityLabel={props.focusBoundary ? t('settingsKeyboard.paneRegions.rail') : undefined}
             {...(Platform.OS === 'web' && props.focusBoundary ? { role: 'navigation' as const, tabIndex: -1, onFocusCapture: props.focusBoundary.onFocusCapture } : null)}
             {...(Platform.OS === 'web' ? { onContextMenu: (event: { preventDefault: () => void }) => { event.preventDefault(); props.onCustomize?.(); } } : null)}
@@ -292,7 +294,7 @@ const AppRailItem = React.memo(function AppRailItem(props: Readonly<{
             // Quieted while it peeks, never removed: removing it changes the button's tree, so the button remounted
             // (and dropped focus) each time the open destination moved.
             tooltip={entry.title}
-            shortcutCommandId={entry.kind === 'builtin' ? entry.shortcut : undefined}
+            shortcutCommandId={entry.shortcut}
             tooltipHidden={peeks}
             tooltipPlacement="right"
             selected={props.active}
@@ -348,6 +350,7 @@ const AppRailInbox = React.memo(function AppRailInbox(props: Readonly<{
                 iconName={entry.icon}
                 label={entry.title}
                 destination={{ href: entry.routePath, onOpen: openPage }}
+                shortcutCommandId={entry.shortcut}
                 selected={active}
                 hoverPreview={!active}
                 onLongPress={active ? props.onCustomize : undefined}
@@ -547,6 +550,7 @@ const AppRailFooterItem = React.memo(function AppRailFooterItem(props: Readonly<
     const destination = entry ? { href: entry.routePath, onOpen: openPage } : undefined;
     if (props.item.id === 'app-rail-usage' && destination) return <AppRailUsage renderTrigger={props.renderTrigger} destination={destination} />;
     if (props.item.id === 'app-rail-machines' && destination) return <AppRailMachines renderTrigger={props.renderTrigger} destination={destination}
+        shortcutCommandId={entry?.shortcut}
         selected={props.activeId === entry?.id} />;
     if (props.item.id === 'app-rail-updates') return <AppRailUpdates renderTrigger={props.renderTrigger} />;
     if (props.item.id === 'app-rail-account') {

@@ -5,6 +5,7 @@ import type { KeyboardCommand, KeyboardCommandId } from '@/keyboard/types';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import type { TranslationKeyNoParams } from '@/text';
+import { readAppDestinationKeyboardCommand } from '@/keyboard/appDestinationCommands';
 
 import {
     KEYBOARD_SHORTCUT_COMMAND_GROUP_ORDER,
@@ -65,7 +66,7 @@ export function resolveKeyboardCommandSetting(commandId: KeyboardCommandId): Set
 export function getPluginKeyboardSettingsDeclarations(commands: readonly KeyboardCommand[] = readPluginKeyboardCommands()): readonly SettingsPageDeclaration[] {
     const settings = Object.fromEntries(commands.flatMap(command => {
         const identity = command.id.startsWith('action:') ? parseQualifiedPluginActionId(command.id.slice('action:'.length)) : null;
-        return identity || readCatalogActionKeyboardCommandMetadata(command.id) || readSavedWorkflowKeyboardCommandId(command.id) !== null ? [[command.id, { titleKey: command.settingsTitleKey, title: command.settingsTitle,
+        return identity || readCatalogActionKeyboardCommandMetadata(command.id) || readSavedWorkflowKeyboardCommandId(command.id) !== null || readAppDestinationKeyboardCommand(command.id) ? [[command.id, { titleKey: command.settingsTitleKey, title: command.settingsTitle,
             ...(identity ? { contribution: identity } : {}), storage: commandStorage(command.id) }]] : [];
     }));
     return Object.keys(settings).length ? [defineSettingsPage({ pageId: 'keyboard', sections: {

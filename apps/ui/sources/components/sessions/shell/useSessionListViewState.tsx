@@ -7,6 +7,7 @@ import {
 import * as React from 'react';
 import { SessionListOlderSessionsRow } from './SessionListOlderSessionsRow';
 import { useSessionListSurfaceDataActiveSignal } from './surface/sessionListSurfaceDataActive';
+import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
 import { readSessionLastFocusedAt, useSessionMruOrder } from '@/sync/domains/session/navigation/recentSessions';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { readSessionTurnCompletedAt } from '@/sync/domains/session/sessionLifecycleProjection';
@@ -541,6 +542,9 @@ export function useSessionListViewStateFromPaneState(
     const pathname = usePathname();
     const effectivePathname = options.pathname ?? pathname;
     const surfaceOwnership = normalizeSessionListSurfaceOwnership(options.surfaceOwnership);
+    const sessionListFocusBoundary = usePaneRegionFocusBoundary(
+        'sessionList', Platform.OS === 'web' && surfaceOwnership.interactive, undefined, 'region',
+    );
     React.useEffect(() => {
         attentionInteraction?.releaseKeyboard();
     }, [attentionInteraction, effectivePathname, pathname]);
@@ -2590,6 +2594,8 @@ export function useSessionListViewStateFromPaneState(
             ? {
                 testID: 'sessions-list-keyboard-zone',
                 tabIndex: 0,
+                ref: sessionListFocusBoundary.ref,
+                onFocusCapture: sessionListFocusBoundary.onFocusCapture,
                 ...attentionInteraction?.zoneProps,
                 onFocus: (event: Parameters<SessionListAttentionInteraction['zoneProps']['onFocus']>[0]) => {
                     attentionInteraction?.zoneProps.onFocus(event);
@@ -2611,7 +2617,7 @@ export function useSessionListViewStateFromPaneState(
                 onTouchEnd: attentionInteraction?.zoneProps.onTouchEnd,
                 onTouchCancel: attentionInteraction?.zoneProps.onTouchCancel,
             }
-    ), [attentionInteraction, handleSessionListKeyDown, sessionListSelectionStore]);
+    ), [attentionInteraction, handleSessionListKeyDown, sessionListFocusBoundary.onFocusCapture, sessionListFocusBoundary.ref, sessionListSelectionStore]);
 
     const sectionDraftOpen = sectionDraft.draft !== null;
     const sectionDraftAnchor = React.useMemo(

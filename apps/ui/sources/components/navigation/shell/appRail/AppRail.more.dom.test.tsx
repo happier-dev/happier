@@ -26,6 +26,86 @@ import { AppRail, AppRailSurface } from './AppRail';
 import { buildAppRailEntries } from './appRailModel';
 
 describe('AppRail More activation through DropdownMenu', () => {
+    it('activates the Inbox link with Space exactly once', async () => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const onOpen = vi.fn();
+        const entries = buildAppRailEntries(resolveCompactAppDestinations({ builtins: { inbox: true }, pages: [] }));
+        try {
+            await act(async () => root.render(<InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+                <AppRailSurface entries={entries} activeId="inbox" onOpen={onOpen}
+                    preferences={{ orderedIds: [], placements: { inbox: 'pinned' } }} renderFooter={() => null} />
+            </InboxSummaryProvider></InjectedAuthProvider>));
+            const inbox = container.querySelector<HTMLElement>('[data-testid="app-rail:inbox"]')!;
+            await act(async () => {
+                inbox.focus();
+                inbox.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+                inbox.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }));
+            });
+            await vi.waitFor(() => expect(onOpen).toHaveBeenCalledOnce());
+            expect(onOpen.mock.calls[0]?.[0].id).toBe('inbox');
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+    it.each(['projects', 'inbox'])('keeps one rail Tab stop on %s, visits overflow and footer with arrows, and activates only on Enter/Space', async (activeId) => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const onOpen = vi.fn();
+        const entries = buildAppRailEntries(resolveCompactAppDestinations({
+            builtins: { externalSessions: true, inbox: true, workflows: true, friends: true }, pages: [],
+        }));
+        try {
+            await act(async () => root.render(<InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+                <AppRailSurface entries={entries} activeId={activeId} onOpen={onOpen}
+                    preferences={{ orderedIds: [], placements: { projects: 'pinned', search: 'pinned', inbox: 'pinned', friends: 'overflow' } }}
+                    renderFooter={item => <button data-testid={item.id}>{item.title}</button>} />
+            </InboxSummaryProvider></InjectedAuthProvider>));
+            const rail = container.querySelector<HTMLElement>('[data-testid="app-rail"]')!;
+            const projects = rail.querySelector<HTMLElement>('[data-testid="app-rail:projects"]')!;
+            const controls = () => Array.from(rail.querySelectorAll<HTMLElement>('button,[role="button"],[role="link"]'));
+            const key = async (value: string) => act(async () => {
+                document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
+            });
+            expect(controls().filter(control => control.tabIndex === 0)).toEqual([
+                rail.querySelector(`[data-testid="app-rail:${activeId}"]`),
+            ]);
+            await act(async () => projects.focus());
+            await key('End');
+            expect(document.activeElement).toBe(controls().at(-1));
+            await key('Home');
+            expect(document.activeElement).toBe(controls()[0]);
+            await key('ArrowDown');
+            const visited = document.activeElement;
+            expect(visited).toBe(controls()[1]);
+            expect(onOpen).not.toHaveBeenCalled();
+            expect(controls().filter(control => control.tabIndex === 0)).toEqual([visited]);
+            await key('End');
+            await key('ArrowDown');
+            expect(document.activeElement).toBe(controls()[0]);
+            await act(async () => {
+                projects.focus();
+                projects.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+                projects.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+                if (projects.tagName === 'BUTTON') projects.click();
+            });
+            expect(onOpen).toHaveBeenCalledOnce();
+            onOpen.mockClear();
+            const inbox = rail.querySelector<HTMLElement>('[data-testid="app-rail:inbox"]')!;
+            expect(inbox.getAttribute('role')).toBe('link');
+            await act(async () => inbox.focus());
+            await key(' ');
+            await act(async () => inbox.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true })));
+            expect(onOpen).toHaveBeenCalledOnce();
+            expect(onOpen.mock.calls[0]?.[0].id).toBe('inbox');
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
     it.each(['pointer', 'Enter', ' '] as const)('opens and announces its menu with %s', async (input) => {
         const container = document.createElement('div');
         document.body.appendChild(container);

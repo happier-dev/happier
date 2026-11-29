@@ -151,6 +151,7 @@ export const AppRailBots = React.memo(function AppRailBots(
         testID={`app-rail:${props.entry.id}`}
         iconName={props.entry.icon}
         label={label}
+        shortcutCommandId={props.entry.shortcut}
         placement="right"
         anchorAlignVertical="start"
         buttonSizePx={APP_RAIL_ITEM_SIZE_PX}

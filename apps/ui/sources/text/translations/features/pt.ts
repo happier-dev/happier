@@ -2507,7 +2507,7 @@ const paneRegionLabels = {
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<Record<'rail' | 'navigation' | 'right' | 'details' | 'main' | 'bottom', string>>>, "pt">;
 
 const paneKeyboardTranslations = {
-  "pt": { commands: { shellColumnToggle: 'Mostrar ou ocultar navegação', panesMainToggle: 'Mostrar ou ocultar coluna principal', panesSideToggle: 'Mostrar ou ocultar painel lateral', panesArrangementToggle: 'Mudar disposição dos painéis', panesRegionNext: 'Focar próxima região', panesRegionPrevious: 'Focar região anterior' }, groups: { panes: 'Painéis', terminal: 'Terminal', search: 'Pesquisa', review: 'Revisão', files: 'Arquivos e editor', code: 'Inteligência de código' }, desktop: 'Aplicativo de desktop', browser: 'Navegador' },
+  "pt": { commands: { panesFocusRail: 'Focar navegação esquerda', panesFocusNavigation: 'Focar lista de sessões', panesFocusRight: 'Focar abas do painel direito', panesFocusMain: 'Focar conteúdo principal', shellColumnToggle: 'Mostrar ou ocultar navegação', panesMainToggle: 'Mostrar ou ocultar coluna principal', panesSideToggle: 'Mostrar ou ocultar painel lateral', panesArrangementToggle: 'Mudar disposição dos painéis', panesRegionNext: 'Focar próxima região', panesRegionPrevious: 'Focar região anterior' }, groups: { panes: 'Painéis', terminal: 'Terminal', search: 'Pesquisa', review: 'Revisão', files: 'Arquivos e editor', code: 'Inteligência de código' }, desktop: 'Aplicativo de desktop', browser: 'Navegador' },
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Shared_paneKeyboardTranslations.PaneKeyboardCopy>, "pt">;
 
 return { paneArrangementTranslations, paneRegionLabels, paneKeyboardTranslations };

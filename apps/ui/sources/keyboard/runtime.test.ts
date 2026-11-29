@@ -35,6 +35,17 @@ function keyEvent(event: Partial<NormalizedKeyboardEvent>): NormalizedKeyboardEv
 }
 
 describe('createKeyboardShortcutDispatcher', () => {
+    it('dispatches a user-bound app destination through its registered destination handler', () => {
+        const open = vi.fn();
+        const dispatch = createKeyboardShortcutDispatcher({
+            platform: 'macos', surface: 'web', singleKeyShortcutsEnabled: false, disabledCommandIds: [],
+            overrides: { 'app.destination:projects': [{ binding: 'Mod+Shift+9' }] },
+            handlers: { 'app.destination:projects': open }, getContext: () => context,
+        });
+        expect(dispatch(keyEvent({ key: '9', code: 'Digit9', metaKey: true, shiftKey: true }))).toBe(true);
+        expect(open).toHaveBeenCalledOnce();
+    });
+
     it('passes the matched action binding target mode rather than another alternative', () => {
         const invoke = vi.fn();
         const dispatch = createKeyboardShortcutDispatcher({

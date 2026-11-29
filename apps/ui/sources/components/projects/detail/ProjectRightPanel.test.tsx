@@ -81,6 +81,19 @@ async function renderPanel(props: Partial<React.ComponentProps<typeof import('./
     return screen;
 }
 describe('ProjectRightPanel', () => {
+    it('opens an assigned Project panel command through column admission', async () => {
+        const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+        let command: ReturnType<typeof useKeyboardCommand>;
+        function Commands() { command = useKeyboardCommand(); return null; }
+        const screen = await renderPanel({}, () => {}, content => <KeyboardShortcutProvider handlers={{}}>
+            <Commands />{content}
+        </KeyboardShortcutProvider>);
+        try {
+            await act(async () => { expect(command('session.panel.files.open')).toBe(true); });
+            await expect.poll(() => runtime.pane.scopeState?.right.activeTabId).toBe('files');
+            expect(command('session.panel.discussionDetails.open')).toBe(false);
+        } finally { await screen.unmount(); }
+    });
     it.each(['cleared', 'reading'] as const)('inherits the shell content material (%s) instead of hiding the wallpaper behind its shared tab frame', async (coat) => {
         const { GlassSurface } = await import('@/components/ui/glass/GlassSurface');
         const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');

@@ -269,6 +269,22 @@ a kept workspace tab, like Alt-click or middle-click, even during selection.
 which is why sending has its own explicitly editable-safe binding rather than
 relying on you leaving the field first.
 
+## Rails and panel destinations (0.3 development)
+
+In unreleased 0.3 development, each app destination and built-in panel tab can
+be assigned a shortcut in **Settings → Keyboard shortcuts**. New destination
+commands are unbound by default. Unavailable destinations keep their assignment
+visible; a binding does not enable a feature or make an unavailable tab open.
+
+Assign **Focus left rail**, **Focus session list**, **Focus right panel tabs**
+or **Focus main content** to jump directly to a region. Focus returns to its
+last control when it is still available. In a vertical rail, Up and Down move
+between controls, Home and End reach the ends, and Enter or Space activates
+the focused control. More opens the existing overflow menu.
+
+Controls with an effective shortcut show it in their tooltip and while shortcut
+hints are held. Unbound controls have no shortcut badge.
+
 ## Inline chip editing (0.3 development)
 
 The unreleased 0.3 composer treats each reference chip as one item. Left and

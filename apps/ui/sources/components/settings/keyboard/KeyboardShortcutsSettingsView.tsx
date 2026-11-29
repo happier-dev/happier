@@ -22,6 +22,7 @@ import { useKeyboardKeyInspection } from '@/keyboard/KeyboardShortcutProvider';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { resolveKeyboardCommands } from '@/keyboard/commands';
 import { usePluginKeyboardCommands } from '@/keyboard/usePluginKeyboardCommands';
+import { readAppDestinationKeyboardCommands, useCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -53,10 +54,12 @@ export const KeyboardShortcutsSettingsView = React.memo(function KeyboardShortcu
     const webHost = resolveKeyboardWebHost();
     const inspectKey = useKeyboardKeyInspection();
     const pluginCommands = usePluginKeyboardCommands();
+    const destinations = useCompactAppDestinations();
+    const destinationCommands = React.useMemo(() => readAppDestinationKeyboardCommands(destinations), [destinations]);
     const { available: workflowsEnabled } = useWorkflowsAvailability();
     const savedWorkflows = useSavedWorkflowKeyboardCommands(workflowsEnabled);
-    const commands = React.useMemo(() => resolveKeyboardCommands(settings.keyboardShortcutOverridesV1, [...pluginCommands, ...savedWorkflows.commands]),
-        [settings.keyboardShortcutOverridesV1, pluginCommands, savedWorkflows.commands]);
+    const commands = React.useMemo(() => resolveKeyboardCommands(settings.keyboardShortcutOverridesV1, [...pluginCommands, ...savedWorkflows.commands, ...destinationCommands]),
+        [settings.keyboardShortcutOverridesV1, pluginCommands, savedWorkflows.commands, destinationCommands]);
     const commandSettings: Readonly<Record<string, SettingRef>> = React.useMemo(() => Object.assign({}, KEYBOARD_SETTINGS.settings,
         ...getPluginKeyboardSettingsDeclarations(commands).map(declaration => declaration.settings)), [commands]);
     const model = React.useMemo(() => buildKeyboardShortcutSettingsModel({
@@ -247,7 +250,7 @@ const KeyboardShortcutCommandRow = React.memo(function KeyboardShortcutCommandRo
         // never read as one four-key chord.
         ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s12, rowGap: theme.space.s4 }}>{row.bindings.map((binding, index) => <KeyCombinationHint key={index} label={binding.label} testID={`settings-keyboard-shortcut-keys-${row.commandId}-${index}`} />)}</View>
         : undefined;
-    const summaryText = row.disabled
+    const summaryText = row.available === false ? t('settingsKeyboard.contextUnavailable') : row.disabled
         ? t('settingsKeyboard.commandOff')
         : row.defaultLabel ? undefined : t('settingsKeyboard.noShortcut');
 

@@ -2514,7 +2514,7 @@ const paneRegionLabels = {
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<Record<'rail' | 'navigation' | 'right' | 'details' | 'main' | 'bottom', string>>>, "ca">;
 
 const paneKeyboardTranslations = {
-  "ca": { commands: { shellColumnToggle: 'Mostra o amaga la navegació', panesMainToggle: 'Mostra o amaga la columna principal', panesSideToggle: 'Mostra o amaga el tauler lateral', panesArrangementToggle: 'Canvia la disposició dels taulers', panesRegionNext: 'Enfoca la regió següent', panesRegionPrevious: 'Enfoca la regió anterior' }, groups: { panes: 'Taulers', terminal: 'Terminal', search: 'Cerca', review: 'Revisió', files: 'Fitxers i editor', code: 'Intel·ligència de codi' }, desktop: 'Aplicació d’escriptori', browser: 'Navegador' },
+  "ca": { commands: { panesFocusRail: 'Enfoca la navegació esquerra', panesFocusNavigation: 'Enfoca la llista de sessions', panesFocusRight: 'Enfoca les pestanyes del panell dret', panesFocusMain: 'Enfoca el contingut principal', shellColumnToggle: 'Mostra o amaga la navegació', panesMainToggle: 'Mostra o amaga la columna principal', panesSideToggle: 'Mostra o amaga el tauler lateral', panesArrangementToggle: 'Canvia la disposició dels taulers', panesRegionNext: 'Enfoca la regió següent', panesRegionPrevious: 'Enfoca la regió anterior' }, groups: { panes: 'Taulers', terminal: 'Terminal', search: 'Cerca', review: 'Revisió', files: 'Fitxers i editor', code: 'Intel·ligència de codi' }, desktop: 'Aplicació d’escriptori', browser: 'Navegador' },
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Shared_paneKeyboardTranslations.PaneKeyboardCopy>, "ca">;
 
 return { paneArrangementTranslations, paneRegionLabels, paneKeyboardTranslations };

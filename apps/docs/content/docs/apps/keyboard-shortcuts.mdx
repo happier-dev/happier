@@ -3,7 +3,7 @@ title: Keyboard shortcuts
 description: Every rebindable shortcut and Search, with the defaults for web and native.
 ---
 
-Happier has 295 keyboard commands. Every one can be rebound, and the defaults
+Happier has 319 keyboard commands. Every one can be rebound, and the defaults
 differ between the web client and the native apps where the platform already
 claims a key.
 
@@ -172,6 +172,10 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 
 | Command | Default |
 | --- | --- |
+| `panes.focus.rail` | _Unbound by default_ |
+| `panes.focus.navigation` | _Unbound by default_ |
+| `panes.focus.right` | _Unbound by default_ |
+| `panes.focus.main` | _Unbound by default_ |
 | `project.script.pick` | _Unbound by default_ |
 | `project.script.runLast` | _Unbound by default_ |
 | `action:desktop.notch.set` | _Unbound by default_ |
@@ -257,11 +261,31 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | `session.action:ui.session.appearance-color` | _Unbound by default_ |
 | `session.action:ui.session.set-attention-standing` | _Unbound by default_ |
 | `session.action:ui.session.clear-attention-standing` | _Unbound by default_ |
-| `session.panel.git.open` | _Unbound by default_ |
+| `session.panel.skills.open` | _Unbound by default_ |
+| `session.panel.chat.open` | _Unbound by default_ |
+| `session.panel.tabs.open` | _Unbound by default_ |
+| `session.panel.companion.open` | _Unbound by default_ |
 | `session.panel.review.open` | _Unbound by default_ |
+| `session.panel.computer.open` | _Unbound by default_ |
+| `session.panel.info.open` | _Unbound by default_ |
+| `session.panel.discussionParticipants.open` | _Unbound by default_ |
+| `session.panel.discussionAgents.open` | _Unbound by default_ |
+| `session.panel.discussionDetails.open` | _Unbound by default_ |
+| `session.panel.git.open` | _Unbound by default_ |
 | `session.panel.files.open` | _Unbound by default_ |
-| `session.panel.navigation.open` | _Unbound by default_ |
+| `session.panel.problems.open` | _Unbound by default_ |
+| `session.panel.references.open` | _Unbound by default_ |
+| `session.panel.scripts.open` | _Unbound by default_ |
+| `session.panel.widgets.open` | _Unbound by default_ |
 | `session.panel.agents.open` | _Unbound by default_ |
+| `session.panel.collaboration.open` | _Unbound by default_ |
+| `session.panel.automations.open` | _Unbound by default_ |
+| `session.panel.connections.open` | _Unbound by default_ |
+| `session.panel.navigation.open` | _Unbound by default_ |
+| `session.panel.terminal.open` | _Unbound by default_ |
+| `session.panel.browser.open` | _Unbound by default_ |
+| `session.panel.services.open` | _Unbound by default_ |
+| `session.panel.board.open` | _Unbound by default_ |
 | `sessionList.source.toggle` | _Unbound by default_ |
 | `code.goToDefinition` | `F12` |
 | `code.findReferences` | `Shift+F12` |
@@ -421,6 +445,22 @@ a kept workspace tab, like Alt-click or middle-click, even during selection.
 Shortcuts respect focus. Most do nothing while you are typing in the composer,
 which is why sending has its own explicitly editable-safe binding rather than
 relying on you leaving the field first.
+
+## Rails and panel destinations (0.3 development)
+
+In unreleased 0.3 development, each app destination and built-in panel tab can
+be assigned a shortcut in **Settings → Keyboard shortcuts**. New destination
+commands are unbound by default. Unavailable destinations keep their assignment
+visible; a binding does not enable a feature or make an unavailable tab open.
+
+Assign **Focus left rail**, **Focus session list**, **Focus right panel tabs**
+or **Focus main content** to jump directly to a region. Focus returns to its
+last control when it is still available. In a vertical rail, Up and Down move
+between controls, Home and End reach the ends, and Enter or Space activates
+the focused control. More opens the existing overflow menu.
+
+Controls with an effective shortcut show it in their tooltip and while shortcut
+hints are held. Unbound controls have no shortcut badge.
 
 ## Inline chip editing (0.3 development)
 

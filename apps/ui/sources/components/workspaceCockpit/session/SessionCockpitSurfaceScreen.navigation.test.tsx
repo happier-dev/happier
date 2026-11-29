@@ -228,9 +228,8 @@ vi.mock('@react-navigation/bottom-tabs', async () => {
 });
 });
 
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () =>
+    (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
 
 vi.mock('@/components/sessions/shell/SessionView', async () => {
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
@@ -561,6 +560,42 @@ async function primeSessionBoardFeature(enabled: boolean): Promise<void> {
 }
 
 describe('SessionCockpitSurfaceScreen navigation surface', () => {
+    it('opens phone-only detail destinations through assigned keyboard commands', async () => {
+        const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+        let command: ReturnType<typeof useKeyboardCommand>;
+        function Commands() { command = useKeyboardCommand(); return null; }
+        const Harness = await loadCockpitHarness();
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+        const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://cockpit-keys.test', serverIdentityId: 'srv_cockpit_keys',
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                    const features = createRootLayoutFeaturesResponse();
+                    return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: 'srv_cockpit_keys' } } });
+                }
+                if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'account-a' }));
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
+                return createEmptyAccountBootstrapHttpResponse(path, init);
+            } });
+        await primeSessionBoardFeature(true);
+        vi.stubGlobal('window', new EventTarget());
+        const events: string[] = [];
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Commands /><Harness events={events} routeServerId="srv_cockpit_keys" /></KeyboardShortcutProvider>);
+        try {
+            for (const [tab, surface] of [['tabs', 'tabs'], ['companion', 'companion'], ['files', 'browse'], ['chat', 'chat']] as const) {
+                await act(async () => { expect(command(`session.panel.${tab}.open`)).toBe(true); });
+                await vi.waitFor(() => expect(events.at(-1)).toBe(`surface:${surface}`));
+            }
+            expect(command('session.panel.discussionDetails.open')).toBe(false);
+        } finally { await screen.unmount(); await account.dispose(); vi.unstubAllGlobals(); }
+    });
+
     it('opens the Session phone customizer from its selected main column Action', async () => {
         const Harness = await loadCockpitHarness();
         const screen = await renderScreen(<Harness events={[]} />);

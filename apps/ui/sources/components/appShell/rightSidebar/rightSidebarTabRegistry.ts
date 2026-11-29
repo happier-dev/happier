@@ -84,12 +84,12 @@ export type RightSidebarTabPlacementContext = Readonly<{
     presentation?: RightSidebarPresentation;
 }>;
 
-/** The existing session group follows its composer in Editor first; selection remains pane-owned. */
+/** Pages open in the main column; companion destinations open beside it. */
 export function resolveRightSidebarTabPlacement(
     tab: RightSidebarTabDefinition,
     _context: RightSidebarTabPlacementContext,
 ): 'main' | 'side' {
-    return tab.navigation?.kind === 'both' ? 'main' : 'side';
+    return tab.navigation && tab.navigation.kind !== 'companion' ? 'main' : 'side';
 }
 
 export function getRightSidebarBuiltinTab(id: RightSidebarBuiltInTabId): RightSidebarBuiltinTabDefinition {

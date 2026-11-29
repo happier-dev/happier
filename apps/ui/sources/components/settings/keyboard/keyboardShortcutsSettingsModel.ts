@@ -39,6 +39,7 @@ export type KeyboardShortcutSettingsBinding = Readonly<{
 
 export type KeyboardShortcutSettingsCommandRow = Readonly<{
     commandId: KeyboardCommandId;
+    available?: boolean;
     bindings: readonly KeyboardShortcutSettingsBinding[];
     source: KeyboardShortcutBindingSource;
     titleKey: KeyboardCommandSettingsTitleKey;
@@ -258,6 +259,7 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
             bindings,
             source,
             titleKey: command.settingsTitleKey,
+            ...(command.available === undefined ? {} : { available: command.available }),
             ...(command.settingsTitle ? { title: command.settingsTitle } : {}),
             bindingValue: effectiveBinding?.binding ?? null,
             defaultLabel,

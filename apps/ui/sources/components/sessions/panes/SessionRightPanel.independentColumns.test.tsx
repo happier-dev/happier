@@ -26,7 +26,6 @@ const { RightSidebarIconTabBar } = await import('@/components/appShell/rightSide
 const { RightSidebarPaneHeader } = await import('@/components/appShell/rightSidebar/RightSidebarPaneHeader');
 const { RightSidebarActionsContext } = await import('@/components/appShell/rightSidebar/rightSidebarActions');
 const { Modal } = await import('@/modal');
-
 const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
 
 it('opens Session pages and companions from keyboard commands through the existing column admission', async () => {
@@ -47,6 +46,12 @@ it('opens Session pages and companions from keyboard commands through the existi
         await act(async () => { expect(command('session.panel.files.open')).toBe(true); });
         await expect.poll(() => runtime.pane.scopeState?.right.activeTabId).toBe('files');
         expect(runtime.pane.scopeState?.mainTabId).toBe('navigation');
+        await act(async () => { expect(command('session.panel.info.open')).toBe(true); });
+        await expect.poll(() => runtime.pane.scopeState?.mainTabId).toBe('info');
+        await act(async () => { expect(command('session.panel.chat.open')).toBe(true); });
+        await expect.poll(() => runtime.pane.scopeState?.mainTabId).toBeNull();
+        expect(command('session.panel.tabs.open')).toBe(false);
+        expect(command('session.panel.discussionDetails.open')).toBe(false);
         await act(async () => {
             storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
                 actions: { 'shell.column.set': { enabled: false } } }) });

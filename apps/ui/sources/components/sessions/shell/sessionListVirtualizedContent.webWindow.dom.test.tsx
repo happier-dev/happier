@@ -15,6 +15,8 @@ import { createPlainSessionByIdResponseFixture, createSessionFixture, createSess
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 
 import type { SessionListVirtualizedNode } from './sessionListVirtualizedContent';
+import { focusNamedPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
+import { KeyboardAwareScreen } from '@/components/ui/keyboardAvoidance/KeyboardAwareScreen';
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -340,6 +342,76 @@ describe('session list web window while row and header heights change', () => {
     });
     await settle();
   }
+
+  it('focuses the session keyboard zone and continues existing row navigation only while interactive', async () => {
+    vi.useRealTimers();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
+    const previous = storage.getState();
+    await home.reset();
+    await loadSyncSingletonForTests();
+    const serverId = await home.addHome({ name: 'Keyboard list', serverUrl: 'https://keyboard-list.test', accountId: 'u1' });
+    const sessions = ['keyboard-first', 'keyboard-second'].map((id, index) => createSessionFixture({
+      id, serverId, owner: 'u1', seq: 1, projectKey: 'keyboard', updatedAt: Date.now() - index * 1000,
+      metadata: { host: 'dev', name: id, path: '/repo/keyboard', machineId: 'machine-keyboard', flavor: 'claude' },
+    }));
+    const settings = { sessionListLayoutV1: 'projects', sessionListAttentionPlacementV1: 'inPlace', hideInactiveSessions: false } as const;
+    const http = createHomeHubArtifactHttpBoundary('u1');
+    const account = await restoreServerAccountForTest({ serverUrl: 'https://keyboard-list.test', accountId: 'u1', request: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: settings }, version: 1 });
+      if (path === '/v2/sessions') return Response.json({ sessions: sessions.map(session => ({
+        ...createPlainSessionByIdResponseFixture(session).session, viewer: createSessionOwnerViewerFixture(session),
+      })), nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
+      if (['/v2/sessions/active', '/v2/sessions/attention'].includes(path)) return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+      return createEmptyAccountBootstrapHttpResponse(path, init) ?? http.request(input, init);
+    } });
+    function CurrentList(props: Readonly<{ interactive: boolean }>) {
+      const state = useSessionListViewState('all', { pathname: '/', surfaceOwnership: { interactive: props.interactive } });
+      return <KeyboardAwareScreen {...(state.keyboardZoneProps as Record<string, unknown>)}>
+        <input aria-label="Session search" />
+        <span>{state.nodes.length}</span>
+      </KeyboardAwareScreen>;
+    }
+    const render = (interactive: boolean) => <InjectedAuthProvider credentials={account.credentials}>
+      <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider><CurrentList interactive={interactive} /></CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
+    </InjectedAuthProvider>;
+    try {
+      await storage.getState().activateSettingsScope({ serverId, accountId: 'u1' });
+      storage.getState().applySettingsLocal(settings);
+      storage.getState().applySessions(sessions);
+      storage.getState().applyServerScopedSessionListRows(serverId,
+        sessions.map(session => storage.getState().sessionListRowsByServerId[serverId]![session.id]!), { source: 'ordinary', mode: 'replace' });
+      vi.useFakeTimers();
+      await act(async () => root.render(render(true)));
+      await settle();
+      const zone = container.querySelector<HTMLElement>('[data-testid="sessions-list-keyboard-zone"]')!;
+      expect(zone).not.toBeNull();
+      await act(async () => { expect(focusNamedPaneRegion('sessionList')).toBe(true); });
+      expect(document.activeElement).toBe(zone);
+      const { router } = await import('expo-router');
+      vi.mocked(router.navigate).mockClear();
+      await act(async () => { zone.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true })); });
+      await settle();
+      const firstRoute = vi.mocked(router.navigate).mock.calls.at(-1)?.[0];
+      expect(firstRoute).toEqual(expect.stringMatching(/\/session\/keyboard-(first|second)\?/));
+      await act(async () => { zone.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true })); });
+      await settle();
+      const secondRoute = vi.mocked(router.navigate).mock.calls.at(-1)?.[0];
+      expect(secondRoute).toEqual(expect.stringMatching(/\/session\/keyboard-(first|second)\?/));
+      expect(secondRoute).not.toBe(firstRoute);
+      await act(async () => root.render(render(false)));
+      expect(focusNamedPaneRegion('sessionList')).toBe(false);
+    } finally {
+      await act(async () => root.render(null));
+      const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+      await disconnectActiveServerConnection();
+      await account.dispose();
+      storage.setState(previous, true);
+      await home.reset();
+    }
+  });
 
   it('updates mounted row context, identity and status words from current Account choices without a reload', async () => {
     // IndexedDB preparation owns real browser tasks; virtual-list layout below uses the shared fake clock.

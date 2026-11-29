@@ -2472,7 +2472,7 @@ const paneRegionLabels = {
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<Record<'rail' | 'navigation' | 'right' | 'details' | 'main' | 'bottom', string>>>, "ja">;
 
 const paneKeyboardTranslations = {
-  "ja": { commands: { shellColumnToggle: 'ナビゲーションの表示を切り替える', panesMainToggle: 'メイン列の表示を切り替える', panesSideToggle: 'サイドパネルの表示を切り替える', panesArrangementToggle: 'ペインの配置を切り替える', panesRegionNext: '次の領域にフォーカス', panesRegionPrevious: '前の領域にフォーカス' }, groups: { panes: 'ペイン', terminal: 'ターミナル', search: '検索', review: 'レビュー', files: 'ファイルとエディター', code: 'コード解析' }, desktop: 'デスクトップアプリ', browser: 'ブラウザー' },
+  "ja": { commands: { panesFocusRail: '左のナビゲーションにフォーカス', panesFocusNavigation: 'セッション一覧にフォーカス', panesFocusRight: '右パネルのタブにフォーカス', panesFocusMain: 'メインコンテンツにフォーカス', shellColumnToggle: 'ナビゲーションの表示を切り替える', panesMainToggle: 'メイン列の表示を切り替える', panesSideToggle: 'サイドパネルの表示を切り替える', panesArrangementToggle: 'ペインの配置を切り替える', panesRegionNext: '次の領域にフォーカス', panesRegionPrevious: '前の領域にフォーカス' }, groups: { panes: 'ペイン', terminal: 'ターミナル', search: '検索', review: 'レビュー', files: 'ファイルとエディター', code: 'コード解析' }, desktop: 'デスクトップアプリ', browser: 'ブラウザー' },
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Shared_paneKeyboardTranslations.PaneKeyboardCopy>, "ja">;
 
 return { paneArrangementTranslations, paneRegionLabels, paneKeyboardTranslations };

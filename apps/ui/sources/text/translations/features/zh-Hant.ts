@@ -2421,7 +2421,7 @@ const paneRegionLabels = {
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<Record<'rail' | 'navigation' | 'right' | 'details' | 'main' | 'bottom', string>>>, "zh-Hant">;
 
 const paneKeyboardTranslations = {
-  "zh-Hant": { commands: { shellColumnToggle: '顯示或隱藏導覽', panesMainToggle: '顯示或隱藏主欄', panesSideToggle: '顯示或隱藏側面板', panesArrangementToggle: '切換面板配置', panesRegionNext: '聚焦下一區域', panesRegionPrevious: '聚焦上一區域' }, groups: { panes: '面板', terminal: '終端機', search: '搜尋', review: '審閱', files: '檔案與編輯器', code: '程式碼智慧' }, desktop: '桌面應用程式', browser: '瀏覽器' },
+  "zh-Hant": { commands: { panesFocusRail: '聚焦左側導覽', panesFocusNavigation: '聚焦工作階段清單', panesFocusRight: '聚焦右側面板分頁', panesFocusMain: '聚焦主要內容', shellColumnToggle: '顯示或隱藏導覽', panesMainToggle: '顯示或隱藏主欄', panesSideToggle: '顯示或隱藏側面板', panesArrangementToggle: '切換面板配置', panesRegionNext: '聚焦下一區域', panesRegionPrevious: '聚焦上一區域' }, groups: { panes: '面板', terminal: '終端機', search: '搜尋', review: '審閱', files: '檔案與編輯器', code: '程式碼智慧' }, desktop: '桌面應用程式', browser: '瀏覽器' },
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Shared_paneKeyboardTranslations.PaneKeyboardCopy>, "zh-Hant">;
 
 return { paneArrangementTranslations, paneRegionLabels, paneKeyboardTranslations };

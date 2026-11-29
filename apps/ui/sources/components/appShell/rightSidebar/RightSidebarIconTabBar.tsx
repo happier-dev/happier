@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { I18nManager, ScrollView, View } from 'react-native';
+import { I18nManager, Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { resolveHappierTabKeySelection } from '@happier-dev/plugin-ui/presentation';
 
@@ -8,6 +8,9 @@ import type { RightSidebarTabDefinition } from './rightSidebarTabRegistry';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
+import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
+import { usePaneActionRail } from '@/components/appShell/panes/PaneActionRailContext';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 /** The drawn tab square; the platform touch floor grows only its press frame. */
 const RIGHT_SIDEBAR_TAB_SIZE_PX = 32;
@@ -32,6 +35,9 @@ export function RightSidebarIconTabBar<TTabId extends string>(props: Readonly<{
 }>): React.ReactElement {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const hasActionRail = usePaneActionRail();
+    const presented = useLayoutPresentationActive();
+    const focusBoundary = usePaneRegionFocusBoundary('rightTabs', Platform.OS === 'web' && presented && !hasActionRail);
     const testIDPrefix = props.testIDPrefix ?? 'right-sidebar-tab';
     const controls = React.useRef(new Map<string, { focus: () => void }>());
     const keyTabs = React.useMemo(() => props.tabs.map((tab) => ({ ...tab, disabled: Boolean(tab.disabledReason) })), [props.tabs]);
@@ -40,6 +46,9 @@ export function RightSidebarIconTabBar<TTabId extends string>(props: Readonly<{
 
     return (
         <ScrollView
+            ref={focusBoundary.ref}
+            onFocus={focusBoundary.onFocus}
+            {...(Platform.OS === 'web' ? { onFocusCapture: focusBoundary.onFocusCapture } : {})}
             horizontal
             accessibilityRole="tablist"
             contentContainerStyle={styles.tabList}

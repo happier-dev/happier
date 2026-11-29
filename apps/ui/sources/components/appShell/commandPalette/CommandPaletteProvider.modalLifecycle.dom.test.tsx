@@ -274,6 +274,52 @@ it.each(['checkout', 'idle', 'focus'] as const)('opens Text in files from the pr
     }
 });
 
+it('opens a user-bound destination through Workspace while its rail placement is overflow', async () => {
+    const [{ navigationPlacementPatch, resolveNavigationPlacements }, { buildAppRailEntries, buildAppRailPlacementItems }] = await Promise.all([
+        import('@/sync/domains/settings/navigationPlacement'), import('@/components/navigation/shell/appRail/appRailModel'),
+    ]);
+    const restoreLocks = installBrowserStorageLockBoundary();
+    const settings = { ...settingsDefaults, keyboardShortcutOverridesV1: {
+        'app.destination:projects': [{ binding: 'Alt+Shift+9' }],
+    } };
+    const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://destination-shortcut.test',
+        serverIdentityId: 'srv_destination_shortcut', accountId: 'alice', currentAccount: true, settings }], route: () => undefined });
+    const initial = storage.getState();
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let disconnect: (() => Promise<unknown>) | undefined;
+    try {
+        disconnect = await homes.restoreActiveConnection();
+        route.pathname = '/'; route.params = {};
+        const preferences = { orderedIds: [], placements: { projects: 'overflow' as const } };
+        storage.getState().applyLocalSettings({ navigationSurfacePlacementsV1: navigationPlacementPatch('appRail', preferences) }, { source: 'ui' });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const placements = resolveNavigationPlacements(buildAppRailPlacementItems(buildAppRailEntries(catalog), false), preferences);
+        expect(placements.overflow.some(item => item.id === 'projects')).toBe(true);
+        let navigation!: WorkspaceNavigationContextValue;
+        await act(async () => root.render(<InjectedAuthProvider credentials={null}><ModalProvider><AppPaneProvider>
+            <WorkspaceProvider enabled catalog={catalog}>{owner => { navigation = owner;
+                return <CommandPaletteProvider><button>App</button></CommandPaletteProvider>;
+            }}</WorkspaceProvider></AppPaneProvider></ModalProvider></InjectedAuthProvider>));
+        await act(async () => {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: '9', code: 'Digit9', altKey: true,
+                shiftKey: true, bubbles: true, cancelable: true }));
+        });
+        await vi.waitFor(() => {
+            const tab = navigation.state.tabs[navigation.state.groups[navigation.state.focusedGroupId].activeTabId];
+            expect(tab.target).toMatchObject({ kind: 'projects' });
+        });
+    } finally {
+        await act(async () => root.unmount());
+        route.pathname = '/'; route.params = {};
+        container.remove();
+        try { await disconnect?.(); }
+        finally { await homes.dispose(); restoreLocks(); storage.setState(initial, true); }
+    }
+});
+
 it('keeps the canonical file opener when Search renders in the global modal outside Workspace context', async () => {
     const restoreLocks = installBrowserStorageLockBoundary();
     const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-search-portal.test',

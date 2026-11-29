@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { useMachinesRailSeen, writeMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
 import { t } from '@/text';
+import type { KeyboardCommandId } from '@/keyboard/types';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 import { SidebarFooterPopoverButton, type SidebarFooterDestination, type SidebarFooterPopoverContentProps, type SidebarFooterPopoverTrigger } from '../sidebarFooter/SidebarFooterPopoverButton';
@@ -21,6 +22,7 @@ import { buildMachinesRailSeen, forgetRecoveredMachinesRailReasons, useMachinesR
  */
 export const AppRailMachines = React.memo(function AppRailMachines(props: Readonly<{
     destination: SidebarFooterDestination;
+    shortcutCommandId?: KeyboardCommandId;
     renderTrigger?: SidebarFooterPopoverTrigger;
     /** The Machines page is open through the rail door (`/machines/**`): the icon is the selected destination (R1). */
     selected?: boolean;
@@ -64,6 +66,7 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
         <SidebarFooterPopoverButton
             testID="app-rail-machines"
             destination={props.destination}
+            shortcutCommandId={props.shortcutCommandId}
             iconName="desktop"
             renderIcon={renderIcon}
             label={label}

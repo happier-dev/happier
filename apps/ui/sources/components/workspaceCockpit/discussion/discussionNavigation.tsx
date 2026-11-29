@@ -53,7 +53,7 @@ export function useDiscussionNavigation(input: Readonly<{
         columnState: column => ({
             visible: column === 'main' ? !input.phone || input.surface === 'chat'
                 : input.phone ? input.surface !== 'chat' : input.sideVisible,
-            activeTab: column === 'main' ? 'chat' : sideId ?? undefined,
+            activeTab: column === 'main' ? input.phone && input.surface !== 'chat' ? undefined : 'chat' : sideId ?? undefined,
             setVisible: visible => input.setVisible(column, visible),
         }),
         phoneChrome: execute => {

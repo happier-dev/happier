@@ -238,6 +238,20 @@ describe('KeyboardShortcutProvider', () => {
             expect(snapshot!.registration?.executeCommand('session.panel.files.open')).toBe(false);
         } finally { await screen.unmount(); }
     });
+    it('routes named focus commands through the registered region owner', async () => {
+        const { paneRegionFocus } = await import('@/components/appShell/panes/paneRegionFocus');
+        let execute: ReturnType<typeof useKeyboardCommand> = () => false;
+        function Probe() { execute = useKeyboardCommand(); return null; }
+        let focused = false;
+        const stop = paneRegionFocus.register('rail', () => ({ visible: true, containsFocus: false,
+            focus: () => { focused = true; return true; } }));
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        try {
+            expect(execute('panes.focus.rail')).toBe(true);
+            expect(focused).toBe(true);
+            expect(execute('panes.focus.right')).toBe(false);
+        } finally { stop(); await screen.unmount(); }
+    });
     it('keeps browser hints aligned with disabled, rebound and unavailable commands', async () => {
         testState.platformOS = 'web';
         vi.stubGlobal('navigator', { platform: 'Win32' });

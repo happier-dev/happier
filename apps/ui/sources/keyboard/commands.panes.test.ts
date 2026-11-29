@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createKeyboardShortcutDispatcher } from './runtime';
 import type { NormalizedKeyboardEvent } from './types';
+import { RIGHT_SIDEBAR_BUILTIN_TABS } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 
 describe('pane keyboard commands', () => {
-  it.each(['session.panel.git.open', 'session.panel.review.open', 'session.panel.files.open',
-    'session.panel.navigation.open', 'session.panel.agents.open', 'sessionList.source.toggle'] as const)(
+  it.each([...RIGHT_SIDEBAR_BUILTIN_TABS.map(tab => `session.panel.${tab.id}.open` as const), 'sessionList.source.toggle' as const,
+    ...(['rail', 'navigation', 'right', 'main'] as const).map(region => `panes.focus.${region}` as const)])(
     'dispatches an explicitly assigned binding for %s', id => {
       let opened = false;
       const dispatch = createKeyboardShortcutDispatcher({ platform: 'macos', surface: 'web',

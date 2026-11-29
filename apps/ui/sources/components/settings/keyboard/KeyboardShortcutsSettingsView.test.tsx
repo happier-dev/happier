@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderSettingsView, standardCleanup } from '@/dev/testkit';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 
@@ -45,6 +45,7 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock({
         spies: {
             show: modalShowSpy,
+            alert: modalAlertSpy,
             alertAsync: modalAlertSpy,
         },
     }).module;
@@ -60,6 +61,23 @@ const { Switch } = await import('@/components/ui/forms/Switch');
 await import('./KeyboardShortcutsSettingsView');
 
 describe('KeyboardShortcutsSettingsView', () => {
+    it('lists unbound app destinations and labels unavailable destinations without removing their binding controls', async () => {
+        const unavailableId = 'app.destination:missing-destination';
+        storage.setState({ settings: { ...settingsFixture, keyboardShortcutOverridesV1: {
+            [unavailableId]: [{ binding: 'Alt+Shift+8' }],
+        } } });
+        const { KeyboardShortcutsSettingsView } = await import('./KeyboardShortcutsSettingsView');
+        const screen = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        expect(screen.findByTestId('settings-keyboard-shortcut-row-app.destination:sessions')).not.toBeNull();
+        expect(screen.findAll(node => node.props.testID === `settings-keyboard-shortcut-row-${unavailableId}`
+            && node.props.detail === 'settingsKeyboard.contextUnavailable').length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync(`settings-keyboard-shortcut-row-${unavailableId}`);
+        await screen.pressByTestIdAsync(`settings-keyboard-shortcut-add-${unavailableId}`);
+        await act(async () => { capturedShortcutModalProps?.onResolve('Alt+Shift+9'); });
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1[unavailableId], JSON.stringify(modalAlertSpy.mock.calls))
+            .toEqual([{ binding: 'Alt+Shift+8' }, { binding: 'Alt+Shift+9' }]));
+    });
+
     it('changes one Action binding target through the canonical keyboard preference while retaining alternatives', async () => {
         const rules = [{ binding: 'Mod+9', webHost: 'desktop' as const }, { binding: 'Alt+9', targetMode: 'ask' as const }];
         storage.setState({ settings: { ...settingsFixture, keyboardShortcutOverridesV1: { 'action:review.start': rules } } });
@@ -82,7 +100,10 @@ describe('KeyboardShortcutsSettingsView', () => {
                 'session.new': [{ binding: 'Mod+K' }],
             },
         };
-        await account.restore({ settings: settingsFixture });
+        await account.restore({ settings: settingsFixture, currentAccount: true });
+        const { useSettingActionWriter } = await import('@/components/settings/catalog/useSettingActionWriter');
+        const writer = await renderHook(() => useSettingActionWriter());
+        await vi.waitFor(() => expect(writer.getCurrent().isCurrent()).toBe(true));
         capturedShortcutModalProps = null;
         routeState.params = {};
         routeState.height = 20000;

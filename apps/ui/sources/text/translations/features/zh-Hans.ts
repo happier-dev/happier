@@ -2420,7 +2420,7 @@ const paneRegionLabels = {
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<Record<'rail' | 'navigation' | 'right' | 'details' | 'main' | 'bottom', string>>>, "zh-Hans">;
 
 const paneKeyboardTranslations = {
-  "zh-Hans": { commands: { shellColumnToggle: '显示或隐藏导航', panesMainToggle: '显示或隐藏主列', panesSideToggle: '显示或隐藏侧面板', panesArrangementToggle: '切换面板布局', panesRegionNext: '聚焦下一区域', panesRegionPrevious: '聚焦上一区域' }, groups: { panes: '面板', terminal: '终端', search: '搜索', review: '审阅', files: '文件与编辑器', code: '代码智能' }, desktop: '桌面应用', browser: '浏览器' },
+  "zh-Hans": { commands: { panesFocusRail: '聚焦左侧导航', panesFocusNavigation: '聚焦会话列表', panesFocusRight: '聚焦右侧面板标签', panesFocusMain: '聚焦主要内容', shellColumnToggle: '显示或隐藏导航', panesMainToggle: '显示或隐藏主列', panesSideToggle: '显示或隐藏侧面板', panesArrangementToggle: '切换面板布局', panesRegionNext: '聚焦下一区域', panesRegionPrevious: '聚焦上一区域' }, groups: { panes: '面板', terminal: '终端', search: '搜索', review: '审阅', files: '文件与编辑器', code: '代码智能' }, desktop: '桌面应用', browser: '浏览器' },
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Shared_paneKeyboardTranslations.PaneKeyboardCopy>, "zh-Hans">;
 
 return { paneArrangementTranslations, paneRegionLabels, paneKeyboardTranslations };

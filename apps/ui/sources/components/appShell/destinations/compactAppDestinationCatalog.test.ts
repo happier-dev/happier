@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolveKeyboardCommands } from '@/keyboard/commands';
 import { BotsRosterRuntimeProvider, useOptionalBotsRosterRuntime } from '@/components/sessions/bots/BotsRosterRuntime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -40,6 +41,7 @@ import triageManifest from '../../../../../../packages/plugins/triage/.happier-p
 import {
     resolveAppRailBand,
     resolveCompactAppDestinations,
+    readAppDestinationKeyboardCommands,
     resolveCurrentAppDestination,
     isCompactAppDestinationVisible,
     isAppDestinationRootPath,
@@ -472,6 +474,33 @@ function pageWith(localId: string, extra: Partial<PluginPage> = {}): PluginPage 
 const ids = (destinations: readonly { id: string }[]) => destinations.map((destination) => destination.id);
 
 describe('resolveCompactAppDestinations', () => {
+    it('gives every destination a bindable command and preserves existing Search and Settings equivalents', () => {
+        const destinations = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [pageWith('notes', { requestedPlacement: { kind: 'rail' } })] });
+        expect(destinations.find(destination => destination.id === 'sessions')?.shortcut).toBe('app.destination:sessions');
+        expect(destinations.find(destination => destination.id === 'search')?.shortcut).toBe('commandPalette.open');
+        expect(destinations.find(destination => destination.id === 'settings')?.shortcut).toBe('settings.open');
+        expect(destinations.every(destination => Boolean(destination.shortcut))).toBe(true);
+        const commands = resolveKeyboardCommands({}, readAppDestinationKeyboardCommands(destinations));
+        for (const destination of destinations) {
+            const command = commands.find(command => command.id === destination.shortcut);
+            expect(command).toBeDefined();
+            if (command?.id.startsWith('app.destination:')) {
+                expect(command.defaultBinding).toBeUndefined();
+                expect(command.defaultBindings).toBeUndefined();
+            }
+        }
+    });
+
+    it('keeps unavailable builtins and plugin destinations discoverable for shortcut assignment', () => {
+        const page = pageWith('notes', { disabledReason: 'plugin_disabled' });
+        const destinations = resolveCompactAppDestinations({ builtins: CORE_BUILTINS, pages: [page] });
+        const commands = readAppDestinationKeyboardCommands(destinations);
+        expect(commands.find(command => command.id === 'app.destination:inbox')).toMatchObject({ available: false });
+        expect(commands.find(command => command.id === 'app.destination:sessions')).toMatchObject({ available: true });
+        expect(commands.find(command => command.id === destinations.find(destination => destination.id === page.id)?.shortcut))
+            .toMatchObject({ settingsTitle: page.label, available: false });
+    });
+
     it('publishes equal catalogs by identity and only replaces the page whose metadata changed', () => {
         const pages = [pageWith('notes'), pageWith('journal')];
         const baseline = resolveCompactAppDestinations({ builtins: ALL_BUILTINS, pages });

@@ -39,7 +39,8 @@ import { createFindSurfaceRegistry, type FindSurfaceRegistration, type FindSurfa
 import { registerFindActionRuntime } from './findActionRuntime';
 import { ESCAPE_LAYER_PRIORITIES, getMaxEscapeKeyBlockerPriority, useEscapeLayer } from './escape';
 import { isComposerTypeToFocusKey } from './composer';
-import { focusPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
+import { focusNamedPaneRegion, focusPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
+import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
 import { selectEmbeddedKeyboardHandlers } from './embeddedKeyboard';
 import { attachModifierHoldHints } from './modifierHoldHints';
 
@@ -438,6 +439,8 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     const rootHandlers = React.useMemo<KeyboardShortcutHandlers>(() => ({
         'panes.region.next': () => focusPaneRegion('next') ? 'handled' : 'pass',
         'panes.region.previous': () => focusPaneRegion('previous') ? 'handled' : 'pass',
+        ...Object.fromEntries(PANE_FOCUS_KEYBOARD_COMMAND_METADATA.map(({ id, region }) =>
+            [id, () => focusNamedPaneRegion(region) ? 'handled' : 'pass'])),
         ...(findOpenAvailable ? {
             'find.open': (event) => find.command('find.open', event),
         } satisfies KeyboardShortcutHandlers : {}),

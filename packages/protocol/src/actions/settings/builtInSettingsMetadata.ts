@@ -1,5 +1,7 @@
+import { RIGHT_SIDEBAR_DESTINATION_METADATA } from './rightSidebarDestinationMetadata.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { DERIVED_KEYBOARD_COMMAND_METADATA } from './keyboardCommandMetadata.js';
+import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from './paneFocusKeyboardCommandMetadata.js';
 /** Canonical built-in Settings metadata. UI pages attach host callbacks to these declarations. */
 import { AvatarStyleSchema, BotMotionSchema } from '../../account/settings/accountSettings.js';
 import { ATMOSPHERE_PLANET_INTENSITIES, HOME_BACKGROUND_FIELD_MODES } from '../../account/settings/homeAtmosphere.js';
@@ -26,6 +28,18 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
   ] as const).map(([id, titleKey, title]) => ({
     anchor: `keyboard.${id}`, pageId: 'keyboard', sectionId: 'keyboard.commands.general', titleKey, title,
     sectionTitleKey: 'settingsKeyboard.groupApp',
+    storage: { scope: 'account' as const, kind: 'owner', access: 'read_write' as const, owner: 'commandStorage', options: [id] },
+    targetKinds: [], sensitive: false,
+  })),
+  ...RIGHT_SIDEBAR_DESTINATION_METADATA.map(tab => ({
+    anchor: `keyboard.session.panel.${tab.id}.open`, pageId: 'keyboard', sectionId: 'keyboard.commands.sessions',
+    titleKey: tab.titleKey, title: tab.title, sectionTitleKey: 'settingsKeyboard.groupSessions',
+    storage: { scope: 'account' as const, kind: 'owner', access: 'read_write' as const, owner: 'commandStorage', options: [`session.panel.${tab.id}.open`] },
+    targetKinds: [], sensitive: false,
+  })),
+  ...PANE_FOCUS_KEYBOARD_COMMAND_METADATA.map(({ id, titleKey, title }) => ({
+    anchor: `keyboard.${id}`, pageId: 'keyboard', sectionId: 'keyboard.commands.panes', titleKey, title,
+    sectionTitleKey: 'settingsKeyboard.paneGroups.panes',
     storage: { scope: 'account' as const, kind: 'owner', access: 'read_write' as const, owner: 'commandStorage', options: [id] },
     targetKinds: [], sensitive: false,
   })),
@@ -122,11 +136,6 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
   {"anchor":"sourceControl.aiSuggestionsDisabledLanguages","pageId":"sourceControl","sectionId":"sourceControl.aiSuggestions","titleKey":"files.editing.aiSuggestions.disabledLanguages","title":"Disabled languages","sectionTitleKey":"files.editing.aiSuggestions.title","storage":{"scope":"account","kind":"field","key":"filesEditorAiSuggestionsV1","path":["disabledLanguageIds"],"access":"read_write"},"targetKinds":[],"sensitive":false},
   {"anchor":"sourceControl.aiSuggestionsUsage","pageId":"sourceControl","sectionId":"sourceControl.aiSuggestions","titleKey":"files.editing.aiSuggestions.usage","title":"On this device today","sectionTitleKey":"files.editing.aiSuggestions.title","targetKinds":[],"sensitive":false},
   {"anchor":"session.list.collapsedGroups","pageId":"session","sectionId":"session.listOrganization","titleKey":"settingsSession.rootGroups.listOrganization.title","title":"Collapsed session groups","description":"Device-local collapsed group keys. Read this map, change the context-qualified key, then write the complete map to preserve other choices.","storage":{"scope":"local","kind":"localOwner","owner":"sessionListDisclosureBinding","access":"read_write"},"targetKinds":[],"sensitive":false,"agentSafety":"safe"},
-  {"anchor":"keyboard.session.panel.git.open","pageId":"keyboard","sectionId":"keyboard.commands.sessions","titleKey":"session.rightPanel.tabs.git","title":"Changed files","sectionTitleKey":"settingsKeyboard.groupSessions","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"commandStorage","options":["session.panel.git.open"]},"targetKinds":[],"sensitive":false},
-  {"anchor":"keyboard.session.panel.review.open","pageId":"keyboard","sectionId":"keyboard.commands.sessions","titleKey":"files.toolbar.review","title":"Review","sectionTitleKey":"settingsKeyboard.groupSessions","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"commandStorage","options":["session.panel.review.open"]},"targetKinds":[],"sensitive":false},
-  {"anchor":"keyboard.session.panel.files.open","pageId":"keyboard","sectionId":"keyboard.commands.sessions","titleKey":"common.files","title":"Files","sectionTitleKey":"settingsKeyboard.groupSessions","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"commandStorage","options":["session.panel.files.open"]},"targetKinds":[],"sensitive":false},
-  {"anchor":"keyboard.session.panel.navigation.open","pageId":"keyboard","sectionId":"keyboard.commands.sessions","titleKey":"session.transcriptNavigation.title","title":"Navigation","sectionTitleKey":"settingsKeyboard.groupSessions","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"commandStorage","options":["session.panel.navigation.open"]},"targetKinds":[],"sensitive":false},
-  {"anchor":"keyboard.session.panel.agents.open","pageId":"keyboard","sectionId":"keyboard.commands.sessions","titleKey":"sessionWork.title","title":"Work","sectionTitleKey":"settingsKeyboard.groupSessions","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"commandStorage","options":["session.panel.agents.open"]},"targetKinds":[],"sensitive":false},
   {"anchor":"keyboard.sessionList.source.toggle","pageId":"keyboard","sectionId":"keyboard.commands.sessions","titleKey":"settingsKeyboard.commands.sessionListSourceToggle","title":"Switch Happier / Direct sessions","sectionTitleKey":"settingsKeyboard.groupSessions","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"commandStorage","options":["sessionList.source.toggle"]},"targetKinds":[],"sensitive":false},
   {"anchor":"keyboard.sessionList.filter.open","pageId":"keyboard","sectionId":"keyboard.commands.sessions","titleKey":"settingsKeyboard.commands.sessionListFilterOpen","title":"Open list filters","sectionTitleKey":"settingsKeyboard.groupSessions","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"commandStorage","options":["sessionList.filter.open"]},"targetKinds":[],"sensitive":false},
   {"anchor":"keyboard.sessionList.space.select1","pageId":"keyboard","sectionId":"keyboard.commands.sessions","titleKey":"settingsKeyboard.commands.sessionListSpaceSelect1","title":"Select space 1","sectionTitleKey":"settingsKeyboard.groupSessions","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"commandStorage","options":["sessionList.space.select1"]},"targetKinds":[],"sensitive":false},

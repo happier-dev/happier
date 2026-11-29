@@ -2525,7 +2525,7 @@ const paneRegionLabels = {
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<Record<'rail' | 'navigation' | 'right' | 'details' | 'main' | 'bottom', string>>>, "pl">;
 
 const paneKeyboardTranslations = {
-  "pl": { commands: { shellColumnToggle: 'Pokaż lub ukryj nawigację', panesMainToggle: 'Pokaż lub ukryj główną kolumnę', panesSideToggle: 'Pokaż lub ukryj panel boczny', panesArrangementToggle: 'Zmień układ paneli', panesRegionNext: 'Przejdź do następnego obszaru', panesRegionPrevious: 'Przejdź do poprzedniego obszaru' }, groups: { panes: 'Panele', terminal: 'Terminal', search: 'Wyszukiwanie', review: 'Przegląd', files: 'Pliki i edytor', code: 'Analiza kodu' }, desktop: 'Aplikacja komputerowa', browser: 'Przeglądarka' },
+  "pl": { commands: { panesFocusRail: 'Przenieś fokus na lewą nawigację', panesFocusNavigation: 'Przenieś fokus na listę sesji', panesFocusRight: 'Przenieś fokus na karty prawego panelu', panesFocusMain: 'Przenieś fokus na główną treść', shellColumnToggle: 'Pokaż lub ukryj nawigację', panesMainToggle: 'Pokaż lub ukryj główną kolumnę', panesSideToggle: 'Pokaż lub ukryj panel boczny', panesArrangementToggle: 'Zmień układ paneli', panesRegionNext: 'Przejdź do następnego obszaru', panesRegionPrevious: 'Przejdź do poprzedniego obszaru' }, groups: { panes: 'Panele', terminal: 'Terminal', search: 'Wyszukiwanie', review: 'Przegląd', files: 'Pliki i edytor', code: 'Analiza kodu' }, desktop: 'Aplikacja komputerowa', browser: 'Przeglądarka' },
 } as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Shared_paneKeyboardTranslations.PaneKeyboardCopy>, "pl">;
 
 return { paneArrangementTranslations, paneRegionLabels, paneKeyboardTranslations };

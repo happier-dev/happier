@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
+import { listWebFocusableElements } from '@/keyboard/webFocusableElements';
 import { paneRegionFocus, type PaneKeyboardRegion } from './paneRegionFocus';
 export { focusPaneRegion } from './paneRegionFocus';
 
@@ -14,6 +15,7 @@ export function usePaneRegionFocusBoundary(
     region: PaneKeyboardRegion,
     visible: boolean,
     additionalRootRef?: React.RefObject<unknown>,
+    entry: 'control' | 'region' = 'control',
 ) {
     const destinationFocusedSignal = useDestinationFocusSignal();
     const node = React.useRef<FocusReturnTarget>(null);
@@ -28,8 +30,9 @@ export function usePaneRegionFocusBoundary(
         lastFocusedRegion = region;
         const focusEvent = typeof event === 'object' && event !== null
             ? event as Readonly<{ target?: unknown; nativeEvent?: unknown }> : null;
-        lastTarget.current = readPressFocusReturnTarget({ currentTarget: focusEvent?.target, nativeEvent: focusEvent?.nativeEvent });
-    }, [region]);
+        const target = readPressFocusReturnTarget({ currentTarget: focusEvent?.target, nativeEvent: focusEvent?.nativeEvent });
+        if (entry === 'region' || target !== node.current) lastTarget.current = target;
+    }, [entry, region]);
     React.useEffect(() => {
         // Focus only starts and stops this registration: a subscription, so a tab switch renders nothing here.
         const start = (destinationFocused: boolean): (() => void) | void => {
@@ -44,7 +47,13 @@ export function usePaneRegionFocusBoundary(
                             || (additionalRoot instanceof HTMLElement && additionalRoot.contains(document.activeElement))
                         : lastFocusedRegion === region,
                     focus: () => {
-                        const restored = restoreFocusToBestTarget(lastTarget, node);
+                        // Landmarks enter their current control; semantic keyboard zones own
+                        // navigation themselves and enter through their existing root handlers.
+                        const entryTarget = entry === 'region' ? root : [root, additionalRoot].flatMap(candidate => (
+                            typeof HTMLElement !== 'undefined' && candidate instanceof HTMLElement
+                                ? listWebFocusableElements(candidate) : []
+                        ))[0] ?? root;
+                        const restored = restoreFocusToBestTarget(lastTarget, { current: entryTarget });
                         if (restored) lastFocusedRegion = region;
                         return restored;
                     },
@@ -60,6 +69,6 @@ export function usePaneRegionFocusBoundary(
             stop = start(current);
         });
         return () => { unsubscribe(); stop?.(); };
-    }, [additionalRootRef, region, visible, destinationFocusedSignal]);
+    }, [additionalRootRef, entry, region, visible, destinationFocusedSignal]);
     return { ref, onFocusCapture, onFocus: onFocusCapture };
 }

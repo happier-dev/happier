@@ -326,6 +326,7 @@ export function resolveHappierTabKeySelection<T extends object>(input: Readonly<
   currentIndex: number;
   key: string;
   rtl: boolean;
+  orientation?: 'horizontal' | 'vertical';
 }>): number | null {
   if (input.tabs.length === 0) return null;
   if (input.key === 'Home') return input.tabs.findIndex((tab) => !isHappierTabDisabled(tab));
@@ -336,7 +337,9 @@ export function resolveHappierTabKeySelection<T extends object>(input: Readonly<
     }
     return null;
   }
-  const direction = input.key === 'ArrowRight'
+  const direction = input.orientation === 'vertical'
+    ? input.key === 'ArrowDown' ? 1 : input.key === 'ArrowUp' ? -1 : 0
+    : input.key === 'ArrowRight'
     ? (input.rtl ? -1 : 1)
     : input.key === 'ArrowLeft'
       ? (input.rtl ? 1 : -1)

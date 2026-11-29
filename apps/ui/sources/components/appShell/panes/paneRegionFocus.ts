@@ -1,5 +1,5 @@
 export const PANE_KEYBOARD_REGION_ORDER = ['rail', 'navigation', 'right', 'details', 'main', 'bottom'] as const;
-export type PaneKeyboardRegion = typeof PANE_KEYBOARD_REGION_ORDER[number];
+export type PaneKeyboardRegion = typeof PANE_KEYBOARD_REGION_ORDER[number] | 'sessionList' | 'rightTabs';
 type PaneRegionFocusOwner = Readonly<{ visible: boolean; containsFocus: boolean; focus(): boolean }>;
 
 /** Geometry owners publish visibility; cycling never guesses presentation from retained content. */
@@ -9,6 +9,10 @@ export function createPaneRegionFocusModel() {
         register(region: PaneKeyboardRegion, read: () => PaneRegionFocusOwner): () => void {
             owners.set(region, read);
             return () => { if (owners.get(region) === read) owners.delete(region); };
+        },
+        focusRegion(region: PaneKeyboardRegion): boolean {
+            const owner = owners.get(region)?.();
+            return owner?.visible === true && owner.focus();
         },
         focus(direction: 'next' | 'previous'): boolean {
             const visible = PANE_KEYBOARD_REGION_ORDER.flatMap(region => {
@@ -30,3 +34,4 @@ export function createPaneRegionFocusModel() {
 
 export const paneRegionFocus = createPaneRegionFocusModel();
 export function focusPaneRegion(direction: 'next' | 'previous'): boolean { return paneRegionFocus.focus(direction); }
+export function focusNamedPaneRegion(region: PaneKeyboardRegion): boolean { return paneRegionFocus.focusRegion(region); }

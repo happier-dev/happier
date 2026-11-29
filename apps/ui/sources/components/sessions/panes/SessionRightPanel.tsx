@@ -15,9 +15,7 @@ import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/sessi
 import * as React from 'react';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
-import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
-import type { KeyboardShortcutHandlers } from '@/keyboard/runtime';
-import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useRightSidebarKeyboardCommands } from '@/components/appShell/rightSidebar/useRightSidebarKeyboardCommands';
 import { Platform, View } from 'react-native';
 
 import { PopoverScope } from '@/components/ui/popover';
@@ -545,12 +543,8 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
             { kind: 'shell.column', column: target, read: () => navigation.readColumn(target) });
     }, [executeNavigation, navigation.readColumn, placementContext, rightPanelTabs]);
     const backToTranscript = React.useCallback(() => selectTab('chat', 'main'), [selectTab]);
-    const destinationFocus = useDestinationFocusSignal();
-    useKeyboardShortcutHandlers(React.useMemo<KeyboardShortcutHandlers>(() => Object.fromEntries(
-        sessionPanelKeyboardCommands
-            .filter(command => rightPanelTabs.some(tab => tab.id === command.tabId && !tab.disabledReason))
-            .map(command => [command.id, () => { void selectTab(command.tabId); }]),
-    ), [rightPanelTabs, selectTab]), destinationFocus);
+    const keyboardTabs = React.useMemo(() => [...navigation.pages, ...navigation.companions], [navigation.pages, navigation.companions]);
+    useRightSidebarKeyboardCommands(keyboardTabs, selectTab);
     const closeRight = React.useCallback(() => {
         void executeNavigation('shell.column.set', { column: 'side', visible: false },
             { kind: 'shell.column', column: 'side', read: () => navigation.readColumn('side') });
