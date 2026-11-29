@@ -1,21 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol';
 import { reloadConfiguration } from '@/configuration';
 import { listExecutionRunMarkers, listExecutionRunMarkersForRehydration, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 
-const filesystemBoundary = vi.hoisted(() => ({ rejectMarkerRename: false }));
+const filesystemBoundary = vi.hoisted(() => ({ rejectMarkerRename: false, retainedReads: 0 }));
 // Fail only the marker's OS publication; retain real parsing and lifecycle custody.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, rename: async (...args: Parameters<typeof actual.rename>) => {
-    if (filesystemBoundary.rejectMarkerRename && String(args[1]).endsWith('run-run_required.json')) {
-      throw new Error('marker disk unavailable');
-    }
-    return await actual.rename(...args);
-  } };
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      if (/^state-.*\.sealed$/u.test(basename(String(args[0])))) filesystemBoundary.retainedReads++;
+      return await actual.open(...args);
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (filesystemBoundary.rejectMarkerRename && String(args[1]).endsWith('run-run_required.json')) {
+        throw new Error('marker disk unavailable');
+      }
+      return await actual.rename(...args);
+    },
+  };
 });
 
 let directory: string;
@@ -26,6 +33,7 @@ beforeEach(() => {
   vi.stubEnv('HAPPIER_RELEASE_RING', undefined);
   vi.stubEnv('HAPPIER_RELEASE_CHANNEL', undefined);
   filesystemBoundary.rejectMarkerRename = false;
+  filesystemBoundary.retainedReads = 0;
   reloadConfiguration();
 });
 afterEach(() => {
@@ -195,20 +203,24 @@ describe('writeExecutionRunActivityMarker marker privacy', () => {
       readInFlightByExternalStreamId: new Map(),
     } satisfies ExecutionRunController;
 
-    await writeExecutionRunActivityMarker({
+    const markerContext = {
       runId: run.runId,
-      nowMs: 20,
-      opts: { force: true },
       runs: new Map([[run.runId, run]]),
       controllers: new Map([[run.runId, controller]]),
-      enqueueMarkerWrite: async (_runId, write) => await write(),
-    });
+      enqueueMarkerWrite: async (_runId: string, write: () => Promise<void>) => await write(),
+    };
+    await writeExecutionRunActivityMarker({ ...markerContext, nowMs: 20, opts: { force: true } });
+    const retainedReads = filesystemBoundary.retainedReads;
+    await writeExecutionRunActivityMarker({ ...markerContext, nowMs: 1_020 });
+    await writeExecutionRunActivityMarker({ ...markerContext, nowMs: 2_020 });
+    expect(filesystemBoundary.retainedReads - retainedReads).toBe(0);
 
     const marker = (await listExecutionRunMarkers()).find((item) => item.runId === run.runId);
     expect(marker).toMatchObject({
       runId: run.runId,
       intent: 'voice_agent',
       happySessionId: run.sessionId,
+      lastActivityAtMs: 2_020,
     });
     expect(marker)
       .not.toHaveProperty('executionRunBrokerAuthorityV1');

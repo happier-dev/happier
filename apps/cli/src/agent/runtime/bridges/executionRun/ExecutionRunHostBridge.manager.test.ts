@@ -1394,6 +1394,52 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(manager.get(started.runId)?.status, JSON.stringify(manager.get(started.runId)?.error)).toBe('succeeded');
   });
 
+  it('publishes transcript facts during a held turn without repeating Run state', async () => {
+    let finishTurn!: () => void;
+    const turn = new Promise<void>(resolve => { finishTurn = resolve; });
+    let beginTurn!: () => void;
+    const began = new Promise<void>(resolve => { beginTurn = resolve; });
+    const publication = vi.fn();
+    const facts: ACPMessageData[] = [];
+    const runtime = createTestExecutionRunHostRuntime({
+      onSendPrompt: async () => { beginTurn(); },
+      onWaitForTurnCompletion: () => turn,
+    });
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => runtime,
+      sendAcp: async (_provider, body) => { facts.push(body); },
+      onPublicStateUpdated: publication,
+    });
+    try {
+      const started = await manager.start({
+        sessionId: 'parent_session_1', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Hold the turn', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response',
+      });
+      await began;
+      expect(manager.getPublic(started.runId)?.turnInFlight).toBe(true);
+      const initialPublications = publication.mock.calls.length;
+      for (const data of ['first output', 'second output']) {
+        const settled = manager.waitForRunStateChange(started.runId, AbortSignal.timeout(1000));
+        runtime.emitMessage({ type: 'terminal-output', data } as AgentMessage);
+        await vi.waitFor(() => expect(facts).toContainEqual(expect.objectContaining({ type: 'terminal-output', data })));
+        await settled;
+      }
+      expect(facts.filter(fact => (fact as { type: string }).type === 'terminal-output')).toHaveLength(2);
+      expect(publication.mock.calls.slice(initialPublications).map(([run]) => run.turnInFlight)).toEqual([true]);
+      runtime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'Ok', findings: [] }) });
+      finishTurn();
+      await manager.waitForTerminal(started.runId);
+      expect(publication.mock.lastCall?.[0].status).toBe('succeeded');
+    } finally {
+      finishTurn();
+      await manager.dispose();
+    }
+  });
+
   it('forwards terminal output + file edits into the run sidechain transcript', async () => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
 

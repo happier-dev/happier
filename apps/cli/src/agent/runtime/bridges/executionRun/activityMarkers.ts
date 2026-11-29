@@ -1,5 +1,5 @@
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
-import type { ExecutionRunState } from './executionRunTypes';
+import type { ExecutionRunStartResult, ExecutionRunState } from './executionRunTypes';
 import { retainExecutionRunState, writeExecutionRunMarker } from '@/daemon/executionRunRegistry';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedServicesCleanupReceipt';
@@ -26,10 +26,17 @@ export function enqueueExecutionRunMarkerWrite(args: Readonly<{
   return next;
 }
 
+export type ExecutionRunActivityMarkerOptions = Readonly<{
+  force?: boolean;
+  resumed?: boolean;
+  checkpointOnly?: true;
+  initialSelection?: Pick<ExecutionRunStartResult, 'requestedConfiguration' | 'resolvedSelection'>;
+}>;
+
 export async function writeExecutionRunActivityMarker(args: Readonly<{
   runId: string;
   nowMs: number;
-  opts?: Readonly<{ force?: boolean; resumed?: boolean }>;
+  opts?: ExecutionRunActivityMarkerOptions;
   runs: Map<string, ExecutionRunState>;
   retainedState?: ExecutionRunState;
   controllers: Map<string, ExecutionRunController>;
@@ -44,12 +51,12 @@ export async function writeExecutionRunActivityMarker(args: Readonly<{
   // This is best-effort telemetry for machine-wide visibility only.
   const throttleMs = 1_000;
   if (ctrl && args.opts?.force !== true && args.nowMs - ctrl.lastMarkerWriteAtMs < throttleMs) return;
-  if (ctrl) ctrl.lastMarkerWriteAtMs = args.nowMs;
+  if (ctrl && !args.opts?.checkpointOnly) ctrl.lastMarkerWriteAtMs = args.nowMs;
 
   const cleanupReceipt = buildExecutionRunConnectedServicesCleanupReceipt(
     run.launch?.connectedServicesRegistration,
   );
-  const { requestedConfiguration, resolvedSelection } = projectExecutionRunPublicState(run);
+  const { requestedConfiguration, resolvedSelection } = args.opts?.initialSelection ?? projectExecutionRunPublicState(run);
   const markerPayload = {
     pid: process.pid,
     ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
@@ -68,6 +75,7 @@ export async function writeExecutionRunActivityMarker(args: Readonly<{
     runClass: run.runClass,
     ioMode: run.ioMode,
     status: run.status,
+    ...(run.notifyParentOnCompletion ? { notifyParentOnCompletion: true } : {}),
     startedAtMs: run.startedAtMs,
     updatedAtMs: args.nowMs,
     lastActivityAtMs: args.nowMs,
@@ -84,8 +92,8 @@ export async function writeExecutionRunActivityMarker(args: Readonly<{
   };
   await args.enqueueMarkerWrite(args.runId, async () => {
     if (!isCurrentOccurrence()) return;
-    await retainExecutionRunState(args.retainedState ?? run);
-    if (!isCurrentOccurrence()) return;
+    if (args.opts?.force === true) await retainExecutionRunState(args.retainedState ?? run);
+    if (args.opts?.checkpointOnly || !isCurrentOccurrence()) return;
     await writeExecutionRunMarker(markerPayload, { allowTerminalToRunning: args.opts?.resumed === true }).catch(() => {});
   });
 }

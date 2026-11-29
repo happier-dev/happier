@@ -460,22 +460,6 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
         let mcpToolPolicy: AgentSessionOpenRequest['mcpToolPolicy'];
         try {
             if (params.capabilitySelection?.mcp && (params.capabilitySelection.mcp.managedServersEnabled || params.capabilitySelection.mcp.forceIncludeServerIds.length > 0)) {
-                const readExecutionContext = async () => {
-                    signal.throwIfAborted();
-                    const context = await params.resolveAccountSettingsSnapshot?.readAgentExecutionContext?.(signal);
-                    signal.throwIfAborted();
-                    if (!context) return refuseMcpExecutionSource('requester_authority_unavailable');
-                    return context;
-                };
-                // The parent host already qualified this Agent and holds its
-                // isolation preference. Runs do not reconstruct either from
-                // credentials, Session ids or an ambient daemon catalog.
-                await readExecutionContext();
-                const assertExecutionSupported = async () => {
-                    const context = await readExecutionContext();
-                    await assertMcpStdioExecutionSupported({ kind: 'requester', identity: context.requesterIdentity },
-                        context.isolationEnabled, signal);
-                };
                 let snapshot = await params.resolveAccountSettingsSnapshot?.({ mcpServerCatalog: true, signal }) ?? null;
                 signal.throwIfAborted();
                 if (!snapshot) throw new McpServerCatalogUnavailableError('catalog-unobserved');
@@ -491,9 +475,6 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     mcpPluginItems: pluginItems,
                 });
                 let selected = select(snapshot);
-                if (Object.values(selected.selectedServersByName).some(server => server.enabled)) {
-                    await assertExecutionSupported();
-                }
                 const references = listSelectedMcpSharedSecretReferences(selected.selectedServersByName);
                 if (references.length > 0) {
                     snapshot = await params.resolveAccountSettingsSnapshot?.({ mcpServerCatalog: true, savedSecretReferences: references, signal }) ?? null;
@@ -501,8 +482,14 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     if (!snapshot) throw new McpServerCatalogUnavailableError('catalog-unobserved');
                     selected = select(snapshot);
                 }
+                // Qualify the current host custody and placement once for the
+                // final selection before attaching plugins or materializing MCP.
+                const executionContext = await params.resolveAccountSettingsSnapshot?.readAgentExecutionContext?.(signal);
+                signal.throwIfAborted();
+                if (!executionContext) return refuseMcpExecutionSource('requester_authority_unavailable');
                 if (Object.values(selected.selectedServersByName).some(server => server.enabled)) {
-                    await assertExecutionSupported();
+                    await assertMcpStdioExecutionSupported({ kind: 'requester', identity: executionContext.requesterIdentity },
+                        executionContext.isolationEnabled, signal);
                 }
                 if (params.runtimeRegistry?.materializePluginMcpServers) {
                     const attached = await params.runtimeRegistry.materializePluginMcpServers({ scope: { kind: 'execution_run', executionRunId: runId },

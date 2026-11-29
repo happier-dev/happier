@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { reloadConfiguration } from '@/configuration';
 import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
 import type {
@@ -16,6 +16,7 @@ import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudge
 
 import { finishExecutionRun } from './finishExecutionRun';
 import { startExecutionRun } from './startExecutionRun';
+import { writeExecutionRunActivityMarker } from './activityMarkers';
 import { stopExecutionRun } from './executionRunStop';
 import { sendBackendLongLivedRun } from './send/backendLongLivedPrompt';
 import type { ExecutionRunState } from './executionRunTypes';
@@ -35,10 +36,20 @@ import { createDaemonAdmissionDrain, EXECUTION_RUN_ADMISSION_PATH } from '@/daem
 import { createManagedActivityInventory, readMachineMaintenanceAdmission } from '@/daemon/lifecycle/managedActivity';
 
 // Retained lifecycle and marker publication exercise real isolated filesystem custody.
+const markerWrites = vi.hoisted(() => vi.fn());
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, async rename(...args: Parameters<typeof fs.rename>) {
+    if (/^run-.*\.json$/u.test(basename(String(args[1])))) markerWrites();
+    return await fs.rename(...args);
+  } };
+});
+
 let directory: string;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'happier-start-custody-'));
   vi.stubEnv('HAPPIER_HOME_DIR', directory);
+  markerWrites.mockClear();
   reloadConfiguration();
 });
 afterEach(() => {
@@ -80,7 +91,7 @@ describe('execution run start transcript custody', () => {
       await voiceAgentManager.dispose();
     }
   });
-  it('keeps pending daemon admission visible to maintenance without consuming run capacity', async () => {
+  it.each(['during admission', 'after initial admission'] as const)('refuses a Start when the daemon begins draining %s', async drainTiming => {
     const drain = createDaemonAdmissionDrain();
     const requestReceived = createDeferred();
     const admissionReply = createDeferred();
@@ -93,8 +104,10 @@ describe('execution run start transcript custody', () => {
       verifyRunMaterializeToken: token => token === deriveConnectedServiceRunMaterializeToken(controlToken),
     });
     // Hold only the HTTP boundary; the actual client, route and drain decide admission.
+    let admissionRequests = 0;
     app.addHook('onRequest', async request => {
       if (request.url === EXECUTION_RUN_ADMISSION_PATH) {
+        admissionRequests += 1;
         requestReceived.resolve();
         await admissionReply.promise;
       }
@@ -108,6 +121,11 @@ describe('execution run start transcript custody', () => {
     } });
     let releaseDrain: (() => void) | undefined;
     let rejected: Promise<void> | undefined;
+    app.addHook('onSend', async (request, _reply, payload) => {
+      if (request.url === EXECUTION_RUN_ADMISSION_PATH && admissionRequests === 1
+        && drainTiming === 'after initial admission') releaseDrain = drain.beginTemporaryDrain();
+      return payload;
+    });
     try {
       await app.listen({ host: '127.0.0.1', port: 0 });
       const address = app.server.address();
@@ -125,13 +143,14 @@ describe('execution run start transcript custody', () => {
         send: async () => ({ ok: true }), voiceAgentManager,
       })).rejects.toMatchObject({ code: 'daemon_draining', details: { executionRunStart: { runCreation: 'noRunCreated' } } });
       await requestReceived.promise;
-      releaseDrain = drain.beginTemporaryDrain();
+      if (drainTiming === 'during admission') releaseDrain = drain.beginTemporaryDrain();
       expect(await readMachineMaintenanceAdmission(inventory)).toEqual({ kind: 'blocked', reasons: ['execution_run'] });
       expect(budgetRegistry.getInFlightSnapshot()).toEqual({ executionRuns: 0, oneShotTasks: 0 });
       expect(runs.size).toBe(0);
       expect(await listExecutionRunMarkers()).toEqual([]);
       admissionReply.resolve();
       await rejected;
+      expect(admissionRequests).toBe(drainTiming === 'during admission' ? 1 : 2);
       expect(await readMachineMaintenanceAdmission(inventory)).toEqual({ kind: 'eligible' });
       expect(runs.size).toBe(0);
       expect(controllers.size).toBe(0);
@@ -214,22 +233,33 @@ describe('execution run start transcript custody', () => {
     } });
     const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => runtime });
     const executeBoundedRun = vi.fn(async () => {});
+    let markersBeforeRuntime = 0;
     try {
       const { runId } = await startExecutionRun({
         params: { sessionId: 'session-1', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
           instructions: 'Review the changes', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
           runClass: 'bounded', ioMode: 'request_response' },
         parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
-        createRuntime: () => runtime, getNowMs: () => 100, budgetRegistry: null, runs, controllers,
-        enqueueMarkerWrite: async (_id, write) => { await write(); }, writeActivityMarker: async () => {},
+        createRuntime: () => {
+          markersBeforeRuntime = markerWrites.mock.calls.length;
+          return runtime;
+        },
+        getNowMs: () => 100, budgetRegistry: null, runs, controllers,
+        enqueueMarkerWrite: async (_id, write) => { await write(); },
+        writeActivityMarker: (runId, nowMs, opts) => writeExecutionRunActivityMarker({
+          runId, nowMs, opts, runs, controllers, enqueueMarkerWrite: async (_id, write) => { await write(); },
+        }),
         finishRun: async (runId, next, toolResult) => { await finishExecutionRun({ runId, next, toolResult,
           runs, controllers, budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
           enqueueMarkerWrite: async (_id, write) => { await write(); }, terminalMarkerWritePromises: new Map() });
         },
+        finalizeStartParamsForRuntime: async params => ({ ...params, instructions: 'Review the prepared evidence' }),
         executeBoundedRun, send: async () => { throw new Error('Refused launch must not send'); }, voiceAgentManager,
       });
       const controller = controllers.get(runId);
       if (controller?.kind === 'backend') await controller.provisioningPromise;
+      expect(markersBeforeRuntime).toBe(1);
+      expect(runs.get(runId)?.instructions).toBe('Review the prepared evidence');
       expect(executeBoundedRun).not.toHaveBeenCalled();
       const response = ExecutionRunGetResponseSchema.parse({ run: projectExecutionRunPublicState(runs.get(runId)!) });
       expect(readActionCompletionRunObservationV1(response)).toMatchObject({

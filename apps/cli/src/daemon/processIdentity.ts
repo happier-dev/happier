@@ -203,6 +203,22 @@ export async function readProcessIdentityByPid(
     return (await readProcessIdentitiesByPid([pid], dependencies)).get(pid) ?? null;
 }
 
+let currentProcessStartTime: number | undefined;
+let currentProcessStartRead: Promise<number | undefined> | undefined;
+
+/** A successful observation of this process's birth is valid for its lifetime. */
+export async function readCurrentProcessStartTimeMs(): Promise<number | undefined> {
+    if (currentProcessStartTime !== undefined) return currentProcessStartTime;
+    currentProcessStartRead ??= readProcessIdentityByPid(process.pid)
+        .then(identity => {
+            currentProcessStartTime = identity?.processStartTimeMs;
+            return currentProcessStartTime;
+        })
+        .finally(() => { currentProcessStartRead = undefined; });
+    return await currentProcessStartRead;
+}
+
+
 
 /** Only a fresh, different process-start witness may report proven_reused. */
 export type ProcessIdentityVerification = 'verified' | 'proven_reused' | 'unknown';

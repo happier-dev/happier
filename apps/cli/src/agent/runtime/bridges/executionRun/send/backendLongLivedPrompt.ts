@@ -1,3 +1,4 @@
+import type { NotifyExecutionRunPublicStateUpdate } from '../publicState';
 import { randomUUID } from 'node:crypto';
 
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
@@ -92,7 +93,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   permissionRequestStore?: ExecutionRunPermissionRequestStore;
   handlePermissionResponseTarget?: (dispatch: AgentStateResponseTargetDispatch) => Promise<boolean>;
   writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean; resumed?: boolean }>) => Promise<void>;
-  onPublicStateUpdated?: (runId: string) => void;
+  onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   readNativeOfferedModel?: ExecutionRunController['readNativeOfferedModel'];
   nativeModelRegistry?: ExecutionRunController['nativeModelRegistry'];

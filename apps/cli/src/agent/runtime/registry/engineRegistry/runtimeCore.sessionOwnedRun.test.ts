@@ -1082,7 +1082,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       isOwnerCurrent: () => true, onSettings: () => {} });
     let qualifiedSource: ReturnType<typeof readMcpExecutionSource> | undefined;
     const resolveOwnerSnapshot = Object.assign(ownerSnapshot, {
-      readAgentExecutionContext: async (signal?: AbortSignal) => {
+      readAgentExecutionContext: vi.fn(async (signal?: AbortSignal) => {
         qualifiedSource ??= readMcpExecutionSource({ credentials: sourceCredentials,
           sessionId: 'detached-source-parent', machineId: 'machine', serverHttpBaseUrl: 'https://detached-run-owner.test',
           signal: sourceFixture.signal }).then(source => qualifyMcpExecutionSourceForHost(source, sourceFixture.signal));
@@ -1090,7 +1090,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         signal?.throwIfAborted();
         if (source.kind !== 'requester' || source.identity.kind === 'owner_person') throw new Error('Expected admitted Agent source custody');
         return { requesterIdentity: source.identity, isolationEnabled: false };
-      },
+      }),
     });
 
     const runtime = adapter?.runtimeCore.createExecutionRunBackend({
@@ -1120,6 +1120,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     try {
       expect(sessionOpen).not.toHaveBeenCalled();
       expect(executionRunOpen).toHaveBeenCalledOnce();
+      expect(resolveOwnerSnapshot.readAgentExecutionContext).toHaveBeenCalledOnce();
       await expect(runtime?.waitForTurnCompletion?.()).resolves.toBeUndefined();
       const output = messages.filter(message => message.type === 'model-output').map(message => message.textDelta ?? message.fullText ?? '').join('');
       const openedRun = executionRunOpen.mock.calls[0]?.[0];
@@ -1128,8 +1129,8 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         .toEqual({ ok: true, value: { verdict: 'done' } });
       expect(executionRunOpen.mock.calls[0]?.[0]).toMatchObject({ localInputId: 'judge-input', resultContract: { kind: 'json' } });
       const mcpServers = executionRunOpen.mock.calls[0]?.[0].mcpServers;
-      expect(Object.keys(mcpServers ?? {})).toEqual(['wilson-brief']);
-      const server = mcpServers?.['wilson-brief'];
+      expect(Object.keys(mcpServers ?? {})).toEqual(['wilson_brief']);
+      const server = mcpServers?.wilson_brief;
       expect(server?.env).not.toHaveProperty('WILSON_TOKEN');
       const configPath = server?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
       if (!configPath) throw new Error('Expected owned secure MCP launcher configuration');

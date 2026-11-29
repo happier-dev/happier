@@ -129,7 +129,7 @@ import { omitExecutionRunRoleCompositionContext, startExecutionRun } from './sta
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunSessionStateTarget } from './sessionStateDelivery';
-import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker } from './activityMarkers';
+import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract } from './executionRunBridgeContract';
 import type { RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, matchesExecutionRunLegacyBackendId, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
@@ -167,7 +167,7 @@ import { runInExecutionRunTranscriptSecretScope } from '@/api/session/client/tra
 import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
-import { projectExecutionRunPublicState } from './publicState';
+import { projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
   LaunchSecretReferenceOverlayError,
@@ -550,6 +550,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     | ((backendTarget?: ExecutionRunManagerStartParams['backendTarget']) => Promise<ExecutionRunProfileCatalogResolution> | ExecutionRunProfileCatalogResolution)
     | null;
   private readonly onPublicStateUpdated: ((run: ExecutionRunPublicState) => void) | null;
+  private readonly publishedBackendReadiness = new WeakMap<ExecutionRunBackendController, boolean | undefined>();
   private readonly onVoiceAgentWelcomed: ((run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>) | null;
   private permissionResponseTargetStore: ExecutionRunPermissionRequestStore | null = null;
   private unregisterPermissionStoreHandlers: (() => void) | null = null;
@@ -1127,8 +1128,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
   }
 
-  private emitPublicStateUpdated(runId: string): void {
-    const state = this.captureRetainedState(runId);
+  private emitPublicStateUpdated(runId: string, options?: ExecutionRunPublicStateUpdateOptions): void {
+    const controller = this.controllers.get(runId);
+    const transcriptSettled = options && 'transcriptSettled' in options ? options.transcriptSettled : null;
+    if (transcriptSettled && controller !== transcriptSettled) return;
+    const state = transcriptSettled ? null : this.captureRetainedState(runId);
     if (state) {
       void this.enqueueMarkerWrite(runId, () => retainExecutionRunState(state)).catch(() => {
         logger.warn('[EXECUTION RUN] Run checkpoint unavailable', { runId, code: 'execution_run_state_unavailable' });
@@ -1141,6 +1145,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // remain at this bridge/marker owner and must not acquire Session list
     // membership merely because this bridge also serves Session runs.
     if (this.runs.get(runId)?.sessionId === null) return;
+    // A transcript barrier can expose a readiness transition without changing retained content.
+    if (transcriptSettled && this.publishedBackendReadiness.has(transcriptSettled)
+      && this.publishedBackendReadiness.get(transcriptSettled) === readBackendExecutionRunTurnInFlight(transcriptSettled)) return;
     const run = (() => {
       try {
         return this.getPublic(runId);
@@ -1151,6 +1158,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!run) return;
     try {
       callback(run);
+      if (controller?.kind === 'backend') this.publishedBackendReadiness.set(controller, run.turnInFlight);
     } catch {
       // Best effort
     }
@@ -1184,9 +1192,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async writeActivityMarker(
     runId: string,
     nowMs: number,
-    opts?: Readonly<{ force?: boolean; resumed?: boolean }>,
+    opts?: ExecutionRunActivityMarkerOptions,
   ): Promise<void> {
-    const state = this.captureRetainedState(runId);
+    const state = opts?.force === true ? this.captureRetainedState(runId) : null;
     await writeExecutionRunActivityMarker({
       runId,
       nowMs,
@@ -2886,7 +2894,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             }
           : {}),
         voiceAgentManager: this.voiceAgentManager,
-        onPublicStateUpdated: (runId) => this.emitPublicStateUpdated(runId),
+        onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
         attachRetainedRunSessionInput: (attachParams) => this.attachRetainedRunSessionInput(attachParams),
         registerRunOccurrence: (occurrenceParams) => {
           const { controller } = occurrenceParams;
@@ -2995,7 +3003,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       getNowMs: this.getNowMs,
       boundedTimeoutMs: this.resolveBoundedTimeoutMs(args.params),
       finishRun: this.finishRun.bind(this),
-      onPublicStateUpdated: (runId) => this.emitPublicStateUpdated(runId),
+      onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
     });
   }
 
@@ -3230,7 +3238,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           streamedTranscriptSession: this.streamedTranscriptSession,
           getPermissionRequestStore: this.resolvePermissionRequestStore.bind(this),
           writeActivityMarker: this.writeActivityMarker.bind(this),
-          onPublicStateUpdated: (runId2) => this.emitPublicStateUpdated(runId2),
+          onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
           profileCatalog: resolution.profileCatalog,
           readNativeOfferedModel: resolution.readNativeOfferedModel,
           nativeModelRegistry: resolution.nativeModelRegistry,
@@ -3375,7 +3383,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       streamedTranscriptSession: this.streamedTranscriptSession,
       getPermissionRequestStore: this.resolvePermissionRequestStore.bind(this),
       writeActivityMarker: this.writeActivityMarker.bind(this),
-      onPublicStateUpdated: (runId2) => this.emitPublicStateUpdated(runId2),
+      onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
       profileCatalog: this.readRunProfileCatalog(runId),
       authorizeProviderEffect: () => this.authorizeConnectedServicesProviderEffect(runId),
       ...turnInteraction,
@@ -3449,7 +3457,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         getNowMs: this.getNowMs,
         writeActivityMarker: this.writeActivityMarker.bind(this),
         voiceAgentManager: this.voiceAgentManager,
-        onPublicStateUpdated: (runId2) => this.emitPublicStateUpdated(runId2),
+        onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
         profileCatalog: resolution.profileCatalog,
         readNativeOfferedModel: resolution.readNativeOfferedModel,
         nativeModelRegistry: resolution.nativeModelRegistry,

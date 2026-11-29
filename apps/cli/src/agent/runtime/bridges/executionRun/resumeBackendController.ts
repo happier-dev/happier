@@ -1,3 +1,4 @@
+import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { randomUUID } from 'node:crypto';
 import { readAgentStartupFailureDetails } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -141,7 +142,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   getNowMs: () => number;
   finishRun?: (runId: string, next: Parameters<typeof finishExecutionRun>[0]['next'],
     toolResult: Parameters<typeof finishExecutionRun>[0]['toolResult']) => Promise<void>;
-  onPublicStateUpdated?: (runId: string) => void;
+  onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   onModelOutput?: () => void;
   requireReplayCapture?: boolean;
   profileCatalog?: ExecutionRunProfileContributionCatalog;

@@ -1,3 +1,4 @@
+import type { NotifyExecutionRunPublicStateUpdate } from '../publicState';
 import { randomUUID } from 'node:crypto';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -168,7 +169,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean }>) => Promise<void>;
   getNowMs: () => number;
   getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider | null;
-  onPublicStateUpdated?: (runId: string) => void;
+  onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   onModelOutput?: () => void;
 }>): AgentMessageHandler {
   const publishTranscriptFact = (provider: ACPProvider, body: ACPMessageData, opts?: Parameters<ExecutionRunTranscriptPublisher>[2]): void => {
@@ -177,7 +178,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
       args.ctrl,
       () => args.sendAcp(provider, body, publicationOptions),
-      () => args.onPublicStateUpdated?.(args.runId),
+      () => args.onPublicStateUpdated?.(args.runId, { transcriptSettled: args.ctrl }),
     );
   };
   const forwarder = createAcpAgentMessageForwarder({

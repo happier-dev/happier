@@ -279,11 +279,20 @@ describe('executionRunRegistry', () => {
     } as const;
     const stateWrites = () => filesystemBoundary.openSpy.mock.calls
       .filter(([path]) => String(path).includes('state-') && String(path).endsWith('.tmp')).length;
-    // Each transcript fact of a running sub-agent re-checkpoints the same state.
-    for (let index = 0; index < 4; index += 1) await registry.retainExecutionRunState(state);
+    await registry.retainExecutionRunState(state);
+    const ownerProcessStartTimeMs = (await registry.readRetainedExecutionRunRecord(state.runId))?.ownerProcessStartTimeMs;
+    const procReads = () => filesystemBoundary.openSpy.mock.calls
+      .filter(([path]) => path === `/proc/${process.pid}/stat`).length;
+    const before = procReads();
+    for (let index = 0; index < 3; index += 1) await registry.retainExecutionRunState(state);
     expect(stateWrites()).toBe(1);
     await registry.retainExecutionRunState({ ...state, summary: 'Changed checkpoint' });
     expect(stateWrites()).toBe(2);
+    if (process.platform === 'linux') {
+      expect(ownerProcessStartTimeMs).toEqual(expect.any(Number));
+      expect(procReads() - before).toBe(0);
+      expect((await registry.readRetainedExecutionRunRecord(state.runId))?.ownerProcessStartTimeMs).toBe(ownerProcessStartTimeMs);
+    }
   });
 
   it('notifies Follow from the retained terminal original and from recovered host loss', async () => {

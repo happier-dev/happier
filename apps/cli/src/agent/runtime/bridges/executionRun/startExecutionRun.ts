@@ -1,3 +1,4 @@
+import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { createHash, randomUUID } from 'node:crypto';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -61,7 +62,7 @@ import {
 } from '@/agent/executionRuns/controllers/failureSignal';
 import { VoiceAgentError, type VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
-import { writeExecutionRunMarker } from '@/daemon/executionRunRegistry';
+import { writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 import { createExecutionRunControllerMessageHandler } from './messages/sessionStateEmission';
@@ -326,7 +327,7 @@ type StartExecutionRunArgs = Readonly<{
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   enqueueMarkerWrite: (runId: string, write: () => Promise<void>) => Promise<void>;
-  writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean }>) => Promise<void>;
+  writeActivityMarker: (runId: string, nowMs: number, opts?: ExecutionRunActivityMarkerOptions) => Promise<void>;
   finishRun: FinishRun;
   executeBoundedRun: ExecuteBoundedRun;
   send: (
@@ -349,7 +350,7 @@ type StartExecutionRunArgs = Readonly<{
     requestedAction: Readonly<{ v: 1; kind: 'enqueue' }>;
   }>) => Promise<SessionInputAdmissionResultV1>;
   voiceAgentManager: VoiceAgentManager;
-  onPublicStateUpdated?: (runId: string) => void;
+  onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   /**
    * Attach this exact retained Run occurrence to canonical target-aware Session
    * input. The bridge owns the composition; start only knows when a retained
@@ -818,34 +819,15 @@ async function startAdmittedExecutionRunInWorkspace(
     });
     args.onPublicStateUpdated?.(runId);
 
-    // Retain the admitted launch before any provider effect, independently of
-    // best-effort machine visibility. The same owner handles later checkpoints.
-    await args.writeActivityMarker(runId, args.getNowMs(), { force: true });
-
-    // Persist a daemon-visible marker so machine-wide UIs can see the run immediately.
-    const startMarkerPayload = {
-      pid: process.pid,
-      ...(args.params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: args.params.requesterWorkAttributionV1 } : {}),
-      happySessionId: args.params.sessionId,
+    // Checkpoint the admitted launch and publish its machine marker before provider effects.
+    await writeExecutionRunActivityMarker({
       runId,
-      callId,
-      sidechainId,
-      intent: args.params.intent,
-      backendTarget: readBackendTargetRefV2(args.params.backendTarget),
-      ...(args.params.launchOrigin ? { launchOrigin: args.params.launchOrigin } : {}),
-      ...(requestedConfiguration ? { requestedConfiguration } : {}),
-      ...(resolvedSelection ? { resolvedSelection } : {}),
-      permissionMode: args.params.permissionMode,
-      approvalProfileId: args.params.approvalProfileId ?? null,
-      retentionPolicy: args.params.retentionPolicy,
-      runClass: args.params.runClass,
-      ioMode: args.params.ioMode,
-      status: 'running',
-      ...(notifyParentOnCompletion ? { notifyParentOnCompletion: true } : {}),
-      startedAtMs,
-      updatedAtMs: startedAtMs,
-    } as const;
-    await args.enqueueMarkerWrite(runId, () => writeExecutionRunMarker(startMarkerPayload)).catch(() => {});
+      nowMs: args.getNowMs(),
+      opts: { force: true, initialSelection: { requestedConfiguration, resolvedSelection } },
+      runs: args.runs,
+      controllers: args.controllers,
+      enqueueMarkerWrite: args.enqueueMarkerWrite,
+    });
     if (args.runs.get(runId)?.status !== 'running') {
       await args.params.projectLaunchContext?.disposeNativeOperation?.().catch(() => {});
       return startResult;
@@ -1278,7 +1260,7 @@ async function startAdmittedExecutionRunInWorkspace(
       if (prepared) prepared.controller.initialInputPending = args.params.initialInput?.kind !== 'deferred_session_pending'
         && Boolean(args.params.instructions?.trim());
       args.onPublicStateUpdated?.(runId);
-      await args.writeActivityMarker(runId, args.getNowMs(), { force: true });
+      await args.writeActivityMarker(runId, args.getNowMs(), { force: true, checkpointOnly: true });
       if ((prepared && !isExecutionRunControllerCurrent({ runId, controller: prepared.controller, controllers: args.controllers }))
         || args.runs.get(runId)?.status !== 'running' || !await publishStartedRun()) {
         if (prepared) await settleExecutionRunController({ runId, controller: prepared.controller, controllers: args.controllers });

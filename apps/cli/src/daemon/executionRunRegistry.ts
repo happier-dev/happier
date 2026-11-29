@@ -22,7 +22,7 @@ import {
   writeProtectedLocalStateFileAtomic,
 } from '../utils/fs/protectedLocalState';
 import { isPidPresent } from '@happier-dev/cli-common/process';
-import { processGenerationProvesReuse, readProcessIdentityByPid } from './processIdentity';
+import { processGenerationProvesReuse, readCurrentProcessStartTimeMs, readProcessIdentityByPid } from './processIdentity';
 import {
   RetainedExecutionRunRecordSchema, projectRetainedExecutionRunState, projectExecutionRunHostLoss,
   type RetainedExecutionRunRecord,
@@ -313,7 +313,7 @@ async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerU
 
 export async function retainExecutionRunState(state: ExecutionRunState, terminalEventId?: string, requesterWorkAttributionV1?: RequesterWorkAttributionV1): Promise<void> {
   await serializeRetainedStateWrite(state.runId, async () => {
-    const identity = await readProcessIdentityByPid(process.pid);
+    const ownerProcessStartTimeMs = await readCurrentProcessStartTimeMs();
     const current = await readRetainedExecutionRunRecord(state.runId);
     const attribution = requesterWorkAttributionV1 ?? state.requesterWorkAttributionV1 ?? current?.requesterWorkAttributionV1;
     const executionAuthorizationToken = state.executionAuthorization?.token ?? current?.executionAuthorizationToken;
@@ -323,11 +323,10 @@ export async function retainExecutionRunState(state: ExecutionRunState, terminal
       ownerPid: process.pid,
       ...(attribution ? { requesterWorkAttributionV1: RequesterWorkAttributionV1Schema.parse(attribution) } : {}),
       ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}),
-      ...(identity?.processStartTimeMs !== undefined ? { ownerProcessStartTimeMs: identity.processStartTimeMs } : {}),
+      ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
       state: projectRetainedExecutionRunState(state), ...(pendingEventId ? { terminalEventId: pendingEventId } : {}),
     };
-    // Running sub-agents re-checkpoint on every transcript fact; equal stored content
-    // is no change, so it neither rewrites the sealed file nor wakes live-work readers.
+    // Equal checkpoints neither rewrite the sealed file nor wake live-work readers.
     if (current && isDeepStrictEqual(JSON.parse(JSON.stringify(record)), current)) return;
     await writeRetainedExecutionRunRecord(record, JSON.stringify(current?.state.attention?.requests ?? []) !== JSON.stringify(state.attention?.requests ?? []),
     retainedExecutionRunOutputRevision(state) !== (current ? retainedExecutionRunOutputRevision(current.state) : null),

@@ -1,9 +1,19 @@
 import { ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import type { ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-dev/protocol';
-import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunState } from './executionRunTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
+
+export type ExecutionRunPublicStateUpdateOptions =
+  | Readonly<{ transcriptSettled: ExecutionRunBackendController }>;
+
+export type NotifyExecutionRunPublicStateUpdate = (runId: string, options?: ExecutionRunPublicStateUpdateOptions) => void;
+
+export function readBackendExecutionRunTurnInFlight(controller: ExecutionRunBackendController): boolean | undefined {
+  return controller.runtimeId ? controller.turnInFlight || controller.initialInputPending === true
+    || controller.hostWorkPending === true || Boolean(controller.pendingHostInput) : undefined;
+}
 
 /** The same owner projection serves retained readers and live controller reads. */
 export function projectExecutionRunPublicState(
@@ -12,8 +22,7 @@ export function projectExecutionRunPublicState(
   voiceTurnInFlight?: boolean,
 ): ExecutionRunPublicState {
   const turnInFlight = controller?.kind === 'backend'
-    ? controller.runtimeId ? controller.turnInFlight || controller.initialInputPending === true
-      || controller.hostWorkPending === true || Boolean(controller.pendingHostInput) : undefined
+    ? readBackendExecutionRunTurnInFlight(controller)
     : controller?.kind === 'voice_agent' ? voiceTurnInFlight : undefined;
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.modelSelection?.modelId ?? run.launch?.modelId,
