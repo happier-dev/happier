@@ -3,10 +3,19 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { loadReviewRunComments, readReviewRunComments, resetReviewRunCommentsForTests } from './reviewRunComments';
+import { loadReviewRunComments, readReviewRunComments, recordReviewCommentWrites, resetReviewRunCommentsForTests } from './reviewRunComments';
 const comment = (accountId: string, overrides: Partial<ReviewCommentV1> = {}) => buildReviewCommentFixture({ id: 'finding', accountId,
     sessionId: 'sess_1', runId: 'run_1', serverRevision: 3, ...overrides });
 afterEach(() => resetReviewRunCommentsForTests());
+it('admits reused earlier-round findings into their loaded appearance run window', async () => {
+    const scope = { serverId: 'reused-finding-home', accountId: 'reader' };
+    const target = { scope, reviewId: 'reused-review', runId: 'current-round' };
+    await loadReviewRunComments({ ...target, execute: async () => ({ items: [], cursor: null }) });
+    const reused = comment('author', { reviewId: target.reviewId,
+        appearances: [{ roundOrdinal: 2, runId: target.runId, reviewerId: 'reviewer' }] });
+    recordReviewCommentWrites([reused], scope);
+    expect(readReviewRunComments(target).comments).toEqual([reused]);
+});
 it('surfaces a targeted read failure without discarding retained comments', async () => {
     const scope = { serverId: 'failed-review-home', accountId: 'reader' };
     const target = { scope, sessionId: 'session', runId: 'run', reviewId: 'failed-review' };

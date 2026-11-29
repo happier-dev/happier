@@ -7,6 +7,8 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 } from '@happier-dev/protocol/reviews/comments/actions';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 
 import { useReviewComments, useReviewRunsComments } from './useReviewRunComments';
 
@@ -35,10 +37,15 @@ it('follows mounted native Review revisions, retains rows on failed reads, and r
     }) });
     expect(created?.status).toBe(200);
     let current = buildReviewCommentFixture({ id: 'mounted-root', reviewId, accountId, runId: 'mounted-run', body: 'Last good body' });
+    let added: ReviewCommentV1 | undefined;
     let offline = false;
     const listPath = '/v1/reviews/comments';
     const getPath = `${listPath}/${current.id}`;
-    homes.answer(serverId, `GET ${listPath}`, { select: () => ({ body: { items: [storePlainReviewCommentFixture(current)], cursor: null } }) });
+    const requestsForPath = (path: string) => homes.requests.filter(request => request.serverId === serverId
+        && request.path.split('?')[0] === path);
+    homes.answer(serverId, `GET ${listPath}`, { select: () => ({ body: {
+        items: [current, ...(added ? [added] : [])].map(storePlainReviewCommentFixture), cursor: null,
+    } }) });
     homes.answer(serverId, `GET ${getPath}`, { select: () => offline
         ? { status: 503, body: { error: 'offline' } }
         : { body: { comment: storePlainReviewCommentFixture(current) } } });
@@ -47,21 +54,47 @@ it('follows mounted native Review revisions, retains rows on failed reads, and r
     const hook = await renderHook(() => useReviewComments({ ...target, enabled: true }));
     try {
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'loaded', comments: [{ body: 'Last good body' }] }));
+        const initialListReads = requestsForPath(listPath).length;
         current = { ...current, serverRevision: 2, bodyVersion: 2, body: 'Remote edit' };
-        await act(async () => wake(2));
-        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'loaded', comments: [{ serverRevision: 2, body: 'Remote edit' }] }));
+        added = buildReviewCommentFixture({ id: 'mounted-new', reviewId, accountId, runId: 'mounted-run', body: 'New finding' });
+        const addedPath = `${listPath}/${added.id}`;
+        homes.answer(serverId, `GET ${addedPath}`, { select: () => ({ body: { comment: storePlainReviewCommentFixture(added!) } }) });
+        await act(async () => publishHomeAccountChange(serverId, [reviewId], { changeKinds: ['artifact'],
+            reviewCommentChanges: [current, added!].map(comment => ({ reviewId, commentId: comment.id,
+                serverRevision: comment.serverRevision, state: comment.state })) }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'loaded',
+            comments: [{ serverRevision: 2, body: 'Remote edit' }, { id: added!.id }] }));
+        expect(requestsForPath(listPath)).toHaveLength(initialListReads);
+        expect(requestsForPath(getPath)).toHaveLength(1);
+        expect(requestsForPath(addedPath)).toHaveLength(1);
         offline = true;
         await act(async () => wake(3));
-        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'failed', comments: [{ serverRevision: 2, body: 'Remote edit' }] }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'failed',
+            comments: [{ serverRevision: 2, body: 'Remote edit' }, { id: added!.id }] }));
         offline = false;
         current = { ...current, serverRevision: 3, bodyVersion: 3, body: 'Recovered body' };
         await act(async () => { await hook.getCurrent().refresh(); });
-        expect(hook.getCurrent()).toMatchObject({ status: 'loaded', comments: [{ serverRevision: 3, body: 'Recovered body' }] });
+        expect(hook.getCurrent()).toMatchObject({ status: 'loaded',
+            comments: [{ serverRevision: 3, body: 'Recovered body' }, { id: added.id }] });
+        const beforeBurst = requestsForPath(listPath).length;
+        const beforeBurstGets = requestsForPath(getPath).length;
+        const individualReads = () => homes.requests.filter(request => request.serverId === serverId
+            && request.method === 'GET' && request.path.startsWith(`${listPath}/`)).length;
+        const beforeBurstIndividualReads = individualReads();
+        await act(async () => publishHomeAccountChange(serverId, [reviewId], { changeKinds: ['artifact'],
+            reviewCommentChanges: Array.from({ length: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 + 1 }, (_, index) => ({
+                reviewId, commentId: index === 0 ? current.id : `burst-${index}`,
+                serverRevision: current.serverRevision + 1, state: current.state,
+            })) }));
+        await waitForHomeGovernance(() => expect(requestsForPath(listPath)).toHaveLength(beforeBurst + 1));
+        expect(requestsForPath(getPath)).toHaveLength(beforeBurstGets);
+        expect(requestsForPath(addedPath)).toHaveLength(1);
+        expect(individualReads()).toBe(beforeBurstIndividualReads);
         await hook.unmount();
-        const readsAfterUnmount = homes.requestsFor(getPath).length;
+        const readsAfterUnmount = requestsForPath(getPath).length;
         wake(4);
         await flushHookEffects();
-        expect(homes.requestsFor(getPath)).toHaveLength(readsAfterUnmount);
+        expect(requestsForPath(getPath)).toHaveLength(readsAfterUnmount);
     } finally { await hook.unmount(); }
 });
 

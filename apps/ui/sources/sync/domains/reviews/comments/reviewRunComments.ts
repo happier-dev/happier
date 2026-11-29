@@ -1,6 +1,7 @@
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, type ReviewCommentListResponseV1, type ReviewCommentGetResponseV1, type ReviewCommentTransitionResponseV1, type ReviewCommentBulkTransitionResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { ReviewCommentScopeV1, ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { matchesReviewCommentListFilters } from '@happier-dev/protocol/reviews/comments/queries';
 import { readReviewFindingDecisionV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -168,13 +169,7 @@ export function recordReviewCommentReads(comments: readonly ReviewCommentV1[], s
             const { target } = entry;
             if (!areServerAccountScopesEqual(target.scope, scope) || entry.snapshot.status === 'idle') continue;
             const held = entry.snapshot.comments.find(item => item.id === comment.id);
-            const matches = target.reviewId ? target.reviewId === comment.reviewId
-                : target.sessionId ? target.sessionId === comment.sessionId
-                : target.workspace ? sameStrictJsonValue(target.workspace, comment.workspace)
-                : (!target.projectId || target.projectId === comment.projectId)
-                    && (!target.workspaceId || target.workspaceId === comment.workspaceId);
-            if (!held && !matches) continue;
-            if (target.runId && target.runId !== comment.runId && !held) continue;
+            if (!held && !matchesReviewCommentListFilters(comment, { ...queryOf(target), includeHistory: true })) continue;
             holding.push(entry);
             if (held && held.serverRevision > latest.serverRevision) latest = held;
         }

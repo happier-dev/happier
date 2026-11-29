@@ -1,5 +1,5 @@
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import type { ReviewCommentGetResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
+import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, type ReviewCommentGetResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -37,16 +37,21 @@ export function observeReviewCommentChanges(params: Readonly<{
     return subscribeHomeAccountChange(event => {
         const held = params.readComments();
         if (event.reviewCommentChanges !== undefined) {
-            let unseen = false;
-            for (const change of event.reviewCommentChanges) {
+            const changes = event.reviewCommentChanges.filter(change => params.reviewId === change.reviewId
+                || held.some(comment => comment.id === change.commentId && comment.reviewId === change.reviewId));
+            // Once a wave exceeds one list page, the canonical page read is cheaper than
+            // opening each record separately. Decide before issuing any targeted reads.
+            if (changes.length > REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1) {
+                void params.reload().catch(error => params.onReadFailed?.(error));
+                return;
+            }
+            for (const change of changes) {
                 const comment = held.find(item => item.id === change.commentId && item.reviewId === change.reviewId);
-                if (!comment) { unseen ||= params.reviewId === change.reviewId; continue; }
-                if (comment.serverRevision >= change.serverRevision
+                if (comment && comment.serverRevision >= change.serverRevision
                     && (change.appearanceCount === undefined || (comment.appearances?.length ?? 0) >= change.appearanceCount)) continue;
-                void readChangedComment(params.scope, comment.id, comment.reviewId, change.serverRevision, params.execute,
+                void readChangedComment(params.scope, change.commentId, change.reviewId, change.serverRevision, params.execute,
                     change.appearanceCount).catch(error => params.onReadFailed?.(error));
             }
-            if (unseen) void params.reload().catch(error => params.onReadFailed?.(error));
             return;
         }
         // Legacy/coarse repair has no comment ids; re-read only the demanded Review slice.
