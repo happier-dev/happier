@@ -708,4 +708,57 @@ describe('createSharedSubscriptionStore', () => {
         unsubscribeB();
         expect(store.getState(key)).toEqual({ value: 0, refreshes: 0 });
     });
+
+    it('keeps a retired watch parked on metadata publish with resumeWatch: false, while a real content publish resumes it', async () => {
+        type State = Readonly<{ value: number; meta: string }>;
+        type Update = Readonly<{ value?: number; meta?: string }>;
+        const snapshotClient = vi.fn(async () => ({ value: 1, meta: 'initial' }));
+        const watchCalls: Array<Readonly<{ resolve(outcome: SharedSubscriptionWatchOutcome<Update>): void }>> = [];
+        const watchClient = vi.fn(() => new Promise<SharedSubscriptionWatchOutcome<Update>>(resolve => {
+            watchCalls.push({ resolve });
+        }));
+        const store = createSharedSubscriptionStore({
+            emptyState: { value: 0, meta: '' } as State,
+            createState: (): State => ({ value: 0, meta: '' }),
+            normalizeInput: (key: string) => key,
+            storeKey: (key: string) => key,
+            watchAfterRefresh: true,
+            defaultSnapshotClient: snapshotClient,
+            defaultWatchClient: watchClient,
+            refresh: ({ snapshotClient: client }) => client(),
+            watch: ({ watchClient: client }) => client(),
+            applySnapshot: (state: State, update: Update): State => ({
+                value: update.value ?? state.value,
+                meta: update.meta ?? state.meta,
+            }),
+        });
+        const listener = vi.fn();
+        const release = store.subscribe('resource', listener);
+        try {
+            await vi.waitFor(() => expect(watchCalls).toHaveLength(1));
+            // Retire the watch via unavailable outcome.
+            watchCalls[0]!.resolve({ status: 'unavailable' });
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(watchCalls).toHaveLength(1);
+
+            // Metadata-only publication updates state without resuming the retired watch.
+            listener.mockClear();
+            store.publish('resource', { meta: 'attention-tick' }, { resumeWatch: false });
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(store.getState('resource')).toEqual({ value: 1, meta: 'attention-tick' });
+            expect(listener).toHaveBeenCalledOnce();
+            expect(watchCalls).toHaveLength(1);
+
+            // Real content publication (default resumeWatch: true) still resumes the retired watch.
+            store.publish('resource', { value: 2 });
+            await vi.waitFor(() => expect(watchCalls).toHaveLength(2));
+            expect(store.getState('resource')).toEqual({ value: 2, meta: 'attention-tick' });
+            watchCalls[1]!.resolve({ status: 'unavailable' });
+        } finally {
+            release();
+            store.reset();
+        }
+    });
 });

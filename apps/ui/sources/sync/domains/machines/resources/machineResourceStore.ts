@@ -340,7 +340,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
         observeRefreshing: store.observeRefreshing,
         observe: store.observe,
         setPublishedAttention(input: MachineResourceKey, attention: MachineResourceAttentionV1) {
-            store.publish({ ...input, view: 'summary' }, { kind: 'published_attention', attention });
+            store.publish({ ...input, view: 'summary' }, { kind: 'published_attention', attention }, { resumeWatch: false });
         },
         setPublishedHost(input: MachineResourceKey, host: MachineVitalsHostFactsV1 | undefined) {
             const key = machineKey(input);
@@ -349,7 +349,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
             if (next === previous) return;
             if (next) publishedHosts.set(key, next);
             else publishedHosts.delete(key);
-            store.publish({ ...input, view: 'summary' }, { kind: 'published_host', host: next });
+            store.publish({ ...input, view: 'summary' }, { kind: 'published_host', host: next }, { resumeWatch: false });
         },
         demand(input: MachineResourceStoreInput, listener: () => void = () => {}) {
             const releaseView = acquireView(input);
