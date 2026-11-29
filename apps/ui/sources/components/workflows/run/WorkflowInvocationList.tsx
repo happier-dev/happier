@@ -1,5 +1,5 @@
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
-import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import {
     View,
@@ -180,6 +180,12 @@ function formatDayLabel(at: number): string {
     return new Date(at).toLocaleDateString(getPreferredLanguage(), { month: 'short', day: 'numeric' });
 }
 
+type InvocationRowInset = Readonly<{
+    paddingLeft?: number;
+    paddingRight?: number;
+    paddingHorizontal?: number;
+}>;
+
 export type WorkflowInvocationListProps = Readonly<{
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
     invocations: readonly WorkflowRunInvocationIndexV1[];
@@ -198,7 +204,7 @@ export type WorkflowInvocationListProps = Readonly<{
     loaded: boolean;
     presentation: WorkflowActivityPresentation;
     /** Places the glyph on the page's gutter and the name on its text column. */
-    rowInsetStyle?: HappierStyleProp;
+    rowInsetStyle?: InvocationRowInset;
     /** A phone: the state word moves under the name, which keeps the line. */
     compact?: boolean;
     ListHeaderComponent?: React.ReactElement | null;
@@ -208,6 +214,13 @@ export type WorkflowInvocationListProps = Readonly<{
     onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
     testIDPrefix?: string;
 }>;
+
+export function WorkflowInvocationLoading({ testID, rowInsetStyle }: Readonly<{
+    testID: string;
+    rowInsetStyle?: InvocationRowInset;
+}>): React.ReactElement {
+    return <Text testID={testID} style={[styles.empty, rowInsetStyle]}>{t('common.loading')}</Text>;
+}
 
 export function WorkflowInvocationList(props: WorkflowInvocationListProps): React.ReactElement {
     const { theme } = useUnistyles();
@@ -252,7 +265,7 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
         );
         return (
             <>
-            {day === null ? null : <Text testID={`${testIDPrefix}-day-${invocation.id}`} style={[styles.day, props.rowInsetStyle as object]}>{day}</Text>}
+            {day === null ? null : <Text testID={`${testIDPrefix}-day-${invocation.id}`} style={[styles.day, props.rowInsetStyle]}>{day}</Text>}
             <HappierPressable
                 testID={`${testIDPrefix}-row-${invocation.id}`}
                 accessibilityRole="button"
@@ -365,13 +378,11 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
                 // Run with no history. Once loaded, no rows means nothing has
                 // started yet in this Run — not the collection's empty copy.
                 ListEmptyComponent={props.loaded ? (
-                    <Text testID={`${testIDPrefix}-empty`} style={[styles.empty, props.rowInsetStyle as object]}>
+                    <Text testID={`${testIDPrefix}-empty`} style={[styles.empty, props.rowInsetStyle]}>
                         {t('workflows.problem.executionNotStarted')}
                     </Text>
                 ) : (
-                    <Text testID={`${testIDPrefix}-loading`} style={[styles.empty, props.rowInsetStyle as object]}>
-                        {t('common.loading')}
-                    </Text>
+                    <WorkflowInvocationLoading testID={`${testIDPrefix}-loading`} rowInsetStyle={props.rowInsetStyle} />
                 )}
                 ListFooterComponent={pagingFooter === null && props.ListFooterComponent === null
                     ? null

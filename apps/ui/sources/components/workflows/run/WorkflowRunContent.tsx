@@ -104,7 +104,7 @@ import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprov
 import { WorkflowRunPublicationRequestRow } from './WorkflowRunPublicationRequestRow';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
-import { WorkflowInvocationList } from './WorkflowInvocationList';
+import { WorkflowInvocationList, WorkflowInvocationLoading } from './WorkflowInvocationList';
 import { WorkflowRunSteps } from './WorkflowRunSteps';
 import { WorkflowAcceptedRunRoles } from './WorkflowRunRoles';
 import {
@@ -654,6 +654,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const captureFlowScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         flowScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
     }, []);
+    React.useLayoutEffect(() => {
+        // The Map now keeps its scroll container while a different Run loads.
+        if (flowScrollOffsetRef.current <= 0) return;
+        flowScrollOffsetRef.current = 0;
+        flowScrollRef.current?.scrollTo({ y: 0, animated: false });
+    }, [props.run.id, props.serverId]);
     React.useEffect(() => {
         if (props.view !== 'activity' || activityScrollOffsetRef.current <= 0) return;
         void activityListRef.current?.scrollToOffset({
@@ -2053,6 +2059,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // load or fail to open while the Machine has yet to accept its content.
     const waitingForRunContent = runQueued
         && props.run.workflowCustodyState === 'pending' && props.definition === null;
+    const awaitingMap = props.view === 'flow' && !props.invocationsLoaded && activityInvocations.length === 0;
+    const mapReady = flowProjection !== null && props.invocationsLoaded;
+    const invocationRowInset = phone ? styles.documentInsetPhone : styles.documentInset;
     // Show the accepted Run immediately, while its map waits for the first step
     // states (DESIGN-15 R12). An unread held step must never say "Not started".
     const outline = props.view === 'steps' && props.definition !== null && props.invocationsLoaded ? (
@@ -2087,7 +2096,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             </View>}
             {footer}
         </ScrollView>
-    ) : props.view === 'activity' || flowProjection === null || !props.invocationsLoaded ? (
+    ) : props.view === 'activity' || (!mapReady && !awaitingMap) ? (
         <WorkflowInvocationList
             invocationStatusContext={invocationStatusContext}
             listRef={activityListRef}
@@ -2099,7 +2108,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             selectedInvocationId={phone ? null : props.selectedInvocationId}
             onSelectInvocation={selectInvocation}
             presentation={activityPresentation}
-            rowInsetStyle={phone ? styles.documentInsetPhone : styles.documentInset}
+            rowInsetStyle={invocationRowInset}
             compact={phone}
             ListHeaderComponent={header}
             ListFooterComponent={footer}
@@ -2124,34 +2133,32 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             scrollEventThrottle={32}
         >
             {header}
-            {/*
-              * Flow shows the occurrences the invocation window has loaded. Paging
-              * is therefore reachable from here too — otherwise an older occurrence
-              * would be selectable only by first switching back to Activity.
-              */}
-            {props.onLoadMoreInvocations === undefined ? null : (
-                <WorkflowRunPagingAction
+            {mapReady ? <>
+                {/* Older occurrences stay selectable without leaving the Map. */}
+                {props.onLoadMoreInvocations === undefined ? null : (
+                    <WorkflowRunPagingAction
+                        testIDPrefix={`${testIDPrefix}-flow`}
+                        onLoadMore={props.onLoadMoreInvocations}
+                        loading={props.loadingMoreInvocations === true}
+                        failed={props.loadMoreInvocationsFailed === true}
+                    />
+                )}
+                {/* The map shares the header's text edge, so mark, outcome, tabs and cards line up (lab run-A). */}
+                <View style={pageSectionStyle}><WorkflowFlowView
+                    invocationStatusContext={invocationStatusContext}
                     testIDPrefix={`${testIDPrefix}-flow`}
-                    onLoadMore={props.onLoadMoreInvocations}
-                    loading={props.loadingMoreInvocations === true}
-                    failed={props.loadMoreInvocationsFailed === true}
-                />
-            )}
-            {/* The map shares the header's text edge, so mark, outcome, tabs and cards line up (lab run-A). */}
-            <View style={pageSectionStyle}><WorkflowFlowView
-                invocationStatusContext={invocationStatusContext}
-                testIDPrefix={`${testIDPrefix}-flow`}
-                projection={flowProjection}
-                selectedNodeId={props.selectedInvocationId === null
-                    ? null
-                    : derivedStructure.get(props.selectedInvocationId)?.nodeId ?? null}
-                selectedInvocationId={props.selectedInvocationId}
-                onSelectOccurrence={selectInvocation}
-                agentMarkForNode={agentMarkForNode}
-                {...(notStartedLabel === undefined ? {} : { notStartedLabel })}
-                {...(flowRunStates === undefined ? {} : { runStates: flowRunStates })}
-                runSucceeded={props.run.state === 'succeeded' && props.invocationsLoaded && props.invocationHistoryComplete === true}
-            /></View>
+                    projection={flowProjection}
+                    selectedNodeId={props.selectedInvocationId === null
+                        ? null
+                        : derivedStructure.get(props.selectedInvocationId)?.nodeId ?? null}
+                    selectedInvocationId={props.selectedInvocationId}
+                    onSelectOccurrence={selectInvocation}
+                    agentMarkForNode={agentMarkForNode}
+                    {...(notStartedLabel === undefined ? {} : { notStartedLabel })}
+                    {...(flowRunStates === undefined ? {} : { runStates: flowRunStates })}
+                    runSucceeded={props.run.state === 'succeeded' && props.invocationHistoryComplete === true}
+                /></View>
+            </> : <WorkflowInvocationLoading testID={`${testIDPrefix}-invocations-loading`} rowInsetStyle={invocationRowInset} />}
             {footer}
         </ScrollView>
     );

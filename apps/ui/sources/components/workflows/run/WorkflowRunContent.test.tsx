@@ -240,6 +240,7 @@ async function renderContent(
   wrapContent?: (content: React.ReactElement) => React.ReactElement,
 ) {
   let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+  const scrollTo = vi.fn();
   function ObserveModals() {
     modals = useModal().state.modals;
     return null;
@@ -274,8 +275,9 @@ async function renderContent(
   const screen = await renderScreen(<></>, {
     wrapper: WorkflowRunPaneProvider,
     // Native host refs expose measurement; Test Renderer supplies no layout engine.
-    createNodeMock: (element) =>
-      element.type === 'View'
+    createNodeMock: (element) => {
+      if (element.type === 'ScrollView') return { scrollTo };
+      return element.type === 'View'
         ? {
             measureInWindow: (
               receive: (
@@ -286,7 +288,8 @@ async function renderContent(
               ) => void,
             ) => receive(24, 40, 160, 32),
           }
-        : null,
+        : null;
+    },
   });
   publishInvocationFixture(props);
   const updateContent = (changes: Partial<ContentProps> = {}) => {
@@ -301,6 +304,7 @@ async function renderContent(
   retireContents.push(retire);
   return {
     ...screen,
+    scrollTo,
     updateContent,
     update: async (element: React.ReactElement) => {
       if (element.type === WorkflowRunContent) publishInvocationFixture(element.props as ContentProps);
@@ -3834,6 +3838,27 @@ describe('WorkflowRunContent', () => {
     const screen = await renderContent({ view: 'flow', definition: null, mapUnavailable: true, invocationsLoaded: false });
     expect(screen.findByTestId('workflow-run-flow-unavailable')).toBeTruthy();
     expect(screen.findByTestId('workflow-run-invocations-loading')).toBeNull();
+  });
+
+  it('keeps the Map header mounted and resets scroll while the next Run loads', async () => {
+    const screen = await renderContent({ view: 'flow', title: 'Run A' });
+    const header = screen.findByTestId('workflow-run-header');
+    expect(header).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-flow-node-analyze')).not.toBeNull();
+    await act(async () => screen.findByTestId('workflow-run')?.props.onScroll({ nativeEvent: { contentOffset: { y: 320 } } }));
+
+    const nextRun = createWorkflowRunSummaryFixture({ id: 'run-b', state: 'succeeded' });
+    await screen.updateContent({ run: nextRun, title: 'Run B', definition: null, invocationsLoaded: false });
+    expect(screen.getTextContent()).toContain('Run B');
+    expect(screen.findByTestId('workflow-run-invocations-loading')).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-flow-node-analyze')).toBeNull();
+    expect(screen.findByTestId('workflow-run-header') === header).toBe(true);
+    expect(screen.scrollTo).toHaveBeenLastCalledWith({ y: 0, animated: false });
+
+    await screen.updateContent({ run: nextRun, title: 'Run B' });
+    expect(screen.findByTestId('workflow-run-invocations-loading')).toBeNull();
+    expect(screen.findByTestId('workflow-run-flow-node-analyze')).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-header') === header).toBe(true);
   });
 
   it.each([false, true])('shows the occurrence instead of a Map placeholder for a queued Run (read settled=%s)', async mapUnavailable => {
