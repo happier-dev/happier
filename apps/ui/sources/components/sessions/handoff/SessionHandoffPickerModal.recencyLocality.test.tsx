@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createInlinePopoverModuleMock } from '@/dev/testkit/mocks/popover';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { installSessionHandoffCommonModuleMocks } from './sessionHandoffTestHelpers';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -230,6 +230,43 @@ describe('SessionHandoffPickerModal recency subscription locality', () => {
             expect(hook.getCurrent().recentPathsForSelectedMachine).toEqual(['/repo/new', '/repo/old']);
             expect(hook.getCurrent().recentPathsForSelectedMachine).not.toContain('/managed/private');
             expect(hook.getCurrent().recentPathsForSelectedMachine).not.toContain('/repo/active-home-only');
+        } finally {
+            await hook.unmount();
+            storage.setState(previous);
+        }
+    });
+
+    it('keeps the addressed Home folder when the active Home has a hydrated Session with the same ID', async () => {
+        const { renderHook } = await import('@/dev/testkit');
+        const { useScopedSessionHandoffRecency } = await import('@/sync/domains/state/storage');
+        const previous = storage.getState();
+        const activeHome = 'handoff-folder-active';
+        const targetHome = 'handoff-folder-target';
+        await seedPersistedHomeProfilesForTests({
+            activeServerId: activeHome,
+            profiles: [
+                { id: activeHome, name: 'Active', serverUrl: 'https://active.handoff-folder.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
+                { id: targetHome, name: 'Target', serverUrl: 'https://target.handoff-folder.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
+            ],
+        });
+        const machine = createMachineFixture({ activeAt: Date.now() });
+        const activeSession = createSessionFixture({ serverId: activeHome });
+        const targetSession = createSessionListRenderableSessionFixture({
+            id: activeSession.id,
+            metadata: { machineId: machine.id, host: 'target.test', path: '/repo/target' },
+        });
+        storage.setState({
+            isDataReady: true,
+            machines: { [machine.id]: machine },
+            machineListByServerId: { [targetHome]: [machine] },
+            machineListStatusByServerId: { [targetHome]: 'idle' },
+            sessions: { [activeSession.id]: activeSession },
+            sessionListRowsByServerId: { [targetHome]: { [targetSession.id]: targetSession } },
+        });
+
+        const hook = await renderHook(() => useScopedSessionHandoffRecency(targetHome, machine.id));
+        try {
+            expect(hook.getCurrent().recentPathsForSelectedMachine).toEqual(['/repo/target']);
         } finally {
             await hook.unmount();
             storage.setState(previous);

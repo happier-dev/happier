@@ -114,7 +114,10 @@ export function useScopedSessionHandoffRecency(
                             metadata: row.metadata ?? null,
                         });
                         if (!metadata || readSessionDirectoryKind(metadata) === 'managed') continue;
-                        const reachableTarget = resolveMachineTargetForSessionFromState(state, row.id);
+                        const reachableTarget = resolveMachineTargetForSessionFromState(state, {
+                            serverId: targetServerId,
+                            sessionId: row.id,
+                        });
                         const displayIdentity = reachableTarget
                             ? null
                             : resolveDisplayIdentityForSessionFromState({
