@@ -44,10 +44,12 @@ function isManagedStartPolicyRequest(request: CreationRequest): boolean {
     && origin.requestId === deriveManagedStartApprovalRequestIdV1(input.data);
 }
 
-function wasRefusedBeforeStart(request: CreationRequest): boolean {
+/** The next Ask, if a fresh Start attempt can follow this recorded refusal. */
+export function readManagedStartApprovalSuccessorSourceIdV1(artifactId: string,
+  request: Pick<ApprovalRequestV2, 'status' | 'execution'>): string | null {
   return request.status === 'rejected' || request.status === 'canceled'
-    || (!isTargetActionRequest(request) && request.v === 2 && request.status === 'failed'
-      && request.execution?.effectAttempted === false);
+    || (request.status === 'failed' && request.execution?.effectAttempted === false)
+    ? derivePrivateArtifactSourceIdV1(`managed-start-after:${artifactId}`, null) : null;
 }
 
 export class ApprovalRequestConflict extends Error {
@@ -281,10 +283,12 @@ export async function createApprovalRequestArtifact(input: CreationInput<Approva
     const existing = rejoin(resolved.artifact, request);
     // A fresh attempt after refusal can ask again. A Send already waiting
     // on the same attempt consumes that refusal from the captured record.
-    if (!managedStart || existing.updatedAtMs >= request.createdAtMs || !wasRefusedBeforeStart(existing)) {
+    const sourceId = managedStart && !isTargetActionRequest(existing) && existing.v === 2
+      && existing.updatedAtMs < request.createdAtMs
+      ? readManagedStartApprovalSuccessorSourceIdV1(resolved.artifactId, existing) : null;
+    if (!sourceId) {
       return { artifactId: resolved.artifactId, request: existing };
     }
-    const sourceId = derivePrivateArtifactSourceIdV1(`managed-start-after:${resolved.artifactId}`, null);
     resolved = await resolveAccountScopedArtifactIdV1({ accountId, sourceId, read });
   }
   const { artifactId, idScope } = resolved;

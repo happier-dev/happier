@@ -67,7 +67,7 @@ import { ManagedMachineControllerError } from '@/machines/managed/controllerErro
 import { isPluginActionExecutionDispatchId, type PluginActionExecutionRequestOwner } from './createDaemonPluginActionExecutor';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { hasApiTokenUsageAppCallsScopeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -2463,6 +2463,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   requestId, target: requesterTarget, credentials,
                   serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
                   invocation,
+                  ...(parsedActionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1 && accountId && requesterPresenter?.presentPendingChild ? {
+                    observeManagedWake: (managedWake, deliver) => executeOriginalAccountCliApprovalRequest({
+                      actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId, target: requesterTarget,
+                      accountId, homeId: managedWake.homeId, managedWake, token: credentials.token,
+                      serverHttpBaseUrl: resolveActionServerApiUrl(), onApprovalRequested: requesterPresenter,
+                      execute: executeApprovalAction, context: requestSignal ? { ...context, signal: requestSignal } : context,
+                      run: deliver,
+                    }),
+                  } : {}),
                   ...(parsedActionId.data === MANAGED_EXEC_ACTION_ID_V1 && accountId && requesterPresenter ? {
                     reviewManagedExecOnRequester: async deliver => {
                       if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());

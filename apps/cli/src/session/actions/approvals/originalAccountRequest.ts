@@ -6,33 +6,43 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
-import { deriveApprovalRequestSourceIdFromIdentityV1 } from '@happier-dev/protocol/approvals/creation';
+import { deriveApprovalRequestSourceIdFromIdentityV1, deriveManagedStartApprovalRequestIdV1,
+  readManagedStartApprovalSuccessorSourceIdV1 } from '@happier-dev/protocol/approvals/creation';
 import { deriveAccountScopedArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { observeAccountChanges } from '@/api/observeAccountChanges';
 import { executeLiveCliApprovalRequest, type CliApprovalRequestedHandler } from './deferredResult';
 
 /** Home retains the original private result; Account pushes expose only its existing Ask. */
-export async function executeOriginalAccountCliApprovalRequest(options: Readonly<{
+export async function executeOriginalAccountCliApprovalRequest<T extends ActionExecuteResult | null>(options: Readonly<{
   actionId: string;
   input?: unknown;
   requestId: string;
   homeId: string;
   accountId: string;
   target: ExternalActionTargetV1;
+  managedWake?: ManagedWakeTargetV1 & Required<Pick<ManagedWakeTargetV1, 'controller'>>;
   token: string;
   serverHttpBaseUrl: string;
   context: ActionExecutorContext;
   execute: ReturnType<typeof createActionExecutor>['execute'];
   onApprovalRequested: CliApprovalRequestedHandler;
-  run(signal: AbortSignal): Promise<ActionExecuteResult | null>;
-}>): Promise<ActionExecuteResult | null> {
-  // Every Ask this invocation awaits, built-in or contributed target, is
-  // identified by the invocation's own origin, as its creation owner derives it.
+  run(signal: AbortSignal): Promise<T>;
+}>): Promise<T | ActionExecuteResult> {
+  const wake = options.managedWake;
+  const approvalActionId = wake ? MANAGED_POWER_SET_ACTION_ID_V1 : options.actionId;
+  // The managed policy's Ask is shared by Sends for the same reviewed Start.
+  // Other Asks use the invocation's own identity.
   const artifactId = deriveAccountScopedArtifactIdV1(options.accountId, deriveApprovalRequestSourceIdFromIdentityV1({
     homeId: options.homeId, accountId: options.accountId, requesterId: options.accountId,
-    requestId: options.requestId, actionId: options.actionId, target: options.target,
+    requestId: wake ? deriveManagedStartApprovalRequestIdV1({
+      homeId: wake.homeId, managedId: wake.managedId, expectedRevision: wake.expectedIntentRevision,
+    }) : options.requestId,
+    actionId: approvalActionId,
+    target: wake ? { kind: 'machine', machineId: wake.controller.machineId } : options.target,
   }));
   return await executeLiveCliApprovalRequest({ ...options, run: async (invocationSignal, notify) => {
     const lifetime = new AbortController();
@@ -91,6 +101,7 @@ export async function executeOriginalAccountCliApprovalRequest(options: Readonly
       })().finally(() => { operationRead = undefined; });
     };
     let stopped = false;
+    let watchedArtifactId = artifactId;
     let rootReadFinished = false;
     let invalidated = false;
     let reading: Promise<void> | undefined;
@@ -100,21 +111,30 @@ export async function executeOriginalAccountCliApprovalRequest(options: Readonly
       reading = (async () => {
         while (invalidated && !stopped && !signal.aborted) {
           invalidated = false;
-          const observed = await options.execute('approval.request.get', { artifactId },
+          const observed = await options.execute('approval.request.get', { artifactId: watchedArtifactId },
             { ...options.context, signal, actionRequestId: randomUUID() });
           if (stopped || signal.aborted) return;
           // Connection can precede creation. Its eventual push invalidates this miss.
           if (!observed.ok) {
-            if (observed.errorCode === 'approval_not_found') continue;
+            if (wake || observed.errorCode === 'approval_not_found') continue;
             lifetime.abort(observed);
             return;
           }
           const { request } = ApprovalRequestGetResultV1Schema.parse(observed.result);
+          if (wake && request.status !== 'open' && !('kind' in request) && request.v === 2) {
+            const next = readManagedStartApprovalSuccessorSourceIdV1(watchedArtifactId, request);
+            if (next) {
+              watchedArtifactId = deriveAccountScopedArtifactIdV1(options.accountId, next);
+              invalidated = true;
+            }
+          }
           if (request.status === 'open') {
             // Deferred proposals are presented after the original HTTP returns.
             // Only an Ask that holds the live invocation needs its person prompted
             // while HTTP waits: a blocking flow, or a target's live-only operands.
-            if ('kind' in request ? request.approvalInputCustody === 'live_only'
+            if (wake) {
+              present?.({ kind: 'approval_request_created', artifactId: watchedArtifactId, actionId: approvalActionId }, options.requestId);
+            } else if ('kind' in request ? request.approvalInputCustody === 'live_only'
               : 'approval' in request && request.approval?.flow === 'blocking') {
               notify({ kind: 'approval_request_created', artifactId, actionId: options.actionId },
                 'preview' in request ? request.preview : undefined);
@@ -124,14 +144,15 @@ export async function executeOriginalAccountCliApprovalRequest(options: Readonly
             return;
           }
         }
-      })().catch(error => { lifetime.abort(error); }).finally(() => { reading = undefined; });
+      })().catch(error => { if (!wake) lifetime.abort(error); }).finally(() => { reading = undefined; });
     };
-    const observation = observeAccountChanges({ token: options.token, serverUrl: options.serverHttpBaseUrl, ...(child ? {} : { entityId: artifactId }) }, {
+    const observation = observeAccountChanges({ token: options.token, serverUrl: options.serverHttpBaseUrl,
+      ...(child ? {} : { entityId: wake ? () => watchedArtifactId : artifactId }) }, {
       onChange: change => {
         readChildProgress();
-        if (!change || change.t === 'account-change' || change.artifactId === artifactId) invalidate();
+        if (!change || change.t === 'account-change' || change.artifactId === watchedArtifactId) invalidate();
       },
-      onError: error => { lifetime.abort(error); },
+      onError: error => { if (!wake) lifetime.abort(error); },
     });
     try {
       const result = await options.run(signal).catch(error => {

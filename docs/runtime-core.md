@@ -2548,6 +2548,9 @@ managed Machine and reviewed revision. Sends that wait for that Start keep
 their own operation receipts. After a recorded refusal or a failure before
 the native effect, a fresh attempt can open one successor Ask for that
 revision. The earlier Ask retains its decision.
+For a finite CLI Send, Home's signed wake target identifies the shared Ask in
+the requester's Account. The CLI shows the pending Power approval while its
+original Send waits. Approving Send does not approve the separate Power action.
 
 For unattended native credential reconciliation, the signed census selects
 the row by its retained controller Machine and installation and returns its

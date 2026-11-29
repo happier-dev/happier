@@ -13,7 +13,7 @@ export type AccountChangeNotification = Extract<UpdateContainer['body'], {
  * catching up missed writes without a second cursor or domain event stream.
  */
 export function observeAccountChanges(
-  opts: Readonly<{ token: string; serverUrl?: string; entityId?: string }>,
+  opts: Readonly<{ token: string; serverUrl?: string; entityId?: string | (() => string) }>,
   handlers: Readonly<{ onChange: (change?: AccountChangeNotification) => void; onError: (error: unknown) => void }>,
 ): Readonly<{ dispose(): Promise<void> }> {
   return observeSessionSocketEvents({ token: opts.token, serverUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), scope: 'user' }, {
@@ -23,16 +23,17 @@ export function observeAccountChanges(
       const parsed = UpdateContainerSchema.safeParse(value);
       if (!parsed.success) return;
       const body = parsed.data.body;
+      const entityId = typeof opts.entityId === 'function' ? opts.entityId() : opts.entityId;
       if (body.t === 'account-change') {
         // Known commit hints select the reader's entity; absent or future hints
         // remain coarse so older/newer servers and reconnects still catch up.
-        if (opts.entityId !== undefined && body.entityIds && body.changeKinds
+        if (entityId !== undefined && body.entityIds && body.changeKinds
           && body.changeKinds.every(kind => ChangeKindSchema.safeParse(kind).success)
-          && !body.entityIds.includes(opts.entityId)) return;
+          && !body.entityIds.includes(entityId)) return;
         handlers.onChange(body);
       }
       else if ((body.t === 'new-artifact' || body.t === 'update-artifact' || body.t === 'delete-artifact')
-        && (opts.entityId === undefined || body.artifactId === opts.entityId)) handlers.onChange(body);
+        && (entityId === undefined || body.artifactId === entityId)) handlers.onChange(body);
     },
   });
 }

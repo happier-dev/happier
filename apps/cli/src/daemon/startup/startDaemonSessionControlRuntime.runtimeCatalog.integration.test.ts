@@ -33,6 +33,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerReportV1Schema, ManagedControllerSubmitInputV1Schema, MachineSetupApplyResultV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { projectAdmittedManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, ManagedPolicyCensusInputV1Schema, MANAGED_POLICY_PROOF_HEADER, createManagedPolicyProofV1, decodeManagedPolicyProofV1, managedPolicyDigestV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedControllerIntentReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -62,6 +63,8 @@ import { ApiMachineClient } from '@/api/apiMachine';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { executeOriginalAccountCliApprovalRequest } from '@/session/actions/approvals/originalAccountRequest';
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { materializeNextPendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
@@ -1772,8 +1775,10 @@ describe('startDaemonSessionControlRuntime', () => {
         } finally { await runtime.stopControlServer(); }
     });
     async function runPrivateManagedRequesterFixture(finiteWake = false, refreshRequesterPolicy = false,
-        finiteRpc?: 'allow' | 'ask' | 'revoked' | 'changed-root' | 'revoked-after-ask' | 'reviewer-retired-after-ask' | 'disconnect-after-admission',
+        finiteRpc?: 'sealed-send' | 'allow' | 'ask' | 'revoked' | 'changed-root' | 'revoked-after-ask' | 'reviewer-retired-after-ask' | 'disconnect-after-admission',
         automaticSetup?: 'signed' | 'local' | 'retired-after-plan' | 'effects-changed', managedCodec?: 'plain' | 'e2ee', freshAcquisition = false) {
+        const sealedSend = finiteRpc === 'sealed-send';
+        const plainFiniteRpc = finiteRpc && !sealedSend;
         const keyFreeCreation = !finiteWake && !managedCodec && automaticSetup !== 'local';
         if (!fetchAccountEncryptionCurrentnessActual.current) throw new Error('Account currentness HTTP owner unavailable');
         fetchAccountEncryptionCurrentnessMock.mockImplementation(fetchAccountEncryptionCurrentnessActual.current);
@@ -1803,9 +1808,9 @@ describe('startDaemonSessionControlRuntime', () => {
         const localCredentials = await readStoredCredentials();
         if (!localCredentials) throw new Error('Expected stored controller credentials');
         const bob = automaticSetup === 'local' ? localCredentials : { token: token('bob'),
-            encryption: finiteRpc || managedCodec === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(31) } };
+            encryption: plainFiniteRpc || managedCodec === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(31) } };
         const requesterAccountId = automaticSetup === 'local' ? 'alice' : 'bob';
-        const requesterMode = finiteRpc || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' as const : 'e2ee' as const;
+        const requesterMode = plainFiniteRpc || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' as const : 'e2ee' as const;
         const controllerCredentials = automaticSetup === 'local' ? localCredentials : alice;
         // The controller's incumbent owned operation-record scope uses its
         // real persisted local custody; Bob remains installed-box-only.
@@ -1866,14 +1871,30 @@ describe('startDaemonSessionControlRuntime', () => {
             allocation: 'bound', resource: { contributionRef: selection.launch.provider, schemaVersion: 1, value: {} },
             creationState: 'active', desired: finiteWake ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 1,
             retention: selection.retention, wakeOnAcceptedMessage: finiteWake,
+            ...(sealedSend ? { observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' } } : {}),
             ...(automaticSetup || freshAcquisition ? { preset: { id: 'admitted-preset', revision: 2 } } : {}),
             ...(automaticSetup ? { machineSetup: { setup: retainedSetup, state: 'pending' } } : {}) });
+        const preset = { id: 'sealed-wake-preset', revision: 1, contentEncryptionMode: 'e2ee' as const };
+        const presetContent = sealedSend ? transitionManagedMachinePresetContentEncryptionModeV1({
+            presetId: preset.id, fromMode: 'plain', toMode: 'e2ee', accountId: 'alice',
+            targetContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(alice.encryption.secret)).publicKey,
+            source: { content: { t: 'plain', v: { v: 1, name: 'Guest', launch: enrolled.launch,
+                nativeResult: { kind: 'bound', resource: enrolled.resource } } }, recipientEnvelope: null },
+            randomBytes: tweetnacl.randomBytes,
+        }) : null;
+        if (sealedSend && !presetContent) throw new Error('Could not seal the retained guest preset');
+        const policyCarrier = (row: typeof enrolled) => {
+            if (!presetContent) return { machine: row };
+            const { launch: _launch, enrollmentIdentity: _enrollmentIdentity, resource: _resource, ...structural } = row;
+            return { machine: ManagedMachineV1Schema.parse({ ...structural, preset }), presetContent };
+        };
         let currentMachine = freshAcquisition ? ManagedMachineV1Schema.parse({ ...enrolled,
             enrolledMachineId: undefined, allocation: 'unsubmitted', resource: undefined,
             launch: { ...enrolled.launch, credentials: [selectedCredential] } }) : enrolled;
         const nativeEffects: string[] = [];
         const native = managedNativeFixture({ privateNative: true, ...(finiteRpc ? { supportedIntents: ['start' as const],
-            nativeRoleResults: { inspect: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' } } } : {}),
+            nativeRoleResults: { inspect: () => ({ observedAt: 1, availability: 'present',
+                power: sealedSend && !nativeEffects.includes('power') ? 'stopped' : 'running', storage: 'retained' }) } } : {}),
             ...(freshAcquisition ? { credentialOwner, reconciliation: true,
                 referenceManifests: [normalizePluginManifestV2({ schemaVersion: 2, id: providerService.pluginId,
                     version: '1.0.0', displayName: 'Company cloud', runtime: { apiVersion: 1 }, contributes: {
@@ -1899,13 +1920,13 @@ describe('startDaemonSessionControlRuntime', () => {
         acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({ registry: native.runtimeRegistry,
             source: 'active', durableRevision: 1, release: async () => {} });
         let settingsVersion = 1;
-        let settings = prepareAccountSettingsV2Content({ credentials: bob, raw: finiteWake ? {
+        let settings = prepareAccountSettingsV2Content({ credentials: bob, raw: sealedSend ? {} : finiteWake ? {
             actionsSettingsV1: { v: 1, actions: { 'machines.managed.power.set': { enabled: Boolean(finiteRpc) || refreshRequesterPolicy } },
                 ...(finiteRpc && finiteRpc !== 'ask' && finiteRpc !== 'revoked-after-ask' && finiteRpc !== 'reviewer-retired-after-ask'
                     ? { approvalWaivedSurfaces: { 'machines.managed.power.set': ['cli'] } } : {}) },
         } : managedCodec ? {} : {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['ui'] } },
-        }, envelopeKind: finiteRpc || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' : 'encrypted' });
+        }, envelopeKind: plainFiniteRpc || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' : 'encrypted' });
         const transportPaths: string[] = [];
         const requesterSettingsVersions: number[] = [];
         const requesterBearerTransports: string[] = [];
@@ -1931,21 +1952,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { result: 'success', version: 1 };
             },
         });
+        const requesterSockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
         if (finiteWake || managedCodec || keyFreeCreation) {
             // Socket.IO is the external transport; the installed approval supervisor stays real.
-            class ApprovalSocketBoundary extends EventEmitter {
-                connected = false;
-                io = Object.assign(new EventEmitter(), { timeout() {} });
-                connect() { this.connected = true; this.emit('connect'); return this; }
-                disconnect() { this.connected = false; this.emit('disconnect', 'io client disconnect'); return this; }
-                offAny() {}
-            }
             socketIoBoundary.io.mockImplementation((_uri, options) => {
                 const auth: unknown = options?.auth;
                 if (auth && typeof auth === 'object' && 'clientType' in auth && auth.clientType === 'machine-scoped') {
                     return machineSocket as never;
                 }
-                const socket = new ApprovalSocketBoundary();
+                const socket = createApiSessionSocketStub({
+                    emit: (event, args, socket) => {
+                        if (event === SOCKET_RPC_EVENTS.REGISTER) socket.trigger(SOCKET_RPC_EVENTS.REGISTERED, args[0]);
+                    },
+                });
+                if (auth && typeof auth === 'object' && 'token' in auth && auth.token === bob.token) requesterSockets.add(socket);
                 return socket as never;
             });
             onTestFinished(() => { if (socketIoBoundary.actualIo) socketIoBoundary.io.mockImplementation(socketIoBoundary.actualIo); });
@@ -1979,7 +1999,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
                 return { status: 200, data: path === '/v1/machines' ? [machine] : { machine } };
             }
-            const custodianRead = (managedCodec || keyFreeCreation) && config?.headers?.Authorization === `Bearer ${alice.token}`;
+            const custodianRead = (sealedSend || managedCodec || keyFreeCreation) && config?.headers?.Authorization === `Bearer ${alice.token}`;
             const accountMode = custodianRead ? 'e2ee' : requesterMode;
             const accountMaterial = custodianRead
                 ? { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(alice.encryption.secret) } : material;
@@ -2073,7 +2093,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(currentMachine).toMatchObject({ allocation: 'unsubmitted' });
                 expect(currentMachine.enrolledMachineId).toBeUndefined();
                 currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, allocation: 'may-exist' });
-                return { status: 200, data: { machine: currentMachine, submitted: true } };
+                return { status: 200, data: { ...policyCarrier(currentMachine), submitted: true } };
             }
             if (freshAcquisition && path === '/v1/machines/managed/controller/report') {
                 const report = ManagedControllerReportV1Schema.parse(body);
@@ -2082,7 +2102,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 } });
                 if (report.result?.kind !== 'pending') throw new Error('Expected a retained paid Provider handle');
                 currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, nativeOperationRef: report.result.nativeOperationRef });
-                return { status: 200, data: { machine: currentMachine } };
+                return { status: 200, data: policyCarrier(currentMachine) };
             }
             if (automaticSetup === 'local' && path === '/v1/actions/machines.setup.apply/execution-authorization') {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -2155,6 +2175,17 @@ describe('startDaemonSessionControlRuntime', () => {
                         executedMachineId: 'private-guest', execution, randomBytes: tweetnacl.randomBytes }).response }
                     : { status: 200, data: { v: 1, actionId, requestId: request.envelope.requestId, execution } };
             }
+            if (finiteRpc && path === managedMachineActionEndpointPathV1('machines.managed.get')) {
+                expect(body).toEqual({ homeId, managedId: enrolled.id });
+                expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
+                const carrier = policyCarrier(currentMachine);
+                return { status: 200, data: carrier.presetContent ? { machine: carrier.machine,
+                    presetContent: projectAdmittedManagedMachinePresetForRecipientV1({ ...carrier.presetContent, recipientAccountId: 'bob' })
+                } : carrier.machine };
+            }
+            if (sealedSend && path === '/v1/machines/managed/controller/context') {
+                return { status: 200, data: { ...policyCarrier(enrolled), requestId: 'private-wake' } };
+            }
             if (path === '/v1/machines/managed/controller/prepare-policy') {
                 const request = ManagedPolicyAdmissionInputV1Schema.parse(body);
                 expect(request).toMatchObject({ managedId: enrolled.id, expectedIntentRevision: enrolled.intentRevision,
@@ -2162,15 +2193,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 // Home previews its selected intent without persisting a revision
                 // or currentAdmission; Bob's policy still precedes that mutation.
                 return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({
-                    machine: { ...enrolled, desired: 'start', desiredWhen: 'now' },
+                    ...policyCarrier({ ...enrolled, desired: 'start', desiredWhen: 'now' }),
                     requestId: request.requestId, replayed: false,
                 }) };
             }
             if (path.endsWith('/admit-policy')) {
                 currentMachine = ManagedMachineV1Schema.parse({ ...enrolled, desired: 'start', intentRevision: 2 });
-                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ machine: currentMachine, requestId: 'private-wake', replayed: false }) };
+                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ ...policyCarrier(currentMachine), requestId: 'private-wake', replayed: false }) };
             }
-            if (path === '/v1/machines/managed/controller/current') return { status: 200, data: { machine: currentMachine } };
+            if (path === '/v1/machines/managed/controller/current') return { status: 200, data: policyCarrier(currentMachine) };
             if (finiteRpc && path === '/v1/machines/managed/controller/submit-intent') {
                 currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, submittedNativeEffect: {
                     intentRevision: currentMachine.intentRevision, requestId: 'private-wake', intent: 'start', controller: currentMachine.controller,
@@ -2187,11 +2218,15 @@ describe('startDaemonSessionControlRuntime', () => {
             if (finiteRpc && path === '/v1/artifacts' && body && typeof body === 'object'
                 && 'body' in body && typeof body.body === 'string' && 'id' in body) {
                 expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
-                const content = decodePlainArtifactStoredContent(body.body);
-                if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') throw new Error('Invalid approval content');
-                approvals.push(JSON.parse(content.body));
-                artifacts.set(String(body.id), { ...body, ownerAccountId: 'bob', access: 'owner', encryptionMode: 'plain',
+                if (!sealedSend) {
+                    const content = decodePlainArtifactStoredContent(body.body);
+                    if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') throw new Error('Invalid approval content');
+                    approvals.push(JSON.parse(content.body));
+                }
+                artifacts.set(String(body.id), { ...body, ownerAccountId: 'bob', access: 'owner', encryptionMode: requesterMode,
                     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+                for (const socket of requesterSockets) socket.trigger('update', { id: 'approval-changed', seq: 1, createdAt: 1,
+                    body: { t: 'account-change', changeKinds: ['artifact'], entityIds: [String(body.id)] } });
                 notifyApprovalCreated(String(body.id));
                 return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
             }
@@ -2234,7 +2269,7 @@ describe('startDaemonSessionControlRuntime', () => {
         // Machine would require an E2EE recipient under the sharing contract.
         const apiMachine = finiteWake || managedCodec || keyFreeCreation || automaticSetup === 'local'
             ? new ApiMachineClient(controllerCredentials.token, { id: machineId,
-            ...(finiteRpc || automaticSetup === 'local' ? { encryptionMode: 'plain' as const } : { encryptionMode: 'e2ee' as const,
+            ...(plainFiniteRpc || automaticSetup === 'local' ? { encryptionMode: 'plain' as const } : { encryptionMode: 'e2ee' as const,
                 encryptionKey: alice.encryption.secret, encryptionVariant: 'legacy' as const }), metadata: null, metadataVersion: 0,
             daemonState: null, daemonStateVersion: 0 }) : null;
         onTestFinished(async () => { await apiMachine?.shutdown(); });
@@ -2340,8 +2375,10 @@ describe('startDaemonSessionControlRuntime', () => {
             const guest = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
             const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'private-finite-root', binding: {
                 accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: requesterMode,
-                serverIdentityId: homeId, machineId: 'private-guest', installationId: 'guest-installation', actionId: 'projects.prepare',
-                requestId: 'private-finite', target: { kind: 'machine', machineId: 'private-guest' }, requestEnvelopeDigest: 'a'.repeat(43),
+                serverIdentityId: homeId, machineId: 'private-guest', installationId: 'guest-installation', actionId: sealedSend ? 'session.message.send' : 'projects.prepare',
+                requestId: 'private-finite', target: { kind: 'machine', machineId: 'private-guest' },
+                requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'manage',
+                ...(sealedSend ? { machineRuntimeDemand: 'required' } : {}),
             }, managedFiniteWake: { target: wakeTarget, installationPublicKey: installation.publicKey } });
             const guestCarrier = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: encodeRequesterCredentials(bob),
                 purpose: { kind: 'external_action' }, installationPublicKey: guest.publicKey, randomBytes: tweetnacl.randomBytes });
@@ -2349,7 +2386,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 purpose: { kind: 'managed_finite_wake', target: wakeTarget },
                 installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
             if (finiteRpc) {
-                apiMachine!.registerManagedFiniteWake({ readCurrent: async () => enrolled,
+                apiMachine!.registerManagedFiniteWake({ readCurrent: async () => policyCarrier(enrolled).machine,
                     executePolicy: runtime.managedMachinePolicyAdapter.executePolicy,
                     observePolicy: runtime.managedMachinePolicyAdapter.observePolicy });
                 if (finiteRpc === 'revoked') requesterCurrent = false;
@@ -2358,10 +2395,12 @@ describe('startDaemonSessionControlRuntime', () => {
                 runWithServerHttpBaseUrl(serverUrl, () => apiMachine!.connect());
                 await vi.waitFor(() => expect(machineSocket.getHandler(SOCKET_RPC_EVENTS.REQUEST)).toBeDefined());
                 let rpcResult: unknown;
-                const execution = new Promise<unknown>(resolve => machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST,
-                    { method: `${machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`, params: { target: wakeTarget, actionOrigin },
+                const requestId = 'rpc_5a5d564b-8ac7-44ec-b39b-22ca1f023459';
+                const runFinite = () => new Promise<unknown>(resolve => machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST,
+                    { method: `${machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`, requestId, params: { target: wakeTarget, actionOrigin },
                         authorization: ACTION_API_SERVER_ORIGIN }, resolve)).then(async value => {
                     if (finiteRpc === 'revoked' || finiteRpc === 'changed-root') return value;
+                    if (!value || typeof value !== 'object' || Reflect.get(value, 'ok') !== true) return value;
                     expect(value).toMatchObject({ ok: true, result: { status: 'accepted', machineId } });
                     const result = value && typeof value === 'object' ? Reflect.get(value, 'result') : null;
                     const operationId = result && typeof result === 'object' ? Reflect.get(result, 'operationId') : null;
@@ -2372,9 +2411,57 @@ describe('startDaemonSessionControlRuntime', () => {
                         machineSocket.connect();
                     }
                     return await new Promise<unknown>(resolve => machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST,
-                        { method: `${machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`, params: { target: wakeTarget, actionOrigin, observation: { operationId } },
+                        { method: `${machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`, requestId, params: { target: wakeTarget, actionOrigin, observation: { operationId } },
                             authorization: ACTION_API_SERVER_ORIGIN }, resolve));
                 }).then(value => { rpcResult = value; return value; });
+                const pendingNotices = vi.fn();
+                const human = createCliActionExecutorHarness({ token: bob.token, credentials: bob, sessionId: '', mode: requesterMode, ctx: null,
+                    serverId: configuration.activeServerId, serverHttpBaseUrl: serverUrl }, {
+                    isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+                        credentials: bob, machineId, serverId: configuration.activeServerId, serverApiUrl: serverUrl }),
+                });
+                const watchOptions = {
+                    actionId: 'session.message.send', requestId: root.binding.requestId, homeId, accountId: 'bob', target: root.binding.target,
+                    managedWake: wakeTarget, token: bob.token, serverHttpBaseUrl: serverUrl,
+                    context: { serverId: configuration.activeServerId, serverIdentityId: homeId, surface: 'cli' as const, authority: 'present_user' as const },
+                    execute: human.executor.execute,
+                    onApprovalRequested: Object.assign(vi.fn(), { presentPendingChild: pendingNotices }),
+                    run: async () => {
+                        const result = await runFinite();
+                        if (typeof result !== 'object' || result === null) throw new Error('Missing finite wake RPC acknowledgement');
+                        if (Reflect.get(result, 'ok') !== true) {
+                            return { ok: false as const, errorCode: String(Reflect.get(result, 'errorCode')), error: String(Reflect.get(result, 'error')) };
+                        }
+                        return { ok: true as const, result: Reflect.get(result, 'result') };
+                    },
+                };
+                const execution = sealedSend ? executeOriginalAccountCliApprovalRequest(watchOptions) : runFinite();
+                if (sealedSend) {
+                    const first = await Promise.race([approvalCreated.then(artifactId => ({ kind: 'approval' as const, artifactId })),
+                        execution.then(result => ({ kind: 'settled' as const, result }))]);
+                    expect(first, JSON.stringify({ first, transportPaths, nativeEffects })).toMatchObject({ kind: 'approval' });
+                    if (first.kind !== 'approval') throw new Error('Expected requester Start approval');
+                    expect(transportPaths).toContain('POST /v1/machines/managed/controller/prepare-policy');
+                    expect(transportPaths).not.toContain('POST /v1/machines/managed/controller/admit-policy');
+                    expect(rpcResult).toBeUndefined();
+                    expect(currentMachine).toMatchObject({ desired: 'stop', intentRevision: 1 });
+                    expect(nativeEffects).toEqual([]);
+                    await expect(human.executor.execute('approval.request.get', { artifactId: first.artifactId },
+                        { surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId }))
+                        .resolves.toMatchObject({ ok: true, result: { request: { status: 'open',
+                            actionId: 'machines.managed.power.set', executionOriginV1: { accountId: 'bob' } } } });
+                    await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(first.artifactId)).toBe(1));
+                    try {
+                        await vi.waitFor(() => expect(pendingNotices).toHaveBeenCalledWith({ kind: 'approval_request_created',
+                            actionId: 'machines.managed.power.set', artifactId: first.artifactId }, root.binding.requestId));
+                        expect(watchOptions.onApprovalRequested).not.toHaveBeenCalled();
+                    } finally {
+                        await expect(human.executor.execute('approval.request.decide', { artifactId: first.artifactId, decision: 'approve' },
+                            { surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId,
+                                serverIdentityId: homeId, actionRequestId: 'bob-wake-answer' })).resolves.toMatchObject({ ok: true });
+                        await execution;
+                    }
+                }
                 if (finiteRpc === 'ask' || finiteRpc === 'revoked-after-ask' || finiteRpc === 'reviewer-retired-after-ask') {
                     const first = await Promise.race([approvalCreated.then(artifactId => ({ kind: 'approval' as const, artifactId })),
                         execution.then(result => ({ kind: 'settled' as const, result }))]);
@@ -2622,6 +2709,9 @@ describe('startDaemonSessionControlRuntime', () => {
     });
     it('refreshes changed Bob policy inside actual admitted controller custody before the later native effect', async () => {
         await runPrivateManagedRequesterFixture(true, true);
+    });
+    it('settles an encrypted cross-custodian finite Send after the requester approves Start for its sealed stopped guest', async () => {
+        await runPrivateManagedRequesterFixture(true, false, 'sealed-send');
     });
     it.each(['allow', 'ask', 'reviewer-retired-after-ask', 'revoked', 'changed-root', 'revoked-after-ask', 'disconnect-after-admission'] as const)('runs shared finite wake RPC with requester custody (%s)', async scenario => {
         await runPrivateManagedRequesterFixture(true, false, scenario);

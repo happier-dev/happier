@@ -859,6 +859,8 @@ type OriginalAccountActionInput = Readonly<{
   /** The requesting CLI owns any Ask after Home admits this exact guest command. */
   reviewManagedExecOnRequester?: (deliver: (invocation: ExternalActionRequesterInvocationV1, signal?: AbortSignal) =>
     Promise<ActionExecuteResult>) => Promise<ActionExecuteResult>;
+  observeManagedWake?: (target: ManagedWakeTargetV1 & Required<Pick<ManagedWakeTargetV1, 'controller'>>,
+    deliver: () => Promise<ActionExecuteResult>) => Promise<ActionExecuteResult>;
   /** Host-private requester custody already disclosed to this exact installed target. */
   requesterCustody?: ExternalActionExecutionAuthorizationV1;
   /** Signed Usage child transport uses the original token proof for mint and relay. */
@@ -1729,7 +1731,7 @@ async function prepareOriginalAccountAction(
       return { deliver: () => {
         const surface = invocation?.surface === 'cli' && invocation.caller.kind === 'host' && !input.requesterCustody
           ? 'cli' : invocation?.surface === 'agent' ? 'agent' : null;
-        return deliverExternalActionRequest({ actionId, serverHttpBaseUrl: homeUrl, body: admittedBody, envelope, headers: deliveryHeaders,
+        const deliver = () => deliverExternalActionRequest({ actionId, serverHttpBaseUrl: homeUrl, body: admittedBody, envelope, headers: deliveryHeaders,
           ...(material ? { material } : {}), ...(binding ? { binding } : {}),
           ...(signal ? { signal } : {}), isCurrent,
           ...(surface ? { onIssued: () => {
@@ -1744,6 +1746,10 @@ async function prepareOriginalAccountAction(
                 owner: wake.requesterCredentialDisclosure.displayName || null });
             }
           } } : {}) });
+        const wakeTarget = authorization.managedFiniteWake?.target;
+        return input.observeManagedWake && wakeTarget?.controller
+          ? input.observeManagedWake({ ...wakeTarget, controller: wakeTarget.controller }, deliver)
+          : deliver();
       } };
     };
     if (pendingSessionResume) return prepareDelivery();
