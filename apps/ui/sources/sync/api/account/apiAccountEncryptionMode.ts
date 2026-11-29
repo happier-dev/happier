@@ -126,8 +126,13 @@ function publishAccountEncryptionInvalidation(options: AccountEncryptionInvalida
     accountEncryptionModeCacheRevision += 1;
     const event: AccountEncryptionInvalidationEvent = { ...options, home: readAccountEncryptionHomeBinding(options.serverId), source,
         ...(observation ? { observation } : {}) };
-    if (event.home) accountEncryptionModeReads.invalidate(event.home.profileId);
-    else accountEncryptionModeReads.reset();
+    if (event.home) {
+        accountEncryptionModeReads.invalidate(event.home.profileId);
+        accountEncryptionIdentityReads.invalidate(event.home.profileId);
+    } else {
+        accountEncryptionModeReads.reset();
+        accountEncryptionIdentityReads.reset();
+    }
     for (const projection of accountEncryptionModeHomeRevisions.values()) {
         if (accountEncryptionInvalidationAffectsHome(projection.home, event.home)) {
             projection.revision = accountEncryptionModeCacheRevision;
@@ -327,7 +332,16 @@ async function readPendingAccountEncryptionCurrentness(
     credentials: AuthCredentials,
     { request, readTransport, signal }: AccountEncryptionIdentityReadOptions,
 ): Promise<AccountEncryptionCurrentnessResponse> {
-    if (!readTransport && !request) return await fetchAccountEncryptionCurrentness(credentials, { signal });
+    if (!readTransport && !request) {
+        const target = getActiveServerSnapshot();
+        const revision = getAccountEncryptionModeCacheRevision(target.serverId);
+        const home = readAccountEncryptionHomeBinding(target.serverId);
+        return await accountEncryptionIdentityReads.run(
+            JSON.stringify(['ambient', getAccountEncryptionModeScopeKey(credentials, target), revision]),
+            physicalSignal => fetchAccountEncryptionCurrentness(credentials, { signal: physicalSignal }),
+            { scope: home?.profileId ?? target.serverId, signal },
+        );
+    }
     // The physical binding distinguishes Homes, endpoints and any invocation-local
     // preparation. An opaque request can only share within its own lifetime.
     const transportKey = readTransport?.key;

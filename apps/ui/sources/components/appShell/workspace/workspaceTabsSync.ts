@@ -233,6 +233,7 @@ export function createWorkspaceTabsSync(input: Readonly<{
             pending.push(...intents); status = 'pending'; notify();
         },
         stop: () => { stopped = true; pending = []; tabAliases.clear(); },
+        getVersion: () => version,
         getSnapshot: snapshot,
     };
 }

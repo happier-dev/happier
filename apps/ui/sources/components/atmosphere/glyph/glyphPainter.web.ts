@@ -322,14 +322,157 @@ function paintStillBody(composite: CanvasRenderingContext2D, scratch: CanvasRend
     }
 }
 
+const MAX_STILL_CACHE_ENTRIES = 16;
+const MAX_STILL_CACHE_BYTES = 32 * 1024 * 1024;
+type StillCacheEntry = Readonly<{ canvas: HTMLCanvasElement; bytes: number }>;
+type StillDocumentCache = { entries: Map<string, StillCacheEntry>; totalBytes: number };
+const stillCacheByDocument = new WeakMap<Document, StillDocumentCache>();
+const atlasPixelDigestCache = new WeakMap<Uint8Array, string>();
+
+type HashState = { h1: number; h2: number };
+
+function mixHash32(state: HashState, value: number): void {
+    const v = value | 0;
+    state.h1 = Math.imul(state.h1 ^ v, 0x01000193) >>> 0;
+    state.h2 = Math.imul(state.h2 ^ ((v + 0x9e3779b9) | 0), 0x85ebca6b) >>> 0;
+}
+
+function mixFloat(state: HashState, value: number): void {
+    // Multiply by 1024 before truncating so fractional disc/extent coordinates stay distinct.
+    mixHash32(state, Math.round(value * 1024));
+}
+
+function mixBytes(state: HashState, bytes: Uint8Array | Uint8ClampedArray): void {
+    mixHash32(state, bytes.length);
+    const len = bytes.length;
+    let i = 0;
+    for (; i + 3 < len; i += 4) {
+        const word = (bytes[i]! | (bytes[i + 1]! << 8) | (bytes[i + 2]! << 16) | (bytes[i + 3]! << 24)) | 0;
+        mixHash32(state, word);
+    }
+    for (; i < len; i++) mixHash32(state, bytes[i]!);
+}
+
+function mixUint16(state: HashState, values: Uint16Array): void {
+    mixHash32(state, values.length);
+    const len = values.length;
+    let i = 0;
+    for (; i + 1 < len; i += 2) {
+        mixHash32(state, (values[i]! | (values[i + 1]! << 16)) | 0);
+    }
+    if (i < len) mixHash32(state, values[i]!);
+}
+
+function mixSprites(state: HashState, sprites: GlyphFrame['sprites']): void {
+    mixUint16(state, sprites.at);
+    mixBytes(state, sprites.glyph);
+    mixBytes(state, sprites.rgba);
+}
+
+function atlasDigest(atlas: Atlas): string {
+    const cached = atlasPixelDigestCache.get(atlas.pixels);
+    if (cached !== undefined) return cached;
+    const state: HashState = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+    mixHash32(state, atlas.width);
+    mixHash32(state, atlas.height);
+    mixBytes(state, atlas.pixels);
+    const digest = `${atlas.width}x${atlas.height}:${state.h1.toString(36)}:${state.h2.toString(36)}`;
+    atlasPixelDigestCache.set(atlas.pixels, digest);
+    return digest;
+}
+
+function stillFrameCacheKey(frame: GlyphFrame, atlas: Atlas): string {
+    const state: HashState = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+    mixHash32(state, frame.width);
+    mixHash32(state, frame.height);
+    mixHash32(state, frame.grid.cell[0]);
+    mixHash32(state, frame.grid.cell[1]);
+    mixSprites(state, frame.sprites);
+    if (frame.field) {
+        mixHash32(state, 1);
+        mixSprites(state, frame.field.sprites);
+        mixHash32(state, frame.field.mask.width);
+        mixHash32(state, frame.field.mask.height);
+        mixBytes(state, frame.field.mask.rgba);
+        mixFloat(state, frame.field.maskExtent[0]);
+        mixFloat(state, frame.field.maskExtent[1]);
+    } else {
+        mixHash32(state, 0);
+    }
+    if (frame.body) {
+        mixHash32(state, 2);
+        mixHash32(state, frame.body.cols);
+        mixHash32(state, frame.body.rows);
+        mixFloat(state, frame.body.disc.cx);
+        mixFloat(state, frame.body.disc.cy);
+        mixFloat(state, frame.body.disc.R);
+        mixBytes(state, frame.body.rgba);
+        if (frame.body.fadeMask) {
+            mixHash32(state, 3);
+            mixHash32(state, frame.body.fadeMask.width);
+            mixHash32(state, frame.body.fadeMask.height);
+            mixBytes(state, frame.body.fadeMask.rgba);
+        } else {
+            mixHash32(state, 0);
+        }
+    } else {
+        mixHash32(state, 0);
+    }
+    return `${frame.width}x${frame.height}:${frame.grid.cell[0]}x${frame.grid.cell[1]}:${atlasDigest(atlas)}:${state.h1.toString(36)}:${state.h2.toString(36)}`;
+}
+
+function getStillDocumentCache(doc: Document): StillDocumentCache {
+    let cache = stillCacheByDocument.get(doc);
+    if (!cache) {
+        cache = { entries: new Map(), totalBytes: 0 };
+        stillCacheByDocument.set(doc, cache);
+    }
+    return cache;
+}
+
+function storeStillCacheEntry(doc: Document, key: string, canvas: HTMLCanvasElement, bytes: number): boolean {
+    if (bytes <= 0 || bytes > MAX_STILL_CACHE_BYTES) return false;
+    const cache = getStillDocumentCache(doc);
+    const existing = cache.entries.get(key);
+    if (existing) {
+        cache.totalBytes -= existing.bytes;
+        cache.entries.delete(key);
+        if (existing.canvas !== canvas) releaseCanvasBackingStore(existing.canvas);
+    }
+    cache.entries.set(key, { canvas, bytes });
+    cache.totalBytes += bytes;
+    while (cache.entries.size > MAX_STILL_CACHE_ENTRIES || cache.totalBytes > MAX_STILL_CACHE_BYTES) {
+        const oldestKey = cache.entries.keys().next().value;
+        if (oldestKey === undefined || oldestKey === key) break;
+        const oldest = cache.entries.get(oldestKey)!;
+        cache.entries.delete(oldestKey);
+        cache.totalBytes -= oldest.bytes;
+        releaseCanvasBackingStore(oldest.canvas);
+    }
+    return true;
+}
+
 export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atlas: Atlas) {
     const target = canvas.getContext('2d');
     const { width, height, body, field, sprites } = frame;
     if (!target || width <= 0 || height <= 0) return;
-    const composed = canvas.ownerDocument.createElement('canvas');
-    const scratchCanvas = canvas.ownerDocument.createElement('canvas');
+    const doc = canvas.ownerDocument;
+    const cacheKey = stillFrameCacheKey(frame, atlas);
+    const cache = getStillDocumentCache(doc);
+    const cached = cache.entries.get(cacheKey);
+    if (cached && cached.canvas.width === width && cached.canvas.height === height) {
+        // Promote hit to MRU and blit directly without re-running CPU sprite rasterization.
+        cache.entries.delete(cacheKey);
+        cache.entries.set(cacheKey, cached);
+        target.clearRect(0, 0, width, height);
+        target.drawImage(cached.canvas, 0, 0);
+        return;
+    }
+    const composed = doc.createElement('canvas');
+    const scratchCanvas = doc.createElement('canvas');
     composed.width = width;
     composed.height = height;
+    let retainedInCache = false;
     try {
         const composite = composed.getContext('2d');
         const scratch = scratchCanvas.getContext('2d');
@@ -362,8 +505,9 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
         }
         target.clearRect(0, 0, width, height);
         target.drawImage(composed, 0, 0);
+        retainedInCache = storeStillCacheEntry(doc, cacheKey, composed, width * height * 4);
     } finally {
         releaseCanvasBackingStore(scratchCanvas);
-        releaseCanvasBackingStore(composed);
+        if (!retainedInCache) releaseCanvasBackingStore(composed);
     }
 }

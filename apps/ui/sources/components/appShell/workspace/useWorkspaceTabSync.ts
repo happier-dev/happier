@@ -145,9 +145,13 @@ export function useWorkspaceTabSync(input: Readonly<{
             deliberateEnrollment.current = false;
         }
         let refreshRequested = true;
+        let pendingRefreshVersion: number | null = null;
         const sharedSync = new InvalidateSync(async () => {
             if (!controller || !shouldContinue()) return;
-            if (refreshRequested) {
+            const needsRefresh = refreshRequested
+                || (pendingRefreshVersion !== null && pendingRefreshVersion > controller.getVersion());
+            pendingRefreshVersion = null;
+            if (needsRefresh) {
                 refreshRequested = false;
                 try { await controller.refresh(); } catch (error) { refreshRequested = true; throw error; }
             }
@@ -191,9 +195,28 @@ export function useWorkspaceTabSync(input: Readonly<{
         } };
         runtime.current = mounted;
         // Socket pushes and the changes catch-up (a write made while away or reconnecting) both arrive
-        // here, so a reconnect that changed nothing reads nothing.
+        // here, so a reconnect that changed nothing reads nothing. Ignore self-write echoes already
+        // committed at or below the controller's observed CAS version (including pushes arriving before HTTP 200).
         const unsubscribeKv = subscribeKvPrefixChanges('workspace:', changes => {
-            if (changes.some(change => change.key === null || change.key === 'workspace:tabs:v1')) refresh();
+            if (!controller || !shouldContinue()) return;
+            let forceRefresh = false;
+            let maxVersion: number | null = null;
+            for (const change of changes) {
+                if (change.key !== null && change.key !== 'workspace:tabs:v1') continue;
+                if (change.key === null || change.version === null) {
+                    forceRefresh = true;
+                    break;
+                }
+                if (maxVersion === null || change.version > maxVersion) maxVersion = change.version;
+            }
+            if (forceRefresh) {
+                refresh();
+                return;
+            }
+            if (maxVersion !== null && maxVersion > controller.getVersion()) {
+                pendingRefreshVersion = pendingRefreshVersion === null ? maxVersion : Math.max(pendingRefreshVersion, maxVersion);
+                sharedSync.invalidate();
+            }
         }, { credentials, shouldContinue });
         if (controller) sharedSync.invalidate();
         return () => {

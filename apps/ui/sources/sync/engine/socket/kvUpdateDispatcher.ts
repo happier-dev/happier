@@ -1,5 +1,10 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { REQUESTER_MACHINE_NOTICE_PREFIX } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { SCM_REVIEWED_MARKS_KV_PREFIX } from '@happier-dev/protocol/scm/reviewedMarks';
+import { isUsageSourceDismissalsKvKey } from '@happier-dev/protocol/usage/usageSources';
 import { handleTodoKvBatchUpdate } from '@/sync/engine/social/syncFeed';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 export type KvSocketChange = Readonly<{ key: string; value: string | null; version: number }>;
 /**
@@ -19,6 +24,73 @@ const subscriptions = new Set<KvSubscription>();
 // carries the same write is then not delivered a second time.
 const pushedCursorByKey = new Map<string, number>();
 const pushedKey = (token: string, key: string) => `${token}\u0000${key}`;
+// Explicit allow-list of KV keys whose live updates are consumed solely via socket push
+// prefix subscribers (no /v2/changes feed-only consumer). Feed-backed and unknown keys
+// (such as `workspace:usage-coach:suppressions`) stay excluded so their wakes still read /v2/changes.
+const SELF_CONTAINED_PUSHED_KV_EXACT_KEYS = new Set<string>([
+    'workspace:tabs:v1',
+]);
+const SELF_CONTAINED_PUSHED_KV_PREFIXES = [
+    'workspace:handoff-tabs:v1:',
+    REQUESTER_MACHINE_NOTICE_PREFIX,
+    SCM_REVIEWED_MARKS_KV_PREFIX,
+] as const;
+
+function isSelfContainedPushedKvKey(key: string): boolean {
+    if (SELF_CONTAINED_PUSHED_KV_EXACT_KEYS.has(key)) return true;
+    for (const prefix of SELF_CONTAINED_PUSHED_KV_PREFIXES) {
+        if (key.startsWith(prefix)) return true;
+    }
+    return isUsageSourceDismissalsKvKey(key);
+}
+
+// Exact Account-change cursors whose complete KV batch consisted solely of allow-listed
+// push-delivered keys. Keyed by hashed credential scope (never raw bearer strings), bounded,
+// and cleared on Account departure.
+const MAX_SELF_CONTAINED_KV_SCOPES = 16;
+const MAX_SELF_CONTAINED_KV_CURSORS_PER_SCOPE = 32;
+const pushedSelfContainedKvCursorsByScope = new Map<string, Set<number>>();
+subscribeHomeCredentialChange((_event, { accountLeft }) => {
+    if (accountLeft) pushedSelfContainedKvCursorsByScope.clear();
+});
+
+function readSelfContainedKvScopeKey(credentials: AuthCredentials | null | undefined): string | null {
+    if (!credentials?.token) return null;
+    return resolveAuthCredentialsScopeKey(credentials);
+}
+
+function recordPushedSelfContainedKvCursor(credentials: AuthCredentials, cursor: number): void {
+    const scopeKey = readSelfContainedKvScopeKey(credentials);
+    if (!scopeKey) return;
+    let cursors = pushedSelfContainedKvCursorsByScope.get(scopeKey);
+    if (cursors) {
+        pushedSelfContainedKvCursorsByScope.delete(scopeKey);
+    } else {
+        cursors = new Set<number>();
+    }
+    pushedSelfContainedKvCursorsByScope.set(scopeKey, cursors);
+    while (pushedSelfContainedKvCursorsByScope.size > MAX_SELF_CONTAINED_KV_SCOPES) {
+        const oldestScope = pushedSelfContainedKvCursorsByScope.keys().next().value;
+        if (oldestScope === undefined || oldestScope === scopeKey) break;
+        pushedSelfContainedKvCursorsByScope.delete(oldestScope);
+    }
+    cursors.delete(cursor);
+    cursors.add(cursor);
+    while (cursors.size > MAX_SELF_CONTAINED_KV_CURSORS_PER_SCOPE) {
+        const oldest = cursors.values().next().value;
+        if (oldest === undefined) break;
+        cursors.delete(oldest);
+    }
+}
+
+export function hasPushedSelfContainedKvCursor(
+    credentials: AuthCredentials | null | undefined,
+    cursor: number,
+): boolean {
+    const scopeKey = readSelfContainedKvScopeKey(credentials);
+    if (!scopeKey) return false;
+    return pushedSelfContainedKvCursorsByScope.get(scopeKey)?.has(cursor) ?? false;
+}
 
 /** Subscribers retain their mounted Account lifetime; no KV value is owned here. */
 export function subscribeKvPrefixChanges(
@@ -75,12 +147,17 @@ export async function dispatchKvBatchUpdate(params: Readonly<{
     log: { log: (message: string) => void };
 }>): Promise<void> {
     if (!params.shouldContinue()) return;
-    const changes = readChanges(params.kvUpdate.changes);
+    const rawChanges = params.kvUpdate.changes;
+    const changes = readChanges(rawChanges);
     const token = params.credentials?.token;
-    if (token && params.cursor !== undefined) {
+    if (token && params.credentials && params.cursor !== undefined) {
         for (const change of changes) {
             const id = pushedKey(token, change.key);
             pushedCursorByKey.set(id, Math.max(pushedCursorByKey.get(id) ?? -1, params.cursor));
+        }
+        if (Array.isArray(rawChanges) && changes.length > 0 && changes.length === rawChanges.length
+            && changes.every(change => isSelfContainedPushedKvKey(change.key))) {
+            recordPushedSelfContainedKvCursor(params.credentials, params.cursor);
         }
     }
     // Notify other domains before the effectful todo handler can yield or fail.

@@ -717,4 +717,50 @@ describe('apiAccountEncryptionMode', () => {
     );
     expect(getCalls).toHaveLength(2);
   });
+
+  it('coalesces 6 concurrent ambient identity reads onto 1 HTTP request, never caches after settlement, and isolates invalidation and account switches', async () => {
+    const firstBatch = createDeferred<void>();
+    const firstEntered = createDeferred<void>();
+    let calls = 0;
+    const fetchMock = installNetworkBoundary(async (input) => {
+      if (new URL(String(input)).pathname === '/v1/account/encryption/currentness') {
+        const callIndex = ++calls;
+        if (callIndex === 1) {
+          firstEntered.resolve();
+          await firstBatch.promise;
+        }
+        return Response.json({ ...createPlainAccountEncryptionCurrentnessFixture(), version: callIndex, updatedAt: callIndex });
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    // 1. 6 concurrent ambient identity reads on the same (server, account) coalesce onto 1 HTTP call.
+    const six = Promise.all(Array.from({ length: 6 }, () =>
+      accountEncryptionMode.fetchAccountEncryptionIdentity(credentials, { usage: 'identity' }),
+    ));
+    await firstEntered.promise;
+    expect(calls).toBe(1);
+
+    // 2. A concurrent read for a DIFFERENT account token NEVER shares the in-flight promise.
+    const otherAccount: AuthCredentials = { token: 'other-account-token', secret: 'other-secret', custody: 'historical' };
+    const otherRead = accountEncryptionMode.fetchAccountEncryptionIdentity(otherAccount, { usage: 'identity' });
+    await vi.waitFor(() => expect(calls).toBe(2));
+
+    // 3. After invalidation, a new concurrent read NEVER joins the pre-invalidation in-flight promise.
+    accountEncryptionMode.invalidateAccountEncryptionModeCache();
+    const afterInvalidation = accountEncryptionMode.fetchAccountEncryptionIdentity(credentials, { usage: 'identity' });
+    await vi.waitFor(() => expect(calls).toBe(3));
+
+    firstBatch.resolve();
+    const [sixResults, otherResult, postInvalidationResult] = await Promise.all([six, otherRead, afterInvalidation]);
+    expect(sixResults.every(result => result.updatedAt === 1)).toBe(true);
+    expect(otherResult.updatedAt).toBe(2);
+    expect(postInvalidationResult.updatedAt).toBe(3);
+
+    // 4. Subsequent read after settlement hits network again (fail-closed: zero stale caching).
+    const postSettle = await accountEncryptionMode.fetchAccountEncryptionIdentity(credentials, { usage: 'identity' });
+    expect(postSettle.updatedAt).toBe(4);
+    expect(calls).toBe(4);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
 });

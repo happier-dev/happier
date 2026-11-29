@@ -4,6 +4,7 @@ import {
     recordRequesterMachineNotice,
     requesterMachineNoticeKey,
 } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import { presentRequesterMachineNotice } from '@/components/machines/managed/requesterDisclosureNotice';
 import { kvList } from '@/sync/api/account/apiKv';
@@ -12,8 +13,11 @@ import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatche
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createAccountKvJsonTransport, openUiAccountKvJsonRow } from './accountKvJsonTransport';
 
+const REQUESTER_MACHINE_NOTICE_PAGE_LIMIT = 100;
+
 type NoticeAccount = Pick<LazyActionAccountContext,
-    'serverId' | 'serverIdentityId' | 'credentials' | 'request' | 'accountLifetime' | 'resolveAccountEncryption'>;
+    'serverId' | 'serverIdentityId' | 'credentials' | 'request' | 'accountLifetime' | 'resolveAccountEncryption'>
+    & Partial<Pick<LazyActionAccountContext, 'readBorrowedAccountEncryptionCurrentness'>>;
 
 /** The admitted Action proceeds independently of the notice. */
 export function tellRequesterMachineUseOnce(
@@ -40,23 +44,41 @@ export function observeRequesterMachineNotices(account: NoticeAccount): () => vo
     const requireCurrent = () => {
         if (!shouldContinue()) throw new Error('Requester Machine notice Account retired');
     };
-    const transport = (key: string) => createAccountKvJsonTransport({ credentials, request, shouldContinue, key });
+    const readBorrowed = account.readBorrowedAccountEncryptionCurrentness;
+    const readIdentity = readBorrowed
+        ? async () => projectAccountEncryptionIdentity(await readBorrowed())
+        : undefined;
+    const claimedKeys = new Set<string>();
+    const transport = (key: string) => createAccountKvJsonTransport({
+        credentials, request, shouldContinue, key, ...(readIdentity ? { readIdentity } : {}),
+    });
     const claim = async (key: string, row: Readonly<{ value: unknown; version: number }>) => {
+        if (row.value === true) {
+            claimedKeys.add(key);
+            return;
+        }
         const claimed = await claimPendingRequesterMachineNotice(transport(key).compareAndSet, row);
-        if (claimed && shouldContinue()) presentRequesterMachineNotice({
-            serverId, serverIdentityId, machineId: key.slice(REQUESTER_MACHINE_NOTICE_PREFIX.length),
-        });
+        if (claimed) {
+            claimedKeys.add(key);
+            if (shouldContinue()) presentRequesterMachineNotice({
+                serverId, serverIdentityId, machineId: key.slice(REQUESTER_MACHINE_NOTICE_PREFIX.length),
+            });
+        }
     };
     const catchUp = async () => {
-        const context = await resolveAccountStorageContext(credentials, { request, usage: 'identity' });
+        const context = await resolveAccountStorageContext(credentials, {
+            request, usage: 'identity', ...(readIdentity ? { readIdentity } : {}),
+        });
         let afterKey: string | undefined;
         while (shouldContinue()) {
-            const { items } = await kvList(credentials, { prefix: REQUESTER_MACHINE_NOTICE_PREFIX, afterKey, request, retry: 'none' });
+            const { items } = await kvList(credentials, {
+                prefix: REQUESTER_MACHINE_NOTICE_PREFIX, afterKey, limit: REQUESTER_MACHINE_NOTICE_PAGE_LIMIT, request, retry: 'none',
+            });
             for (const row of items) {
                 await claim(row.key, await openUiAccountKvJsonRow({ credentials, context, row, request, requireCurrent }));
             }
             afterKey = items.at(-1)?.key;
-            if (!afterKey) return;
+            if (!afterKey || items.length < REQUESTER_MACHINE_NOTICE_PAGE_LIMIT) return;
         }
     };
     const dispose = subscribeKvPrefixChanges(REQUESTER_MACHINE_NOTICE_PREFIX, changes => {
@@ -65,7 +87,7 @@ export function observeRequesterMachineNotices(account: NoticeAccount): () => vo
             return;
         }
         for (const { key } of changes) {
-            if (key !== null) void transport(key).read().then(row => claim(key, row)).catch(() => {});
+            if (key !== null && !claimedKeys.has(key)) void transport(key).read().then(row => claim(key, row)).catch(() => {});
         }
     }, { credentials, shouldContinue });
     void catchUp().catch(() => {});

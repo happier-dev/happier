@@ -1,5 +1,5 @@
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { dispatchKvFeedChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
+import { dispatchKvFeedChanges, hasPushedSelfContainedKvCursor } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
 import { readNavigationSurfacePlacements, readPhonePinnedBotSessionIds } from '@/sync/domains/settings/navigationPlacement';
 import { readSessionOrganizationWorkspaceLabel } from '@/sync/domains/session/organization/viewState';
@@ -14316,6 +14316,14 @@ class Sync {
                           return observed?.serverObservationAccountId === this.serverID
                               && observed.serverObservationCursor === parsedUpdate.seq;
                       })) return;
+                  // A kv-batch-update push at this exact cursor already delivered every
+                  // workspace-namespace key directly to prefix subscribers. Keep the history
+                  // cursor unchanged so any uncovered wake/reconnect still reads durable rows.
+                  if (wake.t === 'account-change' && wake.changeKinds?.length === 1
+                      && wake.changeKinds[0] === 'kv' && wake.entityIds?.length === 1
+                      && wake.entityIds[0] === 'self' && parsedUpdate
+                      && context.credentials === this.credentials && shouldContinue()
+                      && hasPushedSelfContainedKvCursor(context.credentials, parsedUpdate.seq)) return;
                   // Catalogs that need current rows independently of the history
                   // cursor opt into this wake at the existing snapshot lifecycle.
                   if (shouldContinue() && sourceServerId) {

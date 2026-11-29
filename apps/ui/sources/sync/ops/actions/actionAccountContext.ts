@@ -36,7 +36,7 @@ import { createAccountSettingsMutation, type RawSettingsMutationOptions } from '
 export type { RawSettingsMutationOptions } from './accountSettingsMutation';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { createServerFetchAtEndpoint, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
-import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome, lendAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, lendAccountEncryptionObservation, readAccountEncryptionObservationBinding, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
@@ -321,9 +321,24 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 serverId, endpointUrl: profile.canonicalServerUrl ?? profile.serverUrl, credentials,
                 isCurrent: accountLifetime.isCurrent, signals: [controller.signal, signal],
             });
-        // A context captured while the socket is down adopts the reconnect's observation when it
-        // first admits its mode, rather than making its own reads for the rest of its lifetime.
+        // A context captured while the socket is down adopts the reconnect's observation as soon
+        // as a verified Home carrier resolves, rather than making HTTP reads for the rest of its lifetime.
         let accountEncryptionObservation = captureAccountEncryptionObservation();
+        let admittedRequestObservation: AccountEncryptionObservationBinding | null = null;
+        const refreshAccountEncryptionObservation = () => {
+            if (!accountEncryptionObservation?.isCurrent()) {
+                accountEncryptionObservation = captureAccountEncryptionObservation();
+            }
+            return accountEncryptionObservation;
+        };
+        const adoptRequestObservation = (
+            endpointRequest: ServerFetch,
+            currentObservation: AccountEncryptionObservationBinding | undefined,
+        ) => {
+            admittedRequestObservation = readAccountEncryptionObservationBinding(endpointRequest, credentials)
+                ? (currentObservation ?? null)
+                : null;
+        };
         // Restricted reads retain their invocation's Action authorization; a
         // neutral Account transport cannot borrow mutation/claim admission.
         const prepareRequest = async (path: string, init: RequestInit | undefined): Promise<RequestInit | undefined> => {
@@ -359,16 +374,18 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 try {
                     assertCurrent();
                     throwIfAborted(cancellation.signal);
+                    const currentObservation = refreshAccountEncryptionObservation();
                     const endpointRequest = createServerFetchAtEndpoint({
                         endpointUrl: transport.canonicalServerUrl,
                         runtimeOrigin: transport.runtimeOrigin,
                         serverId,
                         credentials,
-                        accountEncryptionObservation,
+                        accountEncryptionObservation: currentObservation,
                         recoverStoredCredentials: true,
                         signal: consumeReceipt ? controller.signal : cancellation.signal,
                         ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                     });
+                    adoptRequestObservation(endpointRequest, currentObservation);
                     if (consumeReceipt) {
                         return await endpointRequest(path, requestInit, { ...options, onIssued: () => {
                             // Only the Account signal stays attached while the issued receipt is read.
@@ -388,12 +405,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 cancellation.dispose();
             }
         }
-        const request: ServerFetch = requestAtHome;
+        const request: ServerFetch = bindCurrentAccountEncryptionObservation(requestAtHome, () => admittedRequestObservation);
         const requestEffectReceipt = <T>(path: string, init: RequestInit, options: ServerFetchOptions,
             consumeReceipt: (response: Response) => Promise<T>) => requestAtHome(path, init, options, consumeReceipt);
         const withAccountEncryptionRequest = async <TResult>(operationSignal: AbortSignal | undefined,
             superviseReachability: boolean, read: (request: ServerFetch, signal: AbortSignal) => Promise<TResult>) => {
-            accountEncryptionObservation ??= captureAccountEncryptionObservation();
+            const currentObservation = refreshAccountEncryptionObservation();
             const transport = await resolveServerScopedTransport({ profile, credentials });
             const cancellation = mergeAbortSignals([controller.signal, signal, operationSignal]);
             try {
@@ -404,7 +421,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                     runtimeOrigin: transport.runtimeOrigin,
                     serverId,
                     credentials,
-                    accountEncryptionObservation,
+                    accountEncryptionObservation: currentObservation,
                     recoverStoredCredentials: true,
                     // Mounted readiness retries this read until it succeeds. While the
                     // Home is unreachable it waits on the canonical reachability owner
@@ -413,6 +430,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                     isCurrent: accountLifetime.isCurrent,
                     ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                 });
+                adoptRequestObservation(endpointRequest, currentObservation);
                 const scopedRequest: ServerFetch = lendAccountEncryptionObservation(
                     (path: string, init?: RequestInit, options?: ServerFetchOptions) =>
                         endpointRequest(path, { ...init, signal: cancellation.signal }, options),
@@ -427,12 +445,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             }
         };
         const loadAccountMode = (operationSignal?: AbortSignal) => withAccountEncryptionRequest(operationSignal, true,
-            async (modeRequest, modeSignal) => {
-                // The admitted carrier can lend its authenticated observation to later reads in this invocation.
-                bindAccountEncryptionObservation(request, readAccountEncryptionObservationBinding(modeRequest, credentials) ?? undefined);
-                return (await fetchAccountEncryptionMode(credentials,
-                    { request: modeRequest, signal: modeSignal, usage: 'identity' })).mode;
-            });
+            async (modeRequest, modeSignal) => (await fetchAccountEncryptionMode(credentials,
+                { request: modeRequest, signal: modeSignal, usage: 'identity' })).mode);
         const readBorrowedAccountEncryptionCurrentness = (operationSignal?: AbortSignal) =>
             requestAuthorization
                 ? fetchBorrowedAccountEncryptionCurrentness(credentials, { request, signal: operationSignal })

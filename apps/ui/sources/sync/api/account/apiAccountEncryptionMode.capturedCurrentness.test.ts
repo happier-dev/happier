@@ -1032,3 +1032,58 @@ it('keeps a Home observation captured before a socket reconnect borrowing the re
     await Promise.all(Array.from({ length: 3 }, () => fetchAccountEncryptionIdentity(credentials, { request, usage: 'identity' })));
     expect(reads).toBe(settled + 1);
 });
+
+it('lets a pre-connect LazyActionAccountContext adopt the live connected socket observation without calling resolveAccountMode', async () => {
+    const accountId = 'preconnect-action-context-adopt';
+    const serverUrl = 'https://preconnect-action-context-adopt.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Preconnect adopt', serverUrl, accountId, credentials,
+        accountEncryptionMode: 'plain', currentAccount: true });
+    let reads = 0;
+    setRuntimeFetch(async (url, init) => {
+        if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') {
+            reads++;
+            return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        }
+        return home.request(url, init);
+    });
+    // Capture while the socket is still down (mirroring RequesterMachineNoticeRuntime on cold boot).
+    const context = await captureLazyActionAccountContext(serverId);
+    let socket: Socket | undefined;
+    installDisconnectedServerSocketBoundary(current => { socket = current; configureConnectedServerSocketBoundary(current); });
+    try {
+        apiSocket.initialize({ endpoint: serverUrl, token: credentials.token, credentials, serverId,
+            generation: getActiveServerSnapshot().generation,
+            request: createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId, credentials }), isCurrent: () => true }, null);
+        await waitForHomeGovernance(() => expect(socket?.connected).toBe(true));
+        await apiSocket.getAccountEncryptionObservationBinding(credentials)!.read();
+        const settledReads = reads;
+
+        // First readBorrowedAccountEncryptionCurrentness adopts the live socket observation: 0 new HTTP reads,
+        // and also binds context.request so subsequent identity reads via context.request borrow it too.
+        await expect(context.readBorrowedAccountEncryptionCurrentness()).resolves.toMatchObject({ mode: 'plain' });
+        await expect(fetchAccountEncryptionIdentity(context.credentials, { request: context.request, usage: 'identity' }))
+            .resolves.toMatchObject({ mode: 'plain' });
+        expect(reads).toBe(settledReads);
+
+        // An aborted per-call request via context.request MUST NOT poison the adopted observation for later reads.
+        const callAbort = new AbortController();
+        setRuntimeFetch(async (url, init) => {
+            if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') {
+                reads++;
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            }
+            if (new URL(String(url)).pathname === '/v1/kv/abort-probe') {
+                callAbort.abort();
+                const abortError = new Error('aborted');
+                abortError.name = 'AbortError';
+                throw abortError;
+            }
+            return home.request(url, init);
+        });
+        await expect(context.request('/v1/kv/abort-probe', { signal: callAbort.signal })).rejects.toThrow();
+        await expect(fetchAccountEncryptionIdentity(context.credentials, { request: context.request, usage: 'identity' }))
+            .resolves.toMatchObject({ mode: 'plain' });
+        expect(reads).toBe(settledReads);
+    } finally { context.dispose(); }
+});
