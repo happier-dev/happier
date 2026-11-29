@@ -28,7 +28,8 @@ import { acquireAuthoritativePluginRuntimeRegistryLease } from "@/plugins/runtim
 import { authorizeSessionModelTransitionProviderTargetWithLease, resolveDaemonSessionModelTransitionAuthority } from "@/providers/sessions/authorizeSessionModelTransitionTarget";
 import { sameProviderRuntimeBindingBasis } from "@/providers/sessions/providerAuthorizationApplyPolicy";
 import { isRetainedManagedProviderSettingsGrantCurrent } from "@/providers/sessions/retainedManagedProviderPolicy";
-import { readProviderSettingsForCli } from "@/providers/settings/read";
+import { prepareProviderConnectionsCatalogForCli } from "@/providers/settings/hydrate";
+import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from "@/providers/settings/read";
 import type { CurrentMachineExecutionOriginContext } from "@/api/machine/resolveCurrentMachineExecutionOriginContext";
 import { createRunnerExecutionRunSnapshots } from "@/daemon/agentRuntime/runnerExecutionRunSnapshots";
 import { createRunnerManagedServicesClient, type RunnerManagedServicesCustodyDispatchV1, type RunnerManagedProviderCustodyScopeV1 } from "@/agent/runtime/session/process/runnerManagedServicesCustody";
@@ -48,7 +49,7 @@ import { readLeasedAgentProviderBindingAdapter } from "@/plugins/runtime/provide
 import { resolvePluginStorePaths } from "@/plugins/store/paths";
 import { readCurrentPluginHardRevocationRevision, readCurrentPluginImmutableGenerationIntegrityCurrentness } from "@/plugins/store/registry/generationStore";
 import { projectRunnerManagedProviderServerLaunchAuthority, type RunnerManagedProviderServerLaunchAuthority } from "@/plugins/runtime/invocation/services/runnerManagedServiceSupervisionAuthorization";
-import { isPluginError, PluginError } from "@happier-dev/plugin-sdk";
+import { PluginError } from "@happier-dev/plugin-sdk";
 import type { ManagedServiceSpec } from "@happier-dev/plugin-sdk/managed-services";
 import type { TrackedSession } from "@/daemon/types";
 import { ConnectedServiceRuntimeRegistry } from "@/daemon/connectedServices/runtimeRegistry/registry";
@@ -211,7 +212,6 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           managedProviderCleanup.current = null;
           await cleanup?.();
         };
-        let releaseManagedProviderInvocation = true;
         try {
           preparationStage = 'current_registration';
           const registration = lease.registry.agentRuntimesByAgentId.get(
@@ -320,6 +320,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             if (!accountAuthority) throw createManagedProviderAuthorityError('runtime_invocation_services');
             return accountAuthority;
           };
+          const readProviderSnapshot = () => savedSecretOperationContext
+            ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
           const revalidateAdoptedManagedProviderPolicy = async (
             runtimeBindingBasis: ProviderRuntimeBindingBasisV1,
           ): Promise<boolean> => {
@@ -346,8 +348,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   providerConnectionId: trackedSelection.providerConnectionId,
                 },
               });
-              const accountSnapshot = savedSecretOperationContext
-                ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
+              const accountSnapshot = readProviderSnapshot();
               if (!accountSnapshot) return false;
               const providerSettings = readProviderSettingsForCli(
                 accountSnapshot,
@@ -472,7 +473,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             cleanup: cleanupManagedProvider, readSupervisionLaunchAuthority,
             capturedAgentProviderBinding, isCapturedAgentRegistrationCurrent,
           });
-          let managedProvider = await (async () => {
+          const managedProvider = await (async () => {
             // Snapshot-backed Runs prepare their own Provider binding through
             // execution_run.provider.prepare_v1. The tracked Session's binding
             // belongs to its parent and cannot supply a second Run authority.
@@ -525,6 +526,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   await revalidateAdoptedManagedProviderPolicy(
                     scope.runtimeBindingBasis,
                   );
+              let runnerReportedNoProvider = false;
               const readAdoptedPublicOutcome = async () => {
                 if (!retainedCustodyDispatch) return null;
                 const outcome = await retainedCustodyDispatch({
@@ -532,9 +534,11 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   kind: 'readAdoptedPublicOutcome',
                   claim: scope,
                 });
-                return outcome.kind === 'adoptedPublicOutcome'
-                  ? outcome.outcome
-                  : null;
+                if (outcome.kind !== 'adoptedPublicOutcome') {
+                  throw createManagedProviderAuthorityError('retained_public_outcome');
+                }
+                runnerReportedNoProvider = outcome.outcome === null;
+                return outcome.outcome;
               };
               const currentHardRevocationRevision =
                 await readCurrentPluginHardRevocationRevision({
@@ -542,6 +546,23 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   pluginId: scope.pluginId,
                 });
               const retainedBasis = scope.runtimeBindingBasis;
+              if (retained.custody === 'daemonShared') {
+                // A fresh daemon has Account preferences before it has the
+                // separate Provider catalog. Load it in the retained requester's
+                // custody so the existing grant check can consume the admitted binding.
+                const snapshot = readProviderSnapshot();
+                if (snapshot?.providerConnectionsCatalog?.status !== 'ready') {
+                  const catalog = await prepareProviderConnectionsCatalogForCli({
+                    expectedScopeKey: snapshot?.scopeKey ?? '',
+                    operationContext: savedSecretOperationContext,
+                    credentials: params.credentials,
+                    signal,
+                  });
+                  if (catalog.status !== 'ready') {
+                    throw new PluginError(createProviderCatalogAdmissionError(catalog));
+                  }
+                }
+              }
               if (retainedBasis.deployment.kind === 'managedLocal'
                 && isRemoteProviderGatewayPlacement(retainedBasis.deployment.gatewayPlacement, params.machineId)) {
                 const metadata = tracked.spawnOptions?.providerBindingMetadataV1;
@@ -594,10 +615,13 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 readAdoptedPublicOutcome,
                 revalidatePolicy: revalidateRetainedProviderPolicy,
               });
+              // The runner may have already fenced its own projected Provider.
+              // That confirmed absence still permits its Agent services to rebind.
+              if (!created && runnerReportedNoProvider) return null;
+              if (created) managedProviderCleanup.current = () => created.cleanup();
               if (!created || (retained.custody === 'daemonShared') !== (created.lifetime === 'sharedConsumer')) {
                 throw createManagedProviderAuthorityError('retained_reauthorization');
               }
-              managedProviderCleanup.current = () => created.cleanup();
               const bootstrap = created.bootstrap;
               if (
                 bootstrap.identity.pluginId !== scope.pluginId ||
@@ -1162,30 +1186,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               },
               isCurrent: isManagedProviderCurrent,
             });
-          })().catch(async (error: unknown) => {
-            if (
-              managedProviderRetention &&
-              isPluginError(error) &&
-              error.code ===
-                'plugin_services_managed_provider_authority_unavailable'
-            ) {
-              await cleanupManagedProvider().catch(() => undefined);
-              return null;
-            }
-            throw error;
-          });
-          if (managedProviderRetention && managedProvider) {
-            let retainedProviderIsCurrent = false;
-            try {
-              retainedProviderIsCurrent = await managedProvider.isCurrent();
-            } catch {
-              retainedProviderIsCurrent = false;
-            }
-            if (!retainedProviderIsCurrent) {
-              await cleanupManagedProvider().catch(() => undefined);
-              managedProvider = null;
-            }
-          }
+          })();
           preparationStage = 'retained_agent_services';
           const createRetained =
             lease.registry.createRetainedRunnerAgentInvocationServices;
@@ -1666,7 +1667,6 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             await lease.release();
           }
           releaseLease = false;
-          releaseManagedProviderInvocation = false;
           return {
             ...invocationProjection,
             prepareAgentNativeLaunch,
@@ -1703,17 +1703,24 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               }
             },
           };
-        } finally {
-          try {
-            if (releaseManagedProviderInvocation) {
-              await cleanupManagedProvider();
+        } catch (error) {
+          const releaseAfterRefusal = async (
+            resource: 'managed_provider' | 'registry_lease' | 'requester_context',
+            release: () => void | Promise<void>,
+          ) => {
+            try {
+              await release();
+            } catch {
+              try {
+                logger.warnLocalFile(JSON.stringify({ kind: 'runner_plugin_services_cleanup_failed',
+                  stage: preparationStage, resource }));
+              } catch { /* Diagnostics must preserve the preparation result. */ }
             }
-            if (releaseLease) {
-              await lease.release();
-            }
-          } finally {
-            if (releaseManagedProviderInvocation) await releaseSessionAccountContext(providerRequester);
-          }
+          };
+          await releaseAfterRefusal('managed_provider', cleanupManagedProvider);
+          if (releaseLease) await releaseAfterRefusal('registry_lease', () => lease.release());
+          await releaseAfterRefusal('requester_context', () => releaseSessionAccountContext(providerRequester));
+          throw error;
         }
       } catch (error) {
         throw createRunnerDaemonPluginServicesPreparationError(error, preparationStage);

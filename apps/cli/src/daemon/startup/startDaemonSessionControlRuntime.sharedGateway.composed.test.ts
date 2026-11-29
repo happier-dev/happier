@@ -22,8 +22,15 @@ import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
   commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { AgentRuntimeDaemonServiceRequestV1Schema, type AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
-import { RunnerDaemonManagedProviderBootstrapV1Schema, RunnerDaemonSharedGatewayHttpBindingV1Schema, decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { RunnerDaemonManagedProviderBootstrapV1Schema, decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { createRunnerManagedProviderConsumerAccess } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
+import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { requestDaemonSelfRestart } from '@/daemon/lifecycle/requestDaemonSelfRestart';
+import { adoptSessionsFromMarkers } from '@/daemon/reattach';
+import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
+import { hashProcessCommand, type DaemonSessionMarker } from '@/daemon/sessionRegistry';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
@@ -65,6 +72,9 @@ it.each([
   async ({ placement, failureReason, requesterAccountId }) => {
   await withConfiguredDaemonTestHome({ prefix: 'runner-shared-gateway-', env: {
     HAPPIER_ACCOUNT_SETTINGS_MODE: 'never',
+    HAPPIER_SERVER_URL: 'https://home.test',
+    HAPPIER_LOCAL_SERVER_URL: undefined,
+    HAPPIER_ACTIVE_SERVER_ID: 'provider-fixture',
   } }, async ({ homeDir }) => {
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'),
       happyHomeDir: homeDir, controller: requesterAccountId ? pluginReloadController : createPluginReloadController(),
@@ -76,6 +86,8 @@ it.each([
     let brokerAttempted = false;
     let brokerRequesterSource: { homeId?: string; accountId?: string; connectionId: string } | undefined;
     let machineHomeId = 'home';
+    let requesterGrantRevoked = false;
+    let requesterCatalogReads = 0;
     const warning = vi.spyOn(logger, 'warnLocalFile');
     try {
       const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.fixture`;
@@ -145,6 +157,13 @@ it.each([
           } };
           if (path === '/v4/connect/qualified/configuration') return { status: 404, data: null };
         }
+        if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+          expect(options?.headers?.Authorization).toBe(`Bearer ${requesterCredentials.token}`);
+          requesterCatalogReads += 1;
+          const observed = requesterGrantRevoked ? { ...settings, machineGrants: [] } : settings;
+          return { status: 200, data: { status: 'present', revision: requesterGrantRevoked ? 4 : 2,
+            content: { t: 'plain', v: splitProviderSettingsV1(observed).catalog } } };
+        }
         if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
           mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
@@ -153,7 +172,8 @@ it.each([
         throw new Error(`Unexpected Gateway Home read: ${path}`);
       });
       onTestFinished(() => home.mockRestore());
-      const requesterBootstrap = requesterAccountId ? await (async () => {
+      const createRequesterBootstrap = async () => {
+        if (!requesterAccountId) throw new Error('Expected a requester Account');
         const channel = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => channel.close());
         const prepared = await prepareRequesterSessionBootstrap({ credentials: requesterCredentials,
@@ -164,11 +184,14 @@ it.each([
         if (!prepared) throw new Error('Expected admitted requester Session');
         onTestFinished(prepared.cleanupOnFailure);
         await channel.settleTransport();
-        const context = prepared.admitted.savedSecretOperationContext;
+        return prepared.admitted;
+      };
+      const requesterBootstrap = requesterAccountId ? await createRequesterBootstrap() : null;
+      if (requesterBootstrap) {
+        const context = requesterBootstrap.savedSecretOperationContext;
         expect(await context.commitProviderConnectionsCatalog({ expectedSettingsVersion: context.readSnapshot()!.settingsVersion,
           catalog: snapshot.providerConnectionsCatalog })).toBe(true);
-        return prepared.admitted;
-      })() : null;
+      }
       const selection = { agentTargetKey: fixture.agentTargetKey,
         providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' };
       const authorized = await createRuntimeProviderSpawnAuthorizationAttempt({
@@ -205,19 +228,20 @@ it.each([
       } finally { await mismatched?.cleanup(); }
       const retainedAgent = fixture.lease.registry.agentRuntimesByAgentId.get(fixture.agentId)?.sessionRunnerFactoryBinding;
       if (!retainedAgent) throw new Error('Expected the admitted Agent runner binding');
+      const processCommand = `happier ${fixture.agentId} --happy-starting-mode remote --started-by daemon --existing-session ${sessionId}`;
       const runner = { pid: process.pid, processStartTimeMs: 1717171717000,
-        processCommandHash: 'a'.repeat(64), snapshotIdentity: 'version:fixture' };
-      const tracked: TrackedSession = {
+        processCommandHash: hashProcessCommand(processCommand), snapshotIdentity: 'version:fixture' };
+      let tracked: TrackedSession = {
         trackingKey: legacyPidSessionTrackingKey(runner.pid), pid: runner.pid, sessionRunnerPid: runner.pid, startedBy: 'daemon', happySessionId: sessionId,
         processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
         runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
         runnerAgentInvocationContext: { cwd: homeDir, environment: {}, providerBindingActive: true },
         ...(requesterBootstrap ? { requesterWorkAttributionV1: requesterBootstrap.attribution } : {}),
         spawnOptions: { directory: homeDir,
-          backendTarget: { kind: 'backend', backendId: fixture.agentId },
+          backendTarget: { kind: 'backend', backendId: fixture.agentId, sourceKind: 'built_in' },
           modelSelection: { v: 1, updatedAt: 1, ref: selection }, providerBindingMetadataV1: metadata },
       };
-      const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
+      let trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
       const startControl = (pluginRuntimeController: ReturnType<typeof createPluginReloadController>) =>
         startDaemonSessionControlRuntime({
         machineId, serverId: configuration.activeServerId,
@@ -246,19 +270,21 @@ it.each([
         } } : {}),
       });
       runtime = await startControl(fixture.gateway!.controller);
-      if (requesterBootstrap) {
-        requester = await createRequesterSessionRuntimeContext({ bootstrap: requesterBootstrap,
+      const startRequester = async (admitted: NonNullable<typeof requesterBootstrap>, control: typeof runtime) => {
+        if (!control) throw new Error('Expected daemon runtime');
+        requester = await createRequesterSessionRuntimeContext({ bootstrap: admitted,
           providerAccountUsageStore: createProviderAccountUsageStore(),
           activeServerDir: configuration.activeServerDir, connectedServicesMaterializationBaseDir: join(homeDir, 'connected-services'),
           resolveQualifiedConnectedAccountV4Support: () => 'advertised',
           coordinatorInput: { machineId, machineIdProvider: () => machineId, runtimeId: 'shared-gateway-test',
             happyHomeDir: homeDir, logger, processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
             trackedSessionsByKey, connectedServiceRuntimeRegistry,
-            connectedServiceAuthGroupPreTurnSwitchCoordinator: runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator },
+            connectedServiceAuthGroupPreTurnSwitchCoordinator: control.connectedServiceAuthGroupPreTurnSwitchCoordinator },
         });
         if (!requester) throw new Error('Expected requester runtime');
         tracked.requesterSessionRuntimeContext = requester;
-      }
+      };
+      if (requesterBootstrap) await startRequester(requesterBootstrap, runtime);
       const initialServices = boundary.controlInput?.agentRuntimeDaemonServices;
       if (!initialServices) throw new Error('Expected production runner service dispatcher');
       let services = initialServices;
@@ -368,106 +394,152 @@ it.each([
               trackedSession: tracked, isCurrent: async () => true });
         const invoke = async (operation: AgentRuntimeDaemonServiceRequestV1['operation']) => {
           const reply = await dispatch(operation);
-          if (!reply.ok) throw new PluginError({ code: reply.error.code, message: reply.error.code });
+          if (!reply.ok) throw new PluginError({
+            code: reply.error.code, message: reply.error.code,
+            details: { cause: reply.error.cause }, failureCause: reply.error.failureCause,
+          });
           if (reply.result.kind !== 'plugin_services.result_v1') throw new Error('Expected runner Provider result');
           return decodeRunnerDaemonPluginServiceWireValueV1(reply.result.value);
         };
-        const providerIdentity = basis.deployment.implementationIdentity;
-        const replaceDaemon = async () => {
-          await runtime?.stopControlServer();
-          await replacementController?.shutdown();
-          replacementController = createPluginReloadController();
-          const lease = await replacementController.acquireRuntimeRegistry({
-            resolveRuntimeRegistry: () => fixture.gateway!.createRegistry(new Set([retained.scope.pluginId, retainedAgent.pluginId])),
-          });
-          try {
-            const installed = await lease.registry.acquireManagedProviderRuntime?.(providerIdentity);
-            expect(installed?.sourceCustody).toEqual(retained.scope.sourceCustody);
-            expect(installed?.activationOccurrenceId).not.toBe(retained.scope.occurrenceId);
-            runtime = await startControl(replacementController);
-            const replacementServices = boundary.controlInput?.agentRuntimeDaemonServices;
-            if (!replacementServices) throw new Error('Expected replacement daemon PluginServices');
-            services = replacementServices;
-          } finally {
-            await lease.release();
-          }
+        const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(tracked.spawnOptions!);
+        if (!respawn) throw new Error('Expected the admitted Provider binding to persist');
+        const marker: DaemonSessionMarker = {
+          trackingKey: tracked.trackingKey, ...runner, happySessionId: sessionId, startedBy: 'daemon', cwd: homeDir,
+          processCommand, respawn, createdAt: 1, updatedAt: 1, happyHomeDir: homeDir,
+          agentRuntimeDaemonServiceAuthorityFilePath: join(homeDir, 'runner-authority.json'),
+          runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+          requesterWorkAttributionV1: requesterBootstrap.attribution,
         };
-        const prepareRetained = (requestId: string) => invoke({
-          ...request.operation, kind: 'plugin_services.prepare_v1',
-          requestId, invocationId: 'gateway-invocation', managedProviderRetention: retained,
-        });
+        const replaceDaemon = async () => {
+          const incumbent = runtime!;
+          const incumbentRequester = requester;
+          const incumbentController = replacementController;
+          const ownPid = runner.pid + 1;
+          const successorPid = runner.pid + 2;
+          const restart = await requestDaemonSelfRestart({
+            ownPid, expectedCliVersion: '', timeoutMs: 2_000, pollMs: 5, env: {},
+            spawnDetachedDaemonStartSyncImpl: async (options) => {
+              expect(options?.startupSource).toBe('self-restart');
+              trackedSessionsByKey = new Map();
+              const adopted = adoptSessionsFromMarkers({
+                markers: [marker], trackedSessionsByKey,
+                happyProcesses: [{ pid: runner.pid, command: processCommand, cwd: homeDir, type: 'daemon-spawned-session' }],
+                processIdentityByPid: new Map([[runner.pid, { ...runner, command: processCommand }]]),
+              });
+              expect(adopted.adopted).toBe(1);
+              tracked = trackedSessionsByKey.get(marker.trackingKey)!;
+              replacementController = createPluginReloadController();
+              const lease = await replacementController.acquireRuntimeRegistry({
+                resolveRuntimeRegistry: () => fixture.gateway!.createRegistry(new Set([retained.scope.pluginId, retainedAgent.pluginId])),
+              });
+              try {
+                const installed = await lease.registry.acquireManagedProviderRuntime?.(basis.deployment.implementationIdentity);
+                expect(installed?.sourceCustody).toEqual(retained.scope.sourceCustody);
+                expect(installed?.activationOccurrenceId).not.toBe(retained.scope.occurrenceId);
+                runtime = await startControl(replacementController);
+                const admitted = await createRequesterBootstrap();
+                expect(admitted.savedSecretOperationContext.readSnapshot()?.providerConnectionsCatalog).toBeUndefined();
+                await startRequester(admitted, runtime);
+                const replacementServices = boundary.controlInput?.agentRuntimeDaemonServices;
+                if (!replacementServices) throw new Error('Expected replacement daemon PluginServices');
+                services = replacementServices;
+                return { detachedDaemonPid: successorPid };
+              } finally {
+                await lease.release();
+              }
+            },
+            readDaemonStateImpl: async () => ({ pid: successorPid, httpPort: 43129, controlToken: 'fixture',
+              startedAt: 1, startedWithCliVersion: '' }),
+            confirmReplacementStateImpl: async () => true,
+            retireOwnedRuntimeBeforeExit: async () => {
+              await incumbent.stopControlServer();
+              await incumbentController?.shutdown();
+              await incumbentRequester?.dispose();
+            },
+            exitProcess: () => {},
+          });
+          expect(restart, JSON.stringify(restart)).toEqual({ status: 'exited' });
+        };
+        await invoke({ kind: 'plugin_services.close_v1', requestId: 'gateway-close', invocationId: 'gateway-invocation' });
         let refusedAccessCode: string | undefined;
-        const consumer = await createRunnerManagedProviderConsumerAccess({
-          signal: new AbortController().signal, credentialTransport: basis.runtimeCredentialTransport,
-          readAccess: async () => {
-            try {
-              return RunnerDaemonSharedGatewayHttpBindingV1Schema.parse(await invoke({
-                kind: 'plugin_services.managed_provider.read_shared_gateway_access_v1', requestId: 'gateway-read-access',
-                invocationId: 'gateway-invocation', retained,
-              }));
-            } catch (error) {
-              if (error instanceof PluginError) refusedAccessCode = error.code;
-              throw error;
-            }
+        const local = createUnavailablePluginServices();
+        let turn: (input: string) => Promise<Response>;
+        await prepareRunnerDaemonPluginServices({
+          invocationId: 'surviving-gateway-invocation',
+          signal: new AbortController().signal,
+          dispatch: invoke,
+          local,
+          bindManagedServices: () => local.managedServices,
+          onManagedProviderStarted: async ({ readSharedGatewayAccess, materialize, registerLaunchEnvironmentTransformer }) => {
+            const consumer = await createRunnerManagedProviderConsumerAccess({
+              signal: new AbortController().signal, credentialTransport: basis.runtimeCredentialTransport,
+              readAccess: async () => {
+                try { return await readSharedGatewayAccess(); }
+                catch (error) {
+                  if (error instanceof PluginError) refusedAccessCode = error.code;
+                  throw error;
+                }
+              },
+              materialize,
+            });
+            onTestFinished(() => consumer.cleanup());
+            registerLaunchEnvironmentTransformer(consumer.transformLaunchEnvironment);
+            const env = consumer.transformLaunchEnvironment(Object.fromEntries(
+              consumer.materialization.env.flatMap(entry => entry.value === null ? [] : [[entry.name, entry.value]])));
+            turn = (input: string) => fetch(`${env.RUN_PROVIDER_URL}/responses`, { method: 'POST',
+              headers: { authorization: `Bearer ${env.RUN_PROVIDER_TOKEN}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ model: selection.modelId, input }) });
           },
-          materialize: binding => invoke({ ...binding, kind: 'plugin_services.managed_provider.materialize_agent_binding_v1',
-            requestId: 'gateway-materialize', invocationId: 'gateway-invocation', retained }),
         });
-        try {
-          const env = consumer.transformLaunchEnvironment(Object.fromEntries(
-            consumer.materialization.env.flatMap(entry => entry.value === null ? [] : [[entry.name, entry.value]])));
-          const turn = (input: string) => fetch(`${env.RUN_PROVIDER_URL}/responses`, { method: 'POST',
-            headers: { authorization: `Bearer ${env.RUN_PROVIDER_TOKEN}`, 'content-type': 'application/json' },
-            body: JSON.stringify({ model: selection.modelId, input }) });
-          const first = await turn('before daemon replacement');
-          expect(first.status).toBe(200);
-          expect(await first.text()).toBe('ok');
+        const first = await turn!('before daemon self-restart');
+        expect(first.status).toBe(200);
+        expect(await first.text()).toBe('ok');
 
-          await replaceDaemon();
-          const restored = await prepareRetained('gateway-replacement-prepare');
-          expect(restored).toMatchObject({ managedProvider: { custody: 'daemonShared', scope: retained.scope } });
-          await invoke({ kind: 'plugin_services.managed_provider.start_v1',
-            requestId: 'gateway-replacement-start', invocationId: 'gateway-invocation', retained });
-          const second = await turn('after daemon replacement');
-          expect(second.status).toBe(200);
-          expect(await second.text()).toBe('ok');
+        await replaceDaemon();
+        const second = await turn!('after daemon self-restart');
+        expect(second.status, JSON.stringify({ refusedAccessCode, requesterCatalogReads, diagnostic: warning.mock.calls.at(-1) })).toBe(200);
+        expect(await second.text()).toBe('ok');
+        expect(requesterCatalogReads).toBe(1);
 
-          // The Machine custodian has the same connection and a grant. The
-          // retained guest invocation must still use the guest's catalog.
-          setActiveAccountSettingsSnapshot(snapshot);
-          machineHomeId = 'different-home';
-          const wrongHome = await dispatch({
-            ...request.operation, requestId: 'gateway-wrong-home', invocationId: 'gateway-wrong-home',
-          });
-          expect(wrongHome).toMatchObject({ ok: false, error: { cause: { code: 'requester_session_not_current' } } });
-          machineHomeId = 'home';
+        // Fresh preparation still distinguishes wrong Home, an absent
+        // connection, and a connection without the requester's grant.
+        setActiveAccountSettingsSnapshot(snapshot);
+        machineHomeId = 'different-home';
+        const wrongHome = await dispatch({
+          ...request.operation, requestId: 'gateway-wrong-home', invocationId: 'gateway-wrong-home',
+        });
+        expect(wrongHome).toMatchObject({ ok: false, error: { cause: { code: 'requester_session_not_current' } } });
+        machineHomeId = 'home';
 
-          const context = requesterBootstrap.savedSecretOperationContext;
-          expect(await context.commitProviderConnectionsCatalog({ expectedSettingsVersion: context.readSnapshot()!.settingsVersion,
-            catalog: { ...emptyCatalog, revision: 3 } })).toBe(true);
-          const missing = await dispatch({
-            ...request.operation, requestId: 'gateway-missing', invocationId: 'gateway-private-catalog',
-          });
-          expect(missing).toMatchObject({ ok: false, error: { cause: { code: 'provider_connection_not_found' } } });
+        const context = tracked.requesterSessionRuntimeContext?.bootstrap.savedSecretOperationContext;
+        if (!context) throw new Error('Expected successor requester custody');
+        expect(await context.commitProviderConnectionsCatalog({ expectedSettingsVersion: context.readSnapshot()!.settingsVersion,
+          catalog: { ...emptyCatalog, revision: 3 } })).toBe(true);
+        const missing = await dispatch({
+          ...request.operation, requestId: 'gateway-missing', invocationId: 'gateway-private-catalog',
+        });
+        expect(missing).toMatchObject({ ok: false, error: { cause: { code: 'provider_connection_not_found' } } });
 
-          const withoutGrant = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...settings, machineGrants: [] })).catalog;
-          expect(await context.commitProviderConnectionsCatalog({ expectedSettingsVersion: context.readSnapshot()!.settingsVersion,
-            catalog: { ...emptyCatalog, revision: 4, catalog: withoutGrant } })).toBe(true);
-          const disabled = await dispatch({
-            ...request.operation, requestId: 'gateway-disabled', invocationId: 'gateway-missing-grant',
-          });
-          expect(disabled).toMatchObject({ ok: false, error: { cause: { code: 'provider_not_enabled_on_machine' } } });
+        const withoutGrant = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...settings, machineGrants: [] })).catalog;
+        expect(await context.commitProviderConnectionsCatalog({ expectedSettingsVersion: context.readSnapshot()!.settingsVersion,
+          catalog: { ...emptyCatalog, revision: 4, catalog: withoutGrant } })).toBe(true);
+        const disabled = await dispatch({
+          ...request.operation, requestId: 'gateway-disabled', invocationId: 'gateway-missing-grant',
+        });
+        expect(disabled).toMatchObject({ ok: false, error: { cause: { code: 'provider_not_enabled_on_machine' } } });
 
-          await replaceDaemon();
-          const revokedPreparation = await prepareRetained('gateway-revoked-replacement-prepare');
-          expect(revokedPreparation).not.toHaveProperty('managedProvider');
-          const revokedTurn = await turn('after grant revocation and daemon replacement');
-          expect(revokedTurn.status).toBe(503);
-          expect(await revokedTurn.json()).toMatchObject({ error: { code: 'broker_unavailable' } });
-          expect(refusedAccessCode).toBe('plugin_services_managed_provider_authority_unavailable');
-        } finally {
-          await consumer.cleanup();
-        }
+        // A grant on the custodian's otherwise identical connection cannot
+        // authorize the surviving requester's next turn.
+        requesterGrantRevoked = true;
+        await replaceDaemon();
+        const revokedTurn = await turn!('after grant revocation and daemon self-restart');
+        expect(revokedTurn.status).toBe(503);
+        expect(await revokedTurn.json()).toMatchObject({ error: { code: 'broker_unavailable' } });
+        expect(refusedAccessCode).toBe('plugin_services_managed_provider_authority_unavailable');
+        expect(warning).toHaveBeenCalledWith(expect.stringMatching(
+          /"operation":"plugin_services.prepare_v1".*"refusalSite":"retained_reauthorization"/u,
+        ));
+        expect(requesterCatalogReads).toBe(2);
       }
       const providerRuntime = await fixture.lease.registry.acquireManagedProviderRuntime?.(basis.deployment.implementationIdentity);
       if (!providerRuntime) throw new Error('Expected admitted gateway runtime');

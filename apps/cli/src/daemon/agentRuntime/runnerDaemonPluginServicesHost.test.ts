@@ -880,6 +880,40 @@ describe('runner daemon PluginServices host', () => {
         expect(projectRunnerDaemonPluginServicesFailureDiagnostic(untrusted)).not.toHaveProperty('refusalSite');
     });
 
+    it('keeps the retained Provider currentness refusal when preparation cleanup fails', async () => {
+        const services = createUnavailablePluginServices();
+        const bootstrap = { ...managedProviderBootstrap(), custody: 'daemonShared' as const };
+        const host = createRunnerDaemonPluginServicesHost({
+            async createInvocation() {
+                return {
+                    services, resourceDescriptors: {},
+                    subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                    authorizeOperation: () => true, authorizeManagedProviderMaterialization: () => true,
+                    executeCurrentGlobalAction: services.actions.execute, currentGlobalMcp: services.mcp,
+                    currentGlobalExternalSessions: services.sessions.external,
+                    managedProvider: {
+                        bootstrap, connectedAccounts: null, start: async () => {},
+                        readSupervisionLaunchAuthority: () => null, isCurrent: async () => false,
+                        materializeAgentBinding() { throw new Error('Unexpected Provider materialization'); },
+                    },
+                    async dispose() { throw new Error('Provider cleanup failed'); },
+                };
+            },
+        });
+        try {
+            await expect(host.dispatch({ ...direct, operation: {
+                kind: 'plugin_services.prepare_v1', ...requestBase(),
+                managedProviderRetention: { v: 1, custody: bootstrap.custody, scope: bootstrap.scope,
+                    providerPluginHardRevocationRevisionAtAdmission: bootstrap.providerPluginHardRevocationRevisionAtAdmission },
+            } })).rejects.toMatchObject({
+                code: 'plugin_services_managed_provider_authority_unavailable',
+                details: { refusalSite: 'host_initial_currentness' },
+            });
+        } finally {
+            await host.dispose();
+        }
+    });
+
     it('retains redacted native materialization details in file diagnostics while keeping RPC failures private', () => {
         const error = new Error('Provider binding refused token=synthetic-private-token\nPRIVATE_STDERR');
         const diagnostic = projectRunnerDaemonPluginServicesFailureDiagnostic(error);

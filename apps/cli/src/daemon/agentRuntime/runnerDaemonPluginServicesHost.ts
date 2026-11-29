@@ -1000,13 +1000,21 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 completePendingCreation();
                 throw error;
             }
-            if (disposed) {
+            const disposeRejectedCreation = async (): Promise<void> => {
+                controller.abort();
                 try {
-                    controller.abort();
                     await created.dispose();
+                } catch {
+                    try {
+                        logger.warnLocalFile(JSON.stringify({ kind: 'runner_plugin_services_cleanup_failed',
+                            stage: 'prepare', resource: 'rejected_invocation' }));
+                    } catch { /* Diagnostics must preserve the preparation result. */ }
                 } finally {
                     completePendingCreation();
                 }
+            };
+            if (disposed) {
+                await disposeRejectedCreation();
                 return fail(
                     'plugin_services_host_disposed',
                     'Runner PluginServices host is disposed',
@@ -1022,23 +1030,12 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     ...created.managedProvider,
                     bootstrap: RunnerDaemonManagedProviderBootstrapV1Schema.parse(created.managedProvider.bootstrap),
                 } : null;
-            } catch (error) {
-                controller.abort();
-                try { await created.dispose(); }
-                finally { completePendingCreation(); }
-                throw error;
-            }
-            if (
-                managedProvider
-                && !await managedProvider.isCurrent()
-            ) {
-                controller.abort();
-                try {
-                    await created.dispose();
-                } finally {
-                    completePendingCreation();
+                if (managedProvider && !await managedProvider.isCurrent()) {
+                    throw createManagedProviderAuthorityError('host_initial_currentness');
                 }
-                throw createManagedProviderAuthorityError('host_initial_currentness');
+            } catch (error) {
+                await disposeRejectedCreation();
+                throw error;
             }
             // Creation positively validates the new snapshot before retiring the old Run.
             // A rejected preparation must leave the existing invocation available for cleanup.
@@ -1046,19 +1043,12 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 try {
                     await disposeInvocation(existing);
                 } catch (error) {
-                    controller.abort();
-                    try { await created.dispose(); }
-                    finally { completePendingCreation(); }
+                    await disposeRejectedCreation();
                     throw error;
                 }
             }
             if (disposed) {
-                try {
-                    controller.abort();
-                    await created.dispose();
-                } finally {
-                    completePendingCreation();
-                }
+                await disposeRejectedCreation();
                 return fail(
                     'plugin_services_host_disposed',
                     'Runner PluginServices host is disposed',
