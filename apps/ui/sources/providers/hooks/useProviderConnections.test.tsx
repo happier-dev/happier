@@ -956,4 +956,53 @@ describe('useProviderConnections', () => {
         }));
         expect(hook.getCurrent().machineError?.code).not.toBe('provider_endpoint_unavailable');
     });
+
+    it('dispatches describeProviderConnections concurrently with cold refreshProviderCatalog', async () => {
+        const { resetProviderCatalogSnapshotsForTests } = await import('@/sync/store/settings/providerCatalogSnapshot');
+        const apiCatalog = await import('@/sync/engine/settings/providerCatalogEngine');
+        resetProviderCatalogSnapshotsForTests();
+        let releaseCatalog!: () => void;
+        let catalogStarted!: () => void;
+        const catalogStartedPromise = new Promise<void>(resolve => { catalogStarted = resolve; });
+        const originalRefresh = apiCatalog.refreshProviderCatalog;
+        const refreshSpy = vi.spyOn(apiCatalog, 'refreshProviderCatalog').mockImplementation(async (scope) => {
+            catalogStarted();
+            await new Promise<void>(resolve => { releaseCatalog = resolve; });
+            return await originalRefresh(scope);
+        });
+        try {
+            account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+                body: { status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } },
+            });
+            machineRpcWithServerScope.mockResolvedValueOnce(createProviderConnectionsDescribeFixture({ connections: [] }));
+            const hook = await renderHook(() => useProviderConnections({
+                enabled: true, machineId: 'machine-a', serverId,
+            }));
+            await catalogStartedPromise;
+            await flushHookEffects({ cycles: 1, turns: 2 });
+            expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+            await act(async () => { releaseCatalog(); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
+        } finally {
+            refreshSpy.mockRestore();
+        }
+    });
+
+    it('skips refreshProviderCatalog when refresh("machine") runs with a ready catalog', async () => {
+        account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } },
+        });
+        machineRpcWithServerScope
+            .mockResolvedValueOnce(createProviderConnectionsDescribeFixture({ connections: [] }))
+            .mockResolvedValueOnce(createProviderConnectionsDescribeFixture({ connections: [] }));
+        const hook = await renderHook(() => useProviderConnections({
+            enabled: true, machineId: 'machine-a', serverId,
+        }));
+        await waitForHomeGovernance(() => expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
+        const baselineGets = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+        await act(async () => { await hook.getCurrent().refresh('machine'); });
+        expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(baselineGets);
+        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(2);
+    });
 });

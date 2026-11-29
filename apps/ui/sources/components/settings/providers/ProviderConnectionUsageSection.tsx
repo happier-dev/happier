@@ -83,6 +83,14 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
         view: usage.view,
     }), [props.sources, props.connectedAccountPlanLabel, machineId, secretBindings, usage.view]);
     const approvalHref = usage.pendingApproval?.href ?? null;
+    const onOpenApproval = React.useMemo(
+        () => approvalHref ? () => router.pushRetainingCurrent(approvalHref as never) : null,
+        [approvalHref, router],
+    );
+    const isBillingKeySaved = React.useCallback(
+        (slotId: string) => Boolean(secretBindings?.account?.[slotId]),
+        [secretBindings],
+    );
     return (
         <ProviderConnectionUsageSectionView
             providerName={props.providerName}
@@ -90,8 +98,8 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
             refreshing={usage.refreshing}
             failed={usage.failed}
             refresh={usage.refresh}
-            onOpenApproval={approvalHref ? () => router.pushRetainingCurrent(approvalHref as never) : null}
-            isBillingKeySaved={(slotId) => Boolean(secretBindings?.account?.[slotId])}
+            onOpenApproval={onOpenApproval}
+            isBillingKeySaved={isBillingKeySaved}
             onChooseBillingKey={props.onChooseBillingKey}
             onChooseApiKey={props.onChooseApiKey}
         />

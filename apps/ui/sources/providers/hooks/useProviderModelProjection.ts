@@ -20,6 +20,25 @@ import {
 } from '@/sync/domains/scope/activeServerAccountScope';
 
 type ProjectionError = Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }>['error'];
+type ProjectionSuccess = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
+
+const EMPTY_REFRESH_FAILURES: NonNullable<ProjectionSuccess['refreshFailures']> = Object.freeze([]);
+
+function projectionCarriesSelectionRecovery(data: ProjectionSuccess): boolean {
+    if (data.currentSelectionRecovery !== null) return true;
+    return data.groups.some(group => group.rows.some(row => (
+        row.visibility === 'hidden_current_selection'
+        || (row.catalog.stale && row.catalog.observedAt === undefined && row.catalog.staleAt === undefined)
+    )));
+}
+
+function projectionContainsVisibleSelection(data: ProjectionSuccess, selectionKey: string): boolean {
+    return data.groups.some(group => group.rows.some(row => (
+        row.visibility === 'visible'
+        && !(row.catalog.stale && row.catalog.observedAt === undefined && row.catalog.staleAt === undefined)
+        && sessionModelSelectionKey(row.ref) === selectionKey
+    )));
+}
 
 export type ProviderModelProjectionStatus = 'disabled' | 'pending' | 'error' | 'success';
 
@@ -67,10 +86,23 @@ export function useProviderModelProjection(input: Readonly<{
     const activeRef = React.useRef(input.active !== false);
     activeRef.current = input.active !== false;
     const selectionKey = providerSelection ? sessionModelSelectionKey(providerSelection) : '';
-    const scopeKey = modelProjectionScopeKey({ ...input, selectionKey,
-        favoriteKeys: input.favoriteSelections?.map(sessionModelSelectionKey) ?? [],
-        accountScopeKey: resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : input.serverId,
-        credentialKey: binding?.credentialKey ?? null });
+    const favoriteKeys = input.favoriteSelections?.map(sessionModelSelectionKey) ?? [];
+    const accountScopeKey = resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : input.serverId;
+    const credentialKey = binding?.credentialKey ?? null;
+    const baseScopeKey = modelProjectionScopeKey({ ...input, selectionKey: '', favoriteKeys, accountScopeKey, credentialKey });
+    const retainedSelectionRef = React.useRef<{ baseScopeKey: string; selectionKey: string; scopeKey: string } | null>(null);
+    let effectiveSelectionKey = selectionKey;
+    if (scopeEnabled && binding?.credentialKey && binding.isCurrent() && (accountLifetime?.isCurrent() ?? true)
+        && retainedSelectionRef.current?.baseScopeKey === baseScopeKey
+        && retainedSelectionRef.current.selectionKey !== selectionKey) {
+        const retainedData = getProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, retainedSelectionRef.current.scopeKey);
+        if (retainedData && !projectionCarriesSelectionRecovery(retainedData)
+            && (selectionKey === '' || projectionContainsVisibleSelection(retainedData, selectionKey))) {
+            effectiveSelectionKey = retainedSelectionRef.current.selectionKey;
+        }
+    }
+    const scopeKey = modelProjectionScopeKey({ ...input, selectionKey: effectiveSelectionKey, favoriteKeys, accountScopeKey, credentialKey });
+    retainedSelectionRef.current = { baseScopeKey, selectionKey: effectiveSelectionKey, scopeKey };
     const stateMatchesScope = state.scopeKey === scopeKey
         && state.accountLifetime === accountLifetime;
     const readSnapshot = React.useCallback(() => scopeEnabled && binding?.credentialKey && binding.isCurrent()
@@ -202,7 +234,7 @@ export function useProviderModelProjection(input: Readonly<{
         input.mode,
         input.serverId,
         scopeKey,
-        selectionKey,
+        effectiveSelectionKey,
     ]);
 
     const refresh = React.useCallback(async (): Promise<void> => {
@@ -230,7 +262,7 @@ export function useProviderModelProjection(input: Readonly<{
 
     return {
         data, error,
-        refreshFailures: data?.refreshFailures ?? [],
+        refreshFailures: data?.refreshFailures ?? EMPTY_REFRESH_FAILURES,
         loading, status, refresh, refreshWithResult,
         pendingApproval,
     };

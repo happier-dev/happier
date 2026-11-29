@@ -192,7 +192,7 @@ export const ConnectedServicePoolIndexItem = React.memo(function ConnectedServic
         () => members.map((member) => ({ ref: { service, accountId: member.accountId } })),
         [members, service],
     );
-    const quotas = useConnectedServiceQuotaSnapshots(refs);
+    const quotas = useConnectedServiceQuotaSnapshots(refs, { fetchPolicy: 'once' });
     const summary = React.useMemo(() => {
         const quotaByAccountId = new Map(quotas.profiles.flatMap((profile) => profile.kind === 'qualified'
             ? [[profile.ref.accountId, { snapshot: quotas.snapshotsByKey[profile.key] ?? null, failed: Boolean(quotas.errorsByKey[profile.key]) }] as const]

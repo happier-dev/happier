@@ -56,6 +56,8 @@ function createCredentialShareAdapter(source: TeamCredentialSourceHint): ShareSh
   };
 }
 
+const TEAM_ONLY_PRINCIPAL_KINDS = Object.freeze(['team'] as const);
+
 /**
  * Adding a Team opens that Team's existing credential offer with this source chosen: the offer owns
  * where use runs (broker placement), the audience and the one create write (teams.credentials.create).
@@ -71,14 +73,12 @@ function CredentialShareModal(
     availability: 'available',
     contextTeams: NO_TEAM_CONTEXTS,
     operations: NO_OPERATIONS,
+    principalKinds: TEAM_ONLY_PRINCIPAL_KINDS,
     revision: 0,
     enabled: true,
   });
   // Credentials are offered to Teams (their members and Groups are chosen in the offer).
-  const sections = React.useMemo(
-    () => directory.sections.filter((section) => section.kind === 'team'),
-    [directory.sections],
-  );
+  const sections = directory.sections;
   const [adapter] = React.useState(() => createCredentialShareAdapter(props.source));
   const { onClose, scope, source } = props;
   const actions = React.useMemo<ShareSheetActions>(

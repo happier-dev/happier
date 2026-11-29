@@ -109,25 +109,28 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const view = useTeamCredentialResourceView({ context, resourceId, includeRecipient: false, failureTestIDPrefix: 'team-credential-edit-resource' });
     const resource = view.resource;
     const readFailureAction = useTeamReadFailureAction(context.address);
-    const providerTarget = useProviderSettingsTarget({ rows: 'choices' });
-    const providerMachines = providerTarget.selectedTargetServerMatchesActiveAccount
+    const showFull = props.section === undefined;
+    const showPolicy = showFull || props.section === 'request_policy';
+    const showLimits = showFull || props.section === 'limits';
+    const providerTarget = useProviderSettingsTarget({ rows: showFull ? 'choices' : 'selected' });
+    const providerMachines = showFull && providerTarget.selectedTargetServerMatchesActiveAccount
         && areServerProfileIdentifiersEquivalent(providerTarget.serverId, context.scope.serverId)
         ? providerTarget.machineRows
         : NO_PROVIDER_MACHINES;
     const providerSources = useTeamCredentialProviderSourceOffers({
-        enabled: resource?.source != null,
+        enabled: showFull && resource?.source != null,
         machines: providerMachines,
     });
     const sourceCandidates = useTeamCredentialSourceCandidates({
         scope: context.scope,
         address: context.address,
-        enabled: resource?.source != null,
+        enabled: showFull && resource?.source != null,
         providerSourceOffers: providerSources.offers,
     });
     const brokerPoolDisplayNames = useOpenedTeamCredentialBrokerPoolNames({
         scope: context.scope,
         brokerPresentation: resource?.brokerPresentation ?? sourceCandidates.brokerPresentation,
-        enabled: resource?.source != null && resource.capabilities.updateBrokerPlacement === true,
+        enabled: showFull && resource?.source != null && resource.capabilities.updateBrokerPlacement === true,
     });
 
     /**
@@ -160,7 +163,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         scope: context.scope,
         resourceId,
         resourceRevision: resource?.revision ?? null,
-        enabled: view.featureEnabled
+        enabled: showLimits && view.featureEnabled
             && resource?.capabilities.manageLimits === true,
     });
     /**
@@ -187,7 +190,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     brokerPlacement,
                 }
                 : { scope: 'resource', resourceId },
-        enabled: view.featureEnabled && resource?.capabilities.managePolicy === true,
+        enabled: showPolicy && view.featureEnabled && resource?.capabilities.managePolicy === true,
     });
     const currentTargetKey = React.useRef(targetKey);
     currentTargetKey.current = targetKey;
@@ -203,10 +206,10 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     // reset the fields under someone who is typing in them.
     React.useEffect(() => {
         if (!resource || basis !== null || view.displayName === null) return;
-        if (resource.capabilities.manageLimits && limits.status !== 'ready') return;
+        if (showLimits && resource.capabilities.manageLimits && limits.status !== 'ready') return;
         resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName, limits.rows));
         setBasis(resource.revision);
-    }, [resource, basis, limits.rows, limits.status, view.displayName]);
+    }, [resource, basis, limits.rows, limits.status, showLimits, view.displayName]);
 
     const trimmed = name.trim();
     const nameValid = trimmed.length > 0 && trimmed.length <= NAME_MAX_LENGTH;
@@ -594,7 +597,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                                             brokerPlacement,
                                         },
                                     } : {}),
-                                    ...(resource.capabilities.manageLimits && usageLimitDelta !== 'invalid'
+                                    ...(showLimits && resource.capabilities.manageLimits && usageLimitDelta !== 'invalid'
                                         ? { usageLimitDelta }
                                         : {}),
                                 },

@@ -146,6 +146,7 @@ describe('useSessionProviderUsageGauge', () => {
     await flushHookEffects({ cycles: 12, turns: 12 });
 
     expect(hook.getCurrent()).toBeNull();
+    expect(boundary.plainRead).not.toHaveBeenCalled();
     await hook.unmount();
   });
 
@@ -164,6 +165,7 @@ describe('useSessionProviderUsageGauge', () => {
     await flushHookEffects({ cycles: 12, turns: 12 });
 
     expect(hook.getCurrent()).toBeNull();
+    expect(boundary.plainRead).not.toHaveBeenCalled();
     await hook.unmount();
   });
 

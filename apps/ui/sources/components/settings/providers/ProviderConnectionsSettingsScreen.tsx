@@ -97,7 +97,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     const { theme } = useUnistyles();
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
     const localDiscoveryEnabled = useFeatureEnabled('providers.localDiscovery');
-    const providerTarget = useProviderSettingsTarget();
+    const providerTarget = useProviderSettingsTarget({ rows: rail ? 'selected' : 'choices' });
     const { machineId, machineRows, accountServerId: serverId, accountAddressAvailable } = providerTarget;
     const teamCredentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
         scopeKind: 'spawn',
@@ -111,7 +111,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     const { data, error, machineError, loading, refresh, declarationContext } = useProviderConnections({
         enabled: enabled && accountAddressAvailable, active, machineId, serverId,
     });
-    const catalogCounts = useProviderCatalogCounts(serverId, declarationContext);
+    const catalogCounts = useProviderCatalogCounts(serverId, declarationContext, { enabled: enabled && active });
     const captureNavigationFocusReturn = useNavigationFocusReturn({
         ready: active && pathname === PROVIDERS_COLLECTION_ROUTE
             && (!enabled || (!loading && (data !== null || error !== null || machineId === null))),

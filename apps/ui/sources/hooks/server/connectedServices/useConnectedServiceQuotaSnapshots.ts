@@ -135,17 +135,32 @@ function buildProfilesSignature(
         .join('\u0001');
 }
 
+const legacyQuotaProjectionCache = new WeakMap<
+    QualifiedConnectedAccountQuotaSnapshotV4,
+    Map<string, ConnectedServiceQuotaSnapshotV1>
+>();
+
 function projectQualifiedQuotaForLegacyUi(params: Readonly<{
     snapshot: QualifiedConnectedAccountQuotaSnapshotV4;
     serviceId: ConnectedServiceId;
     profileId: string;
 }>): ConnectedServiceQuotaSnapshotV1 {
+    const cacheKey = `${params.serviceId}\u0000${params.profileId}`;
+    let byProfile = legacyQuotaProjectionCache.get(params.snapshot);
+    const cached = byProfile?.get(cacheKey);
+    if (cached) return cached;
     const { ref: _qualifiedRef, ...quota } = params.snapshot;
-    return ConnectedServiceQuotaSnapshotV1Schema.parse({
+    const projected = ConnectedServiceQuotaSnapshotV1Schema.parse({
         ...quota,
         serviceId: params.serviceId,
         profileId: params.profileId,
     });
+    if (!byProfile) {
+        byProfile = new Map();
+        legacyQuotaProjectionCache.set(params.snapshot, byProfile);
+    }
+    byProfile.set(cacheKey, projected);
+    return projected;
 }
 
 export function useConnectedServiceQuotaSnapshots(

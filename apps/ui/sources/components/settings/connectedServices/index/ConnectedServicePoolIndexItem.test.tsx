@@ -69,3 +69,27 @@ it('keeps one trailing thing on a list row and leaves the default star to the ca
         await card.unmount();
     }
 });
+
+it('loads pool usage once without registering recurring polling observers on the Credentials Index', async () => {
+    const quotaStore = await import('@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore');
+    const retainPollingSpy = vi.spyOn(quotaStore, 'retainQualifiedQuotaSnapshotPolling');
+    const boundary = await createQualifiedQuotaTestHarness({ snapshot: quotaTestSnapshot });
+    const previousSettings = storage.getState().settings;
+    storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        screen = await renderScreen(<InjectedAuthProvider credentials={boundary.account.credentials}>
+            <ConnectedServicePoolIndexItem testID="pool" title="Work pool" subtitle="Claude" activeTitle="Work" activeSinceMs={null}
+                activeAccountId="work" members={[{ accountId: 'work', title: 'Work', enabled: true, credentialStatus: 'connected' }]}
+                quotaLimitSelection={{ mode: 'selected', providerLimitIds: ['weekly'] }}
+                star={null} onOpen={() => {}} service={quotaTestRef.service} presentation="row" compact={false} />
+        </InjectedAuthProvider>);
+        await flushHookEffects();
+        expect(retainPollingSpy).toHaveBeenCalledTimes(0);
+    } finally {
+        await screen?.unmount();
+        retainPollingSpy.mockRestore();
+        storage.getState().applySettingsLocal(previousSettings);
+        await boundary.dispose();
+    }
+});

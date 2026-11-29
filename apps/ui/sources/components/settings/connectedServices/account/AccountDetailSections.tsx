@@ -619,11 +619,15 @@ export type AccountDetailMachine = Readonly<{ id: string; name: string; online: 
 export const AccountDetailWorksOnSectionView = React.memo(function AccountDetailWorksOnSectionView(props: Readonly<{
     machines: readonly AccountDetailMachine[];
     testID?: string;
+    expanded?: boolean;
+    onExpandedChange?: (expanded: boolean) => void;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const testID = props.testID ?? 'account-detail-works-on';
-    const [expanded, setExpanded] = React.useState(false);
+    const [uncontrolledExpanded, setUncontrolledExpanded] = React.useState(false);
+    const expanded = props.expanded ?? uncontrolledExpanded;
+    const setExpanded = props.onExpandedChange ?? setUncontrolledExpanded;
     if (props.machines.length === 0) return null;
     // One row that says where it works (lab `s2svc:account`); the full machine list opens under it, so a large
     // fleet never turns the page into a wall of chips.
@@ -698,7 +702,10 @@ export function projectAccountDetailMachines(
     return [...rows.filter((row) => row.online), ...rows.filter((row) => !row.online)];
 }
 
+const NO_PRESENCE_MACHINES: readonly Machine[] = Object.freeze([]);
+
 export const AccountDetailWorksOnSection = React.memo(function AccountDetailWorksOnSection(props: Readonly<{ testID?: string }>) {
+    const [expanded, setExpanded] = React.useState(false);
     const machines = useActiveMachineFacts();
     const displayMachines = useMachineDisplayById(React.useCallback((displays: Record<string, MachineDisplayRenderable>) => machines.flatMap((machine) => {
         const display = displays[machine.id];
@@ -706,9 +713,9 @@ export const AccountDetailWorksOnSection = React.memo(function AccountDetailWork
     }), [machines]));
     const scope = useActiveServerAccountScope();
     const reachabilityRevision = useMachineReachabilityRevision();
-    const nowMs = useMachinePresenceNowMs(machines);
+    const nowMs = useMachinePresenceNowMs(expanded ? machines : NO_PRESENCE_MACHINES);
     const rows = React.useMemo(() => projectAccountDetailMachines(machines, nowMs, scope, displayMachines), [machines, displayMachines, scope, reachabilityRevision, nowMs]);
-    return <AccountDetailWorksOnSectionView machines={rows} testID={props.testID} />;
+    return <AccountDetailWorksOnSectionView machines={rows} testID={props.testID} expanded={expanded} onExpandedChange={setExpanded} />;
 });
 
 const stylesheet = StyleSheet.create((theme) => ({

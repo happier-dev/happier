@@ -201,12 +201,23 @@ export function useProviderConnections(input: Readonly<{
         try {
             // The shared catalog loader owns Account I/O. Readers only project its admitted facts.
             if (!binding?.isCurrent()) return null;
-            if (mode === 'account' || mode === 'initial' && readCatalogAdmission()?.status !== 'ready') {
+            const needsAccountRefresh = mode === 'account' || readCatalogAdmission()?.status !== 'ready';
+            // On cold open, launch the daemon check concurrently with the Account catalog read so
+            // first paint pays one network round-trip instead of two sequential hops.
+            const earlyMachinePromise = machineId && mode === 'initial' && needsAccountRefresh
+                ? describeProviderConnections({ machineId, serverId,
+                    ...(input.connectionId ? { connectionId: input.connectionId } : {}),
+                }, { signal: controller.signal })
+                : null;
+            // Prevent unhandled rejections if the daemon RPC fails before we await it or if the Account read returns early.
+            earlyMachinePromise?.catch(() => {});
+            if (needsAccountRefresh) {
                 await refreshProviderCatalog(binding.scope);
             }
             if (requestGeneration !== generation.current || !requestStillCurrent()) return;
             const admitted = readCatalogAdmission();
             if (!admitted?.data) {
+                controller.abort();
                 const result = admitted?.catalog;
                 const error = createProviderErrorV1('provider_catalog_unavailable', result?.status === 'unavailable' ? {
                     failureCause: { phase: 'providers.connections.describe', errorClass: 'Error',
@@ -247,9 +258,9 @@ export function useProviderConnections(input: Readonly<{
             if (!machineId) return accountData;
             const publishMachine = machineQueryKey && binding?.credentialKey
                 ? beginProviderConnectionCheckRead(binding.scope, binding.credentialKey, machineQueryKey) : null;
-            const result = await describeProviderConnections({ machineId, serverId,
+            const result = await (earlyMachinePromise ?? describeProviderConnections({ machineId, serverId,
                 ...(input.connectionId ? { connectionId: input.connectionId } : {}),
-            }, { signal: controller.signal });
+            }, { signal: controller.signal }));
             if (requestGeneration !== generation.current || !requestStillCurrent()) return;
             if (result.status === 'success') {
                 publishMachine?.(result);
@@ -314,10 +325,10 @@ export function useProviderConnections(input: Readonly<{
         };
     }, [accountLifetime, accountScopeKey, active, input.enabled, input.machineId, input.serverId, read, scopeKey]);
 
-    const refresh = React.useCallback(async (_refreshScope: ProviderConnectionRefreshScope = 'machine') => {
+    const refresh = React.useCallback(async (refreshScope: ProviderConnectionRefreshScope = 'account') => {
         if (activeRef.current && input.enabled && currentAccountLifetimeRef.current === accountLifetime
             && (accountLifetime?.isCurrent() ?? true)) retryReadiness();
-        return await read('account');
+        return await read(refreshScope);
     }, [accountLifetime, input.enabled, read, retryReadiness]);
 
     return { data, catalog, error, machineError, loading, refresh, pendingApproval, declarationProjection, declarationContext };

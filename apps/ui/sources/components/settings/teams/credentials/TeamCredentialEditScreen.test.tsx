@@ -1013,4 +1013,11 @@ describe('TeamCredentialEditScreen disclosure narrowing', () => {
             custodian: { deliveryPolicy: { preferredAllowedModes: ['brokered'] } },
         });
     });
+
+    it('skips source discovery, limits, and request-policy support requests on focused section="access"', async () => {
+        await renderEditor({ section: 'access' });
+        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
+        expect(harness.requestsFor(LIMITS_LIST_PATH)).toHaveLength(0);
+        expect(harness.requestsFor(REQUEST_POLICY_SUPPORT_PATH)).toHaveLength(0);
+    });
 });

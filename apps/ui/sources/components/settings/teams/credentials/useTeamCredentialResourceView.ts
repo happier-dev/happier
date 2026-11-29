@@ -66,11 +66,12 @@ export function useTeamCredentialResourceView(params: Readonly<{
         resourceId,
         enabled: featureEnabled,
     });
+    const needsRecipientCatalog = featureEnabled && includeRecipient && exact.resource === null;
     const catalog = useTeamCredentialResourceCatalog({
         scope: context.scope,
         address: context.address,
         resourceId,
-        enabled: featureEnabled && includeRecipient,
+        enabled: needsRecipientCatalog,
     });
 
     const catalogResource = catalog.resources[0] ?? null;
@@ -91,8 +92,8 @@ export function useTeamCredentialResourceView(params: Readonly<{
         offerOwnCredential: exact.resource.custodianAccountId === context.scope.accountId,
     }), [context.scope.accountId, exact.resource, managesResources]);
     const reload = React.useCallback(async () => {
-        await Promise.all([exact.reload(), catalog.reload()]);
-    }, [catalog.reload, exact.reload]);
+        await Promise.all([exact.reload(), ...(needsRecipientCatalog ? [catalog.reload()] : [])]);
+    }, [catalog.reload, exact.reload, needsRecipientCatalog]);
     // An opaque administration denial leaves recipient availability for the
     // catalog to answer. Other exact refusals, including Team sign-in, still
     // matter when there is a retained recipient row.

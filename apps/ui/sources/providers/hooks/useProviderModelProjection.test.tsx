@@ -878,4 +878,70 @@ describe('useProviderModelProjection', () => {
         await act(async () => { await rendered.getCurrent().refresh(); });
         expect(describeProviderModels).toHaveBeenNthCalledWith(2, expect.objectContaining({ forceRefresh: true }));
     });
+
+    it('reuses the current projection without refetching or blanking when switching between visible models', async () => {
+        const connectionId = ProviderConnectionIdSchema.parse('pc_a');
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const modelA = { agentTargetKey, providerConnectionId: connectionId, modelId: 'model-a' };
+        const modelB = { agentTargetKey, providerConnectionId: connectionId, modelId: 'model-b' };
+        const modelUnlisted = { agentTargetKey, providerConnectionId: connectionId, modelId: 'model-unlisted' };
+        const makeRow = (ref: typeof modelA, name: string) => ({
+            ref,
+            descriptor: { id: ref.modelId, name },
+            sources: { manual: false, static: false, probe: true },
+            confidence: 'probe' as const,
+            compatibility: {
+                result: {
+                    status: 'experimental' as const,
+                    reasons: ['compatibility_evidence_missing'],
+                    selectedProtocol: 'openai-responses' as const,
+                    confirmationScope: { kind: 'model' as const, modelId: ref.modelId },
+                },
+                compatibilityFingerprint: 'compatibility:v1:worker',
+                confirmed: true,
+            },
+            endpointHealth: 'available' as const,
+            catalog: { stale: false, observedAt: 10 },
+            loadState: 'loaded' as const,
+            visibility: 'visible' as const,
+        });
+        const group = createProviderModelProjectionGroupFixture({
+            connectionId,
+            rows: [makeRow(modelA, 'Model A'), makeRow(modelB, 'Model B')],
+        });
+        const response = createProviderModelProjectionFixture({ agentTargetKey, groups: [group] });
+        describeProviderModels.mockResolvedValue(response);
+
+        const rendered = await renderHook(
+            (currentSelection: typeof modelA | undefined) => useProviderModelProjection({
+                enabled: true,
+                machineId: 'machine-a',
+                serverId,
+                agentTargetKey,
+                currentSelection,
+            }),
+            { initialProps: modelA as typeof modelA | undefined },
+        );
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(describeProviderModels).toHaveBeenCalledTimes(1);
+        expect(rendered.getCurrent().status).toBe('success');
+        const firstRefreshFailures = rendered.getCurrent().refreshFailures;
+
+        await rendered.rerender(modelB);
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(describeProviderModels).toHaveBeenCalledTimes(1);
+        expect(rendered.getCurrent().status).toBe('success');
+        expect(rendered.getCurrent().data).not.toBeNull();
+        expect(Object.is(firstRefreshFailures, rendered.getCurrent().refreshFailures)).toBe(true);
+
+        await rendered.rerender(undefined);
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(describeProviderModels).toHaveBeenCalledTimes(1);
+        expect(rendered.getCurrent().status).toBe('success');
+
+        await rendered.rerender(modelUnlisted);
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(describeProviderModels).toHaveBeenCalledTimes(2);
+        expect(describeProviderModels).toHaveBeenNthCalledWith(2, expect.objectContaining({ currentSelection: modelUnlisted }));
+    });
 });

@@ -19,7 +19,7 @@ export function useConnectedAccountServiceDescription(input: Readonly<{
     onError: (error: unknown) => void;
     enabled: boolean;
 }>) {
-    const { serverId, expectedAccountId, service, selectedMachineId, modeId, expectedActiveServer, getSignal,
+    const { serverId, expectedAccountId, service, selectedMachineId, expectedActiveServer, getSignal,
         assertCurrent, isCurrent, onError, enabled } = input;
     const [current, setCurrent] = React.useState<Readonly<{
         result: DescriptionResult;
@@ -37,7 +37,7 @@ export function useConnectedAccountServiceDescription(input: Readonly<{
         setCurrent({ result, machineId });
         return result.accountAuthenticationModes.status === 'available' && result.description?.status === 'described'
             ? result.description : undefined;
-    }, [assertCurrent, enabled, expectedAccountId, expectedActiveServer, isCurrent, modeId, selectedMachineId, serverId, service, getSignal]);
+    }, [assertCurrent, enabled, expectedAccountId, expectedActiveServer, isCurrent, selectedMachineId, serverId, service, getSignal]);
     React.useEffect(() => {
         const signal = getSignal();
         void refresh().catch(error => { if (isCurrent() && !signal.aborted) onError(error); });

@@ -89,7 +89,12 @@ export type SessionProviderUsageInput = Readonly<{
   agentId: string | null;
   /** The Session's active model: its model selection, else its composer model mode. */
   activeModelId: string | null | undefined;
+  /** When true, no recovery-credit consumer is mounted; skip quota/PAU acquisition while gaugeMode is hidden. */
+  gaugeOnly?: boolean;
 }>;
+
+const EMPTY_QUOTA_PROFILES: readonly [] = Object.freeze([]);
+const EMPTY_RECORD_IDS: readonly string[] = Object.freeze([]);
 
 /**
  * The one owner of a Session's provider usage: the quota/account-usage source it
@@ -121,6 +126,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
     useSetting('sessionProviderUsageGaugeWindowMode'),
   );
   const windowModes = useSetting('sessionProviderUsageGaugeWindowModes');
+  const numberWindowMode = useSetting('sessionProviderUsageGaugeNumberWindowMode');
   const pinnedMeterIdsByKey = useSetting(
     'connectedServicesQuotaPinnedMeterIdsByKey',
   );
@@ -134,16 +140,14 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
     }),
     [agentId, connectedAccounts, usageAccount],
   );
-  const quotaSnapshots = useConnectedServiceQuotaSnapshots(
-    quotaProfileRef
-      ? [
-          {
-            serviceId: quotaProfileRef.legacyServiceId,
-            profileId: quotaProfileRef.profileId,
-          },
-        ]
-      : [],
+  const acquireUsage = !(input.gaugeOnly === true && gaugeMode === 'hidden');
+  const quotaProfiles = React.useMemo(
+    () => (acquireUsage && quotaProfileRef
+      ? [{ serviceId: quotaProfileRef.legacyServiceId, profileId: quotaProfileRef.profileId }]
+      : EMPTY_QUOTA_PROFILES),
+    [acquireUsage, quotaProfileRef],
   );
+  const quotaSnapshots = useConnectedServiceQuotaSnapshots(quotaProfiles);
   /**
    * The released scalar identity the session quota corridor consumes (V2/V3
    * quota transports, the recovery-credit consume wire, V2 group facts). The
@@ -222,10 +226,10 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
     quotaProfileRef?.serviceKey,
   ]);
   const accountUsageRecordIds = React.useMemo(
-    () => usageAccount.status === 'unknown' || quotaProfileIdentity
-      ? []
+    () => !acquireUsage || usageAccount.status === 'unknown' || quotaProfileIdentity
+      ? EMPTY_RECORD_IDS
       : readProviderAccountUsageRecordIdsFromMetadata(ownerMetadata),
-    [ownerMetadata, quotaProfileIdentity, usageAccount.status],
+    [acquireUsage, ownerMetadata, quotaProfileIdentity, usageAccount.status],
   );
   const accountUsageSnapshots = useProviderAccountUsageSnapshots(
     accountUsageRecordIds,
@@ -316,6 +320,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
           quotaLimitSelection,
           windowMode,
           windowModes,
+          numberWindowMode,
           nowMs: Date.now(),
           formatter: connectedServiceQuotaGaugeFormatter,
           presentIdentity: present,
@@ -332,6 +337,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
           : 'not_loaded',
         windowMode,
         windowModes,
+        numberWindowMode,
         nowMs: Date.now(),
         formatter: connectedServiceQuotaGaugeFormatter,
         presentIdentity: present,
@@ -344,6 +350,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
       pinnedMeterIdsByKey,
       present,
       windowModes,
+      numberWindowMode,
       displaySource?.kind,
       gaugeQuotaSnapshot,
       accountUsageSnapshot,
@@ -434,6 +441,7 @@ export function useSessionProviderUsageGauge(
     serverId,
     agentId: composerSubject.agentId,
     activeModelId,
+    gaugeOnly: true,
   });
   return { gauge, quotaReadFailed, quotaRefreshFailedAsOf, retryQuotaRead };
 }

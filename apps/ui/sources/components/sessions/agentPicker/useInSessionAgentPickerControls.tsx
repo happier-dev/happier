@@ -76,6 +76,8 @@ import {
  */
 type ArmedAgentContinuation = SessionArmedAgentContinuation;
 
+const STORED_ARMED_AGENT_CONTINUATION_SCHEMA = createStoredReadSchema(SessionArmedAgentContinuationSchema);
+
 function readPersistedArmedContinuation(
     scope: ServerAccountScope | null,
     sessionId: string,
@@ -83,9 +85,9 @@ function readPersistedArmedContinuation(
     if (!scope) return undefined;
     const snapshot = getSessionDraftSnapshot(scope, { kind: 'session', sessionId });
     if (!snapshot || snapshot.document.target.kind !== 'session') return undefined;
-    const parsed = createStoredReadSchema(SessionArmedAgentContinuationSchema).safeParse(
-        snapshot.document.target.routing.agentContinuation.value,
-    );
+    const raw = snapshot.document.target.routing.agentContinuation.value;
+    if (raw === null || raw === undefined) return undefined;
+    const parsed = STORED_ARMED_AGENT_CONTINUATION_SCHEMA.safeParse(raw);
     return parsed.success ? parsed.data : undefined;
 }
 
@@ -932,12 +934,16 @@ export function useInSessionAgentPickerControls(
         const pending = { backendTargetKey: entry.backendTargetKey, sourceAgentId: currentAgentId, selection };
         pendingArmRef.current = pending;
         setSelectionByTargetKey(current => new Map(current).set(entry.backendTargetKey, selection));
-        if (!purposeDefaultsReady(entry)) await refreshConnectedAccountCatalog(accountScope, 'purposes', { sourceMachineId });
-        if (pendingArmRef.current !== pending || armScopeRef.current.key !== admittedScopeKey) return false;
         // A changed exact choice stops being armed while its demanded inspection
-        // settles. The same Action resumes here, using the existing pending choice.
+        // settles. Run purpose-catalog refresh and target inspection in parallel
+        // because buildTargetSelection does not depend on purpose defaults.
         persistArmedContinuation(null);
-        const inspection = await inspections.request(buildTargetSelection(entry, selection));
+        const [, inspection] = await Promise.all([
+            purposeDefaultsReady(entry)
+                ? Promise.resolve()
+                : refreshConnectedAccountCatalog(accountScope, 'purposes', { sourceMachineId }),
+            inspections.request(buildTargetSelection(entry, selection)),
+        ]);
         if (pendingArmRef.current !== pending || armScopeRef.current.key !== admittedScopeKey) return false;
         pendingArmRef.current = null;
         const applied = armOwnerRef.current(entry, currentAgentId, selection, inspection,

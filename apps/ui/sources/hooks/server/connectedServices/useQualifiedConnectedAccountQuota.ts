@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -36,7 +36,7 @@ export function useQualifiedConnectedAccountQuota(
     ref: QualifiedConnectedAccountRef,
     options: Readonly<{ refreshMachineId?: string | null; fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy }> = {},
 ): UseQualifiedConnectedAccountQuotaResult {
-    const presented = useLayoutPresentationActive();
+    const presentation = useLayoutPresentationSignal();
     const credentials = useAuth().credentials;
     const activeServer = useActiveServerSnapshot();
     const refreshMachineId = options.refreshMachineId;
@@ -84,9 +84,24 @@ export function useQualifiedConnectedAccountQuota(
         [context],
     );
     const subscribe = React.useCallback(
-        (onChange: () => void) =>
-            presented ? subscribeQualifiedQuotaSnapshotEntry(key, onChange) : () => {},
-        [key, presented],
+        (onChange: () => void) => {
+            if (!key) return () => {};
+            let changedWhileHidden = false;
+            const unsub = subscribeQualifiedQuotaSnapshotEntry(key, () => {
+                if (presentation.get()) onChange();
+                else changedWhileHidden = true;
+            });
+            const unfollow = followSignal(presentation, (presented) => {
+                if (!presented || !changedWhileHidden) return;
+                changedWhileHidden = false;
+                onChange();
+            });
+            return () => {
+                unfollow();
+                unsub();
+            };
+        },
+        [key, presentation],
     );
     const getEntry = React.useCallback(
         () => getQualifiedQuotaSnapshotEntry(key),
@@ -99,11 +114,14 @@ export function useQualifiedConnectedAccountQuota(
     );
 
     React.useEffect(() => {
-        if (!presented || !key || !context || fetchPolicy === 'cache_only') return;
-        return fetchPolicy === 'once'
-            ? loadQualifiedQuotaSnapshotOnce(key, context)
-            : retainQualifiedQuotaSnapshotPolling(key, context);
-    }, [context, fetchPolicy, key, presented]);
+        if (!key || !context || fetchPolicy === 'cache_only') return;
+        return followSignal(presentation, (presented) => {
+            if (!presented) return;
+            return fetchPolicy === 'once'
+                ? loadQualifiedQuotaSnapshotOnce(key, context)
+                : retainQualifiedQuotaSnapshotPolling(key, context);
+        });
+    }, [context, fetchPolicy, key, presentation]);
 
     const refresh = React.useCallback(async () => {
         if (!key || !context || entry.supported === false) return;
