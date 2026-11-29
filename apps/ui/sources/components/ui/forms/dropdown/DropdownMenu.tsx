@@ -272,6 +272,8 @@ export type DropdownMenuProps = Readonly<{
     /** See `Popover.sheetHeader`. */
     popoverSheetHeader?: 'band' | 'none';
     overlayStyle?: ViewStyle;
+    /** Optional layout constraint for the internal trigger anchor wrapper (for example `maxWidth: '100%', flexShrink: 1, minWidth: 0` in a flex-row). */
+    triggerWrapperStyle?: StyleProp<ViewStyle>;
     /** When true, category titles like "General" are rendered (default false). */
     showCategoryTitles?: boolean;
     /**
@@ -380,6 +382,7 @@ function withExpandedTriggerState(trigger: React.ReactNode, open: boolean): Reac
 }
 
 const NO_SELECTABLE_ITEMS: ReadonlyArray<SelectableMenuItem> = Object.freeze([]);
+const TRIGGER_WRAPPER_STYLE: ViewStyle = { position: 'relative' };
 
 /** A content submenu's surface: Left from inside it returns to its row (`handleSubmenuBackKey`). */
 function renderSubmenuContent(
@@ -910,7 +913,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
             // Without this, RN can "collapse" the View and measurement can return 0x0, causing
             // dropdowns to overlap their trigger (notably on iOS).
             collapsable={false}
-            style={{ position: 'relative' }}
+            style={props.triggerWrapperStyle ? [TRIGGER_WRAPPER_STYLE, props.triggerWrapperStyle] : TRIGGER_WRAPPER_STYLE}
         >
             {triggerNode}
             {props.open ? (

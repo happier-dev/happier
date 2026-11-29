@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -93,6 +94,13 @@ describe('Project phone head (owner P1 11-15)', () => {
     try {
       expect(screen.findHostByTestId('project-phone-checkout-row')).not.toBeNull();
       expect(screen.findHostByTestId('project-phone-checkout')).not.toBeNull();
+      const menuWrapper = screen.findHostByTestId('project-phone-checkout.menu');
+      expect(menuWrapper).not.toBeNull();
+      expect(StyleSheet.flatten(menuWrapper!.props.style)).toMatchObject({
+        maxWidth: '100%',
+        minWidth: 0,
+        flexShrink: 1,
+      });
       const text = screen.getTextContent();
       expect(text).toContain('qa-rws-workspace');
       expect(text).toContain('via NLDW3-5-36-33');
@@ -123,6 +131,9 @@ describe('Project phone head (owner P1 11-15)', () => {
       const iconNames = screen.root.findAllByType(Icon).map((node) => node.props.name);
       expect(iconNames).toContain('hard-drives');
       expect(iconNames).toContain('git-branch');
+      const desktopWrapper = screen.findHostByTestId('desktop-checkout.menu');
+      expect(desktopWrapper).not.toBeNull();
+      expect(StyleSheet.flatten(desktopWrapper!.props.style)?.maxWidth).toBeUndefined();
     } finally {
       await screen.unmount();
     }

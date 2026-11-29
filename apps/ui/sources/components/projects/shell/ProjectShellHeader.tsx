@@ -420,6 +420,7 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
   return (
     <DropdownMenu
       testID={`${props.testID}.menu`}
+      triggerWrapperStyle={props.fullWidth ? styles.chipFullWidthWrapper : undefined}
       open={open}
       onOpenChange={setOpen}
       items={props.checkout.choices}
@@ -632,6 +633,11 @@ const styles = StyleSheet.create(() => ({
   // behind More (lab `p-overview` FIT keeps five labelled tabs beside a branch-only chip).
   chipCompact: { maxWidth: 180 },
   chipFullWidth: { maxWidth: '100%' },
+  chipFullWidthWrapper: {
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
+  },
   chipText: {
     ...Typography.default(),
     fontSize: HAPPIER_SEGMENTED_METRICS.plain.labelFontSizePx,

@@ -89,7 +89,12 @@ export function RemoteWorkspaceWherePopoverContent(
             {isPhoneHeader ? (
                 <View testID="new-session-remote-where-header" style={styles.phoneHeader}>
                     <View style={styles.phoneHeaderText}>
-                        <Text variant="label" emphasis="semiBold" accessibilityRole="header">
+                        <Text
+                            variant="label"
+                            emphasis="semiBold"
+                            accessibilityRole="header"
+                            style={styles.phoneTitle}
+                        >
                             {t('newSession.remoteWorkspaceWhere.title')}
                         </Text>
                         {workspaceLabel ? (
@@ -260,6 +265,9 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         minWidth: 0,
         rowGap: theme.space.s2,
+    },
+    phoneTitle: {
+        color: theme.colors.text.primary,
     },
     closeButton: {
         width: 28,

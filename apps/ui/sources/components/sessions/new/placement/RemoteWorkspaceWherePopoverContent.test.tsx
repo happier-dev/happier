@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { StyleSheet as RNStyleSheet } from 'react-native';
+import { UnistylesRuntime } from 'react-native-unistyles';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -116,6 +118,14 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             const text = screen.getTextContent();
             expect(text).toContain('Where it runs');
             expect(text).toContain('qa-rws-repo lives in qa-rws-workspace');
+            const header = screen.findByTestId('new-session-remote-where-header');
+            expect(header).not.toBeNull();
+            const titleNode = header!.findAll(
+                (node) => typeof node.type === 'string' && node.props.accessibilityRole === 'header',
+            )[0];
+            expect(titleNode).toBeDefined();
+            const titleStyle = RNStyleSheet.flatten(titleNode!.props.style);
+            expect(titleStyle?.color).toBe(UnistylesRuntime.getTheme().colors.text.primary);
             await screen.pressByTestIdAsync('new-session-remote-where-close');
             expect(onRequestClose).toHaveBeenCalledTimes(1);
         } finally {

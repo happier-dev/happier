@@ -408,6 +408,7 @@ const PHONE_CHECKOUT_ROW_STYLE = {
   alignItems: 'center',
   paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx,
   paddingBottom: 8,
+  width: '100%',
   minWidth: 0,
 } as const;
 const RESOLVING_MACHINE_NAME = Object.freeze({ name: '', hint: null });
