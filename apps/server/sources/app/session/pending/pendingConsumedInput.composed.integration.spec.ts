@@ -159,9 +159,14 @@ describe('consumed ACP input → host turn → Pending', () => {
             mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
         if (structuredInput) registerPermissionModeMessageQueueBinding({ session: client, queue: queueForDispatch,
             getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+        const host = buildTrustedHostSessionInputAdmissionV1('cli');
+        const wait = { mode: 'wait' } as const;
+        const waitMeta = withSessionInputRequestV1({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: host.provenance },
+            SessionInputRequestV1Schema.parse({ ...host.request, replyIntent: wait }));
         expect(await enqueuePendingMessage({ ...request, ciphertext: sealInput(
             structuredInput ? 'Review the selected references.' : 'No tools. Reply QA_TEAM_DENIED.',
-            structuredInput ? { happierStructuredInputV1: structuredInput } : undefined),
+                structuredInput ? { happierStructuredInputV1: structuredInput } : waitMeta),
+            ...(structuredInput ? {} : { reply: wait }),
             requestedAction: { v: 1, kind: 'enqueue' } }))
             .toMatchObject({ ok: true });
         expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force',
@@ -245,7 +250,12 @@ describe('consumed ACP input → host turn → Pending', () => {
                 // this test on a read the broken consumer never performs.
                 await Promise.race([firstPendingRead, result]);
                 expect(await blockPendingQueueV2Delivery({ token, sessionId: session.id, localId,
-                    reason: 'team_access_removed' })).toMatchObject({ pendingQueueState: { pendingBlockedCount: 1 } });
+                    reason: 'team_access_removed',
+                    runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential',
+                        code: 'session_team_credential_binding_rejected', occurredAt: Date.now(),
+                        failureCause: { phase: 'turn_start', failureReason: 'permission_denied',
+                            providerErrorCode: 'team_access_removed', retryable: false } },
+                })).toMatchObject({ pendingQueueState: { pendingBlockedCount: 1 } });
                 expect.soft(await result).toMatchObject({ ok: true, result: { kind: 'failed' } });
             } finally { reads.mockRestore(); }
         });
@@ -262,7 +272,7 @@ describe('consumed ACP input → host turn → Pending', () => {
         const freshId = localId + '-after-regrant';
         const queue = new MessageQueue2<string>(mode => mode);
         client.onUserMessage(message => {
-            if (message.localId === freshId && message.content.type === 'text') {
+            if (message.localId && message.localId !== localId && message.content.type === 'text') {
                 deliveredInputIds.add(message.localId);
                 queue.push(message.content.text, 'default');
             }
@@ -291,19 +301,45 @@ describe('consumed ACP input → host turn → Pending', () => {
             abort.abort();
             await nextInput;
         }
-        expect(await db.sessionMessage.findUniqueOrThrow({
-            where: { sessionId_localId: { sessionId: session.id, localId: freshId } },
-        })).toMatchObject({ localId: freshId, messageRole: 'user' });
+        const acceptAndComplete = async (inputId: string) => {
+            const key = { sessionId_localId: { sessionId: session.id, localId: inputId } };
+            const message = await db.sessionMessage.findUniqueOrThrow({ where: key });
+            const turnId = randomUUID();
+            const turn = { v: 1 as const, sessionId: session.id, turnId };
+            expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: {
+                ...turn, action: 'begin', startingInputId: inputId, mutationId: randomUUID(), observedAt: Date.now(),
+            } })).toMatchObject({ ok: true, didApply: true });
+            await client.observeProviderInputSettlement({ kind: 'accepted', localId: inputId, userMessageSeq: message.seq,
+                providerTurnId: turnId, providerDeliveryKind: 'newTurn', acceptedAtMs: Date.now() });
+            expect(await db.sessionPendingMessage.findUnique({ where: key })).toBeNull();
+            expect(await db.sessionMessage.findUnique({ where: key }))
+                .toMatchObject({ acceptedTurnId: turnId, turnStartWitnessId: turnId });
+            expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: {
+                ...turn, action: 'complete', mutationId: randomUUID(), observedAt: Date.now(),
+            } })).toMatchObject({ ok: true, didApply: true });
+            return turnId;
+        };
+        const freshTurn = await acceptAndComplete(freshId);
         expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
             .toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'team_access_removed' });
-        const resend = await axios.post(pendingInputUrl + '/delivery/send-as-new', {}, { headers });
+        const replacementInput = consumer.waitForNextInput({ abortSignal: AbortSignal.timeout(5_000) });
+        const resend = await axios.post<{ ok: boolean; newLocalId: string }>(pendingInputUrl + '/delivery/send-as-new', {}, { headers });
         expect(resend.data).toMatchObject({ ok: true, newLocalId: expect.any(String) });
         expect(resend.data.newLocalId).not.toBe(localId);
         expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
             .toMatchObject({ status: 'discarded', discardedReason: 'resent_as_new' });
-        expect(await db.sessionPendingMessage.findUniqueOrThrow({
+        const input = await replacementInput;
+        const replacement = await db.sessionPendingMessage.findUniqueOrThrow({
             where: { sessionId_localId: { sessionId: session.id, localId: resend.data.newLocalId } },
-        })).toMatchObject({ status: 'queued', deliveryState: null });
+        });
+        const transcript = await db.sessionMessage.findUnique({
+            where: { sessionId_localId: { sessionId: session.id, localId: resend.data.newLocalId } },
+        });
+        expect({ input: input?.message, deliveryState: replacement.deliveryState, transcript }).toMatchObject({
+            input: 'No tools. Reply QA_TEAM_DENIED.', deliveryState: 'delivering',
+            transcript: { localId: resend.data.newLocalId, authorAccountId: owner.id, replyProgress: null },
+        });
+        expect(await acceptAndComplete(resend.data.newLocalId)).not.toBe(freshTurn);
     });
 
     it.each(['retained', 'reconnect', 'reconnect-after-dispatch', 'successor', 'ordinary-head', 'person-hold', 'omitted', 'file-review', 'busy-wake'] as const)(

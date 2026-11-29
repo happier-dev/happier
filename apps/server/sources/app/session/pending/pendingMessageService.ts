@@ -2599,7 +2599,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     content: true,
                     requestedAction: true,
                     position: true,
-                    inputAdmissionReceipt: true,
+                    predecessorLocalId: true,
                     requestEqualityEvidenceV1: true,
                     // Under the Session lock nothing else writes this row: domain validation and the
                     // reply check below read these facts from this one read.
@@ -2748,8 +2748,28 @@ export async function settlePendingInputAdmission(params: Readonly<{
             }
             // A current publisher's refusal of the exact claim does not change its original reply intent.
             if (progress && (!progress.success || (!preDispatchRefusal || params.decision.validation?.reply !== undefined)
-                && !matchesOriginalReplyAdmission(progress.data, params.decision.validation?.reply, existing.content))
-                || !progress && params.decision.validation?.reply !== undefined) return { ok: false, error: 'conflict' } as const;
+                && !matchesOriginalReplyAdmission(progress.data, params.decision.validation?.reply, existing.content))) {
+                return { ok: false, error: 'conflict' } as const;
+            }
+            const predecessorLocalId = existing.predecessorLocalId !== null
+                && derivePendingSendAsNewLocalId(sessionId, existing.predecessorLocalId) === localId
+                ? existing.predecessorLocalId
+                : null;
+            const assertedReply = params.decision.validation?.reply;
+            if (!progress && assertedReply !== undefined) {
+                // The copied envelope can still describe the original wait.
+                // Validate that assertion against its archived owner without
+                // giving the replacement the original's reply obligation.
+                const archived = predecessorLocalId === null ? null : await tx.sessionPendingMessage.findUnique({
+                    where: { sessionId_localId: { sessionId, localId: predecessorLocalId }, status: "discarded",
+                        discardedReason: "resent_as_new", targetExecutionRunId: existing.targetExecutionRunId },
+                    select: { replyProgress: true },
+                });
+                const originalReply = SessionMessageReplyProgressV1Schema.safeParse(archived?.replyProgress);
+                if (!originalReply.success || !matchesOriginalReplyAdmission(originalReply.data, assertedReply, existing.content)) {
+                    return { ok: false, error: 'conflict' } as const;
+                }
+            }
             if (!domainValidation.ok && !domainValidation.rejectionCode) {
                 return { ok: false, error: "conflict" } as const;
             }
@@ -2836,10 +2856,25 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 && isDeepStrictEqual(requestContent, finalContent)
                 && !Object.hasOwn(requestMeta ?? {}, SESSION_INPUT_REQUEST_META_KEY)
                 && !Object.hasOwn(requestMeta ?? {}, SESSION_INPUT_AUTHORITY_META_KEY);
+            // For a plaintext resend of already-settled content, only the
+            // predecessor's committed envelope can vouch for copied authority.
+            const settledPredecessor = predecessorLocalId !== null && requestContent.t === "plain"
+                && Object.hasOwn(requestMeta ?? {}, SESSION_INPUT_AUTHORITY_META_KEY)
+                && isDeepStrictEqual(requestContent, finalContent)
+                ? await tx.sessionMessage.findUnique({
+                    where: { sessionId_localId: { sessionId, localId: predecessorLocalId },
+                        targetExecutionRunId: existing.targetExecutionRunId },
+                    select: { contentBytes: true, content: true, inputAdmissionReceipt: true },
+                }).then(row => decodeStoredSessionMessage(row))
+                : null;
+            const unchangedResendAuthority = settledPredecessor !== null
+                && isDeepStrictEqual(settledPredecessor.content, requestContent)
+                && isDeepStrictEqual(readStoredSessionInputAdmissionReceipt(settledPredecessor.inputAdmissionReceipt), receipt.data);
             if (
                 requestContent.t !== finalContent.t
                 || requestContent.t === "plain"
                     && !unchangedLegacyInput
+                    && !unchangedResendAuthority
                     && !isExactPlainRequestToAuthorityReplacement({
                         requestContent,
                         finalContent,
@@ -4597,6 +4632,7 @@ export async function sendPendingDeliveryAsNew(params: {
                     content: existing.content,
                     usageTimingV1: existing.usageTimingV1 ?? getActivePrismaRuntime().DbNull,
                     requestedAction: replacementAction,
+                    predecessorLocalId: localId,
                     status: "queued",
                     position,
                     authorAccountId: existing.authorAccountId,

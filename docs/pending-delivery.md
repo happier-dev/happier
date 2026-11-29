@@ -826,6 +826,10 @@ confirmed historical main-conversation input without resending it;
 Pending identity. These dangerous operations default to Ask first. They delegate
 to the existing authenticated Pending routes and `pendingMessageService`
 transitions, preserving their access, idempotence and settlement checks.
+The host claims the replacement through the ordinary Pending wake. Home uses
+the replacement's predecessor to validate any original wait still present in
+the copied envelope. The failed reply stays on the original, and the replacement
+can start its own Turn under the retained requester receipt.
 Dismiss and Send-as-new support exact Execution Run targets; Mark handled has
 no target-run operation. Withdrawal still reports delivered/unknown custody
 instead of substituting for these explicit recovery decisions. Local outbox

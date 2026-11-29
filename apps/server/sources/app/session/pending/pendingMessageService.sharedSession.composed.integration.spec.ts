@@ -2592,6 +2592,44 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
     });
 
+    it("delivers a plaintext Send as new with the exact settled predecessor authority", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await createAccount("plaintext-resend-owner");
+        const session = await createSession(owner.id);
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode: "plain" } });
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const sender = { actorUserId: owner.id, sessionId: session.id };
+        const host = buildTrustedHostSessionInputAdmissionV1("cli");
+        const meta = { happierInputRequestV1: host.request, [SESSION_MESSAGE_PROVENANCE_META_KEY]: host.provenance };
+        const payload = { role: "user", content: { type: "text", text: "resend this input" } };
+        const localId = randomUUID();
+        expect(await enqueuePendingMessage({ ...sender, localId, content: { t: "plain", v: { ...payload, meta } } }))
+            .toMatchObject({ ok: true });
+        const claim = await materializeNextPendingMessage({ ...sender, publisherAuthority });
+        if (!claim.ok || !claim.didMaterialize || !claim.message.inputAdmissionReceipt) throw new Error("Missing original claim");
+        const inputAdmissionReceipt = claim.message.inputAdmissionReceipt;
+        const finalContent = { t: "plain" as const, v: { ...payload, meta: {
+            ...withSessionInputAuthorityV1(meta, settleSessionInputRequestV1({ request: host.request,
+                currentSessionPermissionCeiling: "default", inputAdmissionReceipt })),
+            [SESSION_MESSAGE_PROVENANCE_META_KEY]: settleSessionMessageProvenanceV1({ request: host.request,
+                requestedProvenance: host.provenance, inputAdmissionReceipt }),
+        } } };
+        const settle = (inputId: string, content = finalContent) => settlePendingInputAdmission({
+            ...sender, localId: inputId, publisherAuthority, decision: { kind: "admit", finalContent: content },
+        });
+        expect(await settle(localId)).toMatchObject({ ok: true, result: { status: "accepted", localId } });
+        expect(await blockPendingDelivery({ ...sender, localId, publisherAuthority, reason: "delivery_outcome_uncertain" }))
+            .toMatchObject({ ok: true });
+        const resend = await sendPendingDeliveryAsNew({ ...sender, localId });
+        if (!resend.ok) throw new Error(`Send as new refused: ${resend.error}`);
+        expect(await materializeNextPendingMessage({ ...sender, publisherAuthority }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId: resend.newLocalId, inputAdmissionReceipt } });
+        expect(await settle(resend.newLocalId, { ...finalContent, v: { ...finalContent.v, content: { type: "text", text: "changed" } } }))
+            .toEqual({ ok: false, error: "conflict" });
+        expect(await settle(resend.newLocalId)).toMatchObject({ ok: true, result: { status: "accepted", localId: resend.newLocalId },
+            message: { localId: resend.newLocalId, content: finalContent } });
+    });
+
     it.each([true, false])('accounts Run wakes on the receiver person root, not the latest agent lineage (person root: %s)', async hasPerson => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' });
         const owner = await createAccount('run-wake-owner');
