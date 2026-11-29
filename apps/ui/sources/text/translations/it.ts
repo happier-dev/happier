@@ -3147,6 +3147,10 @@ export const it: TranslationStructure = {
   },
 
   profiles: {
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Eliminare 1 profilo?" : `Eliminare ${count} profili?`,
+    deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+      ? "Questo profilo non verrà più proposto all’avvio di una sessione."
+      : `Questi ${count} profili non verranno più proposti all’avvio di una sessione.`,
       preferredAgent: {
           title: 'Agente preferito',
           footer: 'Avvia con questo agente quando il profilo è selezionato. Puoi comunque cambiarlo prima di iniziare.',

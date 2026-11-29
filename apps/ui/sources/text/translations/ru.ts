@@ -18605,6 +18605,10 @@ settingsSession: {
   },
 
   profiles: {
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Удалить 1 профиль?" : `Удалить профили (${count})?`,
+    deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+      ? "Этот профиль больше не будет предлагаться при запуске сеанса."
+      : `Эти профили (${count}) больше не будут предлагаться при запуске сеанса.`,
     preferredAgent: {
       title: 'Предпочитаемый агент',
       footer: 'Начинать с этого агента при выборе профиля. Перед запуском его можно изменить.',

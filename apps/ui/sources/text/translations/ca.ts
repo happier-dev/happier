@@ -17404,6 +17404,10 @@ La meva pregunta: `,
     },
 
     profiles: {
+      deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Suprimir 1 perfil?" : `Suprimir ${count} perfils?`,
+      deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+        ? "Aquest perfil ja no s’oferirà quan iniciïs una sessió."
+        : `Aquests ${count} perfils ja no s’oferiran quan iniciïs una sessió.`,
         preferredAgent: { title: 'Agent preferit', footer: 'Comença amb aquest agent quan se selecciona el perfil. Encara el pots canviar abans de començar.', none: 'Tria’l en començar' },
         preferredModel: { title: 'Model preferit', footer: 'Desa la identitat exacta de l’agent, la connexió del proveïdor i el model. Les credencials i els punts d’accés del proveïdor es mantenen a la configuració de Proveïdors.', none: 'Tria’l en començar', stale: 'Revisa aquest model desat abans de començar' },
         launchPlacement: {

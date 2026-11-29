@@ -18792,6 +18792,10 @@ settingsSession: {
     },
 
     profiles: {
+      deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "1 Profil löschen?" : `${count} Profile löschen?`,
+      deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+        ? "Dieses Profil wird beim Starten einer Sitzung nicht mehr angeboten."
+        : `Diese ${count} Profile werden beim Starten einer Sitzung nicht mehr angeboten.`,
         launchPlacement: {
             title: 'Wo Sessions laufen',
             footer: 'Eine Präferenz, die beim Start der Session aufgelöst wird. Sie speichert nie einen Rechner als Antwort.',

@@ -36,7 +36,7 @@ import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { requireActionSuccess, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 function applyLocalSettingsFromStore(delta: Partial<LocalSettings>, source: SettingsAnalyticsSource): void {
   getStorage().getState().applyLocalSettings(delta, { source });
@@ -220,8 +220,8 @@ export function useApplyProfileSave(options?: ProfileActionExecutionOptions): (i
 export function useProfileActionExecute(options?: ProfileActionExecutionOptions) {
   const scope = useAccountSettingsScope();
   const { execute } = useMountedActionExecution(scope, options);
-  return React.useCallback(async (request: ProfileActionRequestV1): Promise<unknown> => {
-    const result = await execute(request.actionId, request.input);
+  return React.useCallback(async (request: ProfileActionRequestV1, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<unknown> => {
+    const result = await execute(request.actionId, request.input, operation);
     if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode, result });
     return result.result;
   }, [execute]);
@@ -247,12 +247,13 @@ export function useProfileFavoriteIdsMutable(): [Settings['favoriteProfiles'],
   return [favorites, replace];
 }
 
-export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions): (profileId: string, expectedRevision?: number) => Promise<ProfileRemovalResult> {
+export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions): (profileId: string, expectedRevision?: number,
+  operation?: Pick<UiActionOperation, 'confirmed'>) => Promise<ProfileRemovalResult> {
   const execute = useProfileActionExecute(options);
-  return React.useCallback(async (profileId: string, expectedRevision?: number) => {
+  return React.useCallback(async (profileId: string, expectedRevision?: number, operation?: Pick<UiActionOperation, 'confirmed'>) => {
     if (expectedRevision === undefined) throw new Error('profile_review_unavailable');
     const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.delete'].parse(
-      await execute({ actionId: 'launch_profiles.delete', input: { id: profileId, expectedRevision } }));
+      await execute({ actionId: 'launch_profiles.delete', input: { id: profileId, expectedRevision } }, operation));
     requireUpdatedProfileOperation(result);
     return result;
   }, [execute]);

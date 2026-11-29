@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { useListMultiSelectionStoreSnapshot } from '@happier-dev/plugin-ui/components';
 import { Redirect, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { ProfilesList } from '@/components/profiles/ProfilesList';
@@ -18,6 +20,9 @@ import { DEFAULT_ENVIRONMENT_ROUTE, newProfileRoute, profileRoute, readLastVisit
 import { useProfilesCollection, type ProfilesCollection } from './useProfilesCollection';
 import { profileRailStatus } from './profileColumnAdapter';
 import { resolveHappierCollectionInitialKey, useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { ProfileBulkSelection, ProfileSelectionToggle, useProfileBulkSelection } from './ProfileBulkSelection';
+import { SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 
 /**
  * `/settings/profiles`. With profiles off, the page is the one switch that turns them on. Beside the
@@ -102,10 +107,16 @@ const ProfileCollectionLanding = React.memo(function ProfileCollectionLanding(pr
 
 const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: Readonly<{ collection: ProfilesCollection }>) {
     const router = useRouter();
+    const selectionStore = useProfileBulkSelection();
+    const selection = useListMultiSelectionStoreSnapshot(selectionStore);
     const { collection } = props;
     const open = (href: string, tag: string) => openProfileCollectionHref(router, href, false, tag);
     return (
+        <CollectionRowSelectionScope store={selectionStore}>
+        <View style={{ flex: 1, minHeight: 0 }}>
         <ProfilesList
+            selection={{ multiple: { store: selectionStore } }}
+            footer={selection.count > 0 ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
             presentation="page"
             groupDescriptions={{
                 favorites: t('settingsProfilesPage.favoritesDescription'),
@@ -125,11 +136,14 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
                 <SettingsPageHeader
                     description={t('settingsProfilesPage.pageDescription')}
                     actions={(
+                        <>
                         <MachineAdministrationTargetSelector
                             presentation="chip"
                             selection={collection.administrationTargetSelection}
                             testIDPrefix="settings.profiles.administration.target"
                         />
+                        <ProfileSelectionToggle store={selectionStore} />
+                        </>
                     )}
                 />
             )}
@@ -147,5 +161,8 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
             onSecretBadgePress={collection.chooseDefaultSecret}
             getSecretOverrideReady={collection.isSecretOverrideReady}
         />
+        <ProfileBulkSelection store={selectionStore} collection={collection} placement="pinned" />
+        </View>
+        </CollectionRowSelectionScope>
     );
 });

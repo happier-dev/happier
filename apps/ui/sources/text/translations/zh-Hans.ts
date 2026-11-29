@@ -18166,6 +18166,10 @@ settingsSession: {
     },},
 
   profiles: {
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "删除 1 个配置？" : `删除 ${count} 个配置？`,
+    deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+      ? "启动新会话时将不再提供此配置。"
+      : `启动新会话时将不再提供这 ${count} 个配置。`,
       launchPlacement: {
           title: '会话在哪里运行',
           footer: '这是一项偏好，在会话启动时解析，绝不会把某台机器存为答案。',

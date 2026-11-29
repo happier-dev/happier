@@ -18628,6 +18628,10 @@ settingsSession: {
     },},
 
   profiles: {
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Excluir 1 perfil?" : `Excluir ${count} perfis?`,
+    deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+      ? "Este perfil não será mais oferecido ao iniciar uma sessão."
+      : `Estes ${count} perfis não serão mais oferecidos ao iniciar uma sessão.`,
     preferredAgent: {
       title: 'Agente preferido',
       footer: 'Comece com este agente quando o perfil estiver selecionado. Você ainda pode alterá-lo antes de iniciar.',

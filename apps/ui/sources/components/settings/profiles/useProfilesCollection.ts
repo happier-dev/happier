@@ -35,6 +35,7 @@ import { t } from '@/text';
 import { getSecretSatisfaction } from '@/utils/secrets/secretSatisfaction';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 export type ProfileMigrationStatus = ReturnType<typeof resolveProfileMigrationStatus>;
 
@@ -61,7 +62,7 @@ export type ProfilesCollection = {
     toggleFavorite: (profileId: string) => void;
     migrationStatusOf: (profileId: string) => ProfileMigrationStatus | null;
     describeStatus: (profile: AIBackendProfile) => string | null;
-    requestDelete: (profile: Readonly<{ id: string; name: string }>) => Promise<boolean>;
+    requestDelete: (profile: Readonly<{ id: string; name: string }>, operation?: Pick<UiActionOperation, 'confirmed'>) => Promise<boolean>;
     chooseDefaultSecret: (profile: AIBackendProfile) => void;
     isSecretOverrideReady: (profile: AIBackendProfile) => boolean;
 };
@@ -162,16 +163,16 @@ export function useProfilesCollection(): ProfilesCollection {
     }, [migrationStatusOf, profileEnabledById]);
 
     /** The admitted Profile Action owns the user's confirmation policy. */
-    const requestDelete = React.useCallback(async (profile: Readonly<{ id: string; name: string }>): Promise<boolean> => {
+    const requestDelete = React.useCallback(async (profile: Readonly<{ id: string; name: string }>, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<boolean> => {
         const expectedRevision = launchProfiles.find(entry => entry.id === profile.id)?.profileRecordRevision;
         try {
-            const result = await deleteAiLaunchProfile(profile.id, expectedRevision);
+            const result = await deleteAiLaunchProfile(profile.id, expectedRevision, operation);
             if (result.status === 'updated' && result.authoringMemoryCleanup) {
                 Modal.alert(t('common.error'), result.authoringMemoryCleanup.reason);
             }
         } catch (error) {
             if (error !== null && typeof error === 'object' && 'code' in error && isActionApprovalDeclinedErrorCode(error.code)) return false;
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.error'));
+            Modal.alert(`${profile.name} · ${t('common.error')}`, error instanceof Error ? error.message : t('common.error'));
             return false;
         }
         return true;

@@ -3312,6 +3312,10 @@ export const ja: TranslationStructure = {
   },
 
   profiles: {
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "1 個のプロファイルを削除しますか？" : `${count} 個のプロファイルを削除しますか？`,
+    deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+      ? "このプロファイルは、新しいセッションの開始時に表示されなくなります。"
+      : `これら ${count} 個のプロファイルは、新しいセッションの開始時に表示されなくなります。`,
     preferredAgent: {
       title: '優先エージェント',
       footer: 'このプロファイルを選択したときに使用するエージェントです。開始前に変更することもできます。',

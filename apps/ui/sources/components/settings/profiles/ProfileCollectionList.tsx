@@ -28,6 +28,11 @@ import { CollectionStatusGlyph } from '@/components/ui/lists/collection/Collecti
 import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { ProfileBulkSelection, ProfileSelectionToggle, useProfileBulkSelection } from './ProfileBulkSelection';
 
 /** The collection offers a search field only once it no longer fits at a glance. */
 const SEARCH_THRESHOLD = 8;
@@ -61,6 +66,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         serverId: collection.executionTarget?.serverId ?? null,
     });
     const [query, setQuery] = React.useState('');
+    const selectionStore = useProfileBulkSelection();
 
     const selectedProfileId = selection.kind === 'profile' ? selection.profileId : null;
     React.useEffect(() => {
@@ -83,8 +89,17 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         profiles: searchable ? section.profiles.filter((profile) => matchesQuery(profile, query)) : section.profiles,
         defaultEnvironment: section.defaultEnvironment && defaultEnvironmentMatches,
     })).filter((section) => section.profiles.length > 0 || section.defaultEnvironment);
+    const visibleProfiles = React.useMemo(() => sections.flatMap(section => section.profiles), [
+        model.groups.favoriteProfiles, model.groups.customProfiles, model.groups.sharedProfiles, model.groups.builtInProfiles, searchable, query,
+    ]);
+    React.useEffect(() => {
+        selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
+            visibleOrderedKeys: visibleProfiles.map(profile => profile.id),
+            eligibleKeys: visibleProfiles.filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
+    }, [selectionStore, visibleProfiles]);
 
     return (
+        <CollectionRowSelectionScope store={selectionStore}>
         <CollectionList
             testID="settings.profiles.rail"
             title={t('settingsFeatures.profiles')}
@@ -92,6 +107,8 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
             // Unknown is not zero: a failed first read leaves the count open.
             count={collection.isInitialLoading || collection.isReadFailed ? undefined : total + 1 + (selection.kind === 'draft' ? 1 : 0)}
             headerAction={(
+                <>
+                <ProfileSelectionToggle store={selectionStore} />
                 <IconButton
                     testID="settings.profiles.rail.add"
                     iconName="plus"
@@ -100,7 +117,9 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                     variant="plain"
                     onPress={() => openProfileCollectionHref(router, newProfileRoute(), selection.kind !== 'none', 'ProfileCollectionRail.add')}
                 />
+                </>
             )}
+            footer={<ProfileBulkSelection store={selectionStore} collection={collection} />}
             search={searchable ? {
                 value: query,
                 onChangeText: setQuery,
@@ -156,7 +175,9 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                         const state = profileRailStatus({ enabled, migration: collection.migrationStatusOf(profile.id) });
                         const context = profileRailContext(model.describeProfile(profile), model.strings.anyAgentLabel);
                         return (
-                            <Item
+                            <ProfileRailRow
+                                store={selectionStore}
+                                profile={profile}
                                 rowRole="catalogRow"
                                 key={`${section.id}:${profile.id}`}
                                 testID={`settings.profiles.row.${profile.id}`}
@@ -185,8 +206,24 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                 </React.Fragment>
             ))}
         </CollectionList>
+        </CollectionRowSelectionScope>
     );
 });
+
+function ProfileRailRow({ store, profile, ...props }: React.ComponentProps<typeof Item> & Readonly<{
+    store: ListMultiSelectionStore;
+    profile: AIBackendProfile;
+}>) {
+    const selection = useCollectionRowSelection(profile.isBuiltIn ? undefined : store, profile.id);
+    return <Item {...props}
+        selected={selection.isSelectionMode ? selection.isSelected : props.selected}
+        {...(selection.isSelectionMode ? { leftElement: <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> } : {})}
+        onPress={event => { if (!selection.selectOnPress(event)) props.onPress?.(event); }}
+        {...(!profile.isBuiltIn ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
+            onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
+            accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
+            accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})} />;
+}
 
 /** The profile being added, at the top of the rail while its editor is open. */
 const ProfileDraftRow = React.memo(function ProfileDraftRow() {

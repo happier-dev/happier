@@ -18477,6 +18477,10 @@ settingsSession: {
   },
 
   profiles: {
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Usunąć 1 profil?" : `Usunąć wybrane profile (${count})?`,
+    deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+      ? "Ten profil nie będzie już dostępny przy rozpoczynaniu sesji."
+      : `Te profile (${count}) nie będą już dostępne przy rozpoczynaniu sesji.`,
     preferredAgent: {
       title: 'Preferowany agent',
       footer: 'Rozpoczynaj z tym agentem po wybraniu profilu. Nadal możesz zmienić go przed rozpoczęciem.',

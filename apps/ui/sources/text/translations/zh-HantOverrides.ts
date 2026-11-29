@@ -14418,6 +14418,10 @@ settingsSession: {
     },
 
     profiles: {
+        deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "刪除 1 個設定檔？" : `刪除 ${count} 個設定檔？`,
+        deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+          ? "啟動新工作階段時將不再提供此設定檔。"
+          : `啟動新工作階段時將不再提供這 ${count} 個設定檔。`,
         launchPlacement: {
             title: '工作階段在哪裡執行',
             footer: '這是一項偏好，在工作階段啟動時解析，絕不會把某台機器存為答案。',

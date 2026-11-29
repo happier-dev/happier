@@ -27,6 +27,9 @@ import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeFor
 import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { Icon } from '@/components/ui/icons/Icon';
 import { CollectionStatusGlyph, type CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 
 
 export interface ProfilesListProps {
@@ -43,6 +46,9 @@ export interface ProfilesListProps {
     serverId?: string | null;
     /** Optional content rendered before profile groups inside the canonical list scroll surface. */
     header?: React.ReactNode;
+    footer?: React.ReactNode;
+    /** Settings administration binds its rows to the shared selection owner; pickers remain single-choice. */
+    selection?: Readonly<{ multiple: Readonly<{ store: ListMultiSelectionStore }> }>;
 
     includeDefaultEnvironmentRow?: boolean;
     includeAddProfileRow?: boolean;
@@ -104,6 +110,7 @@ export interface ProfilesListProps {
 }
 
 type ProfileRowProps = {
+    selectionStore?: ListMultiSelectionStore;
     testID: string;
     profile: AIBackendProfile;
     backendEntries: ReturnType<typeof getResolvedBackendCatalogEntries>;
@@ -150,6 +157,7 @@ function ProfileRowGlyph(props: Readonly<{ name: React.ComponentProps<typeof Ico
 
 const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
     const theme = useUnistyles().theme;
+    const selection = useCollectionRowSelection(props.profile.isBuiltIn ? undefined : props.selectionStore, props.profile.id);
 
     const subtitle = React.useMemo(() => {
         if (!props.showMobileBadge) return props.subtitleText;
@@ -183,14 +191,15 @@ const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
         );
     }, [props.ignoreRowPressRef, props.machineId, props.onSecretBadgePress, props.profile, props.serverId, props.showMobileBadge, props.subtitleText, theme.colors.text.secondary]);
 
-    const onPress = React.useCallback(() => {
+    const onPress = React.useCallback((event: unknown) => {
         if (props.isDisabled) return;
+        if (selection.selectOnPress(event)) return;
         if (props.ignoreRowPressRef.current) {
             props.ignoreRowPressRef.current = false;
             return;
         }
         void props.onPressProfile?.(props.profile);
-    }, [props.ignoreRowPressRef, props.isDisabled, props.onPressProfile, props.profile]);
+    }, [props.ignoreRowPressRef, props.isDisabled, props.onPressProfile, props.profile, selection.selectOnPress]);
 
     return (
         <Item
@@ -198,11 +207,17 @@ const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
             key={props.profile.id}
             title={props.displayName}
             subtitle={subtitle}
-            leftElement={<ProfileCompatibilityIcon profile={props.profile} backendEntries={props.backendEntries} size={PROFILE_ROW_MARK_PX} />}
+            leftElement={selection.isSelectionMode
+                ? <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} />
+                : <ProfileCompatibilityIcon profile={props.profile} backendEntries={props.backendEntries} size={PROFILE_ROW_MARK_PX} />}
             showChevron={props.showChevron}
-            selected={props.isSelected}
+            selected={selection.isSelectionMode ? selection.isSelected : props.isSelected}
             disabled={props.isDisabled}
             onPress={onPress}
+            {...(props.selectionStore && !props.profile.isBuiltIn ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
+                onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
+                accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
+                accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}
             rightElement={props.rightElement}
             showDivider={props.showDivider}
         />
@@ -236,6 +251,13 @@ export function ProfilesList(props: ProfilesListProps) {
     const ignoreRowPressRef = React.useRef(false);
     const selectedIndicatorColor = rt.themeName === 'dark' ? theme.colors.text.primary : theme.colors.button.primary.background;
     const isMobile = useWindowDimensions().width < 580;
+    const selectionStore = props.selection?.multiple.store;
+    React.useEffect(() => {
+        if (!selectionStore) return;
+        const rows = [...groups.favoriteProfiles, ...groups.customProfiles, ...groups.sharedProfiles, ...groups.builtInProfiles];
+        selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
+            visibleOrderedKeys: rows.map(profile => profile.id), eligibleKeys: rows.filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
+    }, [selectionStore, groups.favoriteProfiles, groups.customProfiles, groups.sharedProfiles, groups.builtInProfiles]);
 
     const isDefaultEnvironmentFavorite = groups.favoriteIds.has('');
     // A picker selects one choice; a page lists them, so it draws no selection.
@@ -405,6 +427,7 @@ export function ProfilesList(props: ProfilesListProps) {
         return (
             <ProfileRow
                 key={profile.id}
+                selectionStore={selectionStore}
                 testID={`profiles-list-row:${profile.id}`}
                 profile={profile}
                 backendEntries={resolvedBackendEntries}
@@ -483,6 +506,7 @@ export function ProfilesList(props: ProfilesListProps) {
                         return (
                             <ProfileRow
                                 key={profile.id}
+                                selectionStore={selectionStore}
                                 testID={`profiles-list-row:${profile.id}`}
                                 profile={profile}
                                 backendEntries={resolvedBackendEntries}
@@ -583,6 +607,7 @@ export function ProfilesList(props: ProfilesListProps) {
                     return (
                         <ProfileRow
                             key={profile.id}
+                            selectionStore={selectionStore}
                             testID={`profiles-list-row:${profile.id}`}
                             profile={profile}
                             backendEntries={resolvedBackendEntries}
@@ -623,6 +648,7 @@ export function ProfilesList(props: ProfilesListProps) {
                     showDivider={false}
                 />
             ))}
+            {props.footer}
         </>
     );
 

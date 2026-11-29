@@ -22019,6 +22019,10 @@ const enSecrets = {
 };
 
 const enProfiles = {
+  deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? 'Delete 1 profile?' : `Delete ${count} profiles?`,
+  deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
+    ? 'This profile will no longer be offered when starting a session.'
+    : `These ${count} profiles will no longer be offered when starting a session.`,
   launchPlacement: {
     title: 'Where sessions run',
     footer:
