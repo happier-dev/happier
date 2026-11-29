@@ -31,7 +31,7 @@ export function registerMachineAccessRoutes(app: Fastify) {
     app.get('/v1/machines/:id/access', {
         preHandler: app.authenticate,
         schema: { params, response: { 200: MachineAccessGrantsListResultV1Schema } },
-    }, async (request) => inTx((tx) => listMachineAccessGrantsInTx(tx, {
+    }, async (request) => inReadSnapshot((tx) => listMachineAccessGrantsInTx(tx, {
         actorAccountId: request.userId, machineId: request.params.id,
     })));
 

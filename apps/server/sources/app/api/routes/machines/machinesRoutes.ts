@@ -173,15 +173,29 @@ function isMachineRevokedError(value: unknown): value is { error: 'machine_revok
     return (value as { error?: unknown }).error === 'machine_revoked';
 }
 
+type SerializableMachineRequestRow = Omit<MachineSerializationRow, 'managedResource'> & Readonly<{
+    managedResource?: MachineSerializationRow['managedResource'];
+    deploymentAppDeploymentId?: string | null;
+}>;
+
 async function serializeMachineRowForRequestInTx(
     tx: Tx,
-    row: Omit<MachineSerializationRow, 'managedResource'>,
+    row: SerializableMachineRequestRow,
     request: FastifyRequest,
     storageMode?: "plain" | "e2ee",
 ) {
-    const machine = await tx.machine.findUniqueOrThrow({ where: { id: row.id }, select: {
-        id: true, accountId: true, managedResource: true, deploymentAppDeploymentId: true, revokedAt: true, replacedByMachineId: true,
-    } });
+    const machine = row.managedResource !== undefined
+        ? {
+            id: row.id,
+            accountId: row.accountId,
+            managedResource: row.managedResource,
+            deploymentAppDeploymentId: row.deploymentAppDeploymentId ?? null,
+            revokedAt: row.revokedAt ?? null,
+            replacedByMachineId: row.replacedByMachineId ?? null,
+        }
+        : await tx.machine.findUniqueOrThrow({ where: { id: row.id }, select: {
+            id: true, accountId: true, managedResource: true, deploymentAppDeploymentId: true, revokedAt: true, replacedByMachineId: true,
+        } });
     const [projectedMachine] = await withManagedWakeAvailabilityInTx(tx, [machine]);
     const apps = await readDeploymentAppEnrollmentsForMachinesInTx(tx, { machines: [machine],
         reader: { accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request) },
@@ -297,15 +311,24 @@ export function machinesRoutes(app: Fastify) {
             contentPublicKeyFingerprint,
             managedEnrollment,
         } = request.body;
-        const accountStorageState = await db.account.findUnique({
-            where: { id: userId },
-            select: {
-                publicKey: true,
-                encryptionMode: true,
-                contentPublicKey: true,
-                contentPublicKeySig: true,
-            },
-        });
+        const [accountStorageState, machine] = await Promise.all([
+            db.account.findUnique({
+                where: { id: userId },
+                select: {
+                    publicKey: true,
+                    encryptionMode: true,
+                    contentPublicKey: true,
+                    contentPublicKeySig: true,
+                },
+            }),
+            db.machine.findFirst({
+                where: {
+                    accountId: userId,
+                    id,
+                },
+                include: { managedResource: true },
+            }).then(decodeMachineStoredContent),
+        ]);
         if (!accountStorageState) {
             return reply.code(500).send({ error: "internal" });
         }
@@ -321,12 +344,6 @@ export function machinesRoutes(app: Fastify) {
         }
         const accountMode =
             accountCurrentness.currentness.encryptionMode;
-        const machine = await db.machine.findFirst({
-            where: {
-                accountId: userId,
-                id,
-            },
-        }).then(decodeMachineStoredContent);
         const proposedDataEncryptionKey = machine && dataEncryptionKey === undefined
             ? machine.dataEncryptionKey
             : dataEncryptionKey;
@@ -613,6 +630,7 @@ export function machinesRoutes(app: Fastify) {
                             accountId: userId,
                             id,
                         },
+                        include: { managedResource: true },
                     }).then(decodeMachineStoredContent);
                     if (!current) return null;
                     if (current.revokedAt) return { error: 'machine_revoked' as const };
@@ -669,7 +687,10 @@ export function machinesRoutes(app: Fastify) {
                     }
 
                     if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, updatedMachine.id, declarationBodies, registrationCredential.signInId);
-                    return serializeMachineRowForRequestInTx(tx, updatedMachine, request, accountMode);
+                    const rowForSerialization: SerializableMachineRequestRow = managedEnrollment
+                        ? { ...updatedMachine, managedResource: undefined }
+                        : { ...updatedMachine, managedResource: current.managedResource };
+                    return serializeMachineRowForRequestInTx(tx, rowForSerialization, request, accountMode);
                 }, {
                     // Exclusive Account admission protects installation and managed lifecycle predicates.
                     isolationLevel: "ReadCommitted",
@@ -803,9 +824,12 @@ export function machinesRoutes(app: Fastify) {
                                         accountId: userId, machineId: id, managedEnrollment, installationIdentity: verifiedInstallationIdentity,
                                     });
                                     await requireMachineEnrollmentInTx(tx, { accountId: userId, machineId: id, enrollment: managedEnrollment, declarationBodies });
-                                    const current = await tx.machine.findUnique({ where: { accountId_id: { accountId: userId, id } } }).then(decodeMachineStoredContent);
+                                    const current = await tx.machine.findUnique({
+                                        where: { accountId_id: { accountId: userId, id } },
+                                        include: { managedResource: true },
+                                    }).then(decodeMachineStoredContent);
                                     if (!current || current.revokedAt) throw new ManagedMachineError("enrollment_retired");
-                                    let winningMachine = current;
+                                    let winningMachine: Omit<typeof current, 'managedResource'> = current;
                                     const identityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity);
                                     if (!identityUpdate.ok) throw new MachineRegistrationReplacementError(400, identityUpdate.reason);
                                     if (Object.keys(identityUpdate.data).length > 0) {
@@ -820,7 +844,10 @@ export function machinesRoutes(app: Fastify) {
                                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId, reason: automaticReplacementReason,
                                             signInId: readMachineRegistrationCredentialToBind(winningMachine, registrationCredential) });
                                     }
-                                    return serializeMachineRowForRequestInTx(tx, winningMachine, request, accountMode);
+                                    const rowForSerialization: SerializableMachineRequestRow = managedEnrollment
+                                        ? { ...winningMachine, managedResource: undefined }
+                                        : { ...winningMachine, managedResource: current.managedResource };
+                                    return serializeMachineRowForRequestInTx(tx, rowForSerialization, request, accountMode);
                                 }, {
                                     // Rejoin uses the same exclusive registration admission as create/update.
                                     isolationLevel: "ReadCommitted",
@@ -892,7 +919,7 @@ export function machinesRoutes(app: Fastify) {
                 machineId: id,
             });
             return revoked.ok
-                ? { kind: 'ok' as const, machine: revoked.machine }
+                ? { kind: 'ok' as const, machine: await serializeMachineRowForRequestInTx(tx, revoked.machine, request) }
                 : { kind: 'not_found' as const };
         });
 
@@ -904,7 +931,7 @@ export function machinesRoutes(app: Fastify) {
             return;
         }
 
-        return reply.send({ machine: await inTx(tx => serializeMachineRowForRequestInTx(tx, result.machine, request)) });
+        return reply.send({ machine: result.machine });
     });
 
 

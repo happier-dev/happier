@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
+import * as derivedEd25519SigningKey from "@/app/crypto/derivedEd25519SigningKey";
 import {
     createDirectRouteGrantSigningInputV1,
     createDirectRouteGrantSigningInputV2,
@@ -551,5 +552,47 @@ describe("mintDirectRouteGrantV1", () => {
             ok: false,
             reasonCode: "invalid_public_key",
         });
+    });
+
+    it("memoizes derived Ed25519 signing config for the same HANDY_MASTER_SECRET and re-derives when secret changes", () => {
+        const deriveSpy = vi.spyOn(derivedEd25519SigningKey, "deriveEd25519SigningSeed");
+        try {
+            const first = resolvePeerMediationGrantSigningConfig({
+                HANDY_MASTER_SECRET: "memo-secret-alpha",
+            });
+            const second = resolvePeerMediationGrantSigningConfig({
+                HANDY_MASTER_SECRET: "memo-secret-alpha",
+            });
+            expect(first.ok).toBe(true);
+            expect(second.ok).toBe(true);
+            if (!first.ok || !second.ok) throw new Error("expected derived signing config");
+            expect(second.keyId).toBe(first.keyId);
+            expect(second.capability).toEqual(first.capability);
+            expect(new Uint8Array(second.secretKey)).toEqual(new Uint8Array(first.secretKey));
+            expect(deriveSpy).toHaveBeenCalledTimes(1);
+
+            // Mutating a returned secretKey must not corrupt the memoized entry.
+            const expectedSecretKeyCopy = new Uint8Array(first.secretKey);
+            first.secretKey.fill(0);
+            const third = resolvePeerMediationGrantSigningConfig({
+                HANDY_MASTER_SECRET: "memo-secret-alpha",
+            });
+            expect(third.ok).toBe(true);
+            if (!third.ok) throw new Error("expected derived signing config");
+            expect(new Uint8Array(third.secretKey)).toEqual(expectedSecretKeyCopy);
+            expect(deriveSpy).toHaveBeenCalledTimes(1);
+
+            // Changing the secret must immediately derive a new keypair/keyId.
+            const rotated = resolvePeerMediationGrantSigningConfig({
+                HANDY_MASTER_SECRET: "memo-secret-beta",
+            });
+            expect(rotated.ok).toBe(true);
+            if (!rotated.ok) throw new Error("expected rotated signing config");
+            expect(rotated.keyId).not.toBe(first.keyId);
+            expect(rotated.capability.publicKey).not.toBe(first.capability.publicKey);
+            expect(deriveSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            deriveSpy.mockRestore();
+        }
     });
 });

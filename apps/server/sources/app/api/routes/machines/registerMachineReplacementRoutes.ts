@@ -39,12 +39,14 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
         }
 
         const result = await inTx(async (tx) => {
-            const oldMachine = await tx.machine.findFirst({
-                where: { accountId: userId, id: oldMachineId },
+            const machineIds = oldMachineId === replacementMachineId
+                ? [oldMachineId]
+                : [oldMachineId, replacementMachineId];
+            const machines = await tx.machine.findMany({
+                where: { accountId: userId, id: { in: machineIds } },
             }).then(decodeMachineStoredContent);
-            const replacementMachine = await tx.machine.findFirst({
-                where: { accountId: userId, id: replacementMachineId },
-            }).then(decodeMachineStoredContent);
+            const oldMachine = machines.find(machine => machine.id === oldMachineId) ?? null;
+            const replacementMachine = machines.find(machine => machine.id === replacementMachineId) ?? null;
             if (
                 isPlainMachineDataKeyMarker(oldMachine?.dataEncryptionKey)
                 && !supportsCurrentStoredContentProtocol

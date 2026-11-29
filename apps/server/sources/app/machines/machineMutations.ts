@@ -183,7 +183,9 @@ export async function createMachineWithInstallationIdentityInTx(
         signInId?: string;
     }>,
 ): Promise<Readonly<{
-    machine: Awaited<ReturnType<Tx["machine"]["create"]>>;
+    machine: Awaited<ReturnType<Tx["machine"]["create"]>> & Readonly<{
+        managedResource: Awaited<ReturnType<Tx["managedMachine"]["findUnique"]>>;
+    }>;
     machineReplacement: MachineRegistrationReplacementResult | null;
 }>> {
     const declarationBodies = await acquireMachineRegistrationAccountsInTx(tx, params);
@@ -289,14 +291,16 @@ export async function createMachineWithInstallationIdentityInTx(
         });
     });
 
-    return { machine, machineReplacement };
+    return { machine: { ...machine, managedResource: enrolled.managedResource }, machineReplacement };
 }
 
 export type RevokeMachineInTxResult =
     | Readonly<{ ok: false; reason: "machine_not_found" }>
     | Readonly<{
         ok: true;
-        machine: Awaited<ReturnType<Tx["machine"]["update"]>>;
+        machine: Awaited<ReturnType<Tx["machine"]["update"]>> & Readonly<{
+            managedResource: Awaited<ReturnType<Tx["managedMachine"]["findUnique"]>>;
+        }>;
         deletedAccessKeys: number;
     }>;
 
@@ -306,6 +310,7 @@ export async function revokeMachineInTx(
 ): Promise<RevokeMachineInTxResult> {
     const machine = await tx.machine.findFirst({
         where: { accountId: params.accountId, id: params.machineId },
+        include: { managedResource: true },
     }).then(decodeMachineStoredContent);
     if (!machine) return { ok: false, reason: "machine_not_found" };
 
@@ -333,6 +338,7 @@ export async function revokeMachineInTx(
                     },
                 },
                 data: { active: false, revokedAt },
+                include: { managedResource: true },
             }).then(decodeMachineStoredContent);
             const deleted = await fencedTx.accessKey.deleteMany({
                 where: {

@@ -23,6 +23,7 @@ import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executo
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
 import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/actions/npmRegistryProfileActionFamily';
 import { isProviderActionIdV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { inTx, type Tx } from '@/storage/inTx';
 import { withManagedWakeAvailabilityInTx } from './managed/managedWakeAvailability';
 import { persistentMachineWhere } from './machineSelection';
@@ -583,12 +584,48 @@ export async function resolveMachineTargetAdmissionsInTx(tx: Tx, targets: readon
     return admissions;
 }
 
+export type MachineAdmissionWithIrohEndpoint = Readonly<{
+    admission: MachineAdmission;
+    irohEndpointAuthority: MachineIrohEndpointAuthorityV1 | null;
+}>;
+
 /** Set-oriented default-use admission; point and batch readers share every policy decision. */
 export function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput & Readonly<{ purpose: 'workflow' }>): Promise<ReadonlyMap<string, WorkflowMachineAdmission>>;
 export function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput): Promise<ReadonlyMap<string, MachineAdmission>>;
 export async function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, MachineAdmission | WorkflowMachineAdmission>> {
+    const { admissions } = await resolveMachineAdmissionsCoreInTx(tx, input);
+    return admissions;
+}
+
+/** Batch admission + current Iroh endpoint authority from the same single Machine row read. */
+export async function resolveMachineAdmissionsWithIrohEndpointsInTx(
+    tx: Tx,
+    input: MachineAdmissionsInput,
+): Promise<ReadonlyMap<string, MachineAdmissionWithIrohEndpoint>> {
+    const { admissions, byId } = await resolveMachineAdmissionsCoreInTx(tx, input);
+    const result = new Map<string, MachineAdmissionWithIrohEndpoint>();
+    for (const [machineId, admission] of admissions) {
+        const row = byId.get(machineId) ?? null;
+        const irohEndpointAuthority = row && classifyMachineAvailabilityState(row) === 'available'
+            ? readMachineIrohEndpointAuthorityV1({
+                capabilities: row.operationProtocolCapabilities,
+                revision: row.operationProtocolCapabilitiesRevision,
+            })
+            : null;
+        result.set(machineId, { admission: admission as MachineAdmission, irohEndpointAuthority });
+    }
+    return result;
+}
+
+async function resolveMachineAdmissionsCoreInTx(
+    tx: Tx,
+    input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>,
+): Promise<Readonly<{
+    admissions: Map<string, MachineAdmission | WorkflowMachineAdmission>;
+    byId: Map<string, MachineFacts>;
+}>> {
     const machineIds = [...new Set(input.machineIds)];
-    if (machineIds.length === 0) return new Map();
+    if (machineIds.length === 0) return { admissions: new Map(), byId: new Map() };
     const stored = await readMachineFactsInTx(tx, input.actorAccountId, machineIds);
     const byId = new Map([...stored].map(([id, row]) => [id, { ...row, ...projectResourceGrantRows(row.grants) }]));
     const roles = await machineRolesInTx(tx, [...byId.values()], [input.actorAccountId]);
@@ -596,10 +633,10 @@ export async function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissi
         && roles.get(row.id)?.get(input.actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
     const material = foreignEncryptedIds.length > 0
         ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
-    const result = new Map<string, MachineAdmission | WorkflowMachineAdmission>();
-    for (const machineId of machineIds) result.set(machineId, await machineAdmissionFromFactsWithRoleInTx(tx, byId.get(machineId) ?? null,
+    const admissions = new Map<string, MachineAdmission | WorkflowMachineAdmission>();
+    for (const machineId of machineIds) admissions.set(machineId, await machineAdmissionFromFactsWithRoleInTx(tx, byId.get(machineId) ?? null,
         { ...input, machineId }, roles.get(machineId)?.get(input.actorAccountId) ?? null, material));
-    return result;
+    return { admissions, byId };
 }
 
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
@@ -825,9 +862,14 @@ export async function lockMachinePublicationInTx(tx: Tx, machineId: string): Pro
 }
 
 /** Fence existing and prospective recipients before authority, key or grant reads. */
-export async function acquireMachineAccessPublicationLocksInTx(tx: Tx, machineId: string, principal?: PrincipalRefV1): Promise<void> {
+export async function acquireMachineAccessPublicationLocksInTx(
+    tx: Tx,
+    machineId: string,
+    principal?: PrincipalRefV1,
+): Promise<Readonly<{ principalMemberAccountIds?: readonly string[] }>> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
-    if (provider === 'sqlite') return;
+    if (provider === 'sqlite') return {};
+    let principalMemberAccountIds: readonly string[] | undefined;
     const readAudience = async () => {
         const machineIds = await expandMachineIdsWithManagedGuestsInTx(tx, [machineId]);
         const accountIds = [...new Set([...(await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds)).values()].flat())];
@@ -835,11 +877,17 @@ export async function acquireMachineAccessPublicationLocksInTx(tx: Tx, machineId
         else if (principal?.kind === 'team') {
             const team = await tx.team.findUnique({ where: { id: principal.teamId },
                 select: { memberships: { select: { accountId: true } } } });
-            accountIds.push(...team?.memberships.map(member => member.accountId) ?? []);
+            if (team) {
+                principalMemberAccountIds = team.memberships.map(member => member.accountId);
+                accountIds.push(...principalMemberAccountIds);
+            }
         } else if (principal?.kind === 'group') {
             const group = await tx.teamGroup.findUnique({ where: { id: principal.groupId },
                 select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } });
-            accountIds.push(...group?.memberships.map(member => member.teamMembership.accountId) ?? []);
+            if (group) {
+                principalMemberAccountIds = group.memberships.map(member => member.teamMembership.accountId);
+                accountIds.push(...principalMemberAccountIds);
+            }
         }
         return accountIds;
     };
@@ -848,10 +896,11 @@ export async function acquireMachineAccessPublicationLocksInTx(tx: Tx, machineId
     await lockMachinePublicationInTx(tx, machineId);
     // Materialization consumes the admitted audience; terminal publication
     // retains its locked CAS checks without repeating recipient discovery.
+    return principalMemberAccountIds === undefined ? {} : { principalMemberAccountIds };
 }
 /** Idempotent per-principal grants; Manage can delegate Manage without replacing custody. */
 export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Readonly<{ principal: PrincipalRefV1; level: 'view' | 'admin' }>): Promise<MachineAccessMutationResultV1> {
-    await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
+    const locked = await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
     const row = await managerInTx(tx, input);
     if (!row) return refusal('access_denied');
     if (row.kind !== 'persistent') return refusal('unsupported_operation');
@@ -862,21 +911,21 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
     let upsert: () => Promise<unknown>;
     if (principal.kind === 'account') {
         const where = { machineId_accountId: { machineId: row.id, accountId: principal.accountId } };
-        previous = await tx.machineGrant.findUnique({ where: { ...where, principalKind: 'account' } });
+        previous = row.accountGrants.find(grant => grant.accountId === principal.accountId) ?? null;
         upsert = () => tx.machineGrant.upsert({ where: { ...where, principalKind: 'account' }, create: { principalKind: 'account', machineId: row.id, accountId: principal.accountId, ...data }, update: data });
     } else if (principal.kind === 'team') {
         const where = { machineId_teamId: { machineId: row.id, teamId: principal.teamId } };
-        previous = await tx.machineGrant.findUnique({ where: { ...where, principalKind: 'team' } });
+        previous = row.teamGrants.find(grant => grant.teamId === principal.teamId) ?? null;
         upsert = () => tx.machineGrant.upsert({ where: { ...where, principalKind: 'team' }, create: { principalKind: 'team', machineId: row.id, teamId: principal.teamId, ...data }, update: data });
     } else {
         const where = { machineId_teamGroupId: { machineId: row.id, teamGroupId: principal.groupId } };
-        previous = await tx.machineGrant.findUnique({ where: { ...where, principalKind: 'group' } });
+        previous = row.groupGrants.find(grant => grant.teamGroupId === principal.groupId) ?? null;
         upsert = () => tx.machineGrant.upsert({ where: { ...where, principalKind: 'group' }, create: { principalKind: 'group', machineId: row.id, teamGroupId: principal.groupId, ...data }, update: data });
     }
     const principalError = await validateResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
         ownerAccountId: row.accountId, principal, hasExistingGrant: previous !== null });
     if (principalError) return refusal(principalError === 'subject_not_found' ? 'principal_not_found' : 'principal_ineligible');
-    let targetAccountIds: string[] = [];
+    let targetAccountIds: readonly string[] = [];
     if (principal.kind === 'account') {
         if (resourceMode(row) === 'e2ee') {
             const account = await tx.account.findUniqueOrThrow({ where: { id: principal.accountId }, select: RECIPIENT_READINESS_SELECT });
@@ -884,6 +933,8 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
             if (readiness.status === 'unavailable' && readiness.reason === 'plain_account') return refusal('recipient_encryption_incompatible');
         }
         targetAccountIds = [principal.accountId];
+    } else if (locked.principalMemberAccountIds !== undefined) {
+        targetAccountIds = locked.principalMemberAccountIds;
     } else if (principal.kind === 'team') {
         const team = await tx.team.findUniqueOrThrow({ where: { id: principal.teamId }, select: { memberships: { select: { accountId: true } } } });
         targetAccountIds = team.memberships.map(member => member.accountId);
@@ -891,11 +942,13 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
         const group = await tx.teamGroup.findUniqueOrThrow({ where: { id: principal.groupId }, select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } });
         targetAccountIds = group.memberships.map(member => member.teamMembership.accountId);
     }
-    const impacts = await mutationImpactInTx(tx, row.id, [...new Set([row.accountId, ...targetAccountIds])]);
     const changed = previous?.accessLevel !== input.level;
-    if (changed) await upsert();
-    if (changed) await publishMutationInTx(tx, impacts);
-    const current = await readFactsInTx(tx, row.id);
+    if (changed) {
+        const impacts = await mutationImpactInTx(tx, row.id, [...new Set([row.accountId, ...targetAccountIds])]);
+        await upsert();
+        await publishMutationInTx(tx, impacts);
+    }
+    const current = changed ? await readFactsInTx(tx, row.id) : row;
     const source = current && contributions(current).find(candidate => isDeepStrictEqual(candidate.principal, principal));
     const recipients = source?.accountIds.filter(id => id !== row.accountId) ?? [];
     const roles = current ? (await machineRolesInTx(tx, [current], recipients)).get(current.id) : undefined;

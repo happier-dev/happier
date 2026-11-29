@@ -562,7 +562,7 @@ export async function getMachinePoolCandidateSnapshots(params: Readonly<{
 )>): Promise<ReadonlyMap<string, MachinePoolCandidateSnapshot>> {
     const poolIds = [...new Set(params.poolIds)];
     if (poolIds.length === 0) return new Map();
-    let stored = await readOwnedPools(params.accountId, poolIds);
+    const stored = await readOwnedPools(params.accountId, poolIds);
     if (params.presence) {
         const inventory = params.presence;
         return new Map(stored.map(pool => [pool.id, projectMachinePoolCandidateSnapshot(pool, inventory)]));
@@ -570,19 +570,7 @@ export async function getMachinePoolCandidateSnapshots(params: Readonly<{
     const machineIds = [...new Set(stored.flatMap(pool => pool.members.flatMap(member => (
         member.enabled ? [member.machineId] : []
     ))))];
-    const initialDemand = new Set(machineIds);
-    let presence = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io, machineIds });
-    stored = await readOwnedPools(params.accountId, poolIds);
-    const currentMachineIds = [...new Set(stored.flatMap(pool => pool.members.flatMap(member => (
-        member.enabled ? [member.machineId] : []
-    ))))];
-    if (currentMachineIds.some(machineId => !initialDemand.has(machineId))) {
-        presence = await getMachineDaemonPresenceInventory({
-            accountId: params.accountId, io: params.io, machineIds: currentMachineIds,
-        });
-        stored = await readOwnedPools(params.accountId, poolIds);
-    }
-    const inventory = presence;
+    const inventory = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io, machineIds });
     return new Map(stored.map(pool => [pool.id, projectMachinePoolCandidateSnapshot(pool, inventory)]));
 }
 
@@ -609,25 +597,12 @@ export async function getMachinePoolCandidateSnapshot(params: Readonly<{
             value: projectMachinePoolCandidateSnapshot(initial, { state: 'known', machineIds: new Set() }),
         };
     }
-    if (params.presence) return await readMachinePoolCandidateSnapshot(db, {
-        accountId: params.accountId, poolId: params.poolId, presence: params.presence,
-    });
-    const machineIds = initial.members.filter(member => member.enabled).map(member => member.machineId);
-    const initialDemand = new Set(machineIds);
-    let inventory = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io, machineIds });
-    let current = await readOwnedCandidatePool(db, params.accountId, params.poolId);
-    if (!current) return { ok: false, error: { code: 'pool_not_found' } };
-    const currentMachineIds = current.members.filter(member => member.enabled).map(member => member.machineId);
-    if (currentMachineIds.some(machineId => !initialDemand.has(machineId))) {
-        // Membership can change while transport discovery is pending. The existing
-        // current-definition read remains authoritative; observe its new candidates
-        // through the same exact census instead of treating them as disconnected.
-        inventory = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io,
-            machineIds: currentMachineIds });
-        current = await readOwnedCandidatePool(db, params.accountId, params.poolId);
-        if (!current) return { ok: false, error: { code: 'pool_not_found' } };
+    if (params.presence) {
+        return { ok: true, value: projectMachinePoolCandidateSnapshot(initial, params.presence) };
     }
-    return { ok: true, value: projectMachinePoolCandidateSnapshot(current, inventory) };
+    const machineIds = initial.members.filter(member => member.enabled).map(member => member.machineId);
+    const inventory = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io, machineIds });
+    return { ok: true, value: projectMachinePoolCandidateSnapshot(initial, inventory) };
 }
 
 export async function resolveMachinePool(params: Readonly<{
