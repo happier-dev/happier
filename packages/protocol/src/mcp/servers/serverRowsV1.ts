@@ -186,15 +186,19 @@ export function listMcpServerCatalogEnvelopeSavedSecretDiagnosticsV1(content: St
     .map(path => ({ path: path.slice('content.'.length), reason: 'unclassified-reference' as const }));
 }
 
+/** Complete-reference admission for an already parsed, mode-checked stored envelope. */
+export function isMcpServerCatalogStoredContentCompleteV1(content: StoredMcpServerCatalogContentV1): boolean {
+  return listMcpServerCatalogEnvelopeSavedSecretDiagnosticsV1(content).length === 0
+    && (content.t === 'encrypted' || projectStoredMcpServerCatalogV1(content.v).status === 'opened');
+}
+
 /** Conversion source and target use the same complete retained-envelope admission. */
 export function parseMcpServerCatalogMigrationContentV1(value: unknown): StoredMcpServerCatalogContentV1 | null {
   const content = StoredMcpServerCatalogContentV1Schema.safeParse(value);
-  if (!content.success || listMcpServerCatalogEnvelopeSavedSecretDiagnosticsV1(content.data).length) return null;
+  if (!content.success) return null;
   try { assertMcpServerCatalogContentForModeV1(content.data, content.data.t === 'plain' ? 'plain' : 'e2ee'); }
   catch { return null; }
-  return content.data.t === 'encrypted'
-    || openMcpServerCatalogContentV1({ mode: 'plain', material: null, content: content.data, admission: 'migration' }).status === 'opened'
-    ? content.data : null;
+  return isMcpServerCatalogStoredContentCompleteV1(content.data) ? content.data : null;
 }
 
 /** Reseal complete original JSON only; the ordinary writer below remains strict. */

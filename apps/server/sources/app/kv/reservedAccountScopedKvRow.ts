@@ -2,7 +2,7 @@ import {
     deriveAccountEncryptionCurrentnessFromRow,
     type AccountEncryptionInconsistencyReason,
 } from "@/app/encryption/accountContentKeyAdmission";
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
@@ -348,15 +348,20 @@ export async function mutateReservedAccountScopedKvRowInTx<TEnvelope, TCandidate
         expectedRevision: number | "absent";
         envelope: TCandidate | null;
         domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
+        /** The typed candidate was parsed by the owning boundary for this write. */
+        admission?: Readonly<{
+            fence: ReadyAccountEncryptionTransitionFence;
+            validateStoredEnvelope?: (envelope: TEnvelope | null) => boolean | Promise<boolean>;
+        }>;
         markChanged: (params: Readonly<{ tx: Tx; revision: number }>) => Promise<AccountChangePublication>;
     }>,
 ): Promise<ReservedAccountScopedKvRowMutationInTxResult> {
-    const result = await mutateReservedAccountScopedKvRowsInTx(tx, {
+    const result = await mutateReservedRows(tx, {
         accountId: input.accountId,
         mutations: [{ physicalKey: input.physicalKey, expectedRevision: input.expectedRevision,
             envelope: input.envelope, domain: input.domain }],
         markChanged: input.markChanged,
-    });
+    }, input.admission);
     if (result.status === "conflict") return { status: "conflict", revision: result.revision };
     if (result.status !== "updated") return result;
     const row = result.rows[0];
@@ -373,20 +378,34 @@ export async function mutateReservedAccountScopedKvRowInTx<TEnvelope, TCandidate
  * UserKVStore CAS owner validate every candidate and stored row before writes.
  * The supplied domain grammar validates its own unknown candidate at admission.
  */
-export async function mutateReservedAccountScopedKvRowsInTx(
+export function mutateReservedAccountScopedKvRowsInTx(
     tx: Tx,
-    input: Readonly<{
-        accountId: string;
-        mutations: readonly Readonly<{
-            physicalKey: string;
-            expectedRevision: number | "absent";
-            envelope: unknown;
-            domain: ReservedAccountScopedKvRowDomain<unknown>;
-        }>[];
-        markChanged: (params: Readonly<{ tx: Tx; physicalKey: string; revision: number }>) => Promise<AccountChangePublication>;
+    input: ReservedRowBatch<unknown, unknown>,
+): Promise<ReservedAccountScopedKvRowsMutationInTxResult> {
+    return mutateReservedRows(tx, input);
+}
+
+type ReservedRowBatch<TEnvelope, TCandidate> = Readonly<{
+    accountId: string;
+    mutations: readonly Readonly<{
+        physicalKey: string;
+        expectedRevision: number | "absent";
+        envelope: TCandidate | null;
+        domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
+    }>[];
+    markChanged: (params: Readonly<{ tx: Tx; physicalKey: string; revision: number }>) => Promise<AccountChangePublication>;
+}>;
+
+async function mutateReservedRows<TEnvelope, TCandidate>(
+    tx: Tx,
+    input: ReservedRowBatch<TEnvelope, TCandidate>,
+    admission?: Readonly<{
+        fence: ReadyAccountEncryptionTransitionFence;
+        validateStoredEnvelope?: (envelope: TEnvelope | null) => boolean | Promise<boolean>;
     }>,
 ): Promise<ReservedAccountScopedKvRowsMutationInTxResult> {
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    admission?.fence.assertOwner(tx, input.accountId);
+    const fence = admission?.fence ?? await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
     if (fence.status === "account_not_found") return { status: "account-not-found" };
     if (fence.status === "account_inconsistent") {
         return { status: "account-inconsistent", reason: fence.reason };
@@ -394,14 +413,14 @@ export async function mutateReservedAccountScopedKvRowsInTx(
     const mode = fence.account.currentness.encryptionMode;
 
     const mutations: UserKvMutation[] = [];
-    const domains = new Map<string, ReservedAccountScopedKvRowDomain<unknown>>();
+    const domains = new Map<string, ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>>();
     for (const candidate of input.mutations) {
         if (domains.has(candidate.physicalKey)) {
             throw new Error(`${candidate.domain.label} batch contains a duplicate physical key`);
         }
         domains.set(candidate.physicalKey, candidate.domain);
         const expectedRevision = normalizeExpectedRevision(candidate.expectedRevision, candidate.domain.label);
-        const envelope = candidate.envelope === null ? null : candidate.domain.parseCandidateEnvelope(candidate.envelope);
+        const envelope = admission || candidate.envelope === null ? candidate.envelope : candidate.domain.parseCandidateEnvelope(candidate.envelope);
         if (candidate.envelope !== null && envelope === null) return { status: "invalid-stored-content" };
         if (envelope !== null && !envelopeMatchesMode(envelope, mode, candidate.domain)) {
             return { status: "account-mode-mismatch" };
@@ -422,16 +441,20 @@ export async function mutateReservedAccountScopedKvRowsInTx(
             tx,
             { uid: input.accountId },
             mutations,
-            (mutation, existing) => {
-                if (existing === null || existing.value === null) return;
+            async (mutation, existing) => {
+                const value = existing?.value ?? null;
+                if (value === null && !admission?.validateStoredEnvelope) return;
                 const domain = domains.get(mutation.key);
                 if (!domain) throw new Error("Reserved Account row mutation is missing its domain");
-                const stored = decodeStoredEnvelope(existing.value, domain);
-                if (stored === null) {
+                const stored = value === null ? null : decodeStoredEnvelope(value, domain);
+                if (value !== null && stored === null) {
                     throw new ReservedAccountScopedKvRowError("invalid-stored-content");
                 }
-                if (!envelopeMatchesMode(stored, mode, domain)) {
+                if (stored !== null && !envelopeMatchesMode(stored, mode, domain)) {
                     throw new ReservedAccountScopedKvRowError("account-mode-mismatch");
+                }
+                if (admission?.validateStoredEnvelope && !(await admission.validateStoredEnvelope(stored))) {
+                    throw new ReservedAccountScopedKvRowError("invalid-stored-content");
                 }
             },
         );

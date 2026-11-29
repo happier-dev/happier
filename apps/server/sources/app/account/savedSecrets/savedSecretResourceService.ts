@@ -2313,7 +2313,7 @@ async function mutateSavedSecretCatalogsInTx(tx: Tx, input: Readonly<{
         revisions[key] = result.revision;
     };
     if (input.mutations.mcp) {
-        capture('mcp', await mutateMcpServerCatalogRowInTx(tx, { ...actor, ...input.mutations.mcp }));
+        capture('mcp', await mutateMcpServerCatalogRowInTx(tx, { ...actor, mutation: input.mutations.mcp }));
     }
     if (input.mutations.acp) {
         const mutation = input.mutations.acp;

@@ -1,9 +1,8 @@
 import {
     MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, McpServerCatalogContentV1Schema, StoredMcpServerCatalogContentV1Schema,
-    McpServerCatalogRowMutationV1Schema, listMcpServerCatalogSavedSecretRefsV1,
-    parseMcpServerCatalogMigrationContentV1,
+    listMcpServerCatalogSavedSecretRefsV1, isMcpServerCatalogStoredContentCompleteV1,
     assertMcpServerCatalogContentForModeV1, type StoredMcpServerCatalogContentV1,
-    type McpServerCatalogContentV1, type McpServerCatalogRowMutationResponseV1,
+    type McpServerCatalogContentV1, type McpServerCatalogRowMutationV1, type McpServerCatalogRowMutationResponseV1,
 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { isDeepStrictEqual } from 'node:util';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
@@ -51,52 +50,62 @@ export async function readMcpServerCatalogRowInSnapshot(tx: Tx, input: Readonly<
         : result;
 }
 
-/** First admission captures Settings; subsequent mutations use only this row's CAS. */
+const invalidMcpCatalogReference = Symbol('invalid MCP catalog reference');
+
+/** HTTP and SavedSecret composition both pass the parsed mutation from the canonical schema. */
 export async function mutateMcpServerCatalogRowInTx(tx: Tx, input: Readonly<{
-    accountId: string; expectedRevision: number | 'absent'; content: McpServerCatalogContentV1 | null;
-    sourceSettingsVersion?: number; referencedSavedSecretIds?: readonly string[];
-    savedSecretRevisions?: readonly Readonly<{ resourceId: string; expectedRevision: number }>[];
+    accountId: string;
+    mutation: McpServerCatalogRowMutationV1;
     authentication?: TeamOperationAuthenticationContext;
 }>): Promise<Exclude<McpServerCatalogRowMutationResponseV1, { status: 'updated' }>
     | Extract<ReservedAccountScopedKvRowMutationInTxResult, { status: 'updated' }>> {
-    const mutation = McpServerCatalogRowMutationV1Schema.parse({
-        expectedRevision: input.expectedRevision, content: input.content,
-        sourceSettingsVersion: input.sourceSettingsVersion,
-        referencedSavedSecretIds: input.referencedSavedSecretIds,
-        savedSecretRevisions: input.savedSecretRevisions,
-    });
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
+    const { accountId, mutation } = input;
+    const initializing = mutation.expectedRevision === 'absent';
+    const fence = initializing
+        ? await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content', { includeSettingsVersion: true })
+        : await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
-    if (mutation.content !== null) {
-        try { assertMcpServerCatalogContentForModeV1(mutation.content, fence.account.currentness.encryptionMode); }
-        catch { return { status: 'account-mode-mismatch' }; }
+    if (initializing) {
+        // Initial admission reports a mode refusal before comparing Settings.
+        if (mutation.content !== null) {
+            try { assertMcpServerCatalogContentForModeV1(mutation.content, fence.account.currentness.encryptionMode); }
+            catch { return { status: 'account-mode-mismatch' }; }
+        }
+        if (!('settingsVersion' in fence.account) || typeof fence.account.settingsVersion !== 'number') {
+            throw new Error('MCP catalog initialization requires fenced Settings currentness');
+        }
+        if (fence.account.settingsVersion !== mutation.sourceSettingsVersion) {
+            return { status: 'settings-conflict', revision: fence.account.settingsVersion };
+        }
+        validateAccountSettingsVersionAtPublicationInTx(tx, { accountId, expectedVersion: mutation.sourceSettingsVersion });
     }
-    if (mutation.expectedRevision === 'absent' && fence.account.settingsVersion !== mutation.sourceSettingsVersion) {
-        return { status: 'settings-conflict', revision: fence.account.settingsVersion };
+
+    try {
+        return await mutateReservedAccountScopedKvRowInTx(tx, { accountId,
+            physicalKey: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, expectedRevision: mutation.expectedRevision,
+            envelope: mutation.content, domain: mcpServerCatalogRowDomain,
+            admission: {
+                fence,
+                async validateStoredEnvelope(stored) {
+                    if (stored !== null && !isMcpServerCatalogStoredContentCompleteV1(stored)) return false;
+                    const references = mutation.content?.t === 'plain'
+                        ? [...new Set(listMcpServerCatalogSavedSecretRefsV1(mutation.content.v).map(reference => reference.secretId))]
+                        : mutation.referencedSavedSecretIds;
+                    if (mutation.content?.t === 'plain' && !isDeepStrictEqual([...references].sort(), [...new Set(mutation.referencedSavedSecretIds)].sort())) {
+                        throw invalidMcpCatalogReference;
+                    }
+                    if (!(await validateSavedSecretResourceReferencesInTx(tx, {
+                        accountId, authentication: input.authentication, references, allowPersonal: true,
+                        savedSecretRevisions: mutation.savedSecretRevisions,
+                    }))) throw invalidMcpCatalogReference;
+                    return true;
+                },
+            },
+            markChanged: ({ tx: changeTx, revision }) => markMcpServerCatalogRowChangedInTx(changeTx, { accountId, revision }),
+        });
+    } catch (error) {
+        if (error === invalidMcpCatalogReference) return { status: 'invalid-reference' };
+        throw error;
     }
-    if (mutation.expectedRevision === 'absent' && mutation.sourceSettingsVersion !== undefined) {
-        validateAccountSettingsVersionAtPublicationInTx(tx, { accountId: input.accountId, expectedVersion: mutation.sourceSettingsVersion });
-    }
-    const current = await readMcpServerCatalogRowInTx(tx, { accountId: input.accountId });
-    if (current.status === 'present' && !parseMcpServerCatalogMigrationContentV1(current.content)) {
-        return { status: 'invalid-stored-content' };
-    }
-    if (current.status !== 'present' && current.status !== 'absent' && current.status !== 'deleted') return current;
-    const references = mutation.content?.t === 'plain'
-        ? [...new Set(listMcpServerCatalogSavedSecretRefsV1(mutation.content.v).map(reference => reference.secretId))]
-        : mutation.referencedSavedSecretIds;
-    if (mutation.content?.t === 'plain' && !isDeepStrictEqual([...references].sort(), [...new Set(mutation.referencedSavedSecretIds)].sort())) {
-        return { status: 'invalid-reference' };
-    }
-    if (!(await validateSavedSecretResourceReferencesInTx(tx, {
-        accountId: input.accountId, authentication: input.authentication, references,
-        allowPersonal: true,
-        savedSecretRevisions: mutation.savedSecretRevisions,
-    }))) return { status: 'invalid-reference' };
-    return mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
-        physicalKey: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, expectedRevision: mutation.expectedRevision,
-        envelope: mutation.content, domain: mcpServerCatalogRowDomain,
-        markChanged: ({ tx: changeTx, revision }) => markMcpServerCatalogRowChangedInTx(changeTx, { accountId: input.accountId, revision }),
-    });
 }

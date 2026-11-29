@@ -44,6 +44,7 @@ import { prepareAcpCatalogTransferV2 } from '@happier-dev/protocol/acp/catalog/t
 import { KIRO_ACP_STDERR_RULES } from '@happier-dev/plugins-kiro/agent/acp/transport';
 import { mutateRemoteHostCatalogRowInTx } from '@/app/account/remoteHosts/remoteHostRows';
 import { sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/app/account/mcp/serverRows';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -384,8 +385,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             servers: [{ id: 'personal', name: 'personal', transport: 'stdio', stdio: { command: 'server', args: [] },
                 env: { TOKEN: { t: 'savedSecret', secretId: 'personal-key' } }, createdAt: 1, updatedAt: 1 }], bindings: [],
         } });
-        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, expectedRevision: 'absent',
-            sourceSettingsVersion: 0, content: personalContent, referencedSavedSecretIds: ['personal-key'] })))
+        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, mutation: McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: 'absent',
+            sourceSettingsVersion: 0, content: personalContent, referencedSavedSecretIds: ['personal-key'] }) })))
             .toMatchObject({ status: 'updated', revision: 0 });
         expect(await inTx(tx => readMcpServerCatalogRowInTx(tx, { accountId: owner.id })))
             .toMatchObject({ status: 'present', revision: 0, content: personalContent });
@@ -404,9 +405,9 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 env: { TOKEN: { t: 'savedSecret' as const, secretId: ownedRef } },
             })),
         } });
-        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, expectedRevision: 0,
+        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, mutation: McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: 0,
             content, referencedSavedSecretIds: [ownedRef],
-            savedSecretRevisions: [{ resourceId: resource.value.resourceId, expectedRevision: resource.value.revision }] })))
+            savedSecretRevisions: [{ resourceId: resource.value.resourceId, expectedRevision: resource.value.revision }] }) })))
             .toMatchObject({ status: 'updated', revision: 1 });
         expect(await inTx(tx => readMcpServerCatalogRowInTx(tx, { accountId: owner.id })))
             .toMatchObject({ status: 'present', revision: 1, content });
@@ -415,9 +416,9 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const shared = { ...content, v: { ...content.v, servers: content.v.servers.map(server => ({ ...server,
             env: { TOKEN: { t: 'savedSecret' as const, secretId: sharedRef } },
         })) } };
-        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, expectedRevision: 1,
+        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, mutation: McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: 1,
             content: shared, referencedSavedSecretIds: [sharedRef],
-            savedSecretRevisions: [{ resourceId: 'missing-shared', expectedRevision: 1 }] })))
+            savedSecretRevisions: [{ resourceId: 'missing-shared', expectedRevision: 1 }] }) })))
             .toEqual({ status: 'invalid-reference' });
         expect(await inTx(tx => readMcpServerCatalogRowInTx(tx, { accountId: owner.id })))
             .toMatchObject({ status: 'present', revision: 1, content });

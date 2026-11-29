@@ -33,14 +33,16 @@ type FencedAccountCurrentness = Readonly<{
     currentness: Readonly<AccountEncryptionCurrentness>;
 }>;
 
-export type AccountEncryptionTransitionFenceResult = AccountEncryptionTransitionFenceFailure
-    | Readonly<{ status: "ready"; account: FencedAccountCurrentness }>;
-
+export type ReadyAccountEncryptionTransitionFence = Readonly<{
+    status: "ready";
+    account: FencedAccountCurrentness;
+    assertOwner(tx: Tx, accountId: string): void;
+}>;
+export type AccountEncryptionTransitionFenceResult = AccountEncryptionTransitionFenceFailure | ReadyAccountEncryptionTransitionFence;
+type AccountEncryptionTransitionFenceWithSettingsVersionResult = AccountEncryptionTransitionFenceFailure
+    | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settingsVersion: number }> }>);
 export type AccountEncryptionTransitionFenceWithSettingsResult = AccountEncryptionTransitionFenceFailure
-    | Readonly<{
-        status: "ready";
-        account: FencedAccountCurrentness & Readonly<{ settings: string | null; settingsVersion: number }>;
-    }>;
+    | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settings: string | null; settingsVersion: number }> }>);
 
 export function acquireAccountEncryptionTransitionFenceInTx(
     tx: Tx,
@@ -52,13 +54,19 @@ export function acquireAccountEncryptionTransitionFenceInTx(
     tx: Tx,
     accountId: string,
     intent: AccountAdmissionIntent,
+    options: Readonly<{ includeSettingsVersion: true }>,
+): Promise<AccountEncryptionTransitionFenceWithSettingsVersionResult>;
+export function acquireAccountEncryptionTransitionFenceInTx(
+    tx: Tx,
+    accountId: string,
+    intent: AccountAdmissionIntent,
     options?: Readonly<{ includeSettings: false }>,
 ): Promise<AccountEncryptionTransitionFenceResult>;
 export async function acquireAccountEncryptionTransitionFenceInTx(
     tx: Tx,
     accountId: string,
     intent: AccountAdmissionIntent,
-    options?: Readonly<{ includeSettings: boolean }>,
+    options?: Readonly<{ includeSettings?: boolean; includeSettingsVersion?: boolean }>,
 ): Promise<AccountEncryptionTransitionFenceResult | AccountEncryptionTransitionFenceWithSettingsResult> {
     try {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, intent);
@@ -73,7 +81,9 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
     } as const;
     const account = options?.includeSettings
         ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settings: true, settingsVersion: true } })
-        : await tx.account.findUnique({ where: { id: accountId }, select: currentnessSelect });
+        : options?.includeSettingsVersion
+            ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settingsVersion: true } })
+            : await tx.account.findUnique({ where: { id: accountId }, select: currentnessSelect });
     if (!account) {
         return { status: "account_not_found" };
     }
@@ -88,11 +98,17 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
 
     return {
         status: "ready",
+        assertOwner(ownerTx, ownerAccountId) {
+            if (ownerTx !== tx || ownerAccountId !== accountId) {
+                throw new Error("Account encryption transition fence belongs to another transaction or Account");
+            }
+        },
         account: {
             version: account.seq,
             publicKey: account.publicKey,
             ...deriveAccountEncryptionMigrationKeyFingerprints(account),
-            ...("settings" in account ? { settings: account.settings, settingsVersion: account.settingsVersion } : {}),
+            ...("settings" in account ? { settings: account.settings } : {}),
+            ...("settingsVersion" in account ? { settingsVersion: account.settingsVersion } : {}),
             currentness: currentness.currentness,
         },
     };

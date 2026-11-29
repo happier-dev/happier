@@ -11,6 +11,10 @@ import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryptio
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { McpServerCatalogContentV1Schema, McpServerCatalogRowMutationV1Schema,
+    StoredMcpServerCatalogContentV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+
 const route = '/v1/account/entity-rows/mcp';
 const catalog = { t: 'plain' as const, v: { v: 1 as const, servers: [], bindings: [] } };
 
@@ -71,6 +75,47 @@ describe('MCP catalog Account row (SQLite)', () => {
         });
     });
 
+    it('admits an existing catalog update with one fence and one read of each row owner', async () => {
+        const { registerMcpServerCatalogRoutes } = await import('./registerMcpServerCatalogRoutes');
+        const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 3 } });
+        await db.userKVStore.create({ data: { accountId: account.id, key: '@happier/account/mcp/v1/catalog', version: 4,
+            value: new TextEncoder().encode(JSON.stringify(catalog)) } });
+        const cost = { fences: 0, accountModeReads: 0, settingsBlobReads: 0, catalogReads: 0,
+            ingressParses: 0, repeatedMutationParses: 0, repeatedCandidateParses: 0, storedParses: 0 };
+
+        await withAuthenticatedTestApp(app => registerMcpServerCatalogRoutes(app as unknown as Fastify), async app => {
+            const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (action === 'executeRaw' && JSON.stringify(args).includes('settingsVersion')) cost.fences++;
+                if (model === 'Account' && action === 'findUnique' && typeof args === 'object' && args !== null
+                    && 'select' in args && typeof args.select === 'object' && args.select !== null) {
+                    if ('encryptionMode' in args.select) cost.accountModeReads++;
+                    if ('settings' in args.select) cost.settingsBlobReads++;
+                }
+                if (model === 'UserKVStore' && (action === 'findUnique' || action === 'findMany')) cost.catalogReads++;
+            } });
+            const ingress = vi.spyOn(McpServerCatalogRowMutationV1Schema, 'safeParse');
+            const mutation = vi.spyOn(McpServerCatalogRowMutationV1Schema, 'parse');
+            const candidate = vi.spyOn(McpServerCatalogContentV1Schema, 'safeParse');
+            const stored = vi.spyOn(StoredMcpServerCatalogContentV1Schema, 'safeParse');
+            try {
+                const response = await app.inject({ method: 'POST', url: route, headers: { 'x-test-user-id': account.id },
+                    payload: { expectedRevision: 4, content: catalog } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ status: 'updated', revision: 5 });
+                cost.ingressParses = ingress.mock.calls.length;
+                cost.repeatedMutationParses = mutation.mock.calls.length;
+                cost.repeatedCandidateParses = candidate.mock.calls.length;
+                cost.storedParses = stored.mock.calls.length;
+            } finally {
+                stop();
+                for (const spy of [ingress, mutation, candidate, stored]) spy.mockRestore();
+            }
+        });
+
+        expect(cost).toEqual({ fences: 1, accountModeReads: 1, settingsBlobReads: 0, catalogReads: 1,
+            ingressParses: 1, repeatedMutationParses: 0, repeatedCandidateParses: 0, storedParses: 1 });
+    });
+
     it('refuses an encrypted envelope in Plain mode before mutation or disclosure', async () => {
         const { registerMcpServerCatalogRoutes } = await import('./registerMcpServerCatalogRoutes');
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -107,12 +152,12 @@ describe('MCP catalog Account row (SQLite)', () => {
         const write = (expectedVersion: number, settings: Record<string, unknown>) => inTx(tx => writeAccountSettingsInTx({
             tx, accountId: account.id, expectedVersion, next: { kind: 'v2', content: { t: 'plain', v: settings } },
         }));
-        expect(await write(0, { mcpServersSettingsV1: source })).toEqual({ status: 'success', version: 1 });
+        expect(await write(0, { mcpServersSettingsV1: source })).toMatchObject({ status: 'success', version: 1 });
         await db.userKVStore.create({ data: { accountId: account.id, key: '@happier/account/mcp/v1/catalog',
             version: 1, value: null } });
         expect(await write(1, { mcpServersSettingsV1: source, unrelatedPreference: true }))
-            .toEqual({ status: 'success', version: 2 });
-        expect(await write(2, { unrelatedPreference: false })).toEqual({ status: 'success', version: 3 });
+            .toMatchObject({ status: 'success', version: 2 });
+        expect(await write(2, { unrelatedPreference: false })).toMatchObject({ status: 'success', version: 3 });
         expect(await write(3, { mcpServersSettingsV1: source })).toEqual({ status: 'invalid_content' });
     });
 

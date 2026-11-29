@@ -28,7 +28,7 @@ export function registerMcpServerCatalogRoutes(app: Fastify): void {
             response: { 200: asServerProtocolZod(McpServerCatalogRowMutationResponseV1Schema) } },
     }, async (request, reply) => {
         try { return reply.send(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, {
-            accountId: request.userId, ...request.body, authentication: readTeamOperationAuthenticationFromRequest(request),
+            accountId: request.userId, mutation: request.body, authentication: readTeamOperationAuthenticationFromRequest(request),
         }), {
             /* The domain takes the Account transition fence before its reads.
              * ReadCommitted sees the winning Account after a publication-lock wait;
