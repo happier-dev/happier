@@ -29,10 +29,9 @@ import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
 import { useWorkflowReferenceTitles } from '../presentation/workflowReferenceOptions';
-import { useWorkflowTriggerSetsById } from '../triggers/useWorkflowTriggerSets';
+import { useWorkflowInlineLabelsById } from '../triggers/useWorkflowTriggerSets';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
 import { resolveEditedByLabel } from '../run/workflowEditedBy';
-import { describeAccountWorkflowLibraryRecord } from './workflowLibraryCollection';
 import { useWorkflowRunWindow } from './workflowLibraryReads';
 import { useWorkflowProjectGroupDisplay } from './workflowLibraryProjectGroups';
 import { readCollectionPluginDetails, useCollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
@@ -77,17 +76,15 @@ export function useWorkflowRunCollection(focused: boolean) {
     const savedDefinitionIds = React.useMemo(() => runs.rows.flatMap(({ summary }) =>
         summary?.sourceArtifactId ? [summary.sourceArtifactId] : []), [runs.rows]);
     const savedWorkflowTitle = useWorkflowReferenceTitles(savedDefinitionIds, focused, runs.accountLifetime);
-    // An inline Workflow's name comes from its own exact read, not the Account's whole inline inventory (HUNT3-1125).
+    // Inline names use the selected Automation summaries for this Run window.
     const inlineWorkflowIds = React.useMemo(() => runs.rows.flatMap(({ summary, automation }) => {
         if (summary?.sourceArtifactId) return [];
         const automationId = summary?.origin.kind === 'automation' ? summary.origin.automationId : automation?.automationId;
         return automationId ? [automationId] : [];
     }), [runs.rows]);
-    const inlineSets = useWorkflowTriggerSetsById(inlineWorkflowIds, { demanded: focused });
-    const inlineWorkflowTitles = React.useMemo(() => new Map([...inlineSets].map(([automationId, set]) => {
-        const record = set === null ? null : describeAccountWorkflowLibraryRecord(set);
-        return [automationId, record === null || record.sourceGone ? null : record.name] as const;
-    })), [language, inlineSets]);
+    const inlineWorkflowTitles = useWorkflowInlineLabelsById(inlineWorkflowIds, {
+        demanded: focused, accountLifetime: runs.accountLifetime,
+    });
     const sources = React.useMemo(() => focused ? runs.rows.flatMap(({ summary }) => [
         summary?.sourceSavedBy,
         summary?.startedBy === 'user' ? { kind: 'person' as const, accountId: summary.ownerAccountId } : null,

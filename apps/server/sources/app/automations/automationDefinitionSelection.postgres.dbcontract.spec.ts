@@ -527,6 +527,29 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Automation defi
         expect(unknown.automations.map(row => row.id)).toEqual([unknownId]);
     });
 
+    it('reads one exact Automation summary page and omits deleted and other-Account IDs', async () => {
+        const excluded = await db.automation.findMany({
+            where: { workflowDefinitionId: definitionIds[0]!, OR: [{ accountId: otherAccountId }, { deletedAt: { not: null } }] },
+            select: { id: true },
+        });
+        expect(excluded).toHaveLength(2);
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        await app.ready();
+        try {
+            const query = (automationIds: string[]) => app.inject({ method: 'POST', url: '/v3/automations/query',
+                headers: { 'x-test-user-id': accountId }, payload: { automationIds } });
+            const response = await query([...selectedIds, selectedIds[0]!, ...excluded.map(row => row.id), randomUUID()]);
+            expect(response.statusCode, response.body).toBe(200);
+            const page = AutomationDefinitionListResponseSchema.parse(response.json());
+            expect(page.automations.map(row => row.id).sort()).toEqual([...selectedIds].sort());
+            expect(page.automations.map(row => row.name)).toEqual(['Definition selection fixture', 'Definition selection fixture']);
+            expect(page.nextCursor).toBeNull();
+            const empty = await query([]);
+            expect(AutomationDefinitionListResponseSchema.parse(empty.json())).toEqual({ automations: [], nextCursor: null });
+        } finally { await app.close(); }
+    });
+
     it("carries set demand through the body-bearing HTTP read without dropping its filter", async () => {
         const app = createAuthenticatedTestApp();
         registerAutomationV3Routes(app);

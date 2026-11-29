@@ -154,8 +154,8 @@ describe('deployment actor display through the existing scoped owners', () => {
                 target: { kind: 'contributedAction', action: { pluginId: 'com.example.deploy', localId: 'publish' } },
             },
         });
-        const definitionRoute = `/v3/automations/${automationId}`;
-        homes.answer(scope.serverId, definitionRoute, { body: definition });
+        const definitionRoute = '/v3/automations/query';
+        homes.answer(scope.serverId, `POST ${definitionRoute}`, { body: { automations: [definition], nextCursor: null } });
         storage.getState().upsertAutomation(createAutomationDefinitionFromDetail(definition));
         const actors: readonly ActionActorV1[] = ['action-one', 'action-two'].map(runId => ({ actorKind: 'workflow', runId, automationId }));
         const automationRuns = ['action-one', 'action-two'].map(id => createAutomationRunFixture({ id, automationId }));
@@ -164,7 +164,10 @@ describe('deployment actor display through the existing scoped owners', () => {
         await vi.waitFor(() => expect(hook.getCurrent().map(actor => actor.displayName)).toEqual(['Publish nightly preview', 'Publish nightly preview']));
         expect(automationRuns.map(run => storage.getState().workflowRunsById[workflowRunStoreKey(run.id, scope)]?.automation)).toEqual(automationRuns);
         expect(homes.requestsFor(definitionRoute).map(request => request.serverId)).toEqual([scope.serverId]);
-        expect(homes.requestsFor('/v3/automations')).toHaveLength(0);
+        expect(homes.requestsFor(definitionRoute).map(request => request.input)).toEqual([
+            expect.objectContaining({ automationIds: [automationId] }),
+        ]);
+        expect(homes.requestsFor(`/v3/automations/${automationId}`)).toHaveLength(0);
         await hook.rerender({ active: false });
         await act(async () => {
             const otherServerId = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-deployment-actors.test', accountId: 'other-viewer' });

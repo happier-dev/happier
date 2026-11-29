@@ -1263,7 +1263,7 @@ describe('WorkflowsColumn', () => {
 
     // HUNT3-1125 pattern B: an inline Workflow's Run reads that Workflow's name by exact id, never the inline page.
     it.each(['scope', 'unshown edit', 'shown edit', 'wide open', 'wide reconnect', 'reopen settled', 'latest answer', 'demand ended', 'retained hide', 'unmounted', 'last tab close'] as const)(
-        'reads 15 inline Workflow names by exact ID and handles %s', async scenario => {
+        'batches 15 inline Workflow names by exact ID and handles %s', async scenario => {
         const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
         const { publishHomeAccountChangeForRouting, publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -1292,24 +1292,29 @@ describe('WorkflowsColumn', () => {
                 triggerDefinitionEnvelope: null, nextRunAt: null,
                 schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } }],
         }));
-        const automationRequests: string[] = [];
+        const automationRequests: string[][] = [];
         let deferEdited = false;
         const edits: Array<{ answer: ReturnType<typeof createDeferred<Response>>; signal: AbortSignal | null | undefined }> = [];
+        const summaryPage = (rows: typeof details) => Response.json({
+            automations: rows.map(({ executionRecipe: _recipe, triggers, ...summary }) => ({
+                ...summary, triggers: triggers.map(({ triggerDefinitionEnvelope: _envelope, ...trigger }) => trigger),
+            })), nextCursor: null,
+        });
         automationDefinitionResponse = async (url, init) => {
-            automationRequests.push(`${init?.method ?? 'GET'} ${url.pathname}`);
-            // The inline page holds the two newest; the older Charlie is only on the next page.
             if (url.pathname === '/v3/automations/query' && init?.method === 'POST') {
-                const older = (JSON.parse(String(init.body)) as { cursor?: string }).cursor === 'older-inline';
-                return Response.json(older ? { automations: details.slice(2), nextCursor: null }
-                    : { automations: details.slice(0, 2), nextCursor: 'older-inline' });
+                const query = JSON.parse(String(init.body)) as { automationIds?: string[]; details?: boolean };
+                expect(query.details).toBeUndefined();
+                const ids = query.automationIds ?? [];
+                automationRequests.push([...ids].sort());
+                if (deferEdited && ids.includes(editedId)) {
+                    const answer = createDeferred<Response>();
+                    edits.push({ answer, signal: init.signal });
+                    return answer.promise;
+                }
+                return summaryPage(details.filter(row => ids.includes(row.id)));
             }
             const detail = details.find(candidate => url.pathname === `/v3/automations/${candidate.id}`);
-            if (deferEdited && detail?.id === editedId) {
-                // Allow a reply from the HTTP boundary even after the caller has withdrawn demand.
-                const answer = createDeferred<Response>();
-                edits.push({ answer, signal: init?.signal });
-                return answer.promise;
-            }
+            if (detail) automationRequests.push([`GET ${url.pathname}`]);
             return detail ? Response.json(detail) : undefined;
         };
         const runRows = named.map(([automationId]) => ({ ...waiting, id: `run-${automationId}`, sourceArtifactId: null,
@@ -1362,7 +1367,7 @@ describe('WorkflowsColumn', () => {
             };
         })() : null;
         const screen = await renderScreen(workspace ? workspace.render() : renderRuns(true), { wrapper: TestAuth });
-        const shownReads = named.map(([id]) => `GET /v3/automations/${id}`).sort();
+        const shownReads = [named.map(([id]) => id).sort()];
         const publish = async (id: string) => {
             await act(async () => {
                 const event = publishHomeAccountChangeForRouting(boundary!.serverId, [id],
@@ -1430,43 +1435,43 @@ describe('WorkflowsColumn', () => {
                     publishHomeAccountChangeForRouting(boundary!.serverId, undefined, { source: 'connected', changesCatchUp: true });
                 });
                 await flushHookEffects({ frames: 2 });
-                expect(automationRequests.slice(before).sort()).toEqual(shownReads);
+                expect(automationRequests.slice(before)).toEqual(shownReads);
                 return;
             }
-            expect([...automationRequests].sort()).toEqual(shownReads);
+            expect(automationRequests).toEqual(shownReads);
 
             if (scenario === 'wide open') return;
             if (scenario === 'reopen settled') {
                 await screen.update(renderRuns(false));
                 await screen.update(renderRuns(true));
                 await vi.waitFor(() => expect(screen.getTextContent()).toContain('Digest 14'));
-                expect([...automationRequests].sort()).toEqual(shownReads);
+                expect(automationRequests).toEqual(shownReads);
                 return;
             }
             if (scenario === 'unshown edit' || scenario === 'shown edit') {
                 if (scenario === 'shown edit') details[0] = { ...details[0]!, name: 'A renamed digest' };
                 await publishEdit(scenario === 'unshown edit' ? 'unshown-automation' : editedId);
                 await flushHookEffects({ frames: 2 });
-                expect(automationRequests.slice(15)).toEqual(scenario === 'unshown edit' ? [] : [shownReads[0]]);
+                expect(automationRequests.slice(1)).toEqual(scenario === 'unshown edit' ? [] : [[editedId]]);
                 if (scenario === 'shown edit') expect(screen.getTextContent()).toContain('A renamed digest');
                 return;
             }
 
             if (scenario === 'scope') {
                 await publish('unshown-automation');
-                expect(automationRequests.slice(15)).toEqual([]);
+                expect(automationRequests.slice(1)).toEqual([]);
                 await publish(editedId);
-                await vi.waitFor(() => expect(automationRequests.slice(15)).toEqual([shownReads[0]]));
+                await vi.waitFor(() => expect(automationRequests.slice(1)).toEqual([[editedId]]));
                 // A mixed wake supplies raw ids but cannot narrow the trigger scope.
                 await act(async () => {
                     publishHomeAccountChangeForRouting(boundary!.serverId, ['unshown-automation', 'share'],
                         { source: 'socket', changeKinds: ['automation', 'share'] });
                 });
-                await vi.waitFor(() => expect(automationRequests.slice(16).sort()).toEqual(shownReads));
+                await vi.waitFor(() => expect(automationRequests.slice(2)).toEqual(shownReads));
                 await act(async () => {
                     publishHomeAccountChangeForRouting(boundary!.serverId, undefined, { source: 'connected', changesCatchUp: true });
                 });
-                await vi.waitFor(() => expect(automationRequests.slice(31).sort()).toEqual(shownReads));
+                await vi.waitFor(() => expect(automationRequests.slice(3)).toEqual(shownReads));
                 return;
             }
 
@@ -1476,9 +1481,9 @@ describe('WorkflowsColumn', () => {
             if (scenario === 'latest answer') {
                 await publish(editedId);
                 await vi.waitFor(() => expect(edits).toHaveLength(2));
-                await act(async () => edits[1]!.answer.resolve(Response.json({ ...details[0], name: 'A newest digest' })));
+                await act(async () => edits[1]!.answer.resolve(summaryPage([{ ...details[0]!, name: 'A newest digest' }])));
                 await vi.waitFor(() => expect(screen.getTextContent()).toContain('A newest digest'));
-                await act(async () => edits[0]!.answer.resolve(Response.json({ ...details[0], name: 'A outdated digest' })));
+                await act(async () => edits[0]!.answer.resolve(summaryPage([{ ...details[0]!, name: 'A outdated digest' }])));
                 expect(screen.getTextContent()).toContain('A newest digest');
                 expect(screen.getTextContent()).not.toContain('A outdated digest');
             } else {
@@ -1492,7 +1497,7 @@ describe('WorkflowsColumn', () => {
                     workspace.close();
                     await screen.update(workspace.render());
                     expect(routeState.pathname).toBe('/');
-                    expect(automationRequests.slice(15)).toEqual([shownReads[0]]);
+                    expect(automationRequests.slice(1)).toEqual([[editedId]]);
                     expect(onAbort).toHaveBeenCalledTimes(1);
                 } else {
                     await screen.update(renderRuns(false));
@@ -1501,7 +1506,7 @@ describe('WorkflowsColumn', () => {
             }
         } finally {
             if (mounted) await screen.unmount();
-            for (const { answer } of edits) answer.resolve(Response.json(details[0]));
+            for (const { answer } of edits) answer.resolve(summaryPage(details.slice(0, 1)));
         }
     });
 

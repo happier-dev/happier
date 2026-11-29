@@ -467,6 +467,7 @@ async function renderRunScreen(overrides: Readonly<{
     usage?: Readonly<{ inputTokens?: number; outputTokens?: number; costUsd?: number }>;
     finalOutputInvocationId?: string;
     historyNextCursor?: string;
+    historyContinuation?: () => Promise<ReturnType<typeof invocationPage> & Readonly<{ invocationDetails: readonly WorkflowInvocationGetResultV1['invocation'][] }>>;
     attentionInvocations?: readonly unknown[];
     attentionNextCursor?: string;
     acceptedContext?: unknown;
@@ -523,7 +524,7 @@ async function renderRunScreen(overrides: Readonly<{
                 invocationDetails: overrides.memberInvocationDetails ?? [],
             } : input.lifecycles?.length === 1 && input.lifecycles[0] === 'failed'
                 ? invocationPage(overrides.failedInvocation === undefined ? [] : [overrides.failedInvocation])
-                : {
+                : input.cursor && overrides.historyContinuation ? overrides.historyContinuation() : {
                     ...invocationPage(input.cursor === undefined
                         ? input.lifecycles === undefined ? invocations : overrides.attentionInvocations ?? invocations
                         : []),
@@ -1432,6 +1433,58 @@ describe('WorkflowRunScreen', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('opens a complete terminal history with one snapshot and one progress page', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333' });
+        const index = createWorkflowInvocationIndexFixture({ runId: run.id, parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+        const invocation = { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: index.attempt,
+            logicalInvocationRecordId: index.id, invocationPath: { blockId: 'analyze', scope: [] }, result: 'Ready',
+        }) };
+        detailActions.getInvocation.mockResolvedValue({ invocation });
+        keyInvocationReads([root, index]);
+        await renderRunScreen({ run, invocations: [root, index], invocationDetails: [invocation],
+            result: 'Ready', finalOutputInvocationId: index.id });
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(index.id));
+        await act(async () => {});
+        expect(detailActions.getRun).toHaveBeenCalledTimes(1);
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent === true)
+            .map(([input]) => input.lifecycles ?? null)).toEqual([null]);
+    });
+    it('paints a terminal Run before the Usage continuation and totals both pages once', async () => {
+        Object.assign(platformViewport, { width: 390, height: 900 });
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
+        const tail = createDeferred<void>();
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333' });
+        const execution = (id: string, sequence: string, tokens: number) => {
+            const index = createWorkflowInvocationIndexFixture({ id, runId: run.id, parentRecordId: root.id, sequence, lifecycle: 'completed' });
+            return { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: index.attempt,
+                logicalInvocationRecordId: id, invocationPath: { blockId: 'analyze', scope: [] },
+                execution: { kind: 'detached_run', runId: 'usage-execution', localInputId: id, runtimeSelection: {} },
+                usage: { inputTokens: tokens, outputTokens: 0 },
+            }) };
+        };
+        const first = execution('88888888-8888-4888-8888-888888888888', '1', 100);
+        const second = execution('99999999-9999-4999-8999-999999999999', '2', 50);
+        await renderRunScreen({ run, invocations: [root, first.index], invocationDetails: [first],
+            attentionInvocations: [], historyNextCursor: 'usage-tail', historyContinuation: async () => {
+                await tail.promise;
+                return { ...invocationPage([second.index]), invocationDetails: [second] };
+            } });
+        try {
+            await vi.waitFor(() => expect(detailActions.listInvocations.mock.calls.some(([input]) => input.cursor === 'usage-tail')).toBe(true));
+            expect(readContentProps()?.run.state).toBe('succeeded');
+            expect(readContentProps()?.usageLabel).toBeNull();
+        } finally {
+            await act(async () => tail.resolve());
+        }
+        await vi.waitFor(() => expect(readContentProps()?.usageLabel).toContain('150'));
+        expect(detailActions.getRun).toHaveBeenCalledTimes(1);
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent === true && !input.lifecycles)
+            .map(([input]) => input.cursor ?? null)).toEqual([null, 'usage-tail']);
+    });
     it('publishes paged occurrence timing for unselected rows through the shared fact owner', async () => {
         // A phone does not automatically open the terminal Run's final/last step.
         Object.assign(platformViewport, { width: 390, height: 900 });
@@ -2430,6 +2483,7 @@ describe('WorkflowRunScreen', () => {
         const freshAttention = createDeferred<unknown>();
         let firstAttentionRead = true;
         await renderRunScreen({ run, wrap: element => {
+            storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
             detailActions.getRun.mockReturnValue(exactRead.promise);
             detailActions.listInvocations.mockImplementation(async (input: Readonly<{ cursor?: string; lifecycles?: readonly string[] }>) => {
                 if (input.cursor !== undefined) return { invocations: [], parentRevision: run.revision };
@@ -2448,7 +2502,6 @@ describe('WorkflowRunScreen', () => {
             exactRead.resolve({ run, definition: DEFINITION, authoredDefinition: DEFINITION,
                 acceptedContext: ACCEPTED_CONTEXT, checkpoint: null, callerAccess: { canEdit: true } });
         });
-        // The exact Action's usage read shares the in-flight history request.
         await vi.waitFor(() => expect(firstPages()).toEqual(['history', 'attention', 'attention']));
         expect(readContentProps()?.invocationsLoaded).toBe(false);
         expect(readContentProps()?.onLoadMoreAttention).toBeUndefined();

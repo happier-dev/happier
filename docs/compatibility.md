@@ -12145,6 +12145,14 @@ readers reject the selectors. No persistence, epoch, capability or adapter is
 added. The inspected `../0.2` frontier
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has neither affected protocol module.
 
+Unreleased 0.3 Runs and Deployment views can select exact Automation names
+with optional `automationIds` on `POST /v3/automations/query`. This selection uses
+the existing Account-visible summary response and definition page size. The
+unfiltered and private-detail requests retain their existing shapes. The new
+selection requires matching 0.3 UI, Protocol and server source because earlier
+strict development servers reject the added field. The inspected `../0.2`
+frontier `804d2c9f021` has no V3 definition-list route.
+
 Unreleased 0.3 `automation.event.sources.list` adds optional closed `source`
 selection (`eventRef`, `sourceInstanceId`, `sourceContractVersion`). Admission
 queries only matching definitions from the existing adopted snapshot; omission

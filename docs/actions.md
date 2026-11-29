@@ -7108,6 +7108,14 @@ Private Session/provenance selectors are not accepted by this read. Open a selec
 Run with `workflow.run.get` for its authorized private content; retained membership
 already carries available immutable admitted trigger causes.
 
+The Runs collection resolves inline Workflow names through the existing Automation
+summary list, selecting IDs from the displayed Run window. Runs views on the same
+Home share held names. Run detail opens with `workflow.run.get` and `includeUsage: false`.
+Usage totals appear when the opened Run history has been summarized. A complete
+history page at the current Run revision also supplies Attention and the selected
+invocation's progress on terminal Runs. A failed step outside that page can still
+be opened through its exact invocation read.
+
 The Events column and editor companion acquire one UI-local source per active
 Home Account. It observes existing Session, Machine and Run sync facts only while
 one host is open, records when listening began, and starts with a baseline rather

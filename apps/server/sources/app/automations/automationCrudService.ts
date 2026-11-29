@@ -4765,6 +4765,7 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     contextSubjects?: readonly AutomationSubjectV1[];
     limit?: number;
     cursor?: string | null;
+    automationIds?: readonly string[];
     workflowDefinitionId?: string;
     workflowDefinitionIds?: readonly string[];
     scopeSessionId?: string;
@@ -4825,6 +4826,7 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
         where: {
             accountId: params.accountId,
             ...listedAutomationVisibility,
+            ...(params.automationIds === undefined ? {} : { id: { in: [...new Set(params.automationIds)] } }),
             ...(params.workflowDefinitionId !== undefined ? { workflowDefinitionId: params.workflowDefinitionId } : {}),
             ...(params.workflowDefinitionIds !== undefined ? { workflowDefinitionId: { in: [...new Set(params.workflowDefinitionIds)] } } : {}),
             ...(params.scopeSessionId !== undefined ? { scopeSessionId: params.scopeSessionId } : {}),

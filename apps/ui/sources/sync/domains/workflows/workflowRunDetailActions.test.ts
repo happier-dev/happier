@@ -84,6 +84,13 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
             { operation: 'get', runId: run.id },
             expect.objectContaining({ operation: 'invocations.list', runId: run.id, progressEnvelopes: true }),
         ]));
+
+        const withoutUsage = await actions.getRun(run.id, undefined, { includeUsage: false });
+        expect(withoutUsage.run).toMatchObject(run);
+        expect(withoutUsage.usage).toBeUndefined();
+        expect(home.requestsFor(route).slice(inputs.length).map(request => request.input)).toEqual([
+            { operation: 'get', runId: run.id },
+        ]);
     });
 
     it('asks the server index for actionable invocations without paging full detail history', async () => {

@@ -239,4 +239,4 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         retryable: unavailableAccount === undefined || unavailableAccount.retry !== undefined, acknowledge };
 }
 
-export { useWorkflowTriggerSetsById } from './useWorkflowTriggerSetsById';
+export { useWorkflowInlineLabelsById } from './useWorkflowTriggerSetsById';

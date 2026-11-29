@@ -743,6 +743,58 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type WorkflowProgressEnvelopeV1 = z.infer<typeof WorkflowProgressEnvelopeV1Schema>;
 
+/** One Run's aggregate across opened progress pages, preserving completeness per metric. */
+export function createWorkflowRunUsageAccumulatorV1() {
+  let applicableExecutions = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let costUsd = 0;
+  let inputTokensComplete = true;
+  let outputTokensComplete = true;
+  let costUsdComplete = true;
+
+  return {
+    add(progress: Pick<WorkflowProgressEnvelopeV1, 'execution' | 'usage'>): void {
+      // Execution correspondence is the private admission fact. Containers,
+      // skipped leaves and attempts that never reached admission do not
+      // contribute a synthetic zero to any usage dimension.
+      if (!progress.execution) return;
+      applicableExecutions += 1;
+
+      if (progress.usage?.inputTokens === undefined) {
+        inputTokensComplete = false;
+      } else if (Number.isSafeInteger(inputTokens + progress.usage.inputTokens)) {
+        inputTokens += progress.usage.inputTokens;
+      } else {
+        inputTokensComplete = false;
+      }
+      if (progress.usage?.outputTokens === undefined) {
+        outputTokensComplete = false;
+      } else if (Number.isSafeInteger(outputTokens + progress.usage.outputTokens)) {
+        outputTokens += progress.usage.outputTokens;
+      } else {
+        outputTokensComplete = false;
+      }
+      if (progress.usage?.costUsd === undefined) {
+        costUsdComplete = false;
+      } else if (Number.isFinite(costUsd + progress.usage.costUsd)) {
+        costUsd += progress.usage.costUsd;
+      } else {
+        costUsdComplete = false;
+      }
+    },
+    read(): WorkflowUsageV1 | undefined {
+      if (applicableExecutions === 0) return undefined;
+      const usage: WorkflowUsageV1 = {
+        ...(inputTokensComplete ? { inputTokens } : {}),
+        ...(outputTokensComplete ? { outputTokens } : {}),
+        ...(costUsdComplete ? { costUsd } : {}),
+      };
+      return Object.keys(usage).length === 0 ? undefined : usage;
+    },
+  };
+}
+
 export function classifyWorkflowHoldV1(row: Readonly<{
   isCurrent: boolean;
   lifecycle: WorkflowInvocationLifecycleV1;

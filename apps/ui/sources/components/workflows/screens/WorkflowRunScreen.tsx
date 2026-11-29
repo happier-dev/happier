@@ -28,6 +28,7 @@ import type {
     WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { createWorkflowRunUsageAccumulatorV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -61,7 +62,7 @@ import {
     workflowRunRowFromSummary,
 } from '@/sync/store/domains/workflowRuns';
 import { createWorkflowRunDetailActions, workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
-import { workflowRunStoreKey, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
+import { workflowRunStoreKey, selectWorkflowInvocationOpened, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { publishOpenedWorkflowRunDetail, refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
@@ -726,7 +727,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     : isTerminalWorkflowRunState(refreshedSummary.state);
                 const needsExactDetail = !isBackgroundRefresh
                     || (summaryTerminal && loadedDetail?.terminal === false);
-                const exactRead = needsExactDetail ? workflowRunDetailActions.getRun(runId, controller.signal) : null;
+                const exactRead = needsExactDetail ? workflowRunDetailActions.getRun(runId, controller.signal, { includeUsage: false }) : null;
                 const retainedFacts = isBackgroundRefresh
                     ? getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)]?.factsById
                     : undefined;
@@ -739,16 +740,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 const readAttention = () => workflowRunDetailActions.listInvocations({
                     runId, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES, includeContent: true,
                 }, controller.signal);
-                const startPage = (read: typeof readHistory) => {
-                    const pending = read();
-                    // Observe early rejections while the exact read still owns error presentation.
-                    void pending.catch(() => undefined);
-                    return pending;
-                };
-                const coldPages = isBackgroundRefresh ? null : {
-                    history: startPage(readHistory),
-                    attention: startPage(readAttention),
-                };
+                const coldHistory = isBackgroundRefresh ? undefined : readHistory();
+                const coldAttention = !isBackgroundRefresh && refreshedSummary && !summaryTerminal ? readAttention() : undefined;
+                // Observe early rejections while the exact read still owns error presentation.
+                void coldHistory?.catch(() => undefined);
+                void coldAttention?.catch(() => undefined);
                 const detail = exactRead === null ? null : await exactRead;
                 if (detail !== null) {
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
@@ -780,7 +776,53 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         && !cancelled && lifetime.isCurrent() && isContentIdentityCurrent(requestScopeKey)) return read();
                     return page;
                 };
-                const historyPromise = resolvePage(coldPages?.history, readHistory);
+                const historyPromise = resolvePage(coldHistory, readHistory);
+                const loadUsage = (firstPage: Awaited<typeof historyPromise>) => {
+                    if (detail === null) return;
+                    const usage = createWorkflowRunUsageAccumulatorV1();
+                    void (async () => {
+                        let page = firstPage;
+                        for (;;) {
+                            if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
+                            if (page.parentRevision !== detail.run.revision) return;
+                            const opened = new Map((page.invocationDetails ?? []).map(row => [row.index.id, row.progress]));
+                            for (const index of page.invocations) {
+                                const held = retainedFacts?.[index.id]?.opened;
+                                const progress = opened.get(index.id)
+                                    ?? (held?.index.contentRevision === index.contentRevision ? held.progress : undefined);
+                                if (!progress) return;
+                                usage.add(progress);
+                            }
+                            if (!page.nextCursor) break;
+                            page = await workflowRunDetailActions.listInvocations({
+                                runId, cursor: page.nextCursor, includeContent: true,
+                            }, controller.signal);
+                        }
+                        const row = getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)];
+                        const total = usage.read();
+                        if (total && row?.detail?.run.revision === detail.run.revision && row.summary?.revision === detail.run.revision) {
+                            publishOpenedWorkflowRunDetail({ ...row.detail, usage: total }, lifetime.scope);
+                        }
+                    })().catch(() => {
+                        // Optional Usage can be unavailable while the Run stays readable.
+                    });
+                };
+                const attentionFromHistory = async () => {
+                    const history = await historyPromise;
+                    if (!history.nextCursor && history.parentRevision === observedState.revision) {
+                        const invocations = history.invocations.filter(row => WORKFLOW_ATTENTION_LIFECYCLES.includes(row.lifecycle));
+                        // History already publishes the opened content to the shared fact map.
+                        return { invocations, parentRevision: history.parentRevision,
+                            invocationDetails: [], nextCursor: undefined };
+                    }
+                    return workflowRunDetailActions.listInvocations({
+                        runId, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES, includeContent: true,
+                        knownProgressRevisions: Object.fromEntries(
+                            (history.invocationDetails ?? []).map(({ index }) => [index.id, index.contentRevision]),
+                        ),
+                    }, controller.signal);
+                };
+
                 // A parked interrupted Run is read the same way: its failed step is why it stopped.
                 const observedRunState = detail?.run.state ?? refreshedSummary?.state;
                 const failedPromise = observedState.terminal || observedRunState === 'interrupted'
@@ -802,6 +844,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         const first = selectWorkflowRunFailureInvocation({ invocations: indices, structure,
                             firstFailedInvocationId: page.invocations[0]?.id ?? null });
                         if (!first) return null;
+                        const fromHistory = history.invocationDetails?.find(opened => opened.index.id === first.id
+                            && opened.index.contentRevision === first.contentRevision);
+                        if (observedState.terminal && fromHistory && fromHistory.index.lifecycle === 'failed'
+                            && fromHistory.parentRevision === observedState.revision
+                            && page.parentRevision <= fromHistory.parentRevision) {
+                            return { ...fromHistory.index, opened: fromHistory };
+                        }
                         // One demanded exact failure, including the same recovery availability the
                         // inspector reads. Index-only discovery cannot explain an off-page failure.
                         const { invocation: opened } = await workflowRunDetailActions.getInvocation({ runId, invocationId: first.id }, controller.signal);
@@ -861,6 +910,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     };
                     setPagingFailure(previous => !refreshedAttention && previous?.window === 'attention' ? previous : null);
                     setLoadState('ready');
+                    loadUsage(page);
                     return;
                 }
 
@@ -868,7 +918,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 // R12) without also waiting on the separate first-failure lookup, which settles after.
                 const [page, attentionPage] = await Promise.all([
                     historyPromise,
-                    resolvePage(coldPages?.attention, readAttention),
+                    observedState.terminal ? attentionFromHistory() : resolvePage(coldAttention, readAttention),
                 ]);
                 if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 const store = getStorage().getState();
@@ -904,6 +954,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 // they replaced.
                 setPagingFailure(null);
                 setLoadState('ready');
+                loadUsage(page);
             } catch (error) {
                 if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 setLoadProblem(resolveWorkflowProblemPresentation(error));
@@ -1275,6 +1326,16 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
             contentRevision: selectedInvocationContentRevision,
         };
         exactInvocationRequestRef.current = token;
+        const held = selectWorkflowInvocationOpened(getStorage().getState()
+            .workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)], selectedInvocationId);
+        if (summary && isTerminalWorkflowRunState(summary.state) && contentScopeKeyRef.current === requestIdentity
+            && held?.parentRevision === summary.revision && held.index.contentRevision === selectedInvocationContentRevision) {
+            retirement.dispose();
+            setSelectedContentUnavailable(false);
+            setSelectedReadPending(false);
+            setSelectedReadProblem(null);
+            return;
+        }
         // The last-known content stays rendered, but the evidence is
         // unconfirmed before this request answers: no permission or recovery
         // callback may act on it until the matching response confirms it.
@@ -1306,7 +1367,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
             controller.abort();
             retirement.dispose();
         };
-    }, [accountLifetime, accountScopeKey, activelyViewed, contentIdentity, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, summary?.revision]);
+    }, [accountLifetime, accountScopeKey, activelyViewed, contentIdentity, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, summary?.revision, summary?.state]);
 
     // One owner decides the haptic and its visible twin together, so a device
     // can never buzz for a completion the screen did not show.
@@ -1403,7 +1464,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 try { return await workflowRunDetailActions.cancelRun({ runId, expectedRevision: current.revision }); }
                 catch (error) {
                     if (!(error instanceof WorkflowActionError) || error.code !== 'currentness_conflict' || !owns()) throw error;
-                    const latest = await workflowRunDetailActions.getRun(runId);
+                    const latest = await workflowRunDetailActions.getRun(runId, undefined, { includeUsage: false });
                     if (!owns() || !latest.callerAccess.canEdit) throw error;
                     // A concurrent state transition is reread once; another conflict
                     // remains a typed recoverable problem, never a blind retry loop.

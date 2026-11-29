@@ -24,7 +24,7 @@ import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowProgressEnvelopeV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { createWorkflowRunUsageAccumulatorV1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowProgressEnvelopeV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunAcceptedContextV1Schema, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
@@ -2199,13 +2199,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     firstPage?: Promise<Readonly<Record<string, unknown>>>,
   ): Promise<WorkflowUsageV1 | undefined> => {
     let cursor: string | undefined;
-    let applicableExecutions = 0;
-    let inputTokens = 0;
-    let outputTokens = 0;
-    let costUsd = 0;
-    let inputTokensComplete = true;
-    let outputTokensComplete = true;
-    let costUsdComplete = true;
+    const usageAccumulator = createWorkflowRunUsageAccumulatorV1();
 
     let pending = firstPage;
     do {
@@ -2219,44 +2213,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       for (const raw of Array.isArray(page.invocations) ? page.invocations : []) {
         const index = WorkflowRunInvocationIndexV1Schema.parse(raw);
         const progress = openProgress(runId, index, envelopesById[index.id], resolvedEncryption);
-        // Execution correspondence is the private admission fact. Containers,
-        // skipped leaves and attempts that never reached admission do not
-        // contribute a synthetic zero to any usage dimension.
-        if (!progress.execution) continue;
-        applicableExecutions += 1;
-
-        if (progress.usage?.inputTokens === undefined) {
-          inputTokensComplete = false;
-        } else if (Number.isSafeInteger(inputTokens + progress.usage.inputTokens)) {
-          inputTokens += progress.usage.inputTokens;
-        } else {
-          inputTokensComplete = false;
-        }
-        if (progress.usage?.outputTokens === undefined) {
-          outputTokensComplete = false;
-        } else if (Number.isSafeInteger(outputTokens + progress.usage.outputTokens)) {
-          outputTokens += progress.usage.outputTokens;
-        } else {
-          outputTokensComplete = false;
-        }
-        if (progress.usage?.costUsd === undefined) {
-          costUsdComplete = false;
-        } else if (Number.isFinite(costUsd + progress.usage.costUsd)) {
-          costUsd += progress.usage.costUsd;
-        } else {
-          costUsdComplete = false;
-        }
+        usageAccumulator.add(progress);
       }
       cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
     } while (cursor);
 
-    if (applicableExecutions === 0) return undefined;
-    const usage: WorkflowUsageV1 = {
-      ...(inputTokensComplete ? { inputTokens } : {}),
-      ...(outputTokensComplete ? { outputTokens } : {}),
-      ...(costUsdComplete ? { costUsd } : {}),
-    };
-    return Object.keys(usage).length === 0 ? undefined : usage;
+    return usageAccumulator.read();
   };
 
   const sealProgress = async (params: Readonly<{

@@ -1,58 +1,72 @@
 import * as React from 'react';
-import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
+import { readAutomationDefinitionDisplaysByIds } from '@/sync/engine/automations/syncAutomations';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
-type ExactTriggerReader = {
+type WorkflowLabelReader = {
     ids: ReadonlySet<string>;
     demanded: boolean;
     notify: () => void;
 };
 
-type ExactTriggerRead = {
-    readers: Set<ExactTriggerReader>;
-    set: WorkflowTriggerSetV1 | null | undefined;
-    // Undefined needs a read, null is settled, and a controller owns a pending answer.
-    pending: AbortController | null | undefined;
+type WorkflowLabelBatch = { controller: AbortController; pending: number };
+
+type WorkflowLabelRead = {
+    readers: Set<WorkflowLabelReader>;
+    label: string | null | undefined;
+    // Undefined needs a read, null is settled, and a batch owns a pending answer.
+    pending: WorkflowLabelBatch | null | undefined;
 };
 
-const NO_SETS_BY_ID: ReadonlyMap<string, WorkflowTriggerSetV1 | null> = new Map();
-const NO_EXACT_TRIGGER_IDS: ReadonlySet<string> = new Set();
+const NO_LABELS: ReadonlyMap<string, string> = new Map();
+const NO_LABEL_IDS: ReadonlySet<string> = new Set();
 
-function createExactTriggerReads(lifetime: ServerAccountScopeLifetime) {
-    const reads = new Map<string, ExactTriggerRead>();
+function createWorkflowLabelReads(lifetime: ServerAccountScopeLifetime) {
+    const reads = new Map<string, WorkflowLabelRead>();
     let stop: (() => void) | undefined;
 
-    function hasDemand(read: ExactTriggerRead) {
+    function hasDemand(read: WorkflowLabelRead) {
         for (const reader of read.readers) if (reader.demanded) return true;
         return false;
     }
 
-    function cancel(read: ExactTriggerRead) {
-        if (read.pending) {
-            read.pending.abort();
-            read.pending = undefined;
-        }
+    function cancel(read: WorkflowLabelRead) {
+        const batch = read.pending;
+        if (!batch) return;
+        read.pending = undefined;
+        // A shared batch stays alive while another member still needs its answer.
+        batch.pending -= 1;
+        if (batch.pending === 0) batch.controller.abort();
     }
 
-    function start(id: string, read: ExactTriggerRead) {
-        if (read.pending !== undefined || !hasDemand(read)) return;
-        const controller = new AbortController();
-        read.pending = controller;
-        const settle = (set: WorkflowTriggerSetV1 | null) => {
-            if (read.pending !== controller || !lifetime.isCurrent()) return;
-            read.pending = null;
-            const previous = read.set;
-            read.set = retainDeep(previous, set);
-            if (read.set !== previous) for (const reader of read.readers) reader.notify();
+    function start(ids: Iterable<string>) {
+        const selected = [...ids].flatMap(id => {
+            const read = reads.get(id);
+            return read && read.pending === undefined && hasDemand(read) ? [[id, read] as const] : [];
+        });
+        if (selected.length === 0) return;
+        const batch = { controller: new AbortController(), pending: selected.length };
+        for (const [, read] of selected) read.pending = batch;
+        const settle = (labels: ReadonlyMap<string, string>) => {
+            if (!lifetime.isCurrent()) return;
+            const changed = new Set<WorkflowLabelReader>();
+            for (const [id, read] of selected) {
+                if (read.pending !== batch) continue;
+                read.pending = null;
+                const label = labels.get(id) ?? null;
+                if (label === read.label) continue;
+                read.label = label;
+                for (const reader of read.readers) changed.add(reader);
+            }
+            for (const reader of changed) reader.notify();
         };
-        void listWorkflowTriggerPage({ automationId: id }, { signal: controller.signal, accountLifetime: lifetime })
-            .then(result => settle(result.sets.find(candidate => candidate.automationId === id) ?? null), () => settle(null));
+        void readAutomationDefinitionDisplaysByIds(selected.map(([id]) => id), { signal: batch.controller.signal, accountLifetime: lifetime })
+            .then(result => settle(new Map(result
+                .filter(row => row.displayName !== row.automationId)
+                .map(row => [row.automationId, row.displayName]))), () => settle(NO_LABELS));
     }
 
     function observeHome() {
@@ -61,18 +75,19 @@ function createExactTriggerReads(lifetime: ServerAccountScopeLifetime) {
             // A planner-proven exact scope can accompany unrelated rows on the same feed page.
             // Trigger-source-only changes do not affect the saved Workflow name projection.
             if (event.workflowDefinitionsAffect === false) return;
-            for (const id of event.workflowDefinitionAutomationIds ?? reads.keys()) {
+            const ids = event.workflowDefinitionAutomationIds ?? [...reads.keys()];
+            for (const id of ids) {
                 const read = reads.get(id);
                 if (!read) continue;
                 cancel(read);
                 read.pending = undefined;
-                start(id, read);
             }
+            start(ids);
         }, { reconnect: 'refresh' });
         const retirement = lifetime.onRetire(() => {
             for (const read of reads.values()) {
                 cancel(read);
-                read.set = undefined;
+                read.label = undefined;
                 for (const reader of read.readers) reader.notify();
             }
             reads.clear();
@@ -82,7 +97,7 @@ function createExactTriggerReads(lifetime: ServerAccountScopeLifetime) {
     }
 
     return {
-        observe(reader: ExactTriggerReader, ids: ReadonlySet<string>, demanded: boolean) {
+        observe(reader: WorkflowLabelReader, ids: ReadonlySet<string>, demanded: boolean) {
             const previousIds = reader.ids;
             reader.ids = ids;
             reader.demanded = demanded;
@@ -99,57 +114,57 @@ function createExactTriggerReads(lifetime: ServerAccountScopeLifetime) {
             for (const id of ids) {
                 let read = reads.get(id);
                 if (!read) {
-                    read = { readers: new Set(), set: undefined, pending: undefined };
+                    read = { readers: new Set(), label: undefined, pending: undefined };
                     reads.set(id, read);
                 }
                 if (!read.readers.has(reader)) {
                     read.readers.add(reader);
-                    alreadySettled ||= read.set !== undefined;
+                    alreadySettled ||= read.label !== undefined;
                 }
-                start(id, read);
             }
+            start(ids);
             if (alreadySettled) reader.notify();
             if (reads.size === 0) stop?.();
         },
         snapshot(ids: ReadonlySet<string>) {
-            const sets = new Map<string, WorkflowTriggerSetV1 | null>();
+            const labels = new Map<string, string | null>();
             for (const id of ids) {
-                const set = reads.get(id)?.set;
-                if (set !== undefined) sets.set(id, set);
+                const label = reads.get(id)?.label;
+                if (label !== undefined) labels.set(id, label);
             }
-            return sets.size > 0 ? sets : NO_SETS_BY_ID;
+            return labels.size > 0 ? labels : NO_LABELS;
         },
     };
 }
 
-const exactTriggerReads = new WeakMap<ServerAccountScopeLifetime, ReturnType<typeof createExactTriggerReads>>();
+const workflowLabelReads = new WeakMap<ServerAccountScopeLifetime, ReturnType<typeof createWorkflowLabelReads>>();
 
 /**
- * The Run surfaces share the exact Automation read and its Home change subscription.
+ * The Run surfaces share the selected Automation summary read and its Home change subscription.
  * A hidden surface retains settled names, and only visible demand starts a read.
  */
-export function useWorkflowTriggerSetsById(automationIds: readonly string[], options: Readonly<{
+export function useWorkflowInlineLabelsById(automationIds: readonly string[], options: Readonly<{
     demanded: boolean;
     accountLifetime?: ServerAccountScopeLifetime | null;
-}>): ReadonlyMap<string, WorkflowTriggerSetV1 | null> {
+}>): ReadonlyMap<string, string | null> {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = options.accountLifetime === undefined ? activeLifetime : options.accountLifetime;
     const idsKey = [...new Set(automationIds)].sort().join('\n');
     const ids = React.useMemo(() => new Set(idsKey ? idsKey.split('\n') : []), [idsKey]);
     const owner = React.useMemo(() => {
         if (!lifetime) return null;
-        const existing = exactTriggerReads.get(lifetime);
+        const existing = workflowLabelReads.get(lifetime);
         if (existing) return existing;
-        const reads = createExactTriggerReads(lifetime);
-        exactTriggerReads.set(lifetime, reads);
+        const reads = createWorkflowLabelReads(lifetime);
+        workflowLabelReads.set(lifetime, reads);
         return reads;
     }, [lifetime]);
     const [revision, notify] = React.useReducer((value: number) => value + 1, 0);
-    const reader = React.useMemo<ExactTriggerReader>(() => ({
-        ids: NO_EXACT_TRIGGER_IDS, demanded: false, notify,
+    const reader = React.useMemo<WorkflowLabelReader>(() => ({
+        ids: NO_LABEL_IDS, demanded: false, notify,
     }), [owner, notify]);
 
-    React.useEffect(() => () => owner?.observe(reader, NO_EXACT_TRIGGER_IDS, false), [owner, reader]);
+    React.useEffect(() => () => owner?.observe(reader, NO_LABEL_IDS, false), [owner, reader]);
     // Retained workspace panels disconnect layout effects when hidden. Drop
     // active demand then, and keep settled names until the reader unmounts.
     React.useLayoutEffect(() => () => owner?.observe(reader, reader.ids, false), [owner, reader]);
@@ -159,5 +174,5 @@ export function useWorkflowTriggerSetsById(automationIds: readonly string[], opt
         owner?.observe(reader, options.demanded ? ids : reader.ids, options.demanded);
     }, [owner, reader, ids, options.demanded]);
 
-    return React.useMemo(() => owner?.snapshot(ids) ?? NO_SETS_BY_ID, [owner, ids, revision]);
+    return React.useMemo(() => owner?.snapshot(ids) ?? NO_LABELS, [owner, ids, revision]);
 }

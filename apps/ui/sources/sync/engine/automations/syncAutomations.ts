@@ -5,7 +5,6 @@ import type {
 } from '@/sync/domains/automations/automationTypes';
 import { createAutomationDefinitionSummary, createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
 import {
-    getAutomationDefinition,
     listAutomationDefinitions,
     listAutomationDefinitionDetails,
     type AutomationRequestContext,
@@ -15,7 +14,7 @@ import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/fe
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
-import type { AutomationDefinitionListResponse } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, type AutomationDefinitionListResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     resolveValidatedAutomationAccountEncryptionV1,
     sameAutomationAccountContentIdentityV1,
@@ -90,14 +89,18 @@ export async function readAutomationDefinitionDisplaysByIds(
     const context = await captureLazyActionAccountContext(options.accountLifetime.scope.serverId, options.signal);
     try {
         if (!areServerAccountScopesEqual(context.accountLifetime.scope, options.accountLifetime.scope)) return [];
-        const rows = await runTasksWithLimit(ids.map(id => async () => {
-            if (!shouldContinue()) return null;
-            return getAutomationDefinition(context.credentials, id, context).catch(() => null);
-        }), loadSyncTuning().automationDefinitionDetailHydrationConcurrencyLimit);
+        const rows: AutomationDefinitionListResponse['automations'] = [];
+        for (let offset = 0; offset < ids.length && shouldContinue(); offset += AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
+            const page = await listAutomationDefinitions(context.credentials, {
+                automationIds: ids.slice(offset, offset + AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS),
+            }, context);
+            rows.push(...page.automations);
+        }
         if (!shouldContinue()) return [];
         const opened = await openAutomationListDisplays({ credentials: context.credentials, requestContext: context,
-            serverId: context.serverId, automations: rows.filter(row => row !== null), shouldContinue });
-        return shouldContinue() ? opened.flatMap(row => row.name ? [{ automationId: row.id, displayName: row.name }] : []) : [];
+            serverId: context.serverId, automations: rows, shouldContinue });
+        return shouldContinue() ? opened.flatMap(row =>
+            row.name ? [{ automationId: row.id, displayName: row.name }] : []) : [];
     } finally { context.dispose(); }
 }
 
