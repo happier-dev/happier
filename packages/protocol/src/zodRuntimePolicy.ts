@@ -2,7 +2,9 @@ import { config, core } from 'zod/mini';
 // Protocol schemas share this import so source runtimes resolve Mini once,
 // rather than reparsing Protocol's large package export map for every schema.
 export * from 'zod/mini';
-export { z } from 'zod/mini';
+// Named re-exports for members imported through this leaf: the daemon source
+// runtime bundle cannot resolve names behind the star re-export (cut 63).
+export { check, core, globalRegistry, lazy, parse, z } from 'zod/mini';
 
 /**
  * Cycle-tolerant parsing is off for Protocol schemas, as it is by default under
