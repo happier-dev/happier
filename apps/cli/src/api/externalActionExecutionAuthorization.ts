@@ -2075,6 +2075,8 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
   isCurrent?: () => Promise<boolean>;
   /** The calling ingress already spent Home admission on this exact root. */
   rootAdmitted?: true;
+  /** The Action ingress also proved the resolved effect target at Home. */
+  resolvedTargetAdmitted?: true;
   requesterOperationCancelAddress?: z.infer<typeof ActionOperationAddressV1Schema>;
   /** Exact child ingress already rechecks the retained SOURCE packet at Home. */
   forwardedMove?: Readonly<{ credentials: StoredCredentials; isCurrent(): Promise<boolean>;
@@ -2190,7 +2192,7 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
     serverIdentityId: input.serverIdentityId,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     ...(authorization.binding.target.kind === 'machine' && input.target.kind === 'session'
-      && !input.forwardedMove && (input.rootAdmitted || !admitted)
+      && !input.forwardedMove && (input.resolvedTargetAdmitted || !admitted)
       ? { admittedSessionId: input.target.sessionId } : {}),
     ...(authorization.binding.accountEncryptionMode
       ? { accountEncryptionMode: authorization.binding.accountEncryptionMode } : {}),

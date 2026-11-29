@@ -15,6 +15,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFAC
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encryptWithDataKey } from '@/api/encryption';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
@@ -58,7 +59,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
-import { projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { dispatchManagedSessionStart, dispatchOriginalAccountAction, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof } from './externalActionExecutionAuthorization';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -70,7 +71,7 @@ import { createLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AccountSettingsV2HistoryListResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { handleActionsCommand } from '@/cli/commands/actions';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
@@ -672,7 +673,7 @@ it.each([{ refused: false, shared: false }, { refused: true, shared: false }, { 
   const events: string[] = [];
   const next = { runId: 'next-review-run', callId: 'next-call', sidechainId: 'next-sidechain' };
   const failure = { ok: false as const, errorCode: 'target_unavailable', error: 'Selected Role is unavailable' };
-  const target = await home('plain', events, { originalOwnAction: 'execution.run.action', custodianAccountId: shared ? 'alice' : 'bob', machineRole: shared ? 'use' : 'manage',
+  const target = await home('plain', events, { originalOwnAction: REVIEW_NEW_ROUND_ACTION_ID_V1, custodianAccountId: shared ? 'alice' : 'bob', machineRole: shared ? 'use' : 'manage',
     ownExecution: refused ? failure : { ok: true, result: { ok: true, result: next } } });
   const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
   const genericRpc = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('Bare Machine custody cannot prepare this Role'));
@@ -685,6 +686,7 @@ it.each([{ refused: false, shared: false }, { refused: true, shared: false }, { 
     });
     expect(result, JSON.stringify({ result, events, received: Boolean(target.readReceived()) })).toMatchObject(refused ? failure : { ok: true, result: next });
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(received.executionAuthorization?.binding.actionId).toBe(REVIEW_NEW_ROUND_ACTION_ID_V1);
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
       serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true }))
@@ -1001,6 +1003,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
           phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null } });
       }
       const prepared = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const contributed = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope: prepared.envelope });
       const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: prepared.envelope });
       const workspaceSync = prepared.envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(actionId, prepared.envelope.input)
         : prepared.envelope.workspaceSyncAdmission;
@@ -1020,6 +1023,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         serverIdentityId: homeIdentityId, custodianAccountId: options.custodianAccountId ?? 'alice', machineId: 'alice-machine',
         installationId: 'alice-installation', actionId, requestId: prepared.envelope.requestId,
         target: prepared.envelope.target!, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(prepared.envelope),
+        ...(contributed ? { contributedActionId: formatQualifiedPluginActionId(contributed) } : {}),
         ...(prepared.envelope.v === 2 ? { machineRuntimeDemand: prepared.envelope.machineRuntimeDemand } : {}),
         ...(workspaceSync ? { workspaceSyncAdmission: {
           relationshipId: workspaceSync.relationshipId ?? deriveWorkspaceSyncRelationshipId(prepared.envelope.requestId),

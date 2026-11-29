@@ -877,6 +877,7 @@ async function executeExternalActionRequest(input: Readonly<{
       installationId: input.currentInstallationId!,
       privateKey: input.externalActionMachineRequestPrivateKey!,
       rootAdmitted: true,
+      resolvedTargetAdmitted: true,
       ...(cancelAddress?.success ? { requesterOperationCancelAddress: cancelAddress.data } : {}),
       isCurrent: input.isInstallationCurrent
         ? async () => input.isInstallationCurrent!()

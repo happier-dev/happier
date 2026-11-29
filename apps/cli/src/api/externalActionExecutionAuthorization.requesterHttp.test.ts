@@ -64,6 +64,22 @@ const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
 });
 
 describe('requester HTTP authority on the existing external Action carrier', () => {
+  it('reprojects an admitted Machine root without conferring admission on its Session target', async () => {
+    const projected = await executionAuthorizationOwner.projectExternalActionRequesterHttpAuthorization({
+      authorization,
+      target: { kind: 'session', sessionId: 'session-not-admitted-at-ingress' },
+      serverId: 'bob-profile',
+      serverIdentityId: 'srv_bob_home',
+      serverHttpBaseUrl: 'https://home.test',
+      installationId: 'alice-installation',
+      privateKey: keys.secretKey,
+      rootAdmitted: true,
+    });
+
+    expect(projected?.requesterHttpProjection).toBeDefined();
+    expect(projected?.requesterHttpProjection?.admittedSessionId).toBeUndefined();
+  });
+
   it('selects the saved Workflow Machine before reading and signing the original target', async () => {
     const actionId = 'workflow.run.start';
     const sessionPlacement = { kind: 'machine' as const,
