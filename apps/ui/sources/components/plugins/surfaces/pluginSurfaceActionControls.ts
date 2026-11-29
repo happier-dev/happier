@@ -97,7 +97,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     surfaceId: string;
     hostAction: PluginSurfaceHostActionBinding;
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
-    readMountedActionMachineId?(occurrenceId: string): string | undefined;
+    readMountedActionMachineId?(occurrenceId?: string): string | undefined;
     projectionScope?: ServerAccountScope;
     signal: AbortSignal;
     isCurrent(): boolean;
@@ -204,9 +204,11 @@ export function createPluginSurfaceActionControls(input: Readonly<{
         let execution: PluginUiActionControlExecutionV1;
         if (!hostId?.success && !contributed) execution = { ok: false, errorCode: 'invalid_action', error: 'invalid_action' };
         else {
-            const declaration = contributed?.pluginId === input.pluginId ? input.resolveContributedAction?.(contributed) : null;
+            const ownContribution = contributed?.pluginId === input.pluginId;
+            const declaration = ownContribution ? input.resolveContributedAction?.(contributed) : null;
             const occurrenceId = declaration?.execution.target === 'daemon' ? declaration.occurrenceId : undefined;
-            const machineId = occurrenceId ? input.readMountedActionMachineId?.(occurrenceId) : undefined;
+            const machineId = ownContribution && (!declaration || occurrenceId)
+                ? input.readMountedActionMachineId?.(occurrenceId) : undefined;
             if (signal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted', effectAttempted: false };
             const scope = input.projectionScope;
             const cancellationTarget = scope && machineId && contributed && declaration?.operation?.cancellation === 'supported'
@@ -230,7 +232,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             }
             const actionId = hostId?.success ? hostId.data : ACTION_INVOKE_ACTION_ID_V1;
             const actionInput = hostId?.success ? preparation.input : { action: contributed!,
-                ...(machineId ? { expectedContributorOccurrenceId: occurrenceId } : {}),
+                ...(machineId && occurrenceId ? { expectedContributorOccurrenceId: occurrenceId } : {}),
                 ...(preparation.input === undefined ? {} : { input: preparation.input }) };
             const stopObservation = new AbortController();
             const requestStop = () => {

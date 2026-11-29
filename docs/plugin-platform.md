@@ -8860,8 +8860,11 @@ The controller returns `{input}` or `null` to cancel; it receives no executor or
 with person authority. Only the host's pending gesture can consume the correlated
 preparation, and the host checks the original Account, mount and execution binding
 before invoking the canonical Action executor as `ui` / `present_user` / `host`.
-Contributed references enter the same canonical `action.invoke` owner. The original
-Action execution envelope, including pending approval, operation custody and failure
+Contributed references enter the same canonical `action.invoke` owner. A control
+for its own plugin can use the mount's exact Machine transport while the Action
+projection loads, including an Account renderer that borrows a Collector. The
+executor acquires the Action's own occurrence and applies ordinary admission and
+review. The original Action execution envelope, including pending approval, operation custody and failure
 details, returns to that invocation's controller through `onSettled`.
 
 A same-realm `Action.Control` can supply the displayed operands as `reviewedInput`

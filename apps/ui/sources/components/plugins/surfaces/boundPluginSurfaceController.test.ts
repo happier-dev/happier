@@ -3,8 +3,10 @@ import {
 import {
     DATABASE_EDITS_APPLY_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { PluginUiActionControlEventV1 } from '@happier-dev/protocol/plugins/ui';
 import {
@@ -22,6 +24,9 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happie
 import { createPluginActionInputSelectionFactsPublication } from './pluginActionInputSelectionFacts';
 import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoardArtifactBoundary';
 import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginInstalledUiDeclarations, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability,
+    replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import {
@@ -620,6 +625,62 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 .toMatchObject({ kind: 'error', payload: { code: 'stale_surface', diagnostics: ['plugin_surface_retired'] } });
         } finally { controllers.forEach(controller => controller.dispose()); unregister(); await connection.dispose(); }
     });
+    it('reaches the mounted Collector for review before its Action projection is loaded', async () => {
+        const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!;
+        const { scope } = CURRENT_ACCOUNT_LIFETIME;
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: action.pluginId,
+            version: '1.0.0', displayName: 'Telemetry', runtime: { apiVersion: 1 }, contributes: {} });
+        const restoreBundle = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id,
+            pluginVersion: manifest.version, displayName: manifest.displayName, packageName: '@happier-dev/plugins-telemetry',
+            normalizedManifest: manifest, entriesById: {} }]);
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
+        } });
+        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(action.pluginId);
+        if (custody.kind !== 'available') throw new Error(`Telemetry Account fixture unavailable: ${custody.code}`);
+        const operand = { serverId: FACTS.serverId, environmentId: 'environment', issueId: 'issue', action: 'resolve' };
+        const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+            invokeContributedAction: async request => {
+                // The transport has the collector's current Action even while the surface lacks its declaration.
+                const target = request.context.externalActionTarget;
+                if (target?.kind !== 'machine' || target.machineId !== FACTS.machineId) {
+                    return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
+                }
+                expect(request.action).toEqual(action);
+                expect(request.input).toEqual(operand);
+                expect(request.context).toMatchObject({ authority: 'present_user', actionCaller: { kind: 'host' } });
+                expect(request.context.expectedContributedActionOccurrenceId).toBeUndefined();
+                return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+                    details: { reviewDigest: 'fixture-review' }, effectAttempted: false };
+            },
+        }), CURRENT_ACCOUNT_LIFETIME.scope.accountId);
+        const controller = createBoundPluginSurfaceController({
+            facts: { ...FACTS, pluginId: action.pluginId, occurrenceId: custody.custodyId, executionOrigin: undefined,
+                accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
+                resolveContributedAction: () => null },
+            binding: { executeHostAction: createFrontDoorActionExecute(executor) },
+        });
+        try {
+            const controlRequest = (payload: unknown) => ({ ...request('actionControl', payload), surface: controller.surfaceContext });
+            const events: PluginUiActionControlEventV1[] = [];
+            await controller.hostApi.handleRequest(controlRequest({
+                kind: 'bind', subscriptionId: 'resolve', action, presentation: { title: 'Resolve' },
+            }), { actionControlSubscription: {
+                retain: () => {},
+                publish: event => {
+                    events.push(event);
+                    if (event.kind === 'prepare') void controller.hostApi.handleRequest(controlRequest({
+                        kind: 'prepared', subscriptionId: 'resolve', requestId: event.requestId, preparation: { input: operand },
+                    }));
+                },
+            } });
+            await controller.actionControls!.press('resolve');
+            expect(events.at(-1)).toMatchObject({ kind: 'settled',
+                execution: { ok: false, errorCode: 'action_interactive_review_required', effectAttempted: false } });
+        } finally { controller.dispose(); }
+    });
+
     it('withdraws a pending host preparation when the mounted Machine binding changes', async () => {
         storage.setState({ machineListByServerId: { [FACTS.serverId]: [
             createMachineFixture({ id: FACTS.machineId, isShared: false }),

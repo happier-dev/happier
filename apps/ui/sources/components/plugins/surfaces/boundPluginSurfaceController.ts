@@ -1410,9 +1410,13 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             // AppShell discovery can lag a targeted mount. Carry the mount's
             // exact source into the existing Machine Action acquisition.
             readMountedActionMachineId: occurrenceId => {
-                const target = readAdmittedMachineBinding();
-                return target?.expectedOccurrenceId === occurrenceId
-                    && areServerProfileIdentifiersEquivalent(target.serverId ?? homeFamilyScope.serverId, homeFamilyScope.serverId)
+                // An Account renderer can borrow a Machine transport without a
+                // daemon Resource occurrence. Action acquisition binds its own occurrence.
+                const admitted = occurrenceId === undefined ? undefined : readAdmittedMachineBinding();
+                const target = occurrenceId === undefined && isInteractionCurrent() && isDaemonInteractionEnabled(false)
+                    ? machineApiBindings.executionTarget
+                    : admitted?.expectedOccurrenceId === occurrenceId ? admitted : undefined;
+                return target && areServerProfileIdentifiersEquivalent(target.serverId ?? homeFamilyScope.serverId, homeFamilyScope.serverId)
                     ? target.machineId : undefined;
             },
             ...(areServerAccountScopesEqual(homeFamilyScope, getActiveServerAccountScope()) ? { projectionScope: homeFamilyScope } : {}),
