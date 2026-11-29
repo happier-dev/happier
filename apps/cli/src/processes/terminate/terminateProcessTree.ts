@@ -9,7 +9,7 @@ import { descendantsOf, indexCensus, protectedSet, membersOfCgroup, membersOfJob
 
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import { taskkillWindowsProcessTree } from '@/subprocess/supervision/taskkillWindowsProcessTree';
-import { SessionHolderChild, SessionHolderStreamProcess } from '@/subprocess/supervision/sessionHolder';
+import { isSessionHolderChild, isSessionHolderStreamProcess } from '@/subprocess/supervision/sessionHolderTags';
 
 export type ProcessTreeRoot = Readonly<{
   pid?: number;
@@ -150,11 +150,11 @@ export function createProcessTreeTerminator(input: Readonly<{
 export function terminateProcessTree(input: ProcessTreeTerminationInput): Promise<ProcessTreeTerminationResult>;
 export function terminateProcessTree(proc: ProcessTreeRoot, opts?: ProcessTreeOptions): Promise<void>;
 export async function terminateProcessTree(proc: ProcessTreeRoot | ProcessTreeTerminationInput, opts?: ProcessTreeOptions): Promise<void | ProcessTreeTerminationResult> {
-  if (proc instanceof SessionHolderStreamProcess) {
+  if (isSessionHolderStreamProcess(proc)) {
     await proc.terminateTree(opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS);
     return;
   }
-  if (proc instanceof SessionHolderChild && proc.target) {
+  if (isSessionHolderChild(proc) && proc.target) {
     await proc.terminateGroup({ graceMs: opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS,
       ...(opts?.firstSignal ? { firstSignal: opts.firstSignal } : {}) });
     return;

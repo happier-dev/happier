@@ -3,13 +3,12 @@ import type { AgentCatalogEntry, CatalogAgentId } from './types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import { readCurrentContributionRegistry } from './snapshot';
-import { z } from 'zod/mini';
+import type { AgentSessionFactoryObservations } from './sessionFactoryObservationsSchema';
 
-/** Executable factory facts carried only by the parent's private effect pipe. */
-export const AgentSessionFactoryObservationsSchema = z.record(z.string(), z.nullable(z.strictObject({
-  nativeAuthenticationRequired: z.boolean(),
-})));
-export type AgentSessionFactoryObservations = z.infer<typeof AgentSessionFactoryObservationsSchema>;
+export {
+  AgentSessionFactoryObservationsSchema,
+  type AgentSessionFactoryObservations,
+} from './sessionFactoryObservationsSchema';
 export type AgentSessionFactorySource = Readonly<{
   observations: AgentSessionFactoryObservations;
   isCurrent(): boolean;

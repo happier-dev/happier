@@ -11,7 +11,7 @@ import {
   authorizeFilesystemMutationPath,
   isFilesystemMutationRootPath,
   type FilesystemMutationDeps,
-} from '@/rpc/handlers/fileSystem/pathMutationHandlers';
+} from '@/rpc/handlers/fileSystem/pathMutationExecution';
 import { stageWorkspaceSyncEntryExport } from '@/workspaces/sync/workspaceSyncEntryTransfer';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import {

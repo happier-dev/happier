@@ -3,7 +3,8 @@ import type { MachineProvisionersService, MachineProvisionerBootstrapCredentialL
 import type { PluginInvocationServicesSeed } from './types';
 import type { ManagedServiceCredentialFileOwner, ManagedServiceCredentialFileCleanup } from './managedServicesAdapter';
 import { sshPublicKey } from '@/machines/managed/bootstrapSshPublicKey';
-import { createManagedBootstrapCredentialByteService, createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed';
+import { createManagedBootstrapCredentialByteService } from '@happier-dev/cli-common/machines/managed/bootstrapCredentialLease';
+import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
 
 /** Binds only the original admitted operation's implicit retained credential. */
 export function createMachineProvisionersInvocationService(params: Readonly<{

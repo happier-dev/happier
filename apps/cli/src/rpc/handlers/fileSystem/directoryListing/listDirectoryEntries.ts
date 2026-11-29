@@ -1,7 +1,6 @@
 import { join } from 'node:path'
 
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency'
-import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog'
 import type { ScmBackendRegistry } from '@/scm/registry'
 
 import type { DirectoryListingEntry, DirectoryListingEntryType, DirectoryListingResult } from './directoryListingTypes'
@@ -66,6 +65,7 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
 
   if (input.includeGitIgnore === true) {
     try {
+      const { runWithScmBackendRegistryLease } = await import('@/scm/scmBackendCatalog')
       const ignored = await runWithScmBackendRegistryLease(input.scmRegistry, async (registry) => {
         const selected = await registry.selectBackend({ cwd: input.directoryPath, workingDirectory: input.directoryPath })
         const classify = selected?.backend.workspaceIntegration?.classifyDirectoryIgnores

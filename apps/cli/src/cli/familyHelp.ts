@@ -1,7 +1,7 @@
 import { staticCommandDescriptors } from './commandDescriptors';
 import { ensureWindowsUtf8CodePage } from '@/utils/platform/windows/ensureWindowsUtf8CodePage';
 import { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } from '@/utils/writeConsoleBestEffort';
-import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
+import { takeCliApiTokenEnvironmentFrom } from '@/auth/cliApiTokenEnvironmentCore';
 import { argvBeforeOptionTerminator, isFamilyHelpRequest } from './processArgs';
 import { BUNDLED_ACTION_CLI_COMMAND_PATHS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
@@ -27,7 +27,7 @@ export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boole
   if (!help && !actionRoot && pluginHelp === null) return false;
   ensureWindowsUtf8CodePage();
   if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) installConsoleWriteErrorGuards();
-  takeCliApiTokenEnvironment();
+  takeCliApiTokenEnvironmentFrom(process.env);
   if (pluginHelp !== null) {
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind: 'plugin_command_help', data: { root: args[0], text: pluginHelp } });
     else console.log(pluginHelp);

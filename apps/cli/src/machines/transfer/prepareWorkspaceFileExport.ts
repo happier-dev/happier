@@ -11,7 +11,7 @@ import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { copyWorkspaceTree } from '@/workspaces/source/copyWorkspaceTree';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
-import { MUTAGEN_ENGINE_CONTENT_HASH_ALGORITHM } from '@happier-dev/cli-common/firstPartyRuntime';
+import { MUTAGEN_ENGINE_CONTENT_HASH_ALGORITHM } from '@happier-dev/cli-common/firstPartyRuntime/mutagenEngineArtifact';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import { captureWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncConflicts';

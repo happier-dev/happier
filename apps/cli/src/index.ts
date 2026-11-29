@@ -31,6 +31,8 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
         catch { try { writeSync(2, 'machine_effect_home_cleanup_failed\n'); } catch { /* The result has already settled. */ } }
       });
     }
+    const { enableCliCompileCache } = await import('./cli/compileCache');
+    enableCliCompileCache({ quiet: true });
     const { runMachineSetupEffectInternal } = await import('./machines/setup/effectInternal');
     process.exitCode = await runMachineSetupEffectInternal(readCliProcessArgs().slice(2));
   })().catch(() => {
@@ -53,12 +55,18 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
   }).catch(() => { process.stderr.write('daemon_database_worker_unavailable\n'); process.exitCode = 1; });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'workspace-effect') {
   // Native private pipe only; never enter Account/daemon/bootstrap under member UID.
-  void import('./cli/commands/workspaceEffect').then(({ runWorkspaceEffectCommand }) =>
+  void import('./cli/compileCache').then(({ enableCliCompileCache }) => {
+    enableCliCompileCache({ quiet: true });
+    return import('./cli/commands/workspaceEffect');
+  }).then(({ runWorkspaceEffectCommand }) =>
     runWorkspaceEffectCommand(readCliProcessArgs().slice(1)))
     .catch(() => { process.stderr.write('workspace_effect_unavailable\n'); process.exitCode = 1; });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'computer-effect') {
   // Private native desktop child: no Account or daemon bootstrap under its selected uid.
-  void import('./daemon/computer/memberRuntimeInternal').then(async ({ runMemberComputerRuntimeInternal }) => {
+  void import('./cli/compileCache').then(({ enableCliCompileCache }) => {
+    enableCliCompileCache({ quiet: true });
+    return import('./daemon/computer/memberRuntimeInternal');
+  }).then(async ({ runMemberComputerRuntimeInternal }) => {
     if (readCliProcessArgs().length !== 1) throw new Error('computer_effect_operation_invalid');
     const controller = new AbortController();
     const stop = () => { controller.abort(); };
@@ -68,7 +76,10 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
   }).catch(() => { process.stderr.write('computer_effect_operation_failed\n'); process.exitCode = 1; });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'filesystem-effect') {
   // Host-private native IO: never bootstrap an Account or daemon in this child.
-  void import('./rpc/handlers/fileSystem/filesystemEffectInternal').then(async ({ runFilesystemEffectInternal }) => {
+  void import('./cli/compileCache').then(({ enableCliCompileCache }) => {
+    enableCliCompileCache({ quiet: true });
+    return import('./rpc/handlers/fileSystem/filesystemEffectInternal');
+  }).then(async ({ runFilesystemEffectInternal }) => {
     if (readCliProcessArgs().length !== 1) throw new Error('filesystem_effect_operation_invalid');
     const controller = new AbortController();
     const stop = () => { controller.abort(); };
@@ -79,7 +90,10 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
   }).catch(() => { process.stderr.write('filesystem_effect_operation_failed\n'); process.exitCode = 1; });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'agent-install-effect') {
   // Private native installer/resolver: never bootstrap Account or daemon state.
-  void import('./capabilities/installJobs/memberInstallEffect').then(async ({ runMemberAgentInstallEffect }) => {
+  void import('./cli/compileCache').then(({ enableCliCompileCache }) => {
+    enableCliCompileCache({ quiet: true });
+    return import('./capabilities/installJobs/memberInstallEffect');
+  }).then(async ({ runMemberAgentInstallEffect }) => {
     if (readCliProcessArgs().length !== 1) throw new Error('agent_install_effect_invalid');
     const controller = new AbortController();
     const stop = () => { controller.abort(); };
@@ -110,9 +124,15 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
     if (!isCliDistIntegrityProbe) await runCliBootstrap(import.meta.url);
   });
   const dispatch = !isCliDistIntegrityProbe && isTopLevelHelpRequest(readCliProcessArgs())
-    ? import('./cli/rootHelp').then(({ printRootHelp }) => printRootHelp())
+    ? import('./cli/compileCache').then(({ enableCliCompileCache }) => {
+      enableCliCompileCache({ quiet: true });
+      return import('./cli/rootHelp');
+    }).then(({ printRootHelp }) => printRootHelp())
     : !isCliDistIntegrityProbe && isFamilyHelpRequest(readCliProcessArgs())
-      ? import('./cli/familyHelp').then(async ({ tryPrintFamilyHelp }) => {
+      ? import('./cli/compileCache').then(({ enableCliCompileCache }) => {
+        enableCliCompileCache({ quiet: true });
+        return import('./cli/familyHelp');
+      }).then(async ({ tryPrintFamilyHelp }) => {
         if (!await tryPrintFamilyHelp(readCliProcessArgs())) await runBootstrap();
       })
       : runBootstrap();

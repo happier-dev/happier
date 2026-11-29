@@ -1,10 +1,9 @@
 import { z } from 'zod/mini';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SpawnSessionErrorCodeSchema, SpawnSessionErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
-import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
-import { createWorkspaceEffectScmRegistry, type AdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
+import type { AdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
 import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { recordDirectoryPreflightRefusal, type DirectoryPreflightRefusal } from '@/session/creation/directoryPreflightDiagnostic';
 
@@ -45,6 +44,10 @@ export async function executeNativeSessionDirectoryPreparation(
   let checkoutCreated = false;
   if (command.request.checkoutCreationDraft) {
     if (!command.scm) throw new Error('Admitted Session SCM projection is unavailable');
+    const [{ createWorkspaceEffectScmRegistry }, { prepareSessionCreationTarget }] = await Promise.all([
+      import('@/workspaces/activation/workspaceEffect'),
+      import('@/session/creation/prepareSessionCreationTarget'),
+    ]);
     const scm = await createWorkspaceEffectScmRegistry(command.scm, {});
     try {
       const target = await prepareSessionCreationTarget({ request: command.request, scmRegistry: scm.registry, signal,

@@ -5,7 +5,6 @@ import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { DaemonAgentInstallStartRequestSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import type { AgentInstallJobRegistry } from './agentInstallJobOwner';
-import { executeAgentInstall } from './executeAgentInstall';
 import { resolveMemberAgentInstallCli } from './memberResolveEffect';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 
@@ -44,6 +43,7 @@ export async function runMemberAgentInstallEffect(input: Readable, output: Writa
         continue;
       }
       completion = (async () => {
+        const { executeAgentInstall } = await import('./executeAgentInstall');
         const result = await executeAgentInstall(operation.request, controller.signal, {
           accountId: operation.accountId, registry: operation.registry, agent: operation.registry.agents[0]!,
           definition: operation.definition, env: environment, platform: process.platform, arch: process.arch,

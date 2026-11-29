@@ -1,29 +1,20 @@
 import chalk from 'chalk';
-import { renderHelpPage } from '@happier-dev/cli-common/output';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 
-import { actionCliCommandUsagePath, listCompiledActionCliCommands, type CompiledActionCliCommand } from './compiledCommands';
-import { actionCliEnvelopeKind } from './commandPresentation';
-import { ACTION_CLI_HELP_FLAGS } from './parseCommandInput';
-import { renderActionCliRootHelpFromDeclarations } from './helpDeclarations';
-import { projectActionCliHelpDeclaration } from './commandHelp';
-
-function commandsUnderRoot(prefix: readonly string[]): readonly CompiledActionCliCommand[] {
-  return listCompiledActionCliCommands().filter((command) => (
-    prefix.every((part, index) => command.path[index] === part) && command.visibility !== 'hidden'
-  ));
-}
+import { actionCliEnvelopeKind } from './commandPresentationMetadata';
+import { ACTION_CLI_HELP_FLAGS } from './flags';
+import { renderPublishedActionCliRootHelp } from './publishedHelp';
 
 /**
  * Help for a friendly path family the Action catalog owns end to end. Every row
- * comes from a compiled descriptor, so a listed subcommand is always a
- * dispatchable one.
+ * comes from the canonical published help declarations, so a listed subcommand
+ * is always a dispatchable one without compiling unrelated Action schemas.
  */
 export function renderActionCliRootHelp(root: string, prefix: readonly string[] = [root]): string {
-  return renderActionCliRootHelpFromDeclarations(root, prefix, commandsUnderRoot(prefix).map((command) => projectActionCliHelpDeclaration(command)));
+  return renderPublishedActionCliRootHelp(root, prefix);
 }
 
 /**

@@ -1,6 +1,6 @@
 import {
   resolveManagedCliReleaseChannelSync,
-} from '@happier-dev/cli-common/firstPartyRuntime';
+} from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import {
   getReleaseRingCatalogEntry,
   type PublicReleaseRingId,

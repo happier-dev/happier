@@ -24,14 +24,9 @@ import { executeConfiguredFilesystemEffect, invalidOperation,
   type FilesystemEffectConfiguration } from './filesystemEffectOperation';
 import { createFilesystemEffectEntryOwner } from './filesystemEffectEntries';
 import { hasFilesystemEffectTransferCustody } from './filesystemEffectTransferCustody';
-import { registerReadFileHandler } from './readFileHandler';
-import { registerWriteFileHandler } from './writeFileHandler';
-import { registerDirectoryHandlers } from './directoryHandlers';
-import { registerPathMutationHandlers } from './pathMutationHandlers';
-import { registerMachineFileBrowserHandlers } from '../machineFileBrowser/registerMachineFileBrowserHandlers';
+import { registerFilesystemStatFileHandler } from './pathMutationExecution';
 import { registerWorkspaceFileSearchHandler } from '../workspaceFileSearch';
 import { registerWorkspaceFileListHandler } from '../workspaceFileList';
-import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
 import type { DirectoryPreflightRefusal } from '@/session/creation/directoryPreflightDiagnostic';
 import { persistSessionMedia } from '@/session/media/persistSessionMedia';
 import { SessionMediaOriginV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
@@ -105,7 +100,6 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
   const registrar: RpcHandlerRegistrar = { registerHandler(method, handler) {
     rpcHandlers.set(method, handler as RpcHandler<unknown, unknown>);
   } };
-  registerSessionCreationDirectoryPreflightRpc({ rpcHandlerManager: registrar, onDirectoryPreflightRefused });
   // Capability effects were admitted by the parent. Reuse the real service in
   // this member process without returning through its RPC admission handlers.
   const getCapabilities = () => import('../capabilities').then(({ createCliCapabilitiesService }) =>
@@ -133,13 +127,40 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
     limits: { listMaxEntries: cliConfiguration.filesDirectoryListMaxEntries,
       treeMaxDepth: cliConfiguration.filesDirectoryTreeMaxDepth, treeMaxNodes: cliConfiguration.filesDirectoryTreeMaxNodes },
     ...(configuration.machineId ? { mutationMachineId: configuration.machineId } : {}) };
-  registerReadFileHandler(registrar, filesystemDeps);
-  registerWriteFileHandler(registrar, filesystemDeps);
-  registerDirectoryHandlers(registrar, filesystemDeps);
-  registerPathMutationHandlers(registrar, filesystemDeps);
-  registerMachineFileBrowserHandlers({ rpcHandlerManager: registrar, workingDirectory: configuration.workingDirectory,
-    accessPolicy: configuration.accessPolicy,
-    startAtUserDirectories: configuration.capabilityAgentInstallExecutionScope === 'member' });
+  registerFilesystemStatFileHandler(registrar, filesystemDeps);
+  let extendedRpcHandlersLoaded: Promise<void> | null = null;
+  const ensureExtendedRpcHandlersRegistered = () => {
+    extendedRpcHandlersLoaded ??= Promise.all([
+      import('@/session/creation/registerSessionCreationTargetPreparationRpc'),
+      import('./readFileHandler'),
+      import('./writeFileHandler'),
+      import('./directoryHandlers'),
+      import('./pathMutationHandlers'),
+      import('../machineFileBrowser/registerMachineFileBrowserHandlers'),
+    ]).then(([
+      { registerSessionCreationDirectoryPreflightRpc },
+      { registerReadFileHandler },
+      { registerWriteFileHandler },
+      { registerDirectoryHandlers },
+      { registerFilesystemMutationActionHandlers },
+      { registerMachineFileBrowserHandlers },
+    ]) => {
+      registerSessionCreationDirectoryPreflightRpc({ rpcHandlerManager: registrar, onDirectoryPreflightRefused });
+      registerReadFileHandler(registrar, filesystemDeps);
+      registerWriteFileHandler(registrar, filesystemDeps);
+      registerDirectoryHandlers(registrar, filesystemDeps);
+      registerFilesystemMutationActionHandlers(registrar, filesystemDeps, [
+        'daemon.filesystem.rename', 'daemon.filesystem.delete', 'daemon.filesystem.copy',
+      ]);
+      registerMachineFileBrowserHandlers({
+        rpcHandlerManager: registrar,
+        workingDirectory: configuration.workingDirectory,
+        accessPolicy: configuration.accessPolicy,
+        startAtUserDirectories: configuration.capabilityAgentInstallExecutionScope === 'member',
+      });
+    });
+    return extendedRpcHandlersLoaded;
+  };
   registerWorkspaceFileSearchHandler(registrar, configuration.workingDirectory, { accessPolicy: configuration.accessPolicy });
   registerWorkspaceFileListHandler(registrar, configuration.workingDirectory, { accessPolicy: configuration.accessPolicy });
   registerTransferUploadRpcHandlers(registrar, { workingDirectory: configuration.workingDirectory,
@@ -175,7 +196,11 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
         case 'session.directory.prepare': return await executeNativeSessionDirectoryPreparation(command, signal, onDirectoryPreflightRefused);
         case 'filesystem.rpc': {
           if (transferMethods.some(method => method === command.method)) throw invalidOperation();
-          const handler = rpcHandlers.get(command.method);
+          let handler = rpcHandlers.get(command.method);
+          if (!handler) {
+            await ensureExtendedRpcHandlersRegistered();
+            handler = rpcHandlers.get(command.method);
+          }
           if (!handler) throw Object.assign(invalidOperation(), { code: 'filesystem_identity_custody_unavailable' });
           return await handler(command.input, { signal: signal ?? new AbortController().signal,
             ...(configuration.callerAuthority ? { callerAuthority: configuration.callerAuthority } : {}) });

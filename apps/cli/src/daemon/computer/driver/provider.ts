@@ -4,7 +4,6 @@ import {
 } from '@happier-dev/protocol/computer/v1';
 import { BUILT_IN_INSTALLABLES_REGISTRY } from '@happier-dev/protocol/installables';
 
-import { getArchiveDownloadInstallableAdapter } from '../../../packagedRuntime/installables/registry';
 import { ComputerDriverError } from './nativeTransport';
 
 export class ComputerProviderUnavailableError extends ComputerDriverError {
@@ -31,7 +30,8 @@ export async function resolveComputerProvider(params: Readonly<{
   const provider = resolveComputerProviderId(params);
   if (!settings.enabledProviders.includes(provider)) throw new ComputerProviderUnavailableError(provider);
   const executablePath = params.executablePath
-    ?? await getArchiveDownloadInstallableAdapter(COMPUTER_PROVIDER_INSTALLABLE_KEYS[provider])?.resolveInstalledExecutable();
+    ?? await (await import('../../../packagedRuntime/installables/registry'))
+      .getArchiveDownloadInstallableAdapter(COMPUTER_PROVIDER_INSTALLABLE_KEYS[provider])?.resolveInstalledExecutable();
   if (!executablePath) throw new ComputerProviderUnavailableError(provider);
   return { provider, executablePath };
 }

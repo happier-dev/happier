@@ -8,8 +8,7 @@ import {
     readBundledPluginUiArtifactsDigest,
 } from '@happier-dev/cli-common/bundledPluginPublicationPolicy';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
-import { isExecutingFirstPartySourceRuntime } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
-import { logger } from '@/ui/logger';
+import { isExecutingFirstPartySourceRuntime } from '@/packagedRuntime/authoritativeRuntimeRoot';
 import type { BundledPluginPublicationFailure } from '@/plugins/validation/diagnostics/types';
 
 const requireFromCli = createRequire(import.meta.url);
@@ -62,10 +61,13 @@ export function readCurrentBundledPluginPublicationFailures(): readonly BundledP
         },
     );
     if (superseded.length > 0 || retained.length > 0) {
-        logger.warn('[plugins] bundled plugin publication failures not applied to this runtime', {
+        const warningDetails = {
             superseded: superseded.map(({ packageName, diagnostic }) => `${packageName} ${diagnostic.code}`),
             retained: retained.map(({ packageName, diagnostic }) => `${packageName} ${diagnostic.code}: ${diagnostic.message}`),
-        });
+        };
+        void import('@/ui/logger').then(({ logger }) => {
+            logger.warn('[plugins] bundled plugin publication failures not applied to this runtime', warningDetails);
+        }).catch(() => undefined);
     }
     const failures = Object.freeze(withdrawn.map((failure) => Object.freeze({
         ...failure, diagnostic: Object.freeze({ ...failure.diagnostic }),

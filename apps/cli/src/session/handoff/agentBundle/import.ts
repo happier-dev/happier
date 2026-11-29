@@ -2,7 +2,9 @@ import { readSessionHandoffImportDiagnostics } from './importDiagnostics';
 import type { ClaudeHandoffTargetImportDiagnosticV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ImportedSessionHandoffBundle, SessionHandoffAgentBundle } from '../types';
-import { projectSessionMetadataForAgentHandoff, readProviderSessionIdSessionState, resolveAgentIdFromSessionMetadata, type HandoffImportResultV1 } from '@happier-dev/agents';
+import { projectSessionMetadataForAgentHandoff, type HandoffImportResultV1 } from '@happier-dev/agents/runtime/surfaces';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridges/session/sessionBridgeContract';
 

@@ -27,7 +27,7 @@ import { ManagedAcquireInputV1Schema, ManagedResizeOutputV1Schema, isManagedOpaq
     type MachineSetupReportInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedOpaquePresetCustodianAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetAcquireV1, prepareManagedOpaquePresetReportV1,
-    readManagedOpaquePresetNativeControlResultV1, type ManagedOpaquePresetContentOpenerV1 } from '@happier-dev/cli-common/machines/managed';
+    readManagedOpaquePresetNativeControlResultV1, type ManagedOpaquePresetContentOpenerV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { MachineProvisionerResizeResultV1Schema,
     type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { randomBytes } from 'node:crypto';

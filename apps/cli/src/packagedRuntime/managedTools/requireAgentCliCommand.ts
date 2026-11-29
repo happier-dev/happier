@@ -1,4 +1,7 @@
-import { legacyCustomAcpCompat } from '@happier-dev/agents';
+import {
+  getLegacyCustomAcpAgentCliRuntimeSpec,
+  isLegacyCustomAcpAgentId,
+} from '@happier-dev/agents/compat/customAcp';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -13,8 +16,8 @@ export type AgentCliResolutionOptions = Readonly<{
 }>;
 
 export function resolveAgentCliRuntimeSpecForLookupId(lookupId: string, opts: AgentCliResolutionOptions = {}) {
-  if (legacyCustomAcpCompat.isLegacyCustomAcpAgentId(lookupId)) {
-    return legacyCustomAcpCompat.getLegacyCustomAcpAgentCliRuntimeSpec();
+  if (isLegacyCustomAcpAgentId(lookupId)) {
+    return getLegacyCustomAcpAgentCliRuntimeSpec();
   }
   const snapshot = opts.catalogSnapshot ?? readAgentCatalogSnapshot();
   const runtimeSpec = snapshot.agentDefinitionsById.get(lookupId)?.runtimeSpec;

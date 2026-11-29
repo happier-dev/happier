@@ -13,6 +13,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
 import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { SESSION_HOLDER_CHILD_TAG, SESSION_HOLDER_STREAM_PROCESS_TAG } from './sessionHolderTags';
 import { logger } from '@/ui/logger';
 import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { isOwnerOnlyPath, resolveOwnerOnlySocketRoot } from '@/utils/ipc/ownerOnlyLocalEndpoint';
@@ -463,6 +464,7 @@ abstract class HolderProcess extends EventEmitter {
 }
 
 export class SessionHolderStreamProcess extends HolderProcess {
+    readonly [SESSION_HOLDER_STREAM_PROCESS_TAG] = true as const;
     readonly stdin: Writable;
     readonly stdout = new Readable({ read() {} });
     readonly stderr = new Readable({ read() {} });
@@ -601,6 +603,7 @@ type HolderTranscriptCredit = {
 };
 
 export class SessionHolderChild extends HolderProcess {
+    readonly [SESSION_HOLDER_CHILD_TAG] = true as const;
     declare stdin: Writable;
     declare stdout: Readable;
     declare stderr: Readable;

@@ -7,4 +7,4 @@ export {
   type MachineEffectInternalRequest,
   type MachineEffectInternalResult,
   type MachineEffectInternalRecord,
-} from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+} from '@happier-dev/cli-common/machineSetup/effectInternalProtocol';

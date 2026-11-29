@@ -10,10 +10,8 @@ import { join } from 'node:path'
 import { resolveCliHomeStoragePaths } from './configuration/homeStoragePaths'
 import { readCliProcessArgs } from './cli/parseArgs'
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from './utils/env/runtimeContextArgv'
-import {
-  resolveManagedCliReleaseChannelSync,
-  applyPersistedManagedToolsRoot,
-} from '@happier-dev/cli-common/firstPartyRuntime'
+import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel'
+import { applyPersistedManagedToolsRoot } from '@happier-dev/cli-common/firstPartyRuntime/managedToolsLayout'
 import { CANONICAL_DAEMON_STATE_BASENAME } from './daemon/ownership/daemonOwnershipPaths'
 import { isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from './server/serverId'
 import packageJson from '../package.json' with { type: 'json' }

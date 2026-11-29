@@ -6,9 +6,7 @@ import { PluginAgentCliInstallMetadataSchema } from '@happier-dev/protocol/plugi
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AgentInstallJobEvent, AgentInstallJobFailureCode, AgentInstallJobOutcome, DaemonAgentInstallStartRequest } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { invalidateCliSnapshots, probeAgentCliForInstall } from '@/capabilities/snapshots/cliSnapshot';
 import { withAgentCliUpdates } from '@/capabilities/cliUpdate/agentCliUpdates';
-import { getRuntimeInstallableAdapter } from '@/packagedRuntime/installables/registry';
 import { resolveAgentRuntimeManagedDependencyId, resolveExecutableManagedDependenciesRegistry, selectExecutableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
 import { executeInstallCommand } from './executeInstallCommand';
 import { resolveAgentSetupPlatform } from '@happier-dev/protocol/agents/setup';
@@ -189,6 +187,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
                 if (descriptor.source.kind === 'pinned_archive') {
                   if (await hasPinnedArchiveManagedInstall({ installId: descriptor.capabilityId, env })) return true;
                 } else {
+                  const { getRuntimeInstallableAdapter } = await import('@/packagedRuntime/installables/registry');
                   const adapter = await getRuntimeInstallableAdapter(descriptor.key, { installablesRegistry: dependencyRegistry });
                   const command = await adapter.resolveLaunchCommand?.({ env });
                   if (command?.ok && command.source === 'managed') return true;
@@ -200,6 +199,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
         } else {
           let cliFailure: AgentInstallJobOutcome | null = null;
           if (input.intent === 'update') {
+            const { probeAgentCliForInstall } = await import('@/capabilities/snapshots/cliSnapshot');
             const capability = withAgentCliUpdates({
               descriptor: { id: `cli.${agent.id}`, kind: 'cli', title: spec.title, methods: { install: { title: 'Install' } } },
               detect: () => probeAgentCliForInstall({ runtimeSpec: spec, env, signal, execFile: installerDeps.execFileWithDeadline,
@@ -236,6 +236,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
             for (const dependency of dependencies) {
               const descriptor = dependency.definition;
               begin(descriptor.capabilityId, descriptor.display.name);
+              const { getRuntimeInstallableAdapter } = await import('@/packagedRuntime/installables/registry');
               const adapter = await getRuntimeInstallableAdapter(descriptor.key, { installablesRegistry: dependencyRegistry });
               const installed = await adapter.installOrUpgrade({ signal, onProgress: progressFor(stepId), env });
               if (!installed.ok) {
@@ -256,6 +257,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
               result = cliFailure;
             } else {
               begin(AGENT_INSTALL_JOB_VERIFY_STEP_ID, 'Check it runs');
+              const { invalidateCliSnapshots, probeAgentCliForInstall } = await import('@/capabilities/snapshots/cliSnapshot');
               invalidateCliSnapshots();
               const verified = await probeAgentCliForInstall({ runtimeSpec: spec, env, signal, execFile: installerDeps.execFileWithDeadline,
                 sourcePolicy: options.admittedOperation ? 'member' : undefined });

@@ -1,8 +1,8 @@
 import { agentCliPathRequiresJavaScriptRuntime, resolveAgentCliCommandForRuntime, resolveManagedToolsRoot, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { managedJavaScriptRuntimeBinPath, resolveDirectJavaScriptRuntimeCommand } from '@happier-dev/cli-common/agents/managedJavaScriptRuntime';
-import { FIRST_PARTY_INSTALL_HOME_ENV_KEY, MANAGED_TOOLS_ROOT_ENV_KEY } from '@happier-dev/cli-common/firstPartyRuntime';
+import { FIRST_PARTY_INSTALL_HOME_ENV_KEY, MANAGED_TOOLS_ROOT_ENV_KEY } from '@happier-dev/cli-common/firstPartyRuntime/installLayoutContract';
 
-import { buildMemberAgentExecutionPath } from './memberInstallEnvironment';
+import { buildMemberAgentExecutionPath } from './memberAgentExecutionPath';
 
 import { buildAgentCliLaunchSpecFromResolution, type AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 

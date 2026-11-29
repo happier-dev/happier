@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 
-import { resolveSelfContainedCliRuntimeRootPath } from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveSelfContainedCliRuntimeRootPath } from '@happier-dev/cli-common/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot';
 import { projectPath, projectPathFromModuleUrl } from '../../projectPath';
 
-export { isSelfContainedCliBinary } from '@happier-dev/cli-common/firstPartyRuntime';
+export { isSelfContainedCliBinary } from '@happier-dev/cli-common/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot';
 export function resolveCliRuntimeRootPath(execPath: string = process.execPath): string {
   return resolveCliRuntimeRootPathFromModuleUrl(execPath, import.meta.url);
 }

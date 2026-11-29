@@ -1,8 +1,16 @@
 import { basename, dirname } from 'node:path';
 
-import { isEmbeddedBunBundlePath, resolveInstalledCliRuntimeRootPath, resolveRuntimeRootFromEntrypointPath, resolveRunnerSnapshotRuntimeRootFromPath } from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveInstalledCliRuntimeRootPath } from '@happier-dev/cli-common/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot';
+import {
+  isEmbeddedBunBundlePath,
+  resolveRunnerSnapshotRuntimeRootFromPath,
+  resolveRuntimeRootFromEntrypointPath,
+} from '@happier-dev/cli-common/firstPartyRuntime/runtimePaths';
 
-export { resolveRuntimeRootFromEntrypointPath, resolveRunnerSnapshotRuntimeRootFromPath } from '@happier-dev/cli-common/firstPartyRuntime';
+export {
+  resolveRunnerSnapshotRuntimeRootFromPath,
+  resolveRuntimeRootFromEntrypointPath,
+} from '@happier-dev/cli-common/firstPartyRuntime/runtimePaths';
 
 const RUNTIME_ENTRYPOINT_ARGV_SCAN_LIMIT = 3;
 

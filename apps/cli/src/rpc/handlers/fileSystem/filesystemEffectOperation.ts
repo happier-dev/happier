@@ -2,16 +2,16 @@ import { z } from 'zod/mini';
 import { FILESYSTEM_EFFECT_ACTION_IDS, FILESYSTEM_MUTATION_ACTION_IDS, FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { configuration } from '@/configuration';
-import { createReadFileRpcActionExecutor, readNativeMemberTranscript } from './readFileHandler';
-import { createWriteFileRpcActionExecutor } from './writeFileHandler';
-import { createDirectoryRpcActionExecutor } from './directoryHandlers';
-import { executeFilesystemMutationAction, registerPathMutationHandlers } from './pathMutationHandlers';
+import { createReadFileRpcActionExecutor, readNativeMemberTranscript } from './readFileExecution';
+import { createWriteFileRpcActionExecutor } from './writeFileExecution';
+import { createDirectoryRpcActionExecutor } from './directoryExecution';
+import { executeFilesystemMutationAction, registerFilesystemStatFileHandler } from './pathMutationExecution';
 import { isFilesystemPathAbsolute, type FilesystemAccessPolicy } from './accessPolicy/filesystemAccessPolicy';
 import { registerWorkspaceFileSearchHandler } from '../workspaceFileSearch';
 import { registerWorkspaceFileListHandler } from '../workspaceFileList';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { registerMachineFileBrowserHandlers } from '../machineFileBrowser/registerMachineFileBrowserHandlers';
-import { AgentSessionFactoryObservationsSchema } from '@/agent/catalog/runtimeEntry';
+import { createMachineFileBrowserActionExecutor } from '../machineFileBrowser/machineFileBrowserExecution';
+import { AgentSessionFactoryObservationsSchema } from '@/agent/catalog/sessionFactoryObservationsSchema';
 
 const absolutePath = z.string().check(z.refine(value => isFilesystemPathAbsolute(value)));
 export const FilesystemEffectConfigurationSchema = z.strictObject({
@@ -92,19 +92,21 @@ export async function executeConfiguredFilesystemEffect(configurationInput: File
     getAdditionalAllowedWriteDirs: () => configurationInput.additionalAllowedWriteDirs ?? [],
     getAdditionalAllowedReadFiles: () => configurationInput.additionalAllowedReadFiles ?? [], assertCurrentAuthority };
   if (operation.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listRoots || operation.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory) {
-    const method = operation.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listRoots
-      ? RPC_METHODS.DAEMON_FILESYSTEM_LIST_ROOTS : RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY;
-    let browse: RpcHandler<unknown, unknown> | undefined;
-    const registrar: RpcHandlerRegistrar = { registerHandler(name, handler) {
-      if (name === method) browse = handler as RpcHandler<unknown, unknown>;
-    } };
-    registerMachineFileBrowserHandlers({ rpcHandlerManager: registrar, workingDirectory: configurationInput.workingDirectory,
+    const executor = createMachineFileBrowserActionExecutor({
+      workingDirectory: configurationInput.workingDirectory,
       accessPolicy: configurationInput.accessPolicy,
-      startAtUserDirectories: configurationInput.capabilityAgentInstallExecutionScope === 'member' });
-    if (!browse) throw invalidOperation();
-    const result = await browse(operation.input, { signal: signal ?? new AbortController().signal });
+      startAtUserDirectories: configurationInput.capabilityAgentInstallExecutionScope === 'member',
+    });
+    const executed = await executor.execute(operation.actionId, operation.input, { signal: signal ?? new AbortController().signal });
     signal?.throwIfAborted();
-    return result;
+    if (executed.ok) return executed.result;
+    return {
+      ok: false,
+      errorCode: executed.errorCode,
+      error: executed.error,
+      ...(executed.failureCause ? { failureCause: executed.failureCause } : {}),
+      ...(executed.details !== undefined ? { details: executed.details } : {}),
+    };
   }
   if (operation.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles || operation.actionId === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST || operation.actionId === RPC_METHODS.STAT_FILE) {
     const method = operation.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles ? RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST : operation.actionId;
@@ -112,7 +114,7 @@ export async function executeConfiguredFilesystemEffect(configurationInput: File
     const registrar: RpcHandlerRegistrar = { registerHandler(registeredMethod, handler) {
       if (registeredMethod === method) read = handler as RpcHandler<unknown, unknown>;
     } };
-    if (operation.actionId === RPC_METHODS.STAT_FILE) registerPathMutationHandlers(registrar, deps);
+    if (operation.actionId === RPC_METHODS.STAT_FILE) registerFilesystemStatFileHandler(registrar, deps);
     else registerWorkspaceFileListHandler(registrar, configurationInput.workingDirectory, { accessPolicy: configurationInput.accessPolicy });
     if (!read) throw invalidOperation();
     const result = await read(operation.input, { signal: signal ?? new AbortController().signal });

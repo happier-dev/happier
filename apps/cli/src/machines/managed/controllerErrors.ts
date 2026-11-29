@@ -1,8 +1,8 @@
 export { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeEffectGuardRefusal,
     ManagedMachineNativeObservationFailure, ManagedRetentionWaitSuperseded, readManagedNativeFailureDetails,
-} from '@happier-dev/cli-common/machines/managed';
+} from '@happier-dev/cli-common/machines/managed/controllerErrors';
 
-import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
+import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 
 /** These acknowledgements cannot establish rollback; explicit refusals can. */
 export function isUncertainManagedControllerRequest(error: unknown): error is ManagedMachineControllerError {
