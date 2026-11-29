@@ -59,8 +59,6 @@ import { ManagedListOutputV1Schema, managedMachineActionEndpointPathV1 } from '@
 import { ManagedMachinePresetListResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 
@@ -350,20 +348,14 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         material: mode === 'e2ee' ? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : null,
         settingsRequest: (url, init) => request(url, init),
     }) : null;
-    // Account restoration publishes its coarse cursor wake after Settings has
-    // settled. Finish that real bootstrap before a test admits a catalog read.
-    let finishBootstrap!: () => void;
-    const bootstrapReady = new Promise<void>(resolve => { finishBootstrap = resolve; });
-    const detachBootstrap = subscribeHomeAccountChange(event => {
-        if (event.source === undefined && event.entityIds === undefined
-            && areServerProfileIdentifiersEquivalent(event.serverId, serverIdentityId)) finishBootstrap();
-    });
     const connection = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, request,
         serverIdentityId,
         credentialScope: 'restored-home',
-    }).then(async connection => { await bootstrapReady; return connection; }).finally(detachBootstrap);
+    });
     const { sync } = await import('@/sync/sync');
+    // Finish the real cursor/Settings bootstrap before admitting a catalog read.
+    await sync.awaitBootstrapForegroundAcquisition();
     const queue = Reflect.get(sync, 'settingsSync') as import('@/utils/sessions/sync').InvalidateSync;
     await queue.awaitQueue();
     const scope = { serverId: connection.serverId, accountId };
