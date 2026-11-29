@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CHANGE_TITLE_INSTRUCTION } from '@/agent/runtime/changeTitleInstruction';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 
+import type { ClaudeSdkAgentBackend } from './ClaudeSdkAgentBackend';
+
 function createFakeClaudeEntrypointSource(): string {
   return `
 const fs = require('node:fs');
@@ -81,8 +83,12 @@ const rl = readline.createInterface({ input: process.stdin });
       if (!msg2 || msg2.type !== 'control_response') return;
       if (!msg2.response || msg2.response.request_id !== reqId) return;
       rl.off('line', onControl);
-      const behavior = msg2.response.response && msg2.response.response.behavior;
-      const label = behavior === 'allow' ? 'TOOL_ALLOWED' : 'TOOL_DENIED';
+      const decision = msg2.response.response;
+      if (decision?.behavior === 'deny' && decision.interrupt) {
+        process.stdout.write(JSON.stringify({ type: 'result', subtype: 'error_during_execution', num_turns: turn, is_error: true, session_id: sessionId }) + '\\n');
+        return;
+      }
+      const label = decision?.behavior === 'allow' ? 'TOOL_ALLOWED' : 'TOOL_DENIED';
       process.stdout.write(JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: label }] } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'DONE_' + turn, num_turns: turn, total_cost_usd: emitUsage ? 0.123 : 0, usage: emitUsage ? { input_tokens: 11, output_tokens: 22, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 } : undefined, duration_ms: 1, duration_api_ms: 1, is_error: false, session_id: sessionId }) + '\\n');
     };
@@ -129,14 +135,7 @@ rl.on('close', () => process.exit(0));
 }
 
 type BackendRunContext = {
-  backend: {
-    onMessage: (handler: (msg: unknown) => void) => void;
-    startSession: () => Promise<{ sessionId: string }>;
-    sendPrompt: (sessionId: string, prompt: string) => Promise<void>;
-    sendSteerPrompt: (sessionId: string, prompt: string) => Promise<void>;
-    cancel: (sessionId: string) => Promise<void>;
-    dispose: () => Promise<void>;
-  };
+  backend: ClaudeSdkAgentBackend;
   dir: string;
   logPath: string;
 };
@@ -704,18 +703,18 @@ describe('ClaudeSdkAgentBackend', () => {
     );
   });
 
-  it('denies write-like tool calls in read_only policy', async () => {
+  it('denies write-like tool calls in read_only policy and completes the turn', async () => {
     delete process.env.DEBUG;
 
     await withFakeClaudeBackend(
       {
         dirPrefix: 'happier-claude-sdk-tools-',
         permissionPolicy: 'read_only',
-        toolName: 'write_file',
+        toolName: 'Write',
       },
       async ({ backend }) => {
         const seen: string[] = [];
-        backend.onMessage((msg: any) => {
+        backend.onMessage((msg) => {
           if (msg.type === 'model-output' && typeof msg.fullText === 'string') {
             seen.push(msg.fullText);
           }
@@ -723,7 +722,7 @@ describe('ClaudeSdkAgentBackend', () => {
 
         const { sessionId } = await backend.startSession();
         await backend.sendPrompt(sessionId, 'hi');
-        await (backend as any).waitForResponseComplete?.();
+        await expect(backend.waitForResponseComplete()).resolves.toBeUndefined();
         expect(seen.join(' ')).toContain('TOOL_DENIED');
       },
     );
