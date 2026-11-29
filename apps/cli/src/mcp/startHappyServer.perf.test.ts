@@ -6,6 +6,7 @@ import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCata
 import * as featureBuildPolicy from '@/features/featureBuildPolicy';
 import * as featureLocalPolicy from '@/features/featureLocalPolicy';
 import * as registerBuiltInTools from '@/mcp/server/registerHappierMcpBuiltInTools';
+import * as registerResourcesModule from '@/mcp/resources/registerHappierMcpResources';
 import * as sessionToolActionsModule from '@/mcp/runtime/sessionToolActions';
 import * as actionHarnessModule from '@/session/actions/createCliActionExecutorHarness';
 
@@ -443,6 +444,215 @@ describe('Live Session MCP hot path cost contracts (CM-B5)', () => {
             prepareInventorySpy.mockRestore();
             await sessionA.close();
             await sessionB.close();
+        }
+    });
+
+    it('preserves first-party static metadata sharing across two Sessions when plugin tools are present while keeping plugin tools isolated per Session', () => {
+        const sessionA = createMutableApiSessionClientFixture({ sessionId: 'plugin-share-alpha', metadata: createTestMetadata() });
+        const sessionB = createMutableApiSessionClientFixture({ sessionId: 'plugin-share-beta', metadata: createTestMetadata() });
+        // Use a unique direct-tool actionsSettings subset so Session A cold-populates the shared built-in cache.
+        const uniqueActionsSettings = ActionsSettingsV1Schema.parse({
+            v: 1,
+            actions: {
+                'session.title.set': { enabled: false },
+                'execution.run.get': { enabled: false },
+            },
+        });
+        const pluginToolA: ProjectedPluginToolCatalogEntry = { ...makePluginTool('onlyalpha'), toolExposure: { agent: 'direct' } };
+        const pluginToolB: ProjectedPluginToolCatalogEntry = { ...makePluginTool('onlybeta'), toolExposure: { agent: 'direct' } };
+
+        const prepareInventorySpy = vi.spyOn(registerBuiltInTools, 'prepareHappierMcpToolInventory');
+        try {
+            const readA = createSessionMcpToolInventory({
+                client: sessionA,
+                actionSettingsProvider: { getActionsSettings: () => uniqueActionsSettings },
+                hasAuthenticatedRuntime: true,
+            });
+            const readB = createSessionMcpToolInventory({
+                client: sessionB,
+                actionSettingsProvider: { getActionsSettings: () => uniqueActionsSettings },
+                hasAuthenticatedRuntime: true,
+            });
+
+            const invA = readA([pluginToolA]);
+            const invB = readB([pluginToolB]);
+
+            const builtInRegsA = invA.registrations.filter((reg) => !reg.tool.toolId);
+            const builtInRegsB = invB.registrations.filter((reg) => !reg.tool.toolId);
+            expect(builtInRegsA.length).toBeGreaterThan(0);
+            expect(builtInRegsB.length).toBe(builtInRegsA.length);
+
+            // Session B must reuse the exact shared first-party registration objects and prepare ONLY its plugin tool(s).
+            expect(prepareInventorySpy).toHaveBeenCalledTimes(2);
+            const sessionBPreparedTools = prepareInventorySpy.mock.calls[1]![0].inventory.tools;
+            expect(sessionBPreparedTools.map((t) => t.name)).toEqual([pluginToolB.name]);
+            for (let i = 0; i < builtInRegsA.length; i += 1) {
+                expect(builtInRegsB[i]).toBe(builtInRegsA[i]);
+            }
+
+            // Plugin tools stay strictly isolated per Session.
+            expect(invA.tools.some((t) => t.name === pluginToolA.name)).toBe(true);
+            expect(invA.tools.some((t) => t.name === pluginToolB.name)).toBe(false);
+            expect(invB.tools.some((t) => t.name === pluginToolB.name)).toBe(true);
+            expect(invB.tools.some((t) => t.name === pluginToolA.name)).toBe(false);
+
+            readA.dispose();
+            readB.dispose();
+        } finally {
+            prepareInventorySpy.mockRestore();
+        }
+    });
+});
+
+describe('Relay, HTTP tools/call, and forwardingMcpServer cost contracts (CM2-B1)', () => {
+    it('reuses per-inventory cached tool executor on HTTP POST tools/call without full-catalog tool or resource registration (10 -> 0)', async () => {
+        daemonCatalogBoundary.read.mockReset();
+        daemonCatalogBoundary.read.mockResolvedValue({
+            kind: 'available',
+            plugins: [],
+            tools: [],
+            projection: { runtimeId: 'rt-http-call', contributionRegistryProjectionRevision: 1 },
+        });
+
+        const session = Object.assign(
+            createMutableApiSessionClientFixture({ sessionId: 'mcp-http-call-perf', metadata: createTestMetadata() }),
+            {
+                getWorkDepth: () => 0,
+                getActiveTurnPermissionWitness: () => ({
+                    turnId: 'http-call-turn',
+                    workDepth: 0,
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const },
+                }),
+            },
+        );
+        session.getEphemeralStreamConnectionEpoch = () => 1;
+        session.isDaemonPluginCatalogSignalReady = () => true;
+        session.subscribeDaemonPluginCatalogChanges = () => () => undefined;
+
+        const registerBuiltInSpy = vi.spyOn(registerBuiltInTools, 'registerHappierMcpBuiltInTools');
+        const registerResourcesSpy = vi.spyOn(registerResourcesModule, 'registerHappierMcpResources');
+        const createHarnessSpy = vi.spyOn(actionHarnessModule, 'createCliActionExecutorHarness');
+
+        const server = await startHappyServer(session, {
+            sessionCredentials: { token: 'perf-http-call-fixture', encryption: null },
+            accountSettings: accountSettingsParse({}),
+        });
+        try {
+            if (!server.localContext) throw new Error('missing_local_context');
+            const { client, close } = await connectSessionMcpClient(server.localContext);
+            try {
+                // Warm one tools/call so initialize, notifications/initialized, and the standalone GET SSE
+                // notification stream have settled before counting steady-state tools/call registrations.
+                const warm = await client.callTool({
+                    name: 'action_spec_get',
+                    arguments: { id: 'browser.view.open' },
+                });
+                expect(warm.isError).not.toBe(true);
+                registerBuiltInSpy.mockClear();
+                registerResourcesSpy.mockClear();
+
+                for (let i = 0; i < 10; i += 1) {
+                    const res = await client.callTool({
+                        name: 'action_spec_get',
+                        arguments: { id: 'browser.view.open' },
+                    });
+                    expect(res.isError).not.toBe(true);
+                }
+
+                // 10 steady-state tools/call HTTP POSTs must perform 0 full-catalog tool/resource registrations
+                // and reuse the single cached action executor harness (1 across all 11 calls).
+                expect(registerBuiltInSpy).toHaveBeenCalledTimes(0);
+                expect(registerResourcesSpy).toHaveBeenCalledTimes(0);
+                expect(createHarnessSpy).toHaveBeenCalledTimes(1);
+            } finally {
+                await close();
+            }
+        } finally {
+            registerBuiltInSpy.mockRestore();
+            registerResourcesSpy.mockRestore();
+            createHarnessSpy.mockRestore();
+            await server.stop();
+            await session.close();
+        }
+    });
+
+    it('caches projectedName -> originalName in forwardingMcpServer across aliased tools/call (20 -> 10) and tags tools/list with list_tools kind', async () => {
+        const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+        const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+        const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
+        const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
+        const { createForwardingMcpServer } = await import('@/mcp/bridges/forwardingMcpServer');
+
+        const longToolName = 'very_long_plugin_namespace_tool_name_that_exceeds_budget_significantly';
+        const upstreamKinds: string[] = [];
+        let listToolsCalls = 0;
+        let callToolCalls = 0;
+
+        const forwarding = createForwardingMcpServer({
+            toolNameMaxLength: 32,
+            forwardResources: false,
+            upstream: async (operation, kind) => {
+                upstreamKinds.push(kind);
+                const upstreamServer = new McpServer({ name: 'upstream', version: '1.0.0' });
+                upstreamServer.server.registerCapabilities({ tools: { listChanged: false } });
+                upstreamServer.server.setRequestHandler(ListToolsRequestSchema, () => {
+                    listToolsCalls += 1;
+                    return {
+                        tools: [{
+                            name: longToolName,
+                            description: 'Long tool',
+                            inputSchema: { type: 'object' as const, properties: {} },
+                        }],
+                    };
+                });
+                upstreamServer.server.setRequestHandler(CallToolRequestSchema, (req) => {
+                    callToolCalls += 1;
+                    return {
+                        content: [{ type: 'text' as const, text: JSON.stringify({ called: req.params.name }) }],
+                    };
+                });
+                const [sSide, cSide] = InMemoryTransport.createLinkedPair();
+                const upstreamClient = new Client({ name: 'upstream-client', version: '1.0.0' });
+                try {
+                    await upstreamServer.connect(sSide);
+                    await upstreamClient.connect(cSide);
+                    return await operation(upstreamClient);
+                } finally {
+                    await upstreamClient.close();
+                    await upstreamServer.close();
+                }
+            },
+        });
+
+        const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+        const agentClient = new Client({ name: 'agent-client', version: '1.0.0' });
+        await forwarding.connect(serverSide);
+        await agentClient.connect(clientSide);
+        try {
+            const listed = await agentClient.listTools();
+            expect(listed.tools).toHaveLength(1);
+            const aliasName = listed.tools[0]!.name;
+            expect(aliasName).not.toBe(longToolName);
+            expect(upstreamKinds[0]).toBe('list_tools');
+
+            upstreamKinds.length = 0;
+            listToolsCalls = 0;
+            callToolCalls = 0;
+
+            for (let i = 0; i < 10; i += 1) {
+                const res = await agentClient.callTool({ name: aliasName, arguments: {} });
+                const text = (res.content as Array<{ text: string }>)[0]?.text;
+                expect(JSON.parse(text ?? '{}')).toEqual({ called: longToolName });
+            }
+
+            // 10 aliased tools/call must issue 10 upstream calls (0 redundant tools/list round-trips).
+            expect(callToolCalls).toBe(10);
+            expect(listToolsCalls).toBe(0);
+            expect(upstreamKinds).toHaveLength(10);
+            expect(upstreamKinds.every((k) => k === 'call')).toBe(true);
+        } finally {
+            await agentClient.close();
+            await forwarding.close();
         }
     });
 });

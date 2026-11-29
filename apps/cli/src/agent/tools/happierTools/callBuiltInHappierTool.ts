@@ -1,4 +1,6 @@
 import { sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import type { AccountSettings } from '@happier-dev/protocol';
+import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { dispatchBuiltInHappierTool } from './dispatchBuiltInHappierTool';
 import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
 import { resolveSessionDefaultWorkspaceAddress } from './actionToolContext';
@@ -56,12 +58,22 @@ export async function callBuiltInHappierTool(params: Readonly<{
   if (!credentialSnapshot || !sameStoredCredentials(params.credentials, credentialSnapshot)) {
     return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
   }
-  const sessionTarget = await resolveSessionTransportContext({
-    reason: 'session-action',
-    credentials: credentialSnapshot,
-    idOrPrefix: params.sessionId,
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  const isAgentSurface = params.surface === 'agent';
+  const [sessionTarget, _policyReady, preloadedDaemonCatalog] = await Promise.all([
+    resolveSessionTransportContext({
+      reason: 'session-action',
+      credentials: credentialSnapshot,
+      idOrPrefix: params.sessionId,
+      ...(params.signal ? { signal: params.signal } : {}),
+    }),
+    isAgentSurface ? Promise.resolve(undefined) : ensureCliActionPolicySettings(credentialSnapshot),
+    isAgentSurface
+      ? Promise.resolve(undefined)
+      : readDaemonPluginCatalog({ selection: 'tools' }).catch(() => ({
+          kind: 'unavailable' as const,
+          code: 'daemon_unavailable',
+        })),
+  ]);
   if (params.readCredentials) {
     const currentCredentials = await params.readCredentials().catch(() => null);
     if (!sameStoredCredentials(credentialSnapshot, currentCredentials)) {
@@ -94,7 +106,7 @@ export async function callBuiltInHappierTool(params: Readonly<{
     };
   }
   const { rawSession, sessionId } = sessionTarget;
-  if (params.surface === 'agent') {
+  if (isAgentSurface) {
     const request = {
       token: credentialSnapshot.token,
       sessionId,
@@ -112,8 +124,16 @@ export async function callBuiltInHappierTool(params: Readonly<{
     return normalizeNativeAgentToolResponse(response);
   }
   const surface = 'cli';
-  const harness = await openCliHappierToolActionHarness({ credentials: credentialSnapshot, rawSession,
-    readCredentials: params.readCredentials });
+  const preloadedPluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[] = preloadedDaemonCatalog?.kind === 'available'
+    ? preloadedDaemonCatalog.tools
+    : Object.freeze([]);
+  const harness = await openCliHappierToolActionHarness({
+    credentials: credentialSnapshot,
+    rawSession,
+    readCredentials: params.readCredentials,
+    skipPolicySettingsBootstrap: true,
+    pluginToolCatalog: preloadedPluginToolCatalog,
+  });
   if (!harness.ok) return harness;
   const { executor, actionToolBridge, actionsSettingsProvider, pluginToolCatalog, sessionMachineId, sessionRootPath, sessionWorkspace, callerPermissionMode } = harness;
   return await dispatchBuiltInHappierTool({
@@ -145,6 +165,12 @@ export async function openCliHappierToolActionHarness(params: Readonly<{
   rawSession: { machineId?: string | null; path?: string | null; metadata?: unknown };
   readCredentials?: () => Promise<StoredCredentials | null>;
   readFeatures?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['resolveServerFeaturesSnapshot'];
+  /** Caller already bootstrapped fresh Account settings; skip redundant bootstrapAccountSettingsContext. */
+  accountSettings?: AccountSettings | null;
+  /** Caller already ran ensureCliActionPolicySettings in an overlapped wave. */
+  skipPolicySettingsBootstrap?: boolean;
+  /** Caller already fetched daemon plugin tool catalog in an overlapped wave. */
+  pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>) {
   const surface = 'cli';
   const callerPermissionMode = null;
@@ -161,7 +187,16 @@ export async function openCliHappierToolActionHarness(params: Readonly<{
     rootPath: sessionRootPath,
     workspaceRefs: getActiveProjectAccountRowsSnapshot()?.workspaceRefs,
   });
-  await ensureCliActionPolicySettings(params.credentials);
+  const needsPolicyBootstrap = !params.skipPolicySettingsBootstrap && !params.accountSettings;
+  const [, daemonCatalog] = await Promise.all([
+    needsPolicyBootstrap ? ensureCliActionPolicySettings(params.credentials) : Promise.resolve(undefined),
+    params.pluginToolCatalog !== undefined
+      ? Promise.resolve(undefined)
+      : readDaemonPluginCatalog({ selection: 'tools' }).catch(() => ({
+          kind: 'unavailable' as const,
+          code: 'daemon_unavailable',
+        })),
+  ]);
   if (params.readCredentials) {
     const currentCredentials = await params.readCredentials().catch(() => null);
     if (!sameStoredCredentials(params.credentials, currentCredentials)) {
@@ -169,6 +204,7 @@ export async function openCliHappierToolActionHarness(params: Readonly<{
     }
   }
   const actionsSettingsProvider = createActionSettingsProvider({
+    ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
     scopeKey: resolveAccountSettingsScopeKeyForToken(params.credentials.token),
   });
   const isActionEnabled = (id: Parameters<typeof isActionEnabledByActionsSettings>[0]) =>
@@ -191,13 +227,8 @@ export async function openCliHappierToolActionHarness(params: Readonly<{
       : {}),
     ...(sessionMachineId ? { machineId: sessionMachineId } : {}),
   });
-  const daemonCatalog = await readDaemonPluginCatalog({ selection: 'tools' }).catch(() => ({
-    kind: 'unavailable' as const,
-    code: 'daemon_unavailable',
-  }));
-  const pluginToolCatalog = daemonCatalog.kind === 'available'
-    ? daemonCatalog.tools
-    : Object.freeze([]);
+  const pluginToolCatalog = params.pluginToolCatalog
+    ?? (daemonCatalog?.kind === 'available' ? daemonCatalog.tools : Object.freeze([]));
   const actionToolBridge = createActionToolExecutorBridge({
     executor,
     isActionEnabled,

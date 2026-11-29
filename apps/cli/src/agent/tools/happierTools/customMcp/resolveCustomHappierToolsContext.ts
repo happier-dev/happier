@@ -27,6 +27,8 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
   localWorkflow?: boolean;
   readExecutionSource?: (signal?: AbortSignal) => Promise<McpExecutionSource>;
   admittedStdio?: AdmittedMcpStdioRuntime;
+  /** Narrow materialization and secret hydration to one target server name when caller only invokes that server. */
+  onlyServerName?: string;
 }>): Promise<Awaited<ReturnType<typeof materializeMcpServerConfigRecord>> & Readonly<{
   prepareTransport?: PrepareMcpStdioTransport;
   settingsByName?: Readonly<Record<string, CustomMcpDiscoverySettings>>;
@@ -50,7 +52,15 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
     machineId: params.machineId,
     directory: params.directory,
   });
-  const resolved = projectMcpServerMaterializationV1(capabilities, params.directory);
+  const fullResolved = projectMcpServerMaterializationV1(capabilities, params.directory);
+  const resolved = params.onlyServerName === undefined
+    ? fullResolved
+    : {
+        ...fullResolved,
+        serversByName: Object.prototype.hasOwnProperty.call(fullResolved.serversByName, params.onlyServerName)
+          ? { [params.onlyServerName]: fullResolved.serversByName[params.onlyServerName]! }
+          : {},
+      };
   if (!params.admittedStdio && Object.values(resolved.serversByName).some(server => server.enabled)) {
     await assertMcpStdioExecutionSupported(executionSource, params.isolationEnabled, params.signal);
   }

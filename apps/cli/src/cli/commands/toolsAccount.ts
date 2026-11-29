@@ -94,6 +94,7 @@ async function resolveToolsBaseContext(
 
 async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, deps: ToolsCommandDeps,
   options?: Readonly<{ requireSessionId?: boolean; signal?: AbortSignal; credentials?: StoredCredentials;
+    onlyServerName?: string;
     readCodeMode?: (features: CliServerFeaturesSnapshot | undefined) => void }>): Promise<{
   credentials: StoredCredentials;
   sessionId: string | null;
@@ -160,6 +161,7 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
     directory,
     localWorkflow,
     signal: options?.signal,
+    ...(options?.onlyServerName !== undefined ? { onlyServerName: options.onlyServerName } : {}),
     ...(apiSource ? { readExecutionSource: async (signal?: AbortSignal) => {
       signal?.throwIfAborted();
       if (!isHomeCurrent() || !await accountSettingsContext.operationContext.isCurrent()) {
@@ -221,7 +223,7 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
     const target = targetResult.value;
     if (!target.ok) return refuseToolsScript(target.code, target.code);
     const harness = await openCliHappierToolActionHarness({ credentials: context.credentials, rawSession: target.rawSession,
-      readCredentials: deps.readCredentials });
+      readCredentials: deps.readCredentials, accountSettings: context.accountSettings });
     if (!harness.ok) return refuseToolsScript(harness.errorCode, harness.error);
     const servers = new Map(Object.entries(context.mcpServers).filter(([source]) => source !== 'happier')
       .map(([source, config]) => [source, {
@@ -310,7 +312,7 @@ export async function callAccountTool(request: ToolsRequestContext & Readonly<{
     });
   }
   if (request.surface === 'agent') refuseMcpExecutionSource('session_requester_unavailable');
-  const context = await resolveCustomToolsRuntimeContext(request, deps, { requireSessionId: true });
+  const context = await resolveCustomToolsRuntimeContext(request, deps, { requireSessionId: true, onlyServerName: request.source });
   try {
     return await deps.callResolvedCustomHappierTool({
       source: request.source,

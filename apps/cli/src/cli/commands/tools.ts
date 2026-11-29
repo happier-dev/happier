@@ -7,9 +7,8 @@ import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/json
 import type { ToolsCommandDeps, AccountToolCallResult, listAccountTools } from './toolsAccount';
 import { fail } from '@happier-dev/cli-common/output';
 import { resolveShellBridgeActionSurfaceV1 as resolveToolsCommandSurface } from '@/cli/actions/shellBridgeActionSurface';
-import { callSessionMcpToolByTarget, callSessionToolOperation, connectSessionToolScript, hasSessionMcpContext,
-  listSessionMcpTools } from './toolsSessionMcp';
-import { supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
+import type { callSessionMcpToolByTarget } from './toolsSessionMcp';
+import { SESSION_MCP_CONTEXT_FILE_ENV, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
 import { logger } from '@/ui/logger';
 import { projectActionFailureForAgentV1, readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -19,6 +18,10 @@ export type { ToolsCommandDeps } from './toolsAccount';
 type AccountToolsListing = Awaited<ReturnType<typeof listAccountTools>>;
 type CustomToolEntry = AccountToolsListing['customTools'][number];
 type ToolCallResult = AccountToolCallResult | Awaited<ReturnType<typeof callSessionMcpToolByTarget>>;
+
+function hasSessionMcpContext(): boolean {
+  return Boolean(process.env[SESSION_MCP_CONTEXT_FILE_ENV]);
+}
 
 function getFlagValue(args: readonly string[], flag: string): string | null {
   const index = args.indexOf(flag);
@@ -96,6 +99,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
           return connectAccountToolScript({ sessionId: explicitSessionId,
             directory: getFlagValue(args, '--directory') ?? process.cwd(), json }, scriptSignal, overrides);
         }
+        const { connectSessionToolScript } = await import('./toolsSessionMcp');
         const connection = await connectSessionToolScript(scriptSignal);
         if (!connection.ok) return refuseToolsScript(connection.errorCode, connection.error,
           'failureCause' in connection ? connection.failureCause : undefined);
@@ -115,7 +119,10 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
         : { source: requireFlagValue(args, '--source'), tool: requireFlagValue(args, '--tool') };
       const activeSignal = signal ?? new AbortController().signal;
       const result = await (async () => {
-        if (useSessionMcp || (surface === 'agent' && hasSessionMcpContext())) return callSessionToolOperation(operation, input, signal);
+        if (useSessionMcp || (surface === 'agent' && hasSessionMcpContext())) {
+          const { callSessionToolOperation } = await import('./toolsSessionMcp');
+          return callSessionToolOperation(operation, input, signal);
+        }
         if (surface === 'agent') return { ok: false, errorCode: 'session_requester_unavailable', error: 'Session tool transport is unavailable.' } as const;
         const { connectAccountToolScript } = await import('./toolsAccount');
         const connection = await connectAccountToolScript({ sessionId: getFlagValue(args, '--session-id'),
@@ -139,6 +146,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
 
     if (subcommand === 'list') {
       if (useSessionMcp) {
+        const { listSessionMcpTools } = await import('./toolsSessionMcp');
         const listed = await listSessionMcpTools(signal);
         if (!listed.ok) {
           if (!json) throw new Error(listed.error);
@@ -209,6 +217,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
 
       let result: ToolCallResult;
       if (useSessionMcp) {
+        const { callSessionMcpToolByTarget } = await import('./toolsSessionMcp');
         const toolCallId = getFlagValue(args, '--tool-call-id');
         // Legacy exact shell commands use the stable named-tool binding.
         // Qualified Action IDs and configured MCP sources use Session dispatch.

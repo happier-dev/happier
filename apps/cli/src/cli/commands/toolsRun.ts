@@ -74,11 +74,11 @@ export async function runToolsScript(params: Readonly<{
       throw new ScriptToolRefusal({ ok: false, errorCode: 'invalid_arguments', error: 'Pass a file, - for stdin, or --code.' });
     }
     signal.throwIfAborted();
-    connection = await params.connect(signal);
-    const connected = connection;
     const code = values.code ?? (positionals[0] === '-' ? await text(addAbortSignal(signal, process.stdin))
       : await readFile(positionals[0]!, { encoding: 'utf8', signal }));
     signal.throwIfAborted();
+    connection = await params.connect(signal);
+    const connected = connection;
     const execute = async (operation: ScriptToolOperation, input: Record<string, unknown>) => {
       signal.throwIfAborted();
       const call: (typeof calls)[number] = { operation,

@@ -1,11 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { AnySchema, ZodRawShapeCompat } from '@modelcontextprotocol/sdk/server/zod-compat.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
-import type {
-    CallToolResult,
-    ServerNotification,
-    ServerRequest,
-    ToolAnnotations,
+import {
+    ListToolsRequestSchema,
+    type CallToolResult,
+    type ServerNotification,
+    type ServerRequest,
+    type ToolAnnotations,
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/mini';
 
@@ -233,20 +234,43 @@ function invalidHostedToolOutput(): HostedMcpToolResult {
     };
 }
 
-export function registerHostedMcpHandlers(params: Readonly<{
-    server: McpServer;
+type PreparedHostedMcpToolEntry = Readonly<{
+    tool: HostedMcpToolDefinition;
+    input: HostedInputSchemaResolution;
+    output: HostedOutputSchemaResolution;
+    meta: Readonly<{
+        title?: string;
+        description?: string;
+        inputSchema: SdkToolSchema;
+        outputSchema?: SdkToolSchema;
+        annotations?: ToolAnnotations;
+        _meta?: Record<string, unknown>;
+    }>;
+}>;
+
+export type PreparedHostedMcpToolHandlers = Readonly<{
+    pluginId: string;
+    serverId: string;
+    tools: readonly PreparedHostedMcpToolEntry[];
+}>;
+
+const cachedHostedListToolsByPrepared = new WeakMap<PreparedHostedMcpToolHandlers, unknown>();
+
+/** Validate registration and precompile all AJV validators + SDK schemas once at server startup. */
+export function prepareHostedMcpToolHandlers(params: Readonly<{
     pluginId: string;
     spec: PluginHostedMcpServerSpec;
     toolNameSource?: 'mcpServer';
-    signal: AbortSignal;
-}>): void {
+}>): PreparedHostedMcpToolHandlers {
     assertHostedMcpHandlerSpec(params);
-    for (const tool of params.spec.hosted?.tools ?? []) {
+    const tools = (params.spec.hosted?.tools ?? []).map((tool): PreparedHostedMcpToolEntry => {
         const input = resolveInputSchema(tool.inputSchema);
         const output = resolveOutputSchema(tool.outputSchema);
-        params.server.registerTool(
-            tool.name,
-            {
+        return Object.freeze({
+            tool,
+            input,
+            output,
+            meta: Object.freeze({
                 title: readTrimmedString(tool.title),
                 description: readTrimmedString(tool.description),
                 inputSchema: input.schema,
@@ -256,7 +280,51 @@ export function registerHostedMcpHandlers(params: Readonly<{
                     inputSchemaIsNative: input.native,
                     outputSchemaIsNative: output.native,
                 }),
-            },
+            }),
+        });
+    });
+    return Object.freeze({
+        pluginId: params.pluginId,
+        serverId: params.spec.id,
+        tools: Object.freeze(tools),
+    });
+}
+
+export function registerPreparedHostedMcpHandlers(params: Readonly<{
+    server: McpServer;
+    prepared: PreparedHostedMcpToolHandlers;
+    signal: AbortSignal;
+}>): void {
+    const wrappedSetRequestHandler = params.server.server.setRequestHandler.bind(params.server.server) as (
+        schema: unknown,
+        handler: (request: unknown, extra: unknown) => unknown,
+    ) => void;
+    params.server.server.setRequestHandler = ((schema: unknown, handler: (request: unknown, extra: unknown) => unknown) => {
+        if (schema !== ListToolsRequestSchema) {
+            wrappedSetRequestHandler(schema, handler);
+            return;
+        }
+        wrappedSetRequestHandler(schema, (request, extra) => {
+            if (cachedHostedListToolsByPrepared.has(params.prepared)) {
+                return cachedHostedListToolsByPrepared.get(params.prepared);
+            }
+            const result = handler(request, extra);
+            if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+                return Promise.resolve(result).then((resolved) => {
+                    cachedHostedListToolsByPrepared.set(params.prepared, resolved);
+                    return resolved;
+                });
+            }
+            cachedHostedListToolsByPrepared.set(params.prepared, result);
+            return result;
+        });
+    }) as typeof params.server.server.setRequestHandler;
+
+    for (const entry of params.prepared.tools) {
+        const { tool, input, output, meta } = entry;
+        params.server.registerTool(
+            tool.name,
+            meta,
             async (
                 args: unknown,
                 extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
@@ -272,8 +340,8 @@ export function registerHostedMcpHandlers(params: Readonly<{
                         ? AbortSignal.any([params.signal, extra.signal])
                         : params.signal;
                     const result = await tool.handler(args, {
-                        pluginId: params.pluginId,
-                        serverId: params.spec.id,
+                        pluginId: params.prepared.pluginId,
+                        serverId: params.prepared.serverId,
                         toolName: tool.name,
                         signal,
                     });
@@ -291,4 +359,15 @@ export function registerHostedMcpHandlers(params: Readonly<{
             },
         );
     }
+}
+
+export function registerHostedMcpHandlers(params: Readonly<{
+    server: McpServer;
+    pluginId: string;
+    spec: PluginHostedMcpServerSpec;
+    toolNameSource?: 'mcpServer';
+    signal: AbortSignal;
+}>): void {
+    const prepared = prepareHostedMcpToolHandlers(params);
+    registerPreparedHostedMcpHandlers({ server: params.server, prepared, signal: params.signal });
 }

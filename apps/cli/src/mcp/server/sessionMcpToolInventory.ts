@@ -35,24 +35,24 @@ function buildSharedBuiltInInventoryKey(params: Readonly<{
     hasSessionMachineId: boolean;
     hasSessionRootPath: boolean;
     hasSessionWorkspace: boolean;
-    inventory: ReturnType<typeof createHappierToolInventory>;
-}>): string | null {
-    if (params.inventory.tools.some((tool) => Boolean(tool.toolId))) return null;
+    builtInTools: readonly ReturnType<typeof createHappierToolInventory>['tools'][number][];
+    actionToolNameToId: ReadonlyMap<string, string>;
+}>): string {
     const contextMask = `${params.hasSessionId ? 1 : 0}${params.hasSessionMachineId ? 1 : 0}${params.hasSessionRootPath ? 1 : 0}${params.hasSessionWorkspace ? 1 : 0}`;
-    const toolKeys = params.inventory.tools
-        .map((tool) => `${tool.name}:${params.inventory.actionToolNameToId.get(tool.name) ?? ''}`)
+    const toolKeys = params.builtInTools
+        .map((tool) => `${tool.name}:${params.actionToolNameToId.get(tool.name) ?? ''}`)
         .join(',');
     return `${params.surface}|${contextMask}|${toolKeys}`;
 }
 
 function isSharedPreparedInventoryMatching(
     cached: ReturnType<typeof prepareHappierMcpToolInventory>,
-    raw: ReturnType<typeof createHappierToolInventory>,
+    rawBuiltInTools: readonly ReturnType<typeof createHappierToolInventory>['tools'][number][],
 ): boolean {
-    if (cached.tools.length !== raw.tools.length) return false;
-    for (let index = 0; index < raw.tools.length; index += 1) {
+    if (cached.tools.length !== rawBuiltInTools.length) return false;
+    for (let index = 0; index < rawBuiltInTools.length; index += 1) {
         const left = cached.tools[index];
-        const right = raw.tools[index];
+        const right = rawBuiltInTools[index];
         if (
             left.name !== right.name
             || left.actionId !== right.actionId
@@ -375,17 +375,58 @@ export function createSessionMcpToolInventory(params: Readonly<{
                 happierToolsEnabled: inputs.happierToolsEnabled,
                 pluginToolCatalog, requiredDirectActionIds: inputs.requiredDirectActionIds,
             });
+            const builtInTools = rawInventory.tools.filter((tool) => !tool.toolId);
+            const pluginTools = rawInventory.tools.filter((tool) => Boolean(tool.toolId));
             const sharedKey = buildSharedBuiltInInventoryKey({
                 surface,
                 hasSessionId: params.client.sessionId.trim().length > 0,
                 hasSessionMachineId: typeof inputs.sessionMachineId === 'string' && inputs.sessionMachineId.trim().length > 0,
                 hasSessionRootPath: typeof inputs.sessionRootPath === 'string' && inputs.sessionRootPath.trim().length > 0,
                 hasSessionWorkspace: inputs.sessionWorkspace !== null,
-                inventory: rawInventory,
+                builtInTools,
+                actionToolNameToId: rawInventory.actionToolNameToId,
             });
-            const shared = sharedKey ? sharedBuiltInPreparedInventories.get(sharedKey) : undefined;
-            if (shared && isSharedPreparedInventoryMatching(shared, rawInventory)) {
-                inventory = shared;
+            const shared = sharedBuiltInPreparedInventories.get(sharedKey);
+            if (shared && isSharedPreparedInventoryMatching(shared, builtInTools)) {
+                if (pluginTools.length === 0) {
+                    inventory = shared;
+                } else {
+                    const pluginActionToolNameToId = new Map<string, string>();
+                    for (const tool of pluginTools) {
+                        const actionId = rawInventory.actionToolNameToId.get(tool.name);
+                        if (actionId) pluginActionToolNameToId.set(tool.name, actionId);
+                    }
+                    const preparedPlugins = prepareHappierMcpToolInventory({
+                        sessionId: params.client.sessionId,
+                        sessionMachineId: inputs.sessionMachineId,
+                        sessionRootPath: inputs.sessionRootPath,
+                        sessionWorkspace: inputs.sessionWorkspace,
+                        inventory: {
+                            ...rawInventory,
+                            tools: pluginTools,
+                            actionToolNameToId: pluginActionToolNameToId,
+                        },
+                    });
+                    const pluginRegByTool = new Map(preparedPlugins.registrations.map((reg) => [reg.tool, reg] as const));
+                    let builtInIndex = 0;
+                    const mergedRegistrations: ReturnType<typeof prepareHappierMcpToolInventory>['registrations'][number][] = [];
+                    for (const tool of rawInventory.tools) {
+                        if (!tool.toolId) {
+                            mergedRegistrations.push(shared.registrations[builtInIndex++]!);
+                        } else {
+                            const reg = pluginRegByTool.get(tool);
+                            if (reg) mergedRegistrations.push(reg);
+                        }
+                    }
+                    inventory = {
+                        ...rawInventory,
+                        tools: mergedRegistrations.map(({ tool }) => tool),
+                        actionToolNameToId: new Map(
+                            mergedRegistrations.flatMap(({ tool, actionId }) => (actionId ? [[tool.name, actionId] as const] : [])),
+                        ),
+                        registrations: mergedRegistrations,
+                    };
+                }
             } else {
                 const prepared = prepareHappierMcpToolInventory({
                     sessionId: params.client.sessionId,
@@ -394,21 +435,25 @@ export function createSessionMcpToolInventory(params: Readonly<{
                     sessionWorkspace: inputs.sessionWorkspace,
                     inventory: rawInventory,
                 });
-                if (sharedKey) {
-                    const immutablePrepared = Object.freeze({
-                        ...prepared,
-                        tools: Object.freeze([...prepared.tools]),
-                        registrations: Object.freeze([...prepared.registrations]),
-                    });
-                    if (sharedBuiltInPreparedInventories.size >= MAX_SHARED_BUILT_IN_INVENTORIES) {
-                        const oldestKey = sharedBuiltInPreparedInventories.keys().next().value;
-                        if (oldestKey !== undefined) sharedBuiltInPreparedInventories.delete(oldestKey);
-                    }
-                    sharedBuiltInPreparedInventories.set(sharedKey, immutablePrepared);
-                    inventory = immutablePrepared;
-                } else {
-                    inventory = prepared;
+                const builtInRegistrations = pluginTools.length === 0
+                    ? prepared.registrations
+                    : prepared.registrations.filter((reg) => !reg.tool.toolId);
+                const immutableBuiltIn = Object.freeze({
+                    ...prepared,
+                    tools: Object.freeze(builtInRegistrations.map((reg) => reg.tool)),
+                    actionToolNameToId: pluginTools.length === 0
+                        ? prepared.actionToolNameToId
+                        : new Map(
+                            builtInRegistrations.flatMap(({ tool, actionId }) => (actionId ? [[tool.name, actionId] as const] : [])),
+                        ),
+                    registrations: Object.freeze([...builtInRegistrations]),
+                });
+                if (sharedBuiltInPreparedInventories.size >= MAX_SHARED_BUILT_IN_INVENTORIES) {
+                    const oldestKey = sharedBuiltInPreparedInventories.keys().next().value;
+                    if (oldestKey !== undefined) sharedBuiltInPreparedInventories.delete(oldestKey);
                 }
+                sharedBuiltInPreparedInventories.set(sharedKey, immutableBuiltIn);
+                inventory = pluginTools.length === 0 ? immutableBuiltIn : prepared;
             }
             previous = snapshot;
             previousRaw = {

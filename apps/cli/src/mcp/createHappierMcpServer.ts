@@ -1,7 +1,30 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import {
+  CallToolRequestSchema,
+  CallToolResultSchema,
+  ErrorCode,
+  ListToolsRequestSchema,
+  McpError,
+  type CallToolResult,
+} from '@modelcontextprotocol/sdk/types.js';
+import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions';
+import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
+import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
+import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
+import { configuration } from '@/configuration';
+import {
+  BrowserMediaUnavailableError,
+  browserMediaToStructuredImageInput,
+  SessionMediaUnavailableError,
+  sessionMediaToStructuredImageInput,
+  verifySessionStructuredImageInput,
+} from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { prepareActiveDiscussionAgentPublication } from '@/discussions/discussionAgentPublisher';
 import { NativeRealtimeInputAdmissionV1Schema, projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -46,7 +69,7 @@ import {
 import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
 import { resolveExecutionRunPublicBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
+import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -158,6 +181,100 @@ async function writeMcpSessionStateFieldMetadata(params: Readonly<{
 // Keying by WeakMap lets stateless HTTP/relay servers hit the cache across requests
 // while automatically releasing superseded inventories.
 const cachedNativeListToolsByInventory = new WeakMap<HappierMcpToolInventory, unknown>();
+const registrationMapByInventory = new WeakMap<HappierMcpToolInventory, ReadonlyMap<string, HappierMcpToolInventory['registrations'][number]>>();
+
+const FAST_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS = 15_000;
+
+function getInventoryRegistrationMap(
+  inventory: HappierMcpToolInventory,
+): ReadonlyMap<string, HappierMcpToolInventory['registrations'][number]> {
+  let map = registrationMapByInventory.get(inventory);
+  if (!map) {
+    map = new Map(inventory.registrations.map((entry) => [entry.tool.name, entry] as const));
+    registrationMapByInventory.set(inventory, map);
+  }
+  return map;
+}
+
+function startFastToolProgressKeepalive(extra: unknown): () => void {
+  const request = extra && typeof extra === 'object' ? extra as Readonly<{
+    _meta?: Readonly<{ progressToken?: unknown }>;
+    signal?: AbortSignal;
+    sendNotification?: (notification: Readonly<{
+      method: 'notifications/progress';
+      params: Readonly<{ progressToken: string | number; progress: number }>;
+    }>) => Promise<void>;
+  }> : null;
+  const progressToken = request?._meta?.progressToken;
+  const sendNotification = request?.sendNotification;
+  const signal = request?.signal;
+  if (
+    (typeof progressToken !== 'string' && typeof progressToken !== 'number')
+    || typeof sendNotification !== 'function'
+    || signal?.aborted === true
+  ) {
+    return () => undefined;
+  }
+  let progress = 0;
+  let stopped = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) clearInterval(timer);
+    signal?.removeEventListener('abort', stop);
+  };
+  timer = setInterval(() => {
+    progress += 1;
+    void sendNotification({
+      method: 'notifications/progress',
+      params: { progressToken, progress },
+    }).catch((error) => {
+      stop();
+      logger.debug('[happierMCP] Failed to send tool progress keepalive', error);
+    });
+  }, FAST_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS);
+  timer.unref?.();
+  signal?.addEventListener('abort', stop, { once: true });
+  return stop;
+}
+
+function readFastToolBrowserResultMedia(value: unknown): readonly BrowserScreenshotMediaReferenceV1[] {
+  const references = new Map<string, BrowserScreenshotMediaReferenceV1>();
+  const visit = (entry: unknown): void => {
+    if (!entry || typeof entry !== 'object') return;
+    if (Array.isArray(entry)) { entry.forEach(visit); return; }
+    const record = entry as Record<string, unknown>;
+    if (record.mediaKind === 'image' && typeof record.mediaId === 'string') {
+      const parsed = BrowserScreenshotMediaReferenceV1Schema.safeParse(record);
+      if (!parsed.success) throw new BrowserMediaUnavailableError();
+      const existing = references.get(parsed.data.mediaId);
+      if (existing && JSON.stringify(existing) !== JSON.stringify(parsed.data)) throw new BrowserMediaUnavailableError();
+      references.set(parsed.data.mediaId, parsed.data);
+      return;
+    }
+    Object.values(record).forEach(visit);
+  };
+  visit(value);
+  return [...references.values()];
+}
+
+function augmentFastToolProjectExecutionOutput(requestedActionId: unknown, result: unknown): unknown {
+  if (requestedActionId !== 'projects.execution.output.read') return result;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+  const record = result as Record<string, unknown>;
+  const parsed = TerminalStreamReadOkResponseSchema.safeParse(
+    Object.prototype.hasOwnProperty.call(record, 'ok') ? record : { ok: true, ...record },
+  );
+  if (!parsed.success) return result;
+  const chunks = parsed.data.frames
+    .filter((frame): frame is Extract<typeof frame, { t: 'bytes' }> => frame.t === 'bytes')
+    .map((frame) => decodeTerminalStreamBytesFrame(frame));
+  return {
+    ...record,
+    text: Buffer.concat(chunks).toString('utf8'),
+  };
+}
 
 export type CreateHappierMcpServerOptions = Readonly<{
   mcpToolCallIdMetaKey?: string;
@@ -184,14 +301,20 @@ export type CreateHappierMcpServerOptions = Readonly<{
   /** The owning runtime's selected profile, never Agent-supplied credentials. */
   sessionToolsBridge?: SessionMcpCustomToolsBridge;
   watchSession?: McpWatchSession;
-  /** Internal fast path for pure `tools/list` HTTP requests whose inventory response is already cached. */
+  /** Internal fast path for pure `tools/list` HTTP/relay requests whose inventory response is already cached. */
   listToolsOnly?: boolean;
+  /** Internal fast path for pure `tools/call` HTTP/relay requests reusing a session-local cached executor. */
+  toolCallOnly?: boolean;
+  /** Strictly session-local cached tool executor paired with `toolCallOnly`. */
+  toolExecutor?: ReturnType<typeof createHappierMcpToolExecutor>;
 }>;
 
 export type HappierMcpToolExecuteRequest = Readonly<{
   toolName: string;
   args: unknown;
   toolCallId?: string;
+  approvalOrigin?: ApprovalRequestOriginV1 | null;
+  actionRequestId?: string;
   signal?: AbortSignal;
 }>;
 
@@ -878,16 +1001,19 @@ function createHappierMcpToolRuntime(
         pluginToolCatalog: opts?.pluginToolCatalog,
         requiredDirectActionIds: readRequiredDirectActionIds(currentSessionWorkspace),
         ...(request.signal ? { signal: request.signal } : {}),
-        ...(request.toolCallId
-          ? {
-              approvalOrigin: {
-                kind: 'transcript_tool_call' as const,
-                sessionId: client.sessionId,
-                toolCallId: request.toolCallId,
-                toolName: request.toolName,
-              },
-            }
-          : {}),
+        ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
+        ...(request.approvalOrigin !== undefined
+          ? (request.approvalOrigin ? { approvalOrigin: request.approvalOrigin } : {})
+          : request.toolCallId
+            ? {
+                approvalOrigin: {
+                  kind: 'transcript_tool_call' as const,
+                  sessionId: client.sessionId,
+                  toolCallId: request.toolCallId,
+                  toolName: request.toolName,
+                },
+              }
+            : {}),
         deps: toolDeps,
       });
     };
@@ -970,6 +1096,151 @@ export function createHappierMcpServer(
         lazyExecutor ??= createHappierMcpToolExecutor(client, opts);
         return await lazyExecutor.executeTool(request);
       },
+    };
+  }
+
+  if (opts?.toolCallOnly === true && opts?.toolInventory && opts?.toolExecutor && happierToolsEnabled) {
+    const toolInventory = opts.toolInventory;
+    const toolExecutor = opts.toolExecutor;
+    const registeredToolNames = listHappierMcpToolNames(toolInventory.tools.map((tool) => tool.name));
+    const registrationByName = getInventoryRegistrationMap(toolInventory);
+    const toolSurface = client.getRunActionInvocation?.()?.surface === 'voice' ? 'voice' as const : 'agent' as const;
+    const workingDirectory = resolveLiveClientLocation(client)?.path;
+    cacheMcpToolList(mcp, {
+      sessionToolsBridge: opts?.sessionToolsBridge,
+      getRegisteredToolNames: () => registeredToolNames,
+      executionSignal: toolExecutionSignal,
+      toolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+    });
+    mcp.server.registerCapabilities({ tools: { listChanged: true } });
+    mcp.server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
+      const registration = registrationByName.get(request.params.name);
+      if (!registration) {
+        return formatHappierMcpToolFailure(unknownBuiltInHappierToolFailure(request.params.name));
+      }
+      const parsedArgs = registration.meta.inputSchema.safeParse(request.params.arguments ?? {});
+      if (!parsedArgs.success) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          `Input validation error: Invalid arguments for tool ${request.params.name}: ${parsedArgs.error.message}`,
+        );
+      }
+      const args = parsedArgs.data;
+      const stopProgressKeepalive = startFastToolProgressKeepalive(extra);
+      try {
+        const metadata = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta;
+        const nativeId = readSessionMcpToolCallId(metadata, opts.mcpToolCallIdMetaKey);
+        const rawRequestId = (extra as { requestId?: unknown } | undefined)?.requestId;
+        const mcpRequestId = typeof rawRequestId === 'string' || typeof rawRequestId === 'number'
+          ? String(rawRequestId).trim()
+          : '';
+        const toolCallId = typeof nativeId === 'string' ? nativeId.trim() || undefined : undefined;
+        const approvalOrigin: ApprovalRequestOriginV1 | null = toolSurface === 'agent' && client.sessionId
+          ? {
+              kind: 'transcript_tool_call',
+              sessionId: client.sessionId,
+              ...(toolCallId ? { toolCallId } : {}),
+              ...(mcpRequestId ? { mcpRequestId } : {}),
+              toolName: registration.tool.name,
+            }
+          : null;
+        const requestedActionRequestId = metadata?.[SESSION_MCP_ACTION_REQUEST_ID_META_KEY];
+        const parsedActionRequestId = requestedActionRequestId === undefined
+          ? null
+          : ExternalActionRequestIdV1Schema.safeParse(requestedActionRequestId);
+        if (parsedActionRequestId && !parsedActionRequestId.success) {
+          return formatHappierMcpToolFailure({
+            ok: false,
+            errorCode: 'invalid_parameters',
+            error: 'Invalid Action request id.',
+          });
+        }
+        const actionRequestId = parsedActionRequestId?.success ? parsedActionRequestId.data : randomUUID();
+        const extraSignal = (extra as { signal?: AbortSignal } | undefined)?.signal;
+        const signals = [toolExecutionSignal, extraSignal].filter((s): s is AbortSignal => Boolean(s));
+        const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+        const result = await toolExecutor.executeTool({
+          toolName: registration.tool.name,
+          args,
+          approvalOrigin,
+          actionRequestId,
+          ...(signal ? { signal } : {}),
+        });
+        const requestedActionId = registration.tool.name === 'action_execute' && args && typeof args === 'object'
+          ? (args as Record<string, unknown>).actionId
+          : registration.actionId;
+        if (result.ok) {
+          const images: { type: 'image'; data: string; mimeType: string }[] = [];
+          if (typeof requestedActionId === 'string' && requestedActionId.startsWith('browser.context.')) {
+            for (const media of readFastToolBrowserResultMedia(result.result)) {
+              if (!client.sessionId) throw new SessionMediaUnavailableError();
+              const verified = await verifySessionStructuredImageInput({
+                cwd: workingDirectory ?? process.cwd(),
+                sessionId: client.sessionId,
+                image: browserMediaToStructuredImageInput(media),
+                maxBytes: configuration.filesUploadMaxFileBytes,
+              });
+              if (verified.status !== 'verified') throw new BrowserMediaUnavailableError();
+              images.push({ type: 'image', data: verified.bytes.toString('base64'), mimeType: verified.mimeType });
+            }
+          }
+          if (typeof requestedActionId === 'string' && requestedActionId.trim() === 'computer.capture') {
+            const capture = result.result && typeof result.result === 'object' && !Array.isArray(result.result)
+              ? result.result as Record<string, unknown>
+              : null;
+            if (capture?.status === 'captured') {
+              const media = SessionImageMediaReferenceV1Schema.safeParse(capture.media);
+              if (!media.success) throw new SessionMediaUnavailableError();
+              if (!client.sessionId) throw new SessionMediaUnavailableError();
+              const verified = await verifySessionStructuredImageInput({
+                cwd: workingDirectory ?? process.cwd(),
+                sessionId: client.sessionId,
+                image: sessionMediaToStructuredImageInput(media.data),
+                maxBytes: configuration.filesUploadMaxFileBytes,
+              });
+              if (verified.status !== 'verified') throw new SessionMediaUnavailableError();
+              images.push({ type: 'image', data: verified.bytes.toString('base64'), mimeType: verified.mimeType });
+            }
+          }
+          const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
+            ? describeWorkflowApprovalReadText(result.result)
+            : null;
+          const presentedResult = augmentFastToolProjectExecutionOutput(requestedActionId, result.result);
+          const stringifyPayload = (value: unknown) => {
+            const serialized = JSON.stringify(value);
+            return typeof serialized === 'string' ? serialized : 'null';
+          };
+          return {
+            content: [
+              { type: 'text' as const, text: reviewText ?? stringifyPayload(presentedResult) },
+              ...(result.automationNotices?.length
+                ? [{ type: 'text' as const, text: stringifyPayload({ automationNotices: result.automationNotices }) }]
+                : []),
+              ...images,
+            ],
+            ...(registration.tool.outputSchema === undefined && reviewText === null
+              ? {}
+              : {
+                  structuredContent: CallToolResultSchema.shape.structuredContent.unwrap().parse(result.result),
+                }),
+            isError: false as const,
+          };
+        }
+        return formatHappierMcpToolFailure(result, toolSurface === 'voice' ? { actionId: requestedActionId } : undefined);
+      } catch (error) {
+        const errorCode = error instanceof SessionMediaUnavailableError ? error.code : 'tool_failed';
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ errorCode, error: errorCode }) }],
+          isError: true as const,
+        };
+      } finally {
+        stopProgressKeepalive();
+      }
+    });
+    return {
+      mcp,
+      toolNames: registeredToolNames,
+      executeTool: toolExecutor.executeTool,
     };
   }
 

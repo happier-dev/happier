@@ -87,9 +87,19 @@ export async function resolveSessionMcpPreview(params: Readonly<{
     ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : params.directory === null ? { projectKey: null } : {}),
     agentAcceptsUserMcp: agentReceivesUserMcpServersV1(resolveAgentToolsDelivery(params.agentId)),
   };
-  const managedSelection = await (params.sessionProject
-    ? resolveSessionCapabilitiesForDirectory({ ...context, sessionProject: params.sessionProject })
-    : resolveSessionCapabilitiesForDirectory(context));
+  const [managedSelection, additionalProjectDirectories, agentApplyFacts] = await Promise.all([
+    params.sessionProject
+      ? resolveSessionCapabilitiesForDirectory({ ...context, sessionProject: params.sessionProject })
+      : resolveSessionCapabilitiesForDirectory(context),
+    params.skillLibrary
+      ? resolveAgentNativeSkillDirectories(params.agentId, { sessionMetadata: params.sessionMetadata, signal: params.signal })
+      : Promise.resolve<readonly string[]>([]),
+    resolveCapabilityApplyAgentFacts({
+      agentId: params.agentId,
+      metadata: params.sessionMetadata,
+      sessionRunning: params.sessionRunning ?? false,
+    }),
+  ]);
 
   const builtIn = [createBuiltInMcpPreviewEntry()];
   const managed = buildManagedMcpPreviewEntries(managedSelection);
@@ -101,13 +111,12 @@ export async function resolveSessionMcpPreview(params: Readonly<{
   const warnings = (params.detectedWarnings ?? []).map(formatWarning).filter((value) => value.length > 0);
   const prepared = params.skillLibrary ? await prepareSessionSkillPlan({ ...params.skillLibrary, selected: managedSelection.skills,
     agentSkills, agentHasActionChannel: resolveAgentToolsDelivery(params.agentId) !== 'unsupported',
-    additionalProjectDirectories: await resolveAgentNativeSkillDirectories(params.agentId, { sessionMetadata: params.sessionMetadata, signal: params.signal }),
+    additionalProjectDirectories,
     directory: params.directory, home: params.home, signal: params.signal, assertCurrent }) : null;
   const plan = prepared?.plan ?? { plan: 'none' as const, items: [], nativeDisables: [], diagnostics: [] };
   const planItems = new Map(plan.items.map(item => [item.skillId, item]));
   const timing = { sessionRunning: params.sessionRunning ?? false,
-    agent: await resolveCapabilityApplyAgentFacts({ agentId: params.agentId, metadata: params.sessionMetadata,
-      sessionRunning: params.sessionRunning ?? false }),
+    agent: agentApplyFacts,
     launchRestart: readCapabilityLaunchRestartFromMetadataV1(params.sessionMetadata) };
   await assertCurrent();
 

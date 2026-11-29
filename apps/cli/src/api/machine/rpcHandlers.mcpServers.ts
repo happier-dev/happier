@@ -23,7 +23,9 @@ import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrat
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { McpServerProbeError, probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
+import { McpServerProbeError, probeMcpStdioServerTools, type McpServerProbeResult, type McpServerProbeTool } from '@/mcp/servers/probeMcpStdioServerTools';
+import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, type RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
+import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
 import { redactMcpServerProbeError } from '@/mcp/servers/redactMcpServerProbeError';
 import { detectProviderMcpServers } from '@/mcp/providerDetection/detectProviderMcpServers';
@@ -55,6 +57,85 @@ import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentL
 
 function redactErrorText(raw: unknown): string {
   return redactMcpServerProbeError(raw);
+}
+
+async function probeMcpRemoteServerTools(params: Readonly<{
+  config: RemoteBridgeConfig;
+  signal?: AbortSignal;
+  assertCurrent?: () => Promise<void>;
+}>): Promise<McpServerProbeResult> {
+  params.signal?.throwIfAborted();
+  await params.assertCurrent?.();
+  params.signal?.throwIfAborted();
+  const { getDisplayName } = await import('@modelcontextprotocol/sdk/shared/metadataUtils.js');
+  const outputRedaction = createRemoteMcpOutputRedaction(params.config);
+  let client: Awaited<ReturnType<typeof connectRemoteMcpClient>> | undefined;
+  let phase: 'connect' | 'list_tools' = 'connect';
+  try {
+    client = await connectRemoteMcpClient(params.config, outputRedaction, params.signal);
+    phase = 'list_tools';
+    const tools: McpServerProbeTool[] = [];
+    let cursor: string | undefined;
+    do {
+      params.signal?.throwIfAborted();
+      await params.assertCurrent?.();
+      params.signal?.throwIfAborted();
+      const page = await client.listTools(
+        cursor === undefined ? undefined : { cursor },
+        params.signal ? { signal: params.signal } : undefined,
+      );
+      params.signal?.throwIfAborted();
+      for (const rawTool of page.tools) {
+        const tool = outputRedaction.project(rawTool) as typeof rawTool;
+        tools.push({
+          name: tool.name,
+          inputSchema: tool.inputSchema,
+          ...(tool.title === undefined && tool.annotations?.title === undefined ? {} : { title: getDisplayName(tool) }),
+          ...(tool.description === undefined ? {} : { description: tool.description }),
+          ...(tool.annotations === undefined ? {} : {
+            annotations: {
+              ...(tool.annotations.readOnlyHint === undefined ? {} : { readOnlyHint: tool.annotations.readOnlyHint }),
+              ...(tool.annotations.destructiveHint === undefined ? {} : { destructiveHint: tool.annotations.destructiveHint }),
+              ...(tool.annotations.idempotentHint === undefined ? {} : { idempotentHint: tool.annotations.idempotentHint }),
+              ...(tool.annotations.openWorldHint === undefined ? {} : { openWorldHint: tool.annotations.openWorldHint }),
+            },
+          }),
+        });
+      }
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    const server = client.getServerVersion();
+    const instructions = client.getInstructions();
+    const transportProtocolVersion = (client.transport as { protocolVersion?: string } | undefined)?.protocolVersion;
+    await client.close().catch(() => undefined);
+    client = undefined;
+    params.signal?.throwIfAborted();
+    await params.assertCurrent?.();
+    return {
+      tools,
+      ...(typeof transportProtocolVersion === 'string' && transportProtocolVersion.length > 0
+        ? { protocolVersion: transportProtocolVersion }
+        : {}),
+      ...(server === undefined
+        ? {}
+        : {
+            serverInfo: {
+              name: outputRedaction.redact(server.name),
+              ...(server.version === undefined ? {} : { version: outputRedaction.redact(server.version) }),
+            },
+          }),
+      ...(instructions === undefined ? {} : { instructions: outputRedaction.redact(instructions) }),
+    };
+  } catch (error) {
+    await client?.close().catch(() => undefined);
+    const authRequired = error instanceof RemoteMcpAuthenticationRequiredError;
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const redactedError = new Error(outputRedaction.redact(rawMessage), { cause: error });
+    throw new McpServerProbeError(redactedError, phase, undefined, undefined, authRequired);
+  } finally {
+    await client?.close().catch(() => undefined);
+    outputRedaction.close();
+  }
 }
 
 function nowMs(depsNowMs: (() => number) | undefined): number {
@@ -174,12 +255,8 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
     return source.assertCurrent;
   };
 
-  const testServer = async (raw: unknown, context?: RpcHandlerContext): Promise<DaemonMcpServersTestResponse> => {
+  const testServer = async (request: DaemonMcpServersTestRequest, context?: RpcHandlerContext): Promise<DaemonMcpServersTestResponse> => {
       context?.signal.throwIfAborted();
-      const parsed = DaemonMcpServersTestRequestSchema.safeParse(raw);
-      if (!parsed.success) {
-        return { ok: false, errorCode: 'invalid_request', error: 'invalid_request', durationMs: 0 };
-      }
 
       const startedAt = nowMs(params.deps?.nowMs);
       const source = await captureMcpSource(context);
@@ -216,10 +293,10 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           // Draft OAuth still demands the admitted Account catalog before
           // capturing secret material, so issuance cannot retire its snapshot.
           if (requesterOperation) {
-            const requiresCatalog = parsed.data.t === 'byId'
-              || (parsed.data.server.transport !== 'stdio' && parsed.data.server.remote?.auth?.kind === 'oauth');
+            const requiresCatalog = request.t === 'byId'
+              || (request.server.transport !== 'stdio' && request.server.remote?.auth?.kind === 'oauth');
             accountSettingsContext = await requesterOperation.readSettings(requiresCatalog);
-          } else if (parsed.data.t === 'draft') {
+          } else if (request.t === 'draft') {
             accountSettingsContext = await bootstrapAccountSettingsContextImpl({ credentials, mode: 'blocking', refresh: 'force' });
           } else {
             const captured = await loadFreshMcpAccountSettingsContext(credentials, { bootstrapAccountSettingsContext: bootstrapAccountSettingsContextImpl });
@@ -228,8 +305,8 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
           }
           await assertCurrent();
-          const accountMcpSettings = parsed.data.t === 'byId' ? readMcpServersSettingsFromAccountSettings(accountSettingsContext) : undefined;
-          if (parsed.data.t === 'byId' && isMcpPluginItemIdV1(parsed.data.serverId)) {
+          const accountMcpSettings = request.t === 'byId' ? readMcpServersSettingsFromAccountSettings(accountSettingsContext) : undefined;
+          if (request.t === 'byId' && isMcpPluginItemIdV1(request.serverId)) {
             if (requesterOperation && !requesterOperation.acquirePluginRegistry) return refuseMcpExecutionSource('requester_authority_unavailable');
             pluginLease = requesterOperation
               ? await requesterOperation.acquirePluginRegistry!()
@@ -238,7 +315,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             mcpPluginItems = await pluginLease.registry.projectMcpServerItems?.(accountMcpSettings!) ?? [];
           }
           await assertCurrent();
-          resolution = resolveServerForTestRequest({ request: parsed.data, accountMcpSettings, mcpPluginItems });
+          resolution = resolveServerForTestRequest({ request, accountMcpSettings, mcpPluginItems });
         } catch (error) {
           if (error instanceof PluginError && error.code === 'agent_isolation_unavailable') throw error;
           await assertCurrent();
@@ -254,7 +331,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         const references = [...new Set(listMcpServerCatalogSavedSecretRefsV1({ v: 1, bindings: [],
           servers: Object.values(resolution.resolved.serversByName).filter(server => server.enabled === true).map(server => server.config),
         }).map(ref => ref.secretId))].map(ref => ({ ref }));
-        if (references.length > 0 || parsed.data.t === 'byId') {
+        if (references.length > 0 || request.t === 'byId') {
           try {
             const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
             if (!operationContext) {
@@ -284,7 +361,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         });
 
         let requestAuth: McpTestRequestAuthAttachment | undefined;
-        let mcpConfig: { serverName: string; config: McpServerConfig; cleanup: () => Promise<void>;
+        let mcpConfig: { serverName: string; config?: McpServerConfig; remoteConfig?: RemoteBridgeConfig; cleanup: () => Promise<void>;
           selectedMaterials?: readonly AgentLaunchSelectedMaterial[];
           sanitizeDiagnosticText: (value: string) => string;
           createDiagnosticStreamingSanitizer: Awaited<ReturnType<typeof materializeMcpServerConfigRecord>>['createDiagnosticStreamingSanitizer'];
@@ -294,12 +371,12 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           if (pluginLease?.registry.materializePluginMcpServers) {
             const testSessionId = `mcp-test:${context?.transportRequestId ?? randomUUID()}`;
             const attached = await pluginLease.registry.materializePluginMcpServers({
-              scope: { kind: 'session', sessionId: testSessionId }, directory: parsed.data.directory,
+              scope: { kind: 'session', sessionId: testSessionId }, directory: request.directory,
               signal: context?.signal, addDisposable: attachment => pluginAttachments.push(attachment),
               servers: Object.values(resolution.resolved.serversByName).map(server => ({
                 id: server.serverId, name: server.name, title: server.config.title,
                 transport: server.config.remote ? { kind: server.config.transport === 'sse' ? 'sse' as const : 'http' as const, url: server.config.remote.url }
-                  : { kind: 'stdio' as const }, scope: { sessionId: testSessionId, directory: parsed.data.directory },
+                  : { kind: 'stdio' as const }, scope: { sessionId: testSessionId, directory: request.directory },
               })),
             });
             const item = resolution.resolved.serversByName[resolution.serverName];
@@ -325,6 +402,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
               resource: canonicalMcpOAuthResourceUrlV1(remote.url), materializationId: randomUUID() }, operationContext, context, admittedPluginRemote);
           }
           await assertCurrent();
+          const useInProcessRemoteProbe = !requesterOperation?.nativeProbe
+            && Boolean(selected && selected.transport !== 'stdio')
+            && !params.deps?.probeMcpStdioServerTools;
           const materialized = await materializeMcpServerConfigRecord({
             resolved: resolution.resolved,
             savedSecretMaterializer,
@@ -335,9 +415,11 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             assertCurrent,
             ...(requesterOperation?.nativeProbe ? { agentLaunchTarget: requesterOperation.nativeProbe.target } : {}),
             ...(requestAuth && selected ? { requestAuthByServerId: { [selected.id]: requestAuth } } : {}),
+            ...(useInProcessRemoteProbe ? { sessionConnections: { hostOnlyNames: new Set([resolution.serverName]) } } : {}),
           });
-          const config = materialized.mcpServers[resolution.serverName];
-          if (!config) {
+          const remoteConnection = useInProcessRemoteProbe ? materialized.sessionConnections?.[resolution.serverName] : undefined;
+          const config = useInProcessRemoteProbe ? undefined : materialized.mcpServers[resolution.serverName];
+          if (useInProcessRemoteProbe ? remoteConnection?.kind !== 'remote' : !config) {
             materialized.cleanup();
             throw new Error('materialize_missing_config');
           }
@@ -345,12 +427,17 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
             await assertCurrent();
           } catch (error) { materialized.cleanup(); throw error; }
-          mcpConfig = { serverName: resolution.serverName, config, cleanup: async () => {
-            try { materialized.cleanup(); } finally { await requestAuth?.cleanup(); }
-          },
+          mcpConfig = {
+            serverName: resolution.serverName,
+            ...(config ? { config } : {}),
+            ...(remoteConnection?.kind === 'remote' ? { remoteConfig: remoteConnection.config } : {}),
+            cleanup: async () => {
+              try { materialized.cleanup(); } finally { await requestAuth?.cleanup(); }
+            },
             selectedMaterials: materialized.selectedMaterials,
             sanitizeDiagnosticText: materialized.sanitizeDiagnosticText,
-            createDiagnosticStreamingSanitizer: materialized.createDiagnosticStreamingSanitizer };
+            createDiagnosticStreamingSanitizer: materialized.createDiagnosticStreamingSanitizer,
+          };
         } catch (error) {
           await requestAuth?.cleanup();
           if (error instanceof PluginError && (requesterOperation?.nativeProbe || error.code === 'agent_isolation_unavailable')) throw error;
@@ -367,15 +454,21 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           // The held policy, not the daemon placement default: an unread policy stays unread.
           if (!nativeProbe) await assertMcpStdioExecutionSupported({ kind: 'requester', identity: source.identity },
             requesterOperation?.placement === 'daemon' ? isolationSnapshot?.enabled : undefined);
-          const probe = nativeProbe ? await nativeProbe.probe({ config: mcpConfig.config,
-            selectedMaterials: mcpConfig.selectedMaterials ?? [], directory: parsed.data.directory,
+          const probe = nativeProbe ? await nativeProbe.probe({ config: mcpConfig.config!,
+            selectedMaterials: mcpConfig.selectedMaterials ?? [], directory: request.directory,
             sanitizeDiagnosticText: mcpConfig.sanitizeDiagnosticText,
             createDiagnosticStreamingSanitizer: mcpConfig.createDiagnosticStreamingSanitizer })
-            : await probeMcpStdioServerToolsImpl({ config: mcpConfig.config, baseEnv: depsEnv,
-              signal: context?.signal,
-              assertCurrent,
-              sanitizeDiagnosticText: mcpConfig.sanitizeDiagnosticText,
-              createDiagnosticStreamingSanitizer: mcpConfig.createDiagnosticStreamingSanitizer });
+            : mcpConfig.remoteConfig
+              ? await probeMcpRemoteServerTools({
+                  config: mcpConfig.remoteConfig,
+                  signal: context?.signal,
+                  assertCurrent,
+                })
+              : await probeMcpStdioServerToolsImpl({ config: mcpConfig.config!, baseEnv: depsEnv,
+                signal: context?.signal,
+                assertCurrent,
+                sanitizeDiagnosticText: mcpConfig.sanitizeDiagnosticText,
+                createDiagnosticStreamingSanitizer: mcpConfig.createDiagnosticStreamingSanitizer });
           probeCompleted = true;
           if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
           await assertCurrent();
@@ -383,10 +476,10 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           const tools = definitions.map(({ inputSchema, ...tool }) => ({ ...tool,
             tokens: estimateTokensV1(tool.name + (tool.description ?? '') + JSON.stringify(inputSchema)) }));
           const toolsSnapshot: McpServerToolsSnapshotV1 = { ...metadata, tools,
-            checkedAt: nowMs(params.deps?.nowMs), machineId: parsed.data.machineId };
-          if (parsed.data.t === 'byId') {
+            checkedAt: nowMs(params.deps?.nowMs), machineId: request.machineId };
+          if (request.t === 'byId') {
             const capturedCatalog = accountSettingsContext.mcpServerCatalog;
-            const serverId = parsed.data.serverId;
+            const serverId = request.serverId;
             if (!operationContext || capturedCatalog?.status !== 'ready' || capturedCatalog.revision === 'absent') {
               return { ok: false, errorCode: 'materialization_failed', error: 'mcp_catalog_unavailable',
                 durationMs: Math.max(0, nowMs(params.deps?.nowMs) - startedAt) };

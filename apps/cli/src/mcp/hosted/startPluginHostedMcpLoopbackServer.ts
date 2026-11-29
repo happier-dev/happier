@@ -29,11 +29,11 @@ export async function startPluginHostedMcpLoopbackServer(params: Readonly<{
     spec: PluginHostedMcpServerSpec;
     toolNameSource?: 'mcpServer';
 }>): Promise<PluginHostedMcpLoopbackServer> {
-    const [{ McpServer }, { assertHostedMcpHandlerSpec, registerHostedMcpHandlers }] = await Promise.all([
+    const [{ McpServer }, { prepareHostedMcpToolHandlers, registerPreparedHostedMcpHandlers }] = await Promise.all([
         import('@modelcontextprotocol/sdk/server/mcp.js'),
         import('./handlers'),
     ]);
-    assertHostedMcpHandlerSpec(params);
+    const preparedHandlers = prepareHostedMcpToolHandlers(params);
     // Any local process or OS user can reach 127.0.0.1; only the Agent's private bridge config
     // (runner-written MCP client launch material) holds this bearer. Loopback has no peer proof,
     // so the transcript writer redacts it while it is live.
@@ -43,8 +43,7 @@ export async function startPluginHostedMcpLoopbackServer(params: Readonly<{
     const requests = createStatelessMcpRequestHandler({
         createServer(signal) {
             const mcp = new McpServer({ name: `${params.pluginId}:${params.spec.name}`, version: '1.0.0' });
-            registerHostedMcpHandlers({ server: mcp, pluginId: params.pluginId, spec: params.spec,
-                toolNameSource: params.toolNameSource, signal });
+            registerPreparedHostedMcpHandlers({ server: mcp, prepared: preparedHandlers, signal });
             return mcp;
         },
     });
