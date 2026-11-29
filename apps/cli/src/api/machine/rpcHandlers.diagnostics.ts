@@ -1,11 +1,11 @@
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
-import { readBugReportLogTail } from '@/diagnostics/bugReportMachineDiagnostics';
+import { collectMachineDoctorSnapshot, readBugReportLogTail } from '@/diagnostics/bugReportMachineDiagnostics';
 import { collectBugReportMachineDiagnosticsSnapshotForBugReport } from '@/diagnostics/bugReportMachineDiagnosticsRecipe';
 import { BugReportDiagnosticsRequestSchema } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
 import type { BugReportMachineDiagnosticsSnapshot } from '@happier-dev/protocol';
-import { projectIdentityFreeDiagnosticLogTail, projectIdentityFreeMachineDiagnostics } from '@/diagnostics/identityFreeMachineDiagnostics';
+import { projectIdentityFreeDiagnosticLogTail, projectIdentityFreeDoctorSnapshot, projectIdentityFreeMachineDiagnostics } from '@/diagnostics/identityFreeMachineDiagnostics';
 import { projectMachineDoctorSnapshotForAction } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { MachineDoctorSnapshotActionInputV1Schema } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { configuration } from '@/configuration';
@@ -240,6 +240,13 @@ export function registerMachineDiagnosticsRpcHandlers(params: Readonly<{
       const use = context?.machineAdmission?.role === 'use';
       if (actionId === RPC_METHODS.BUGREPORT_GET_LOG_TAIL && use) {
         return { ok: true, result: projectIdentityFreeDiagnosticLogTail() };
+      }
+      if (actionId === RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS
+        && input !== null && typeof input === 'object' && 'scope' in input && input.scope === 'doctor') {
+        context?.signal?.throwIfAborted();
+        const snapshot = await collectMachineDoctorSnapshot();
+        context?.signal?.throwIfAborted();
+        return { ok: true, result: { doctorSnapshot: use ? projectIdentityFreeDoctorSnapshot(snapshot) : snapshot } };
       }
       // This daemon resolves a selected Session with its custodian's credentials
       // and markers, never with the Use requester's Session authority, so Use

@@ -1,10 +1,9 @@
 import {
-    DoctorSnapshotSchema,
     sanitizeDoctorSnapshotUrls,
     type DoctorSnapshot,
 } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 
-import { machineCollectBugReportDiagnostics } from '@/sync/ops/machines';
+import { machineCollectDoctorDiagnostics } from '@/sync/ops/machines';
 import { t } from '@/text';
 
 import {
@@ -79,14 +78,6 @@ export function seedMachineDoctorSnapshotState(machineRefs: readonly MachineDoct
     return next;
 }
 
-function readDiagnosticsDoctorSnapshot(diagnostics: unknown): unknown | null {
-    if (!diagnostics || typeof diagnostics !== 'object') {
-        return null;
-    }
-
-    return 'doctorSnapshot' in diagnostics ? (diagnostics as { doctorSnapshot?: unknown }).doctorSnapshot ?? null : null;
-}
-
 const inFlightSnapshots = new Map<string, Promise<MachineDoctorSnapshotState>>();
 
 export function fetchMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInput): Promise<MachineDoctorSnapshotState> {
@@ -101,24 +92,16 @@ export function fetchMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInpu
 }
 
 async function collectMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInput): Promise<MachineDoctorSnapshotState> {
-    const diagnostics = await machineCollectBugReportDiagnostics(input.machineId, {
+    const rawDoctorSnapshot = await machineCollectDoctorDiagnostics(input.machineId, {
         timeoutMs: input.timeoutMs,
         serverId: input.serverId,
     });
-    const rawDoctorSnapshot = readDiagnosticsDoctorSnapshot(diagnostics);
     if (!rawDoctorSnapshot) {
         const cachedState = readCachedMachineDoctorSnapshotState(input);
         if (cachedState) return cachedState;
         return { status: 'error', detail: t('common.unavailable') };
     }
-    const parsed = DoctorSnapshotSchema.safeParse(rawDoctorSnapshot);
-    if (!parsed.success) {
-        const cachedState = readCachedMachineDoctorSnapshotState(input);
-        if (cachedState) return cachedState;
-        return { status: 'error', detail: t('systemStatus.machine.fetchDoctorSnapshot.invalid') };
-    }
-
-    const snapshot = sanitizeDoctorSnapshotUrls(parsed.data);
+    const snapshot = sanitizeDoctorSnapshotUrls(rawDoctorSnapshot);
     const cachedAt = Date.now();
     writeCachedMachineDoctorSnapshot({
         serverId: input.serverId,

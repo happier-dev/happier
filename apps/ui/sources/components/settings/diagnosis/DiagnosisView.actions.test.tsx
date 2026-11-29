@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createDeferred } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 const home = createHomeGovernanceHarness();
@@ -41,7 +42,45 @@ afterEach(async () => {
     restoreClock?.(); restoreClock = undefined;
 });
 
-const probePath = '/v1/diagnostics/bug-report-snapshot?lines=50';
+const probePath = '/v1/diagnostics/bug-report-snapshot?lines=50&scope=status';
+
+it('starts one Home probe during the Doctor batch and joins both before reporting', async () => {
+    const serverId = await home.addHome({ name: 'Diagnosis overlap', serverUrl: 'https://diagnosis-overlap.test', accountId: 'alice' });
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    getStorage().getState().applyMachines(['overlap-a', 'overlap-b'].map(id => createMachineFixture({ id, activeAt: Date.now() })),
+        true, { sourceServerId: serverId });
+    // A predecessor Home can ignore the projection and return its ordinary 200 response.
+    const legacyProbePath = '/v1/diagnostics/bug-report-snapshot?lines=50';
+    const legacyReply = { status: 200, body: { logs: { tail: 'legacy private log' } } };
+    home.answer(serverId, legacyProbePath, legacyReply);
+    home.answer(serverId, probePath, legacyReply);
+    const releaseDoctor = createDeferred<void>();
+    rpc.machine.mockImplementation(async () => {
+        await releaseDoctor.promise;
+        return createMachineDiagnosticsFixture();
+    });
+    await renderScreen(<DiagnosisView />);
+    const executor = createDefaultActionExecutor();
+    let pending!: ReturnType<typeof executor.execute>;
+    let completed = false;
+    try {
+        await act(async () => {
+            pending = executor.execute('diagnostics.diagnosis.run', {}, { surface: 'ui', serverId }).then(result => {
+                completed = true;
+                return result;
+            });
+            await waitForHomeGovernance(() => expect(rpc.machine).toHaveBeenCalledTimes(2));
+        });
+        expect(rpc.machine.mock.calls.map(([request]) => request.machineId).sort()).toEqual(['overlap-a', 'overlap-b']);
+        expect([...home.requestsFor(probePath), ...home.requestsFor(legacyProbePath)]).toHaveLength(1);
+        expect(completed).toBe(false);
+    } finally {
+        await act(async () => { releaseDoctor.resolve(); await pending; });
+    }
+    expect(await pending).toMatchObject({ ok: true, result: { status: 'completed' } });
+    expect(JSON.stringify(await pending)).not.toContain('legacy private log');
+});
 
 it.each(['diagnostics.daemons.check', 'diagnostics.diagnosis.run'] as const)('explicitly checks a daemon even after a request marked it unreachable through $0', async actionId => {
     const serverId = await home.addHome({ name: 'Recovery', serverUrl: 'https://daemon-check-recovery.test', accountId: 'alice' });

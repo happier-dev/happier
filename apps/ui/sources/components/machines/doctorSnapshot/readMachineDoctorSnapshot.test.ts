@@ -29,6 +29,36 @@ describe('machine doctor snapshot helpers', () => {
         clearCachedMachineDoctorSnapshot({ serverId: 'srv_2', machineId: 'machine_1' });
     });
 
+    it.each(['ignore', 'reject', 'deny', 'unbound'] as const)('handles the %s legacy Doctor scope case', async mode => {
+        const { fetchMachineDoctorSnapshot } = await import('./readMachineDoctorSnapshot');
+        const snapshot = {
+            capturedAt: '2026-02-23T00:00:00.000Z',
+            server: { activeServerId: 'srv_1', serverUrl: 'https://api.happier.dev',
+                publicServerUrl: 'https://api.happier.dev', webappUrl: 'https://app.happier.dev' },
+            accountId: null,
+            settings: { activeServerId: 'srv_1', servers: [], knownAccountIds: [] },
+        };
+        machineCollectBugReportDiagnosticsMock.mockImplementation(async ({ payload }) => {
+            if (payload.scope && mode !== 'ignore') {
+                throw Object.assign(new Error('Diagnostics request refused'), {
+                    rpcErrorCode: mode === 'deny' ? 'filesystem_identity_custody_unavailable' : 'invalid_parameters',
+                });
+            }
+            return createMachineDiagnosticsFixture({ doctorSnapshot: snapshot });
+        });
+        if (mode === 'reject') {
+            const { machineCollectDoctorDiagnostics } = await import('@/sync/ops/machines');
+            await expect(machineCollectDoctorDiagnostics('machine_1', { serverId: 'srv_1', accountId: 'acct_1', timeoutMs: 4_000 }))
+                .resolves.toEqual(snapshot);
+            expect(machineCollectBugReportDiagnosticsMock.mock.calls.map(([request]) => request.accountId)).toEqual(['acct_1', 'acct_1']);
+        } else {
+            const result = await fetchMachineDoctorSnapshot({ machineId: 'machine_1', serverId: 'srv_1', timeoutMs: 4_000 });
+            expect(result).toMatchObject(mode === 'ignore' ? { status: 'ready', snapshot } : { status: 'error' });
+        }
+        expect(machineCollectBugReportDiagnosticsMock.mock.calls.map(([request]) => request.payload))
+            .toEqual(mode === 'reject' ? [{ scope: 'doctor' }, {}] : [{ scope: 'doctor' }]);
+    });
+
     it('reads cached snapshots and seeds ready state from cache', async () => {
         const {
             buildMachineDoctorSnapshotCollectionKey,
@@ -177,7 +207,7 @@ describe('machine doctor snapshot helpers', () => {
     it('fetches a doctor snapshot, sanitizes it, and stores it in cache', async () => {
         const { fetchMachineDoctorSnapshot } = await import('./readMachineDoctorSnapshot');
 
-        machineCollectBugReportDiagnosticsMock.mockResolvedValue(createMachineDiagnosticsFixture({
+        machineCollectBugReportDiagnosticsMock.mockResolvedValue({
             doctorSnapshot: {
                 capturedAt: '2026-02-23T00:00:00.000Z',
                 server: {
@@ -203,16 +233,17 @@ describe('machine doctor snapshot helpers', () => {
                     knownAccountIds: ['acct_1'],
                 },
             },
-        }));
+        });
 
         const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(456);
         const result = await fetchMachineDoctorSnapshot({ machineId: 'machine_1', serverId: 'srv_1', timeoutMs: 4_000 });
         nowSpy.mockRestore();
 
+        expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledTimes(1);
         expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledWith({
             machineId: 'machine_1',
             method: RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS,
-            payload: {},
+            payload: { scope: 'doctor' },
             timeoutMs: 4_000,
             serverId: 'srv_1',
             accountId: null,

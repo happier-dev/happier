@@ -7634,6 +7634,23 @@ malformed metadata does not change the operation. Existing authority envelopes
 and their closed schemas are unchanged. This adds no wire epoch, persisted data,
 mixed 0.2/0.3 stack support or rollback reader.
 
+### Doctor and Home diagnostics projections (v0.3 development)
+
+The UI requests `scope: 'doctor'` on `bugreport.collectDiagnostics` for
+Machine Doctor, System Status and Diagnosis. The existing daemon admission
+and role-based disclosure apply before returning just `doctorSnapshot`.
+Earlier daemons that ignore the scope return their full response, which the UI
+opens as a Doctor projection. An explicit input-validation refusal permits one
+retry on the same Account within the original timeout, using the original request
+shape. Requests with the original shape still receive the full Bug Report response.
+
+Diagnosis adds `scope=status` to its authenticated GET of
+`/v1/diagnostics/bug-report-snapshot`. A current Home runs the same access
+checks and returns an empty 204 when available. An earlier Home that ignores
+the query field returns its usual 200 snapshot, which Diagnosis classifies by
+status alone. These optional read projections add no wire epoch or persisted
+fields.
+
 ### Machine Session-log diagnostics (v0.3 development)
 
 Machine diagnostics register and call `daemon.session.log.tail`; `session.log.tail`

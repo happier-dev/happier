@@ -140,6 +140,15 @@ async function collectStackBugReportContext(input: {
   };
 }
 
+export async function collectMachineDoctorSnapshot(): Promise<DoctorSnapshot | null> {
+  try {
+    const { buildDoctorSnapshot } = await import('@/ui/doctorSnapshot');
+    return await buildDoctorSnapshot();
+  } catch {
+    return null;
+  }
+}
+
 export async function collectBugReportMachineDiagnosticsSnapshot(
   options: CollectMachineDiagnosticsOptions = {},
 ): Promise<BugReportMachineDiagnosticsSnapshot> {
@@ -153,13 +162,7 @@ export async function collectBugReportMachineDiagnosticsSnapshot(
   const daemonLogs = await listDaemonLogFiles(daemonLogLimit);
   const stackContext = await collectStackBugReportContext({ stackLogLimit, stackRuntimeMaxChars });
 
-  let doctorSnapshot: DoctorSnapshot | null = null;
-  try {
-    const { buildDoctorSnapshot } = await import('@/ui/doctorSnapshot');
-    doctorSnapshot = await buildDoctorSnapshot();
-  } catch {
-    doctorSnapshot = null;
-  }
+  const doctorSnapshot = await collectMachineDoctorSnapshot();
 
   return {
     daemonState: daemonState

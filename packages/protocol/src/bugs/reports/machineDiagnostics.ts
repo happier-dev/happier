@@ -80,6 +80,7 @@ export function resolveBugReportLogSelection(input?: Partial<BugReportLogSelecti
 }
 export const BugReportDiagnosticsRequestSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string()), logSelection: z.optional(z.partial(BugReportLogSelectionSchema)),
+  scope: z.optional(z.literal('doctor')),
 }));
 export type BugReportDiagnosticsRequest = z.infer<typeof BugReportDiagnosticsRequestSchema>;
 export const BugReportSessionDiagnosticsSchema = lazyZodSchema(() => z.object({
@@ -98,6 +99,11 @@ export const BugReportMachineDiagnosticsSnapshotSchema = lazyZodSchema(() => z.o
   stackContext: z.nullable(z.object({ stackName: z.nullable(z.string()), stackEnvPath: z.nullable(z.string()), runtimeStatePath: z.nullable(z.string()), runtimeState: z.nullable(z.string()), logCandidates: z.array(z.string()) })),
   sessionDiagnostics: z.optional(BugReportSessionDiagnosticsSchema),
 }));
+
+// The same projection also reads a full reply from a daemon that ignored the scope.
+export const MachineDoctorDiagnosticsSnapshotSchema = lazyZodSchema(() =>
+  z.pick(BugReportMachineDiagnosticsSnapshotSchema, { doctorSnapshot: true }),
+);
 
 export type BugReportMachineDiagnosticsSnapshot = Readonly<{
   sessionDiagnostics?: BugReportSessionDiagnostics;

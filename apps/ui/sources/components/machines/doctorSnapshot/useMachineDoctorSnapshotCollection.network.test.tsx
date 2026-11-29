@@ -9,7 +9,7 @@ await loadSyncSingletonForTests();
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
-const { useMachineDoctorSnapshotCollection } = await import('./useMachineDoctorSnapshotCollection');
+const { buildMachineDoctorSnapshotTargetKey, useMachineDoctorSnapshotCollection } = await import('./useMachineDoctorSnapshotCollection');
 let home: Awaited<ReturnType<typeof boundary.addHome>>;
 
 afterAll(() => boundary.dispose());
@@ -46,6 +46,39 @@ describe('doctor snapshot prefetch through machine RPC', () => {
                 .toEqual(['doctor-a', 'doctor-b', 'doctor-c']));
         } finally {
             await act(async () => { reply.resolve(); });
+        }
+    });
+
+    it('seeds an added unselected target without repeating the selected read and still allows Retry', async () => {
+        const { writeCachedMachineDoctorSnapshot, clearCachedMachineDoctorSnapshot } = await import('./machineDoctorSnapshotCache');
+        const selected = { serverId: home.id, machineId: 'doctor-selected' };
+        const added = { serverId: home.id, machineId: 'doctor-added' };
+        const selectedKey = buildMachineDoctorSnapshotTargetKey(selected);
+        boundary.setRpcAckResponder(async () => ({ ok: false, error: 'Machine unavailable' }));
+        const hook = await renderHook((targets: Map<string, typeof selected>) => useMachineDoctorSnapshotCollection({
+            machineDoctorTargetsByKey: targets,
+            prefetchMachineTargetKeys: [selectedKey],
+        }), { initialProps: new Map([[selectedKey, selected]]) });
+        await vi.waitFor(() => expect(hook.getCurrent().readMachineDoctorSnapshotState(selected)?.status).toBe('error'));
+        expect(boundary.requests.map(request => request.targetId)).toEqual([selected.machineId]);
+
+        writeCachedMachineDoctorSnapshot({ ...added, cachedAt: 123, snapshot: {
+            capturedAt: '2026-02-23T00:00:00.000Z', accountId: null,
+            server: { activeServerId: home.id, serverUrl: 'https://doctor-collection.example.test',
+                publicServerUrl: 'https://doctor-collection.example.test', webappUrl: 'https://app.example.test' },
+            settings: { activeServerId: home.id, servers: [], knownAccountIds: [] },
+        } });
+        try {
+            await hook.rerender(new Map([[selectedKey, selected], [buildMachineDoctorSnapshotTargetKey(added), added]]));
+            expect(hook.getCurrent().readMachineDoctorSnapshotState(added)).toMatchObject({ status: 'ready', source: 'cache' });
+            expect(hook.getCurrent().readMachineDoctorSnapshotState(selected)?.status).toBe('error');
+            expect(boundary.requests.map(request => request.targetId)).toEqual([selected.machineId]);
+
+            await act(async () => { await hook.getCurrent().fetchMachineDoctorSnapshots([selected]); });
+            expect(boundary.requests.map(request => request.targetId)).toEqual([selected.machineId, selected.machineId]);
+        } finally {
+            clearCachedMachineDoctorSnapshot(added);
+            await hook.unmount();
         }
     });
 

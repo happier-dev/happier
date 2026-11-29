@@ -187,7 +187,7 @@ export function useMachineDoctorSnapshotCollection(input: UseMachineDoctorSnapsh
     React.useEffect(() => {
         if (!enabled || normalizedPrefetchMachineRefs.length === 0) return;
         void fetchMachineDoctorSnapshots(normalizedPrefetchMachineRefs);
-    }, [enabled, fetchMachineDoctorSnapshots, machineDoctorTargetsByKeyValue, prefetchMachineTargetKeysValue]);
+    }, [enabled, fetchMachineDoctorSnapshots, prefetchMachineTargetKeysValue]);
 
     return {
         machineDoctorSnapshotByTargetKey,

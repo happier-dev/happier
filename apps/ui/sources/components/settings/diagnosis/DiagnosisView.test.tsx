@@ -11,7 +11,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const machineRpc = vi.hoisted(() => vi.fn());
 let serverId = '';
-const probePath = '/v1/diagnostics/bug-report-snapshot?lines=50';
+const probePath = '/v1/diagnostics/bug-report-snapshot?lines=50&scope=status';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');

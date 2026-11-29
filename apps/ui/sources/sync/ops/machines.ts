@@ -7,7 +7,7 @@ import type {
 import type {
     SpawnSessionNonceResolution,
 } from '@happier-dev/protocol/sessions/spawnSessionNonce';
-import { BugReportMachineDiagnosticsSnapshotSchema, type BugReportLogSelection } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
+import { BugReportMachineDiagnosticsSnapshotSchema, MachineDoctorDiagnosticsSnapshotSchema, type BugReportDiagnosticsRequest, type BugReportLogSelection } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
 import { MACHINE_RPC_POLL_INTERVAL_MS } from './machineRpcPollInterval';
 import { normalizeSpawnSessionNonceResolution, settleSpawnSessionNonce } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { RPC_ERROR_CODES, RPC_METHODS, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpc';
@@ -19,6 +19,8 @@ import { isPlainObject } from './_shared';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { stopSessionViaDaemonMachineRpc } from './sessionStopStrategy';
+import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { delay } from '@/utils/timing/time';
@@ -375,25 +377,72 @@ export async function machinePreviewEnv(
     }
 }
 
+type MachineDiagnosticsRpcOptions = {
+    timeoutMs?: number;
+    serverId?: string | null;
+    signal?: AbortSignal;
+    accountId?: string | null;
+};
+
+function requestMachineDiagnostics(machineId: string, payload: BugReportDiagnosticsRequest, options?: MachineDiagnosticsRpcOptions) {
+    return machineRpcWithServerScope<unknown, BugReportDiagnosticsRequest>({
+        machineId,
+        method: RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS,
+        payload,
+        serverId: options?.serverId ?? null,
+        accountId: options?.accountId ?? null,
+        ...(options?.signal ? { signal: options.signal } : {}),
+        timeoutMs: options?.timeoutMs,
+    });
+}
+
 export async function machineCollectBugReportDiagnostics(
     machineId: string,
-    options?: { timeoutMs?: number; serverId?: string | null; signal?: AbortSignal; accountId?: string | null; sessionId?: string; logSelection?: BugReportLogSelection },
+    options?: MachineDiagnosticsRpcOptions & { sessionId?: string; logSelection?: BugReportLogSelection },
 ): Promise<BugReportCollectDiagnosticsResult | null> {
     try {
-        const response = await machineRpcWithServerScope<unknown, { sessionId?: string; logSelection?: BugReportLogSelection }>({
-            machineId,
-            method: RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS,
-            payload: { ...(options?.sessionId ? { sessionId: options.sessionId } : {}), ...(options?.logSelection ? { logSelection: options.logSelection } : {}) },
-            serverId: options?.serverId ?? null,
-            accountId: options?.accountId ?? null,
-            ...(options?.signal ? { signal: options.signal } : {}),
-            timeoutMs: options?.timeoutMs,
-        });
+        const response = await requestMachineDiagnostics(machineId, {
+            ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+            ...(options?.logSelection ? { logSelection: options.logSelection } : {}),
+        }, options);
         const parsed = BugReportMachineDiagnosticsSnapshotSchema.safeParse(response);
         return parsed.success ? parsed.data : null;
     } catch {
         return null;
     }
+}
+
+export async function machineCollectDoctorDiagnostics(
+    machineId: string,
+    options: MachineDiagnosticsRpcOptions & { serverId: string; timeoutMs: number },
+) {
+    // A legacy retry must use the original Account, even if the Home switches Accounts mid-read.
+    const accountId = options.accountId
+        ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), options.serverId)?.accountId
+        ?? readCurrentServerCredentialAccountScopeLifetime(options.serverId)?.scope.accountId;
+    const requestOptions = { ...options, accountId };
+    const deadline = Date.now() + options.timeoutMs;
+    let response: unknown;
+    let errorCode: unknown;
+    try {
+        response = await requestMachineDiagnostics(machineId, { scope: 'doctor' }, requestOptions);
+        errorCode = response && typeof response === 'object' && 'errorCode' in response ? response.errorCode : undefined;
+    } catch (error) {
+        errorCode = readRpcErrorCode(error);
+    }
+    // Older daemons can ignore the scope (the projection accepts their full
+    // reply). If validation rejects it, retry the same read within its budget.
+    if (errorCode === 'invalid_parameters' || errorCode === 'invalid_action_transport_input') {
+        const remainingMs = deadline - Date.now();
+        if (!accountId || options.signal?.aborted || remainingMs <= 0) return null;
+        try {
+            response = await requestMachineDiagnostics(machineId, {}, { ...requestOptions, timeoutMs: remainingMs });
+        } catch {
+            return null;
+        }
+    }
+    const parsed = MachineDoctorDiagnosticsSnapshotSchema.safeParse(response);
+    return parsed.success ? parsed.data.doctorSnapshot : null;
 }
 
 export async function machineGetBugReportLogTail(

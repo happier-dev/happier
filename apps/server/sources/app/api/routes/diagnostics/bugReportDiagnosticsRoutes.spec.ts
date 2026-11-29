@@ -1,5 +1,6 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -8,7 +9,14 @@ import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import { createDbTransactionMock, inTxPostgresControlStatementMock } from '../../testkit/dbMocks';
 import { homeConfigSnapshotPostgresQueryMock } from '@/app/home/settings/homeConfigSnapshot.testkit';
 
-const resetEnv = createEnvReset();
+const restoreEnv = createEnvReset();
+const resetEnv = (overrides: Parameters<typeof restoreEnv>[0] = {}) =>
+    restoreEnv({ HAPPIER_DB_PROVIDER: "postgres", ...overrides });
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("node:fs/promises")>();
+    return { ...actual, open: vi.fn(actual.open) };
+});
 
 /**
  * The legacy diagnostics entitlement now additionally requires the listed
@@ -27,18 +35,16 @@ vi.mock("@/storage/db", () => {
     return { db: createDbTransactionMock(() => tables).wrapDb(tables) };
 });
 
+const { bugReportDiagnosticsRoutes } = await import("./bugReportDiagnosticsRoutes");
+
 describe("bugReportDiagnosticsRoutes", () => {
-    let bugReportDiagnosticsRoutes: typeof import('./bugReportDiagnosticsRoutes').bugReportDiagnosticsRoutes;
-    beforeAll(async () => {
-        ({ bugReportDiagnosticsRoutes } = await import('./bugReportDiagnosticsRoutes'));
-    }, 120_000);
     beforeEach(() => {
         resetEnv();
         accountFindUnique.mockResolvedValue({ status: "active" });
     });
 
     afterEach(() => {
-        resetEnv();
+        restoreEnv();
     });
 
     async function createDiagnosticsRoute() {
@@ -90,6 +96,39 @@ describe("bugReportDiagnosticsRoutes", () => {
                 timeWindow: "30 seconds",
             }),
         );
+    });
+
+    it("classifies status-only requests before opening logs and still serves full reports", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "happier-bug-report-status-"));
+        const logPath = join(dir, "server.log");
+        writeFileSync(logPath, "ordinary log tail", "utf8");
+        const openedFiles = vi.mocked(open);
+        openedFiles.mockClear();
+        const query = { scope: "status", lines: 50 };
+        try {
+            const route = await createDiagnosticsRoute();
+            resetEnv({ HAPPIER_BUG_REPORTS_SERVER_DIAGNOSTICS_ENABLED: "0" });
+            const disabled = await route.invoke({ query });
+            expect(disabled.reply.code).toHaveBeenCalledWith(404);
+
+            resetEnv({
+                HAPPIER_BUG_REPORTS_SERVER_DIAGNOSTICS_ENABLED: "1",
+                HAPPIER_BUG_REPORTS_SERVER_DIAGNOSTICS_ACCESS_MODE: "owner",
+                HAPPIER_SERVER_OWNER_USER_IDS: "user-1",
+                HAPPIER_BUG_REPORTS_SERVER_LOG_PATH: logPath,
+            });
+            expect((await route.invoke({ query, userId: "other-account" })).reply.code).toHaveBeenCalledWith(403);
+            const status = await route.invoke({ query });
+            expect(openedFiles.mock.calls.filter(([path]) => path === logPath)).toHaveLength(0);
+            expect(status.reply.code).toHaveBeenCalledWith(204);
+            expect(status.response).toBeUndefined();
+
+            const full = await route.invoke();
+            expect(full.response).toMatchObject({ enabled: true, logs: { tail: "ordinary log tail" } });
+            expect(openedFiles.mock.calls.filter(([path]) => path === logPath)).toHaveLength(1);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     it("returns redacted log tail when enabled", async () => {

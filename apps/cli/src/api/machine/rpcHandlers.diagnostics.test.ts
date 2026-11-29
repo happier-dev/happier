@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { BugReportMachineDiagnosticsSnapshotSchema } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
@@ -157,6 +160,60 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
     expect(snapshot.ownerProfile).toEqual(ownerProfile);
   });
 
+  it('collects one admitted Doctor snapshot without reading Bug Report state, logs or Stack context', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-doctor-projection-' }, async ({ homeDir }) => {
+      await mkdir(configuration.logsDir, { recursive: true });
+      const daemonLogPath = join(configuration.logsDir, 'fixture-daemon.log');
+      const runtimePath = join(homeDir, 'stack.runtime.json');
+      await writeFile(daemonLogPath, 'daemon log');
+      await writeFile(runtimePath, '{}');
+      writeDaemonState({ pid: process.pid, httpPort: 1, startedAt: 1, startedWithCliVersion: 'fixture', daemonLogPath });
+      const stack = createEnvKeyScope(['HAPPIER_STACK_RUNTIME_STATE_PATH']);
+      stack.patch({ HAPPIER_STACK_RUNTIME_STATE_PATH: runtimePath });
+      const readFile = vi.spyOn(fsPromises, 'readFile');
+      const readdir = vi.spyOn(fs, 'readdirSync');
+      const countReads = (path: string) => readFile.mock.calls.filter(([candidate]) => candidate === path).length;
+      const countLogListings = () => readdir.mock.calls.filter(([candidate]) => candidate === configuration.logsDir).length;
+      const manager = createRpcHandlerManager();
+      registerMachineDiagnosticsRpcHandlers({
+        rpcHandlerManager: manager as unknown as RpcHandlerManager,
+        filesystemEffectAdmission: createFilesystemEffectAdmission({
+          readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+          resolveHomeServerIdentityId: async () => 'home',
+        }),
+      });
+      const controller = new AbortController();
+      const context: RpcHandlerContext = { signal: controller.signal, callerAuthority: 'present_user',
+        machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
+          installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
+      const collect = async (input: object, rpcContext?: RpcHandlerContext) =>
+        await manager.handlers.get(RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS)!(input, rpcContext);
+      try {
+        const full = BugReportMachineDiagnosticsSnapshotSchema.parse(await collect({}, context));
+        expect(full).toMatchObject({ daemonLogs: [expect.objectContaining({ path: daemonLogPath })], stackContext: { runtimeState: '{}' } });
+        const fullStateReads = countReads(configuration.daemonStateFile);
+        expect(countLogListings()).toBe(1);
+        expect(countReads(runtimePath)).toBe(1);
+        readFile.mockClear();
+        readdir.mockClear();
+
+        const scoped = await collect({ scope: 'doctor' }, context);
+        expect(countLogListings()).toBe(0);
+        expect(countReads(runtimePath)).toBe(0);
+        expect(countReads(configuration.daemonStateFile)).toBe(fullStateReads - 2);
+        expect(scoped).toEqual({ doctorSnapshot: { ...full.doctorSnapshot, capturedAt: expect.any(String) } });
+
+        await expect(collect({ scope: 'doctor' })).resolves.toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable' });
+        controller.abort();
+        await expect(collect({ scope: 'doctor' }, context)).resolves.toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable' });
+      } finally {
+        readdir.mockRestore();
+        readFile.mockRestore();
+        stack.restore();
+      }
+    });
+  });
+
   it('withholds the doctor Account inventory from Use while retaining technical diagnostics and Manage output', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-use-doctor-identity-' }, async ({ homeDir }) => {
       await writeAccountChangesCursor('owner-account-fixture', 7);
@@ -182,6 +239,9 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
           server: { serverUrl: configuration.serverUrl } } });
         expect(JSON.stringify(use)).not.toContain('owner-account-fixture');
         expect(use).toMatchObject({ stackContext: null, daemonLogs: [] });
+        expect(await collect({ scope: 'doctor' }, context)).toEqual({
+          doctorSnapshot: { ...(use as { doctorSnapshot: object }).doctorSnapshot, capturedAt: expect.any(String) },
+        });
         const manage = await collect({}, { ...context,
           machineAdmission: { ...context.machineAdmission!, role: 'manage' },
         });
