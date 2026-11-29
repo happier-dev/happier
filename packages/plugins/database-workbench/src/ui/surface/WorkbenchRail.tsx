@@ -242,28 +242,6 @@ function OpenSchemaGroup(
     targetKey: string;
     schema: string;
     onExpandedChange: (expanded: boolean) => void;
-    children: React.ReactNode;
-  }>,
-) {
-  const { relations, nextPageAfter, status } = useDatabaseSchemaRelations(props.targetKey, props.schema);
-  const count = (status === 'ready' || status === 'empty') && nextPageAfter === undefined ? relations.length : undefined;
-  return (
-    <NavigationList.Group
-      title={props.schema}
-      {...(count === undefined ? {} : { count })}
-      expanded
-      onExpandedChange={props.onExpandedChange}
-    >
-      {props.children}
-    </NavigationList.Group>
-  );
-}
-
-/** Mounted only while its schema is open: unopened schemas read nothing. */
-function SchemaRelations(
-  props: Readonly<{
-    targetKey: string;
-    schema: string;
     query: string;
     translate: PluginTranslate;
     selected: DatabaseRelationV1 | undefined;
@@ -271,10 +249,26 @@ function SchemaRelations(
     mode: RailIntent['mode'] | undefined;
   }>,
 ) {
-  const { relations, status, error, refresh, nextPage, previousPage } = useDatabaseSchemaRelations(
-    props.targetKey,
-    props.schema,
+  const view = useDatabaseSchemaRelations(props.targetKey, props.schema);
+  const { relations, nextPageAfter, previousPage, status } = view;
+  const count = (status === 'ready' || status === 'empty') && !previousPage && nextPageAfter === undefined
+    ? relations.length : undefined;
+  return (
+    <NavigationList.Group
+      title={props.schema}
+      {...(count === undefined ? {} : { count })}
+      expanded
+      onExpandedChange={props.onExpandedChange}
+    >
+      {renderSchemaRelations(props, view)}
+    </NavigationList.Group>
   );
+}
+
+function renderSchemaRelations(
+  props: Parameters<typeof OpenSchemaGroup>[0],
+  { relations, status, error, refresh, nextPage, previousPage }: ReturnType<typeof useDatabaseSchemaRelations>,
+) {
   const relationIsCurrent = props.mode === 'data' || props.mode === 'structure';
   const needle = props.query.trim().toLowerCase();
   const shown = needle
@@ -425,17 +419,8 @@ export function WorkbenchRailList(
         const open = expanded.has(schema.name) || searching;
         const onExpandedChange = (next: boolean) => setSchemaOpen(schema.name, next);
         return open ? (
-          <OpenSchemaGroup key={schema.name} targetKey={props.targetKey} schema={schema.name} onExpandedChange={onExpandedChange}>
-            <SchemaRelations
-              targetKey={props.targetKey}
-              schema={schema.name}
-              query={query}
-              translate={translate}
-              selected={props.selected?.relation}
-              onOpen={props.onOpen}
-              mode={mode}
-            />
-          </OpenSchemaGroup>
+          <OpenSchemaGroup key={schema.name} targetKey={props.targetKey} schema={schema.name} onExpandedChange={onExpandedChange}
+            query={query} translate={translate} selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} />
         ) : (
           <NavigationList.Group key={schema.name} title={schema.name} expanded={false} onExpandedChange={onExpandedChange} />
         );

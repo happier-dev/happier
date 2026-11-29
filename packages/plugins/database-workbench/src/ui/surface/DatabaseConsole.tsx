@@ -33,7 +33,7 @@ import { isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } fro
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_PARAMETERS: readonly never[] = Object.freeze([]);
 
-function ResultRows(
+const ResultRows = React.memo(function ResultRows(
   props: Readonly<{
     result: DatabaseStatementResultV1;
     translate: PluginTranslate;
@@ -102,7 +102,7 @@ function ResultRows(
       }
     />
   );
-}
+});
 
 function ConsoleResult(
   props: Readonly<{

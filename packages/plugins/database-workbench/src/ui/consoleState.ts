@@ -9,6 +9,7 @@ export function createConsoleState(storage: ConsoleDeviceStorage) {
     let earlyChanges: Change[] | undefined = [];
     let hydration: Promise<ConsoleState> | undefined;
     let writes: Promise<ConsoleState> | undefined;
+    let draft: string | undefined;
     function publish(next: ConsoleState) { state = next; for (const listener of listeners) listener(); }
     function initialize(): Promise<ConsoleState> {
         hydration ??= (async () => {
@@ -17,17 +18,23 @@ export function createConsoleState(storage: ConsoleDeviceStorage) {
                 ? { sql: saved.sql, history: saved.history.map(({ sql }) => ({ sql })) }
                 : { sql: '', history: [] };
             // Keep local interaction responsive while applying its intents to the saved base.
-            if (saved) publish(earlyChanges!.reduce((current, change) => change(current), restored));
+            if (saved) {
+                const rebased = earlyChanges!.reduce((current, change) => change(current), restored);
+                publish(draft === undefined ? rebased : { ...rebased, sql: draft });
+            }
             earlyChanges = undefined;
             return restored;
         })();
         return hydration;
     }
-    function commit(change: Change) {
-        earlyChanges?.push(change);
-        publish(change(state));
+    function commit(change: Change, publishChange = true) {
+        const pending = draft;
+        draft = undefined;
+        const apply: Change = current => change(pending === undefined ? current : { ...current, sql: pending });
+        earlyChanges?.push(apply);
+        if (publishChange) publish(change(state));
         const preceding = writes ?? initialize();
-        const next = preceding.then(change);
+        const next = preceding.then(apply);
         // Preserve intent order even when one device write fails; each caller sees its own failure.
         const write = next.then(value => storage.write(value));
         writes = write.then(() => next, () => next);
@@ -43,7 +50,14 @@ export function createConsoleState(storage: ConsoleDeviceStorage) {
         get: () => state,
         subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         async load() { await initialize(); },
-        edit(sql: string) { return sql === state.sql && !earlyChanges ? Promise.resolve() : commit(current => ({ ...current, sql })); },
+        edit(sql: string) { return sql === state.sql && !earlyChanges && draft === undefined ? Promise.resolve() : commit(current => ({ ...current, sql })); },
+        stageDraft(sql: string) {
+            if (sql === state.sql) return false;
+            draft = sql;
+            publish({ ...state, sql });
+            return true;
+        },
+        flushDraft() { return draft === undefined ? Promise.resolve() : commit(current => current, false); },
         record(entry: ConsoleHistoryEntry) { return recordMany([entry]); },
         recordMany,
         clearHistory() { return state.history.length || earlyChanges ? commit(current => ({ ...current, history: [] })) : Promise.resolve(); },

@@ -262,7 +262,7 @@ export function useDatabaseConsole(targetKey: string) {
     const parameterSlots = useMemo(() => projectConsoleParameterSlots(text.sql, selection, execution.mode, engine, statementLayout),
         [text.sql, selection, execution.mode, engine, statementLayout]);
     const onSelection = useCallback((range: CodeEditorSelectionRange | null) => { if (range) controller.setSelection(range); }, [controller]);
-    const editorProps = useMemo(() => ({ value: text.sql, onChange: controller.setText, onSelection, completionSource,
+    const editorProps = useMemo(() => ({ value: text.sql, onChange: controller.setEditorText, onSelection, completionSource,
         language: 'sql', resetKey: targetKey } satisfies CodeEditorProps), [controller, onSelection, completionSource, targetKey, text.sql]);
     return useMemo(() => ({ text: text.sql, history: text.history, selection, parameterInputs, parameterSlots, ...execution,
         setText: controller.setText, setSelection: controller.setSelection, setMode: controller.setMode, setParameters: controller.setParameters, setParameterInputs: controller.setParameterInputs,

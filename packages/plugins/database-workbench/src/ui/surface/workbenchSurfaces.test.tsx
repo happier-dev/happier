@@ -47,13 +47,17 @@ import {
 import { encodeBase64, formatSharedSavedSecretRefV1, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
-import { Button, SelectionTiles } from '@happier-dev/plugin-ui';
+import { Button, SelectionTiles, defineUiSurface } from '@happier-dev/plugin-ui';
 import type { SavedSecretChoiceListProps } from '@happier-dev/plugin-ui/components';
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
-import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
+import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { renderSurface as renderPanel } from './DatabasesPanel.js';
 import { activate, openWorkbenchPage, renderSurface as renderPage } from './WorkbenchPage.js';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { WorkbenchProvider } from '../hooks.js';
+import { DatabaseConsole } from './DatabaseConsole.js';
+import { databaseTargetKey, useWorkbenchMount } from './mount.js';
+import { WorkbenchRailList } from './WorkbenchRail.js';
 import { renderSurface as renderRail } from './DatabaseRailTab.js';
 import { WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { encodeWorkbenchRootSubPath } from './subPath.js';
@@ -446,6 +450,37 @@ describe('Database workbench surfaces', () => {
       await act(async () => { finishSetup?.(); });
       await fixture.findByRole('button', { name: 'invoices' });
       expect(await fixture.queryByText('Set up read-only login')).toBeUndefined();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('reads an expanded schema with one catalogue subscription', async () => {
+    const targetKey = databaseTargetKey(descriptor);
+    const executeAction = vi.fn(daemonAnswers([descriptor]));
+    let subscriptions: (() => number) | undefined;
+    function MountedRail(context: RenderContext) {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'overview', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      if (!instance) return null;
+      if (!subscriptions) {
+        const observed = vi.spyOn(instance.schemaRelations(targetKey, 'public'), 'subscribe');
+        subscriptions = () => observed.mock.calls.length;
+      }
+      return <WorkbenchProvider instance={instance}>
+        <WorkbenchRailList targetKey={targetKey} header={null} selected={null} onOpen={() => {}} showOverview />
+      </WorkbenchProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'rail-catalogue-cost', mountNonce: 'rail-catalogue-cost' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: defineUiSurface(MountedRail),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('invoices')).toBeTruthy();
+      const reads = executeAction.mock.calls.filter(([request]) => request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)).length;
+      expect({ reads, subscriptions: subscriptions?.() }).toEqual({ reads: 1, subscriptions: 1 });
     } finally { await fixture.dispose(); }
   });
 
@@ -1792,12 +1827,33 @@ describe('Database workbench surfaces', () => {
     let explain: Control | undefined;
     const sql = 'SELECT id, customer_id, invoice_key, total FROM invoices';
     const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const renderResult = vi.fn();
     const deviceState = vi.fn<NonNullable<PluginUiTestkitHostHandlers['deviceState']>>(request => ({
       status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console') ? { sql, history: [] } : null,
     }));
+    function MountedConsole(context: RenderContext) {
+      const targetKey = databaseTargetKey(descriptor);
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'console', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      const environment = projectHappierUiEnvironment(context.surface);
+      const measuredEnvironment = { ...environment, localization: {
+        ...environment.localization,
+        translate: ((key, fallback, values) => {
+          if (key === 'plugins.database.console.result') renderResult();
+          return environment.localization.translate(key, fallback, values);
+        }) satisfies typeof environment.localization.translate,
+      } };
+      return instance && <WorkbenchProvider instance={instance}>
+        <HappierUiEnvironmentProvider environment={measuredEnvironment}>
+          <DatabaseConsole targetKey={targetKey} scope={scope} />
+        </HappierUiEnvironmentProvider>
+      </WorkbenchProvider>;
+    }
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'console-run', mountNonce: 'console-run' },
-      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(MountedConsole),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
@@ -1841,6 +1897,28 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       expect(await fixture.getByText('1001')).toBeTruthy();
       expect(await fixture.getByText('2002 · 3003 · 4,004')).toBeTruthy();
+      expect(renderResult).toHaveBeenCalled();
+      renderResult.mockClear();
+      deviceState.mockClear();
+      const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
+      async function editDraft(draft: string) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, draft);
+          editor.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(editor.value).toBe(draft);
+      }
+      for (const draft of [sql + ' ', sql + '  ', sql + '   ']) await editDraft(draft);
+      await vi.waitFor(() => {
+        expect(deviceState.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
+          operation: 'write', value: { sql: sql + '   ', history: [{ sql }] },
+        }));
+      });
+      expect({
+        writes: deviceState.mock.calls.filter(([request]) => request.operation === 'write').length,
+        resultRenders: renderResult.mock.calls.length,
+      }).toEqual({ writes: 1, resultRenders: 0 });
+      await editDraft(sql);
       await fixture.press(await fixture.getByRole('button', { name: 'History' }));
       deviceState.mockClear();
       await fixture.press(await fixture.getByRole('button', { name: 'Clear history' }));
