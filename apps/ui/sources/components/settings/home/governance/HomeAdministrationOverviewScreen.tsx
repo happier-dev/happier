@@ -22,6 +22,10 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { observeHomeGovernance, readHomeGovernanceOwnership } from '@/sync/engine/home/governance/homeGovernanceEngine';
+import { subscribeHomeGovernanceSnapshots } from '@/sync/store/home/governance/homeGovernanceSnapshots';
 import { useHomeAccountRoster } from '@/hooks/home/useHomeAccountRoster';
 import { useHomeSettings } from '@/hooks/home/useHomeSettings';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
@@ -347,6 +351,8 @@ function isActiveOwner(row: HomeAccountRowV1): boolean {
 /** Who owns the Home, and how many people it has (lab `hcOverview-A` Ownership). */
 const HomeOverviewOwnership = React.memo(function HomeOverviewOwnership(props: Readonly<{ context: HomeAdministrationContext }>) {
     const { context } = props;
+    const readOwnership = React.useCallback(() => readHomeGovernanceOwnership(context.scope), [context.scope]);
+    const ownership = React.useSyncExternalStore(subscribeHomeGovernanceSnapshots, readOwnership, readOwnership);
     if (!context.projection.capabilities.manageAccounts) return null;
     const { activeOwners, totalAccountCount, totalAdminCount } = context.projection;
     return activeOwners && totalAccountCount !== undefined ? (
@@ -354,7 +360,26 @@ const HomeOverviewOwnership = React.memo(function HomeOverviewOwnership(props: R
             <HomeOverviewOwnershipRows context={context} owners={activeOwners} people={totalAccountCount}
                 more={false} admins={totalAdminCount ?? null} />
         </ItemGroup>
-    ) : <LegacyHomeOverviewOwnership context={context} />;
+    ) : ownership === true ? <LegacyHomeOverviewOwnership context={context} /> : (
+        <ItemGroup title={t('homeGovernance.overviewPage.ownership')}>
+            {ownership ? (
+                <HomePagedReadFailure
+                    testID="home-overview-ownership-failed"
+                    failure={{ ...ownership, code: ownership.code ?? null }}
+                    fallback={t('homeGovernance.overviewPage.peopleFailed')}
+                    reload={context.refresh}
+                    serverId={context.scope.serverId}
+                />
+            ) : (
+                <ItemLoadStateRows
+                    testID="home-overview-ownership-loading"
+                    state={{ kind: 'loading' }}
+                    rows={2}
+                    accessibilityLabel={t('homeGovernance.overviewPage.ownership')}
+                />
+            )}
+        </ItemGroup>
+    );
 });
 
 function LegacyHomeOverviewOwnership({ context }: Readonly<{ context: HomeAdministrationContext }>) {
@@ -627,6 +652,12 @@ const HomeConsoleIndex = React.memo(function HomeConsoleIndex(props: Readonly<{
 export const HomeAdministrationOverviewScreen = React.memo(function HomeAdministrationOverviewScreen(
     props: Readonly<{ serverId: string }>,
 ) {
+    const { resolution } = useServerCredentialAccountScopeBinding(props.serverId);
+    const scope = resolution.kind === 'bound' ? resolution.scope
+        : resolution.kind === 'resolving' ? readCurrentServerCredentialAccountScopeLifetime(props.serverId)?.scope : null;
+    React.useEffect(() => {
+        if (scope) return observeHomeGovernance(scope, 'administration_with_ownership');
+    }, [scope]);
     return (
         // Overview is the console's first page: its way back to all Homes is in the console's rail or menu.
         <HomeConsoleBackScope parentPathname={homeAdministrationHomesPath()} shownBy="consoleNavigation">
