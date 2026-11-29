@@ -1,6 +1,7 @@
 import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
 import type { BackgroundServiceContext, BackgroundServiceRunner } from '@happier-dev/plugin-sdk/background-services';
-import type { DatabaseCaptureSourceV1, DatabaseWorktreeTargetV1 } from '@happier-dev/database-protocol';
+import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
+import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, type HostEvents } from '@happier-dev/plugin-sdk/events';
 import type { DaemonDatabase, DaemonDatabaseService, DaemonDatabaseRetentionChange, PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
