@@ -6147,6 +6147,7 @@ describe("external Action execution authorization", () => {
             artifactsRoutes(routes);
             sessionPendingRoutes(routes);
             registerAccountApiTokenManagementRoutes(routes);
+            registerAutomationActionIndexRoutes(routes);
             routes.addHook('onRequest', async (request) => {
                 if (request.method === 'POST' && request.url === '/v1/account/profile') effects += 1;
             });
@@ -6222,7 +6223,7 @@ describe("external Action execution authorization", () => {
                             userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
                             agentStartCaller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } } },
                         { sessionId: session.id, isCurrent: async () => true });
-                    expect(pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
                     if (!pending.ok || !pending.result || typeof pending.result !== 'object' || !('artifactId' in pending.result)
                         || typeof pending.result.artifactId !== 'string') throw new Error('Expected durable approval reference');
                     const artifactId = pending.result.artifactId;
