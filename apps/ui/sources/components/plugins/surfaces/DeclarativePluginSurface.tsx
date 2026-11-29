@@ -58,6 +58,7 @@ import {
     type DeclarativeTextResolver,
 } from '@/components/plugins/shared/declarativeNodes';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMountedPluginSettingsActionAdapter } from '@/components/settings/plugins/model/useMountedPluginSettingsActionAdapter';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import {
@@ -557,6 +558,71 @@ function readCollectionRowCommandPendingState(input: Readonly<{
         }
     }
     return pendingActionIds.length > 0 ? pendingActionIds.join('\u0000') : null;
+}
+
+function DeclarativeSettingSelect(props: Readonly<{
+    optionValues: unknown;
+    nodePath: string;
+    fieldTestID: string;
+    row: Readonly<{ testID: string; title: string; hint?: string }>;
+    localized: DeclarativeTextResolver;
+    value: unknown;
+    disabled: boolean;
+    theme: ReturnType<typeof resolveHappierUiPresentationTheme>;
+    onChange: (value: PluginJsonValueV2) => void;
+}>) {
+    const options = React.useMemo(() => (Array.isArray(props.optionValues) ? props.optionValues : [])
+        .flatMap((optionValue, index): (HappierSelectOption<PluginJsonValueV2> & Readonly<{ id: string }>)[] => {
+            const option = record(optionValue);
+            const parsedValue = PluginJsonValueV2Schema.safeParse(option?.value);
+            if (!option || !parsedValue.success) return [];
+            return [{
+                id: String(index),
+                value: parsedValue.data,
+                label: props.localized(option.label),
+                testID: `${props.fieldTestID}:option:${index}`,
+            }];
+        }), [props.localized, props.optionValues, props.fieldTestID]);
+    const parsedValue = PluginJsonValueV2Schema.safeParse(props.value);
+    const selectOption = useEventCallback((id: string) => {
+        const option = options.find((candidate) => candidate.id === id);
+        if (option && !props.disabled) props.onChange(option.value);
+    });
+    // Two to four short options are one segmented choice beside the label, like every
+    // Happier setting; more stay a list of choices beneath it.
+    if (isSegmentedChoiceOptionCount(options.length)) {
+        const selected = parsedValue.success
+            ? options.find((option) => sameStrictJsonValue(option.value, parsedValue.data))
+            : undefined;
+        return (
+            <SegmentedChoiceItem<string>
+                testID={props.row.testID}
+                title={props.row.title}
+                subtitle={props.row.hint}
+                options={options}
+                value={selected?.id ?? ''}
+                disabled={props.disabled}
+                testIDPrefix={`${props.fieldTestID}:option`}
+                onChange={selectOption}
+            />
+        );
+    }
+
+    return (
+        <SchemaFieldRow {...props.row} layout="stacked" disabled={props.disabled} control={(
+            <HappierSelect<PluginJsonValueV2>
+                testID={props.fieldTestID}
+                label={props.row.title}
+                options={options}
+                value={parsedValue.success ? parsedValue.data : undefined}
+                disabled={props.disabled}
+                theme={props.theme}
+                isEqual={sameStrictJsonValue}
+                keyForOption={(_option, index) => `${props.nodePath}:${index}`}
+                onChange={props.onChange}
+            />
+        )} />
+    );
 }
 
 export function DeclarativePluginSurface(props: Readonly<{
@@ -1224,63 +1290,24 @@ export function DeclarativePluginSurface(props: Readonly<{
         }
 
         if (control?.kind === 'select') {
-            const options = (Array.isArray(control.options) ? control.options : [])
-                .flatMap((optionValue, index): (HappierSelectOption<PluginJsonValueV2> & Readonly<{ id: string }>)[] => {
-                    const option = record(optionValue);
-                    const parsedValue = PluginJsonValueV2Schema.safeParse(option?.value);
-                    if (!option || !parsedValue.success) return [];
-                    return [{
-                        id: String(index),
-                        value: parsedValue.data,
-                        label: localized(option.label),
-                        testID: `${fieldTestID}:option:${index}`,
-                    }];
-                });
-            const parsedValue = PluginJsonValueV2Schema.safeParse(value);
-            const commitChoice = (nextValue: PluginJsonValueV2) => {
-                void fieldModel?.commit({
-                    draft: nextValue,
-                    ...(writeCurrentness ? { isCurrent: writeCurrentness } : {}),
-                });
-            };
-            // Two to four short options are one segmented choice beside the label, like every
-            // Happier setting; more stay a list of choices beneath it.
-            if (isSegmentedChoiceOptionCount(options.length)) {
-                const selected = parsedValue.success
-                    ? options.find((option) => sameStrictJsonValue(option.value, parsedValue.data))
-                    : undefined;
-                return (
-                    <SegmentedChoiceItem<string>
-                        key={nodePath}
-                        testID={settingRowProps.testID}
-                        title={label}
-                        subtitle={description}
-                        options={options.map((option) => ({ id: option.id, label: option.label }))}
-                        value={selected?.id ?? ''}
-                        disabled={disabled}
-                        testIDPrefix={`${fieldTestID}:option`}
-                        onChange={(id) => {
-                            const option = options.find((candidate) => candidate.id === id);
-                            if (option && !disabled) commitChoice(option.value);
-                        }}
-                    />
-                );
-            }
-
             return (
-                <SchemaFieldRow key={nodePath} {...settingRowProps} layout="stacked" disabled={disabled} control={(
-                    <HappierSelect<PluginJsonValueV2>
-                        testID={fieldTestID}
-                        label={label}
-                        options={options}
-                        value={parsedValue.success ? parsedValue.data : undefined}
-                        disabled={disabled}
-                        theme={presentationTheme}
-                        isEqual={sameStrictJsonValue}
-                        keyForOption={(_option, index) => `${nodePath}:${index}`}
-                        onChange={(next) => { commitChoice(next as PluginJsonValueV2); }}
-                    />
-                )} />
+                <DeclarativeSettingSelect
+                    key={nodePath}
+                    optionValues={control.options}
+                    nodePath={nodePath}
+                    fieldTestID={fieldTestID}
+                    row={settingRowProps}
+                    localized={localized}
+                    value={value}
+                    disabled={disabled}
+                    theme={presentationTheme}
+                    onChange={(draft) => {
+                        void fieldModel?.commit({
+                            draft,
+                            ...(writeCurrentness ? { isCurrent: writeCurrentness } : {}),
+                        });
+                    }}
+                />
             );
         }
 

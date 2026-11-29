@@ -10,6 +10,9 @@ import { SchemaFieldRow } from '@/components/settings/schemaFields/SchemaFieldRo
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { isSegmentedChoiceOptionCount, SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+
+const EMPTY_CHOICE_OPTIONS: readonly [] = [];
 
 type PluginSettingChoiceOption = NonNullable<
     NonNullable<PluginProjectionEditableSettingField['presentation']>['options']
@@ -80,7 +83,7 @@ export function PluginSettingSelectField(props: Readonly<{
     onChangeValue: (value: unknown) => void;
 }>) {
     const [open, setOpen] = React.useState(false);
-    const options = props.field.presentation?.options ?? [];
+    const options = props.field.presentation?.options ?? EMPTY_CHOICE_OPTIONS;
     const items = React.useMemo((): DropdownMenuItem[] => options.map((option) => {
         const semantics = resolvePluginSettingChoiceOptionSemantics(option);
         return {
@@ -90,6 +93,14 @@ export function PluginSettingSelectField(props: Readonly<{
             accessibilityLabel: semantics.accessibilityLabel,
         };
     }), [options]);
+    const showOptionDescription = !props.disabledReason;
+    const segmentedOptions = React.useMemo(() => isSegmentedChoiceOptionCount(items.length)
+        ? items.map((item) => ({
+            id: item.id,
+            label: item.title,
+            ...(item.subtitle && showOptionDescription ? { description: item.subtitle } : {}),
+        }))
+        : null, [items, showOptionDescription]);
     // Only an absent value takes the declared default. The projection owner
     // already resolved `undefined` -> default and returns a persisted `null`
     // verbatim, so `??` here would silently re-apply a default the user
@@ -102,8 +113,15 @@ export function PluginSettingSelectField(props: Readonly<{
         }
     }, [open, props.disabled]);
 
+    const selectOption = useEventCallback((itemId: string) => {
+        const option = options.find((candidate) => JSON.stringify(candidate.value) === itemId);
+        if (!option || props.disabled) return;
+        props.onChangeValue(option.value);
+        if (!segmentedOptions) setOpen(false);
+    });
+
     // Two to four options are one segmented row, all visible (Default · On · Off), never a dropdown.
-    if (isSegmentedChoiceOptionCount(options.length)) {
+    if (segmentedOptions) {
         const testID = `settings.plugins.detail.${props.pluginId}.settings.${props.group.id}.${props.field.key}`;
         return (
             <SegmentedChoiceItem<string>
@@ -116,16 +134,8 @@ export function PluginSettingSelectField(props: Readonly<{
                 accessibilityHint={props.disabledReason ?? undefined}
                 value={items.some((item) => item.id === selectedId) ? selectedId : null}
                 disabled={props.disabled}
-                options={items.map((item) => ({
-                    id: item.id,
-                    label: item.title,
-                    ...(item.subtitle && !props.disabledReason ? { description: item.subtitle } : {}),
-                }))}
-                onChange={(itemId) => {
-                    const option = options.find((candidate) => JSON.stringify(candidate.value) === itemId);
-                    if (!option || props.disabled) return;
-                    props.onChangeValue(option.value);
-                }}
+                options={segmentedOptions}
+                onChange={selectOption}
             />
         );
     }
@@ -162,12 +172,7 @@ export function PluginSettingSelectField(props: Readonly<{
                 },
             },
             items,
-            onSelect: (itemId) => {
-                const option = options.find((candidate) => JSON.stringify(candidate.value) === itemId);
-                if (!option || props.disabled) return;
-                props.onChangeValue(option.value);
-                setOpen(false);
-            },
+            onSelect: selectOption,
         }} />
     );
 }

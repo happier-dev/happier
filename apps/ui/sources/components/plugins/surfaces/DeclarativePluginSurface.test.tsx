@@ -549,7 +549,7 @@ describe('DeclarativePluginSurface settings rows', () => {
                 ],
             },
         });
-        const screen = await renderScreen(
+        const element = (
             <DeclarativePluginSurface
                 pluginId="acme.preferences"
                 model={parsed}
@@ -561,8 +561,9 @@ describe('DeclarativePluginSurface settings rows', () => {
                 openSurface={openSurface}
                 openSurfaceAvailable={false}
                 accountLifetime={createAccountLifetime()}
-            />,
+            />
         );
+        const screen = await renderScreen(element);
         await vi.waitFor(() => expect(ordinarySettingsBoundary.read).toHaveBeenCalled());
 
         // The declared descriptions (written once, on the setting) read under each row's label.
@@ -578,5 +579,12 @@ describe('DeclarativePluginSurface settings rows', () => {
         expect(segmented).toHaveLength(1);
         expect(segmented[0]?.props.role).toBe('radiogroup');
         expect(segmented[0]?.props.activeTabId).toBe('0');
+
+        const identities = new Set([segmented[0]?.props.tabs]);
+        for (const openSurfaceAvailable of [true, false, true]) {
+            await screen.update(React.cloneElement(element, { openSurfaceAvailable }));
+            identities.add(screen.findAllByType(SegmentedTabBar)[0]?.props.tabs);
+        }
+        expect(identities.size).toBe(1);
     });
 });

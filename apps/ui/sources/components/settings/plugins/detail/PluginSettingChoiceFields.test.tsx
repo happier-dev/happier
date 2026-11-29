@@ -238,6 +238,27 @@ function findDisabledSelectTrigger(screen: Awaited<ReturnType<typeof renderScree
 describe('PluginSettingSelectField · two to four options (segmented row)', () => {
     const segmentedBar = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType(SegmentedTabBar)[0];
 
+    it('reuses the segmented options for unrelated renders and applies a new selection', async () => {
+        const change = vi.fn();
+        const render = (value: string) => (
+            <PluginSettingSelectField pluginId="acme.plugin" group={GROUP} field={SELECT_FIELD}
+                value={value} disabled={false} onChangeValue={change} />
+        );
+        const screen = await renderScreen(render('safe'));
+        const initial = segmentedBar(screen)?.props.tabs;
+        const identities = new Set([initial]);
+
+        for (let index = 0; index < 3; index += 1) {
+            await screen.update(render('safe'));
+            identities.add(segmentedBar(screen)?.props.tabs);
+        }
+
+        expect(initial).toHaveLength(2);
+        expect(identities.size).toBe(1);
+        await screen.update(render('fast'));
+        expect(segmentedBar(screen)?.props.activeTabId).toBe('"fast"');
+    });
+
     it('draws one segmented row, never a dropdown, with the field description under its title', async () => {
         const onChangeValue = vi.fn();
         const screen = await renderScreen(
