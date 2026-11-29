@@ -2,9 +2,9 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import { formatRecoveryKeyForDisplay, maskRecoveryKeyForDisplay } from '@/auth/recovery/secretKeyBackup';
+import { formatRecoveryKeyForDisplay } from '@/auth/recovery/secretKeyBackup';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { SecretValueControls, SecretValueText } from '@/components/ui/copy/SecretValueDisclosure';
+import { SECRET_VALUE_MASK, SecretValueControls, SecretValueText } from '@/components/ui/copy/SecretValueDisclosure';
 import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
@@ -14,8 +14,6 @@ import { t } from '@/text';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 
 import { useRecoveryKeyDisclosure, type RecoveryKeySource } from './useRecoveryKeyDisclosure';
-
-const MASKED_RECOVERY_KEY = maskRecoveryKeyForDisplay();
 
 /** Wipes a recovery secret handed over as bytes once its display form has been taken. */
 function takeDisplayForm(secret: string | Uint8Array): string {
@@ -79,7 +77,7 @@ export const AccountRecoveryKeyItem = React.memo(function AccountRecoveryKeyItem
                 canDisclose ? <SecretValueText
                     testID={`${prefix}-value`}
                     revealed={revealed}
-                    mask={MASKED_RECOVERY_KEY}
+                    mask={SECRET_VALUE_MASK}
                     maskedAccessibilityLabel={t('settingsAccount.backupDescription')}
                     selectable
                 /> : t('settingsAccount.nativePassword.recoveryKeyOffDevice')

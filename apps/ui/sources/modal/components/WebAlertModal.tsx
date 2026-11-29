@@ -52,12 +52,16 @@ const stylesheet = StyleSheet.create((theme) => ({
     irreversibleText: {
         color: theme.colors.state.warning.textForeground,
     },
+    // The option is its own inset panel: a left-aligned checkbox and its copy read as one control under the centred
+    // message, not as text that lost its alignment (DR4 D25).
     toggle: {
         marginTop: theme.space.s12,
         flexDirection: 'row',
         alignItems: 'flex-start',
         gap: theme.space.s8,
-        borderRadius: theme.borderRadius.sm,
+        padding: theme.space.s12,
+        borderRadius: theme.borderRadius.md,
+        backgroundColor: theme.colors.surface.inset,
     },
     toggleCopy: {
         flex: 1,

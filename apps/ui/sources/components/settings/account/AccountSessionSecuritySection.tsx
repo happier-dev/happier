@@ -82,16 +82,21 @@ export const AccountSessionSecuritySection = React.memo(function AccountSessionS
     const router = useRouter();
     return (
         <SettingAnchor setting={ACCOUNT_SECURITY_SETTINGS.settings.signOutEverywhere}>
-            <ItemGroup surface="none" title={t('settingsAccount.sessionsSectionTitle')}
-                description={t('settingsApiTokens.signOutEverywhere.subtitle')}>
-                <SettingRow
-                    setting={ACCOUNT_SECURITY_SETTINGS.settings.signedInDevices}
-                    onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.account, ACCOUNT_SETTINGS.settings.devices))}
-                />
-                <SectionButtonRow>
-                    <AccountSignOutEverywhereButton />
-                </SectionButtonRow>
-            </ItemGroup>
+            <>
+                {/* The devices row stands on the section's sheet like every sibling's rows; the page-closing button follows the sheet. */}
+                <ItemGroup title={t('settingsAccount.sessionsSectionTitle')}
+                    description={t('settingsApiTokens.signOutEverywhere.subtitle')}>
+                    <SettingRow
+                        setting={ACCOUNT_SECURITY_SETTINGS.settings.signedInDevices}
+                        onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.account, ACCOUNT_SETTINGS.settings.devices))}
+                    />
+                </ItemGroup>
+                <ItemGroup surface="none">
+                    <SectionButtonRow>
+                        <AccountSignOutEverywhereButton />
+                    </SectionButtonRow>
+                </ItemGroup>
+            </>
         </SettingAnchor>
     );
 });

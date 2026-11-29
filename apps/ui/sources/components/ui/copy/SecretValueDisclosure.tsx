@@ -10,6 +10,9 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
+/** A hidden secret in a row: a short run of dots, never the value's own length (a long dotted line reads as a rule). */
+export const SECRET_VALUE_MASK = '••••••••••••';
+
 /**
  * The one secret value presentation: Happier's own rows and the public plugin-ui `SecretValueText` /
  * `SecretValueControls` (through the presentation host) draw it here, with one prop contract.
@@ -79,10 +82,9 @@ export function SecretValueControls(
 
 const styles = StyleSheet.create((theme) => ({
   value: {
+    // The row description's role, in mono: a secret is an id-like value (DESIGN.md: mono only for ids and code).
+    ...Typography.variant('body'),
     ...Typography.mono(),
-    fontSize: 12.5,
-    lineHeight: 18,
-    letterSpacing: 0.5,
     color: theme.colors.text.secondary,
   },
   actions: {
