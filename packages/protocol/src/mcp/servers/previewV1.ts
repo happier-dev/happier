@@ -42,9 +42,17 @@ export function projectManagedMcpSelectionV1(result: ResolveSessionCapabilitiesV
   const selection = SessionMcpSelectionV1Schema.parse(input.selection ?? {});
   const itemsByName: Record<string, ManagedMcpProjectionItemV1> = {};
   const selectedServersByName: Record<string, ResolvedMcpServerV1> = {};
+  const rulesByServerId = new Map<string, McpServersSettingsV1['bindings'][number][]>();
+  for (const rule of input.settings.bindings) {
+    if (rule.agentId !== undefined && rule.agentId !== input.context.agentId) continue;
+    const serverId = rule.serverId;
+    const existing = rulesByServerId.get(serverId);
+    if (existing) existing.push(rule);
+    else rulesByServerId.set(serverId, [rule]);
+  }
   for (const item of result.mcp.items) {
     const name = input.wireNamesByServerId?.[item.id] ?? item.name;
-    const rules = input.settings.bindings.filter(rule => rule.serverId === item.id && (rule.agentId === undefined || rule.agentId === input.context.agentId));
+    const rules = rulesByServerId.get(item.id) ?? [];
     const portable = isReachPortableV1(rules);
     const binding = rules.find(rule => rule.id === item.decidedBy?.ruleId);
     itemsByName[name] = { serverId: item.id, name, ...(item.title ? { title: item.title } : {}), transport: item.effectiveConfig.transport,
