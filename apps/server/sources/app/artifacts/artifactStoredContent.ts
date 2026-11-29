@@ -61,9 +61,7 @@ function artifactStoragePath(params: Readonly<{
 }
 
 function isPlainStoredContent(bytes: Uint8Array): boolean {
-    return isPlainArtifactStoredContent(
-        privacyKit.encodeBase64(copyBytes(bytes)),
-    );
+    return isPlainArtifactStoredContent(bytes);
 }
 
 export function isPlainArtifactDataKeyBytes(bytes: Uint8Array): boolean {

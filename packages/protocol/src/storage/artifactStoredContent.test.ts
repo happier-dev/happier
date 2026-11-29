@@ -41,9 +41,10 @@ describe('artifactStoredContent', () => {
   });
   it('opens unknown stored envelope fields without altering opaque JSON content', () => {
     const value = { custom: { extra: true } };
-    const encoded = Buffer.from(JSON.stringify({ t: 'plain', v: value, extra: true }), 'utf8').toString('base64');
-    expect(decodePlainArtifactStoredContent(encoded)).toEqual(value);
-    expect(isPlainArtifactStoredContent(encoded)).toBe(true);
+    const bytes = Buffer.from(`\uFEFF ${JSON.stringify({ t: 'plain', v: value, extra: true })}`, 'utf8');
+    expect(decodePlainArtifactStoredContent(bytes.toString('base64'))).toEqual(value);
+    expect(decodePlainArtifactStoredContent(bytes)).toEqual(value);
+    expect(isPlainArtifactStoredContent(bytes)).toBe(true);
     expect(isPlainArtifactDataKeyMarker(Buffer.from(JSON.stringify({ t: 'plain', v: null, extra: true }), 'utf8').toString('base64'))).toBe(true);
   });
   it('round-trips plain Artifact content through the canonical stored-content envelope', () => {
@@ -58,9 +59,9 @@ describe('artifactStoredContent', () => {
     expect(isPlainArtifactDataKeyMarker(ARTIFACT_PLAIN_DATA_KEY_MARKER)).toBe(true);
     expect(isPlainArtifactDataKeyMarker('not-a-marker')).toBe(false);
     expect(decodePlainArtifactStoredContent('not-base64')).toBeNull();
-    expect(decodePlainArtifactStoredContent(
-      Buffer.from(JSON.stringify({ t: 'encrypted', c: 'ciphertext' }), 'utf8').toString('base64'),
-    )).toBeNull();
+    const bytes = Buffer.from(JSON.stringify({ t: 'encrypted', c: 'ciphertext' }), 'utf8');
+    expect(decodePlainArtifactStoredContent(bytes.toString('base64'))).toBeNull();
+    expect(decodePlainArtifactStoredContent(bytes)).toBeNull();
   });
 
   it.each([

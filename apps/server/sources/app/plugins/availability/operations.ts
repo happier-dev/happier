@@ -13,6 +13,7 @@ import { PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityInte
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import type { PluginAvailabilityUiArtifactReadActionInputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { isPluginCollectionSchemaWideningV1, type PluginCollectionQuotaDimensionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { supportsMachineOperationProtocolCapabilityV1, type MachineOperationProtocolCapabilityNameV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
@@ -704,7 +705,9 @@ function slotsEqual(
     );
 }
 
-function slotCoordinates(slot: PluginUiReleaseSlotV1) {
+type UiArtifactSlotCoordinates = Pick<PluginUiReleaseSlotV1, "contributionId" | "tier" | "platform">;
+
+function slotCoordinates(slot: UiArtifactSlotCoordinates) {
     return {
         contributionId: slot.contributionId,
         tier: slot.tier,
@@ -940,7 +943,7 @@ async function resolveReleaseTx(
 async function resolveStoredSlotLinkTx(
     tx: Tx,
     releaseId: string,
-    slot: PluginUiReleaseSlotV1,
+    slot: UiArtifactSlotCoordinates,
 ): Promise<StoredUiArtifactLinkWithArtifactRow | null> {
     return await tx.accountPluginUiArtifact.findUnique({
         where: {
@@ -2759,11 +2762,23 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         }
     }
 
-    async function readUiArtifact(params: Readonly<{
+    async function openQualifiedUiArtifact(params: Readonly<{
         accountId: string;
-        input: unknown;
-    }>): Promise<PluginAvailabilityUiArtifactReadActionOutputV1> {
-        const input = parseOperationInput(PluginAvailabilityUiArtifactReadActionInputV1Schema, params.input);
+        input: PluginAvailabilityUiArtifactReadActionInputV1;
+        browserExpectedDigest?: PluginUiArtifactDigestV1;
+    }>) {
+        const input = params.input;
+        const readAccountMode = () => db.account.findUnique({
+            where: { id: params.accountId },
+            select: { encryptionMode: true },
+        });
+        const browserAccount = params.browserExpectedDigest === undefined ? undefined : await readAccountMode();
+        if (browserAccount === null) {
+            throw new PluginAvailabilityOperationError("plugin_account_not_found");
+        }
+        if (browserAccount && browserAccount.encryptionMode !== "plain") {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_browser_e2ee_unavailable");
+        }
         const capability = await resolveHostingCapability();
         if (!capability.enabled) {
             throw new PluginAvailabilityOperationError(
@@ -2771,30 +2786,8 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             );
         }
         const [release, account] = await Promise.all([
-            db.accountPluginRelease.findUnique({
-            where: {
-                accountId_pluginId_version: {
-                    accountId: params.accountId,
-                    pluginId: input.release.pluginId,
-                    version: input.release.version,
-                },
-            },
-            select: {
-                id: true,
-                accountId: true,
-                pluginId: true,
-                version: true,
-                archiveDigestSha256: true,
-                normalizedManifest: true,
-                collectionContracts: true,
-                uiSlots: true,
-                packageAssetArchive: true,
-            },
-            }),
-            db.account.findUnique({
-                where: { id: params.accountId },
-                select: { encryptionMode: true },
-            }),
+            resolveReleaseTx(db, params.accountId, input.release),
+            browserAccount ?? readAccountMode(),
         ]);
         if (!release) {
             throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
@@ -2806,53 +2799,15 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             throw new PluginAvailabilityOperationError("plugin_ui_artifact_invalid_content");
         }
         if (!("purpose" in input)) {
-            await inTx(async (tx) => {
-                await assertHostingIntentTx({
-                    tx,
-                    accountId: params.accountId,
-                    pluginId: release.pluginId,
-                    version: release.version,
-                    kind: "ui",
-                });
-            }, { /* This subtransaction reads only the current hosting-intent row. */ isolationLevel: "ReadCommitted", readOnly: true });
+            await inReadSnapshot(tx => assertHostingIntentTx({
+                tx,
+                accountId: params.accountId,
+                pluginId: release.pluginId,
+                version: release.version,
+                kind: "ui",
+            }), { singleStatementRead: true });
         }
-        const link = await db.accountPluginUiArtifact.findUnique({
-            where: {
-                releaseId_contributionId_tier_platform: {
-                    releaseId: release.id,
-                    contributionId: input.contributionId,
-                    tier: input.tier,
-                    platform: input.platform,
-                },
-            },
-            select: {
-                contributionId: true,
-                tier: true,
-                platform: true,
-                artifactId: true,
-                artifactDigest: true,
-                compatibility: true,
-                release: {
-                    select: {
-                        accountId: true,
-                        pluginId: true,
-                        version: true,
-                    },
-                },
-                artifact: {
-                    select: {
-                        id: true,
-                        accountId: true,
-                        header: true,
-                        headerVersion: true,
-                        body: true,
-                        bodyVersion: true,
-                        dataEncryptionKey: true,
-                        seq: true,
-                    },
-                },
-            },
-        });
+        const link = await resolveStoredSlotLinkTx(db, release.id, input);
         if (!link || link.artifact.accountId !== params.accountId) {
             throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
         }
@@ -2888,15 +2843,27 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 "plugin_ui_artifact_invalid_content",
             );
         }
+        if (params.browserExpectedDigest !== undefined && params.browserExpectedDigest !== link.artifactDigest) {
+            throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
+        }
+        return { link: linkFromRow(link, declaredSlot), row: link.artifact, opened };
+    }
+
+    async function readUiArtifact(params: Readonly<{
+        accountId: string;
+        input: unknown;
+    }>): Promise<PluginAvailabilityUiArtifactReadActionOutputV1> {
+        const input = parseOperationInput(PluginAvailabilityUiArtifactReadActionInputV1Schema, params.input);
+        const { link, row, opened } = await openQualifiedUiArtifact({ accountId: params.accountId, input });
         const artifact: PluginAvailabilityArtifactReadEnvelopeV1 = {
             header: privacyKit.encodeBase64(opened.header),
-            headerVersion: link.artifact.headerVersion,
+            headerVersion: row.headerVersion,
             body: privacyKit.encodeBase64(opened.body),
-            bodyVersion: link.artifact.bodyVersion,
-            dataEncryptionKey: privacyKit.encodeBase64(link.artifact.dataEncryptionKey),
-            seq: link.artifact.seq,
+            bodyVersion: row.bodyVersion,
+            dataEncryptionKey: privacyKit.encodeBase64(row.dataEncryptionKey),
+            seq: row.seq,
         };
-        return { link: linkFromRow(link, declaredSlot), artifact };
+        return { link, artifact };
     }
 
     /**
@@ -3171,49 +3138,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         input: PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1;
     }>): Promise<CurrentPlainBrowserArtifactFrame> {
         const input = params.input;
-        const account = await db.account.findUnique({
-            where: { id: params.accountId },
-            select: { encryptionMode: true },
-        });
-        if (!account) {
-            throw new PluginAvailabilityOperationError("plugin_account_not_found");
-        }
-        if (account.encryptionMode !== "plain") {
-            throw new PluginAvailabilityOperationError(
-                "plugin_ui_artifact_browser_e2ee_unavailable",
-            );
-        }
-
-        const read = await readUiArtifact({
+        const read = await openQualifiedUiArtifact({
             accountId: params.accountId,
-            input: {
-                release: input.release,
-                contributionId: input.contributionId,
-                artifactId: input.artifactId,
-                tier: input.tier,
-                platform: input.platform,
-            },
+            input,
+            browserExpectedDigest: input.expectedArtifactDigest,
         });
-        if (read.link.artifactDigest !== input.expectedArtifactDigest) {
-            throw new PluginAvailabilityOperationError(
-                "plugin_release_content_conflict",
-            );
-        }
-
-        const envelope = decodeArtifactEnvelope(read.artifact);
-        if (!artifactStoredContentMatchesAccountMode({
-            mode: "plain",
-            header: envelope.header,
-            body: envelope.body,
-            dataEncryptionKey: envelope.dataEncryptionKey,
-        })) {
-            throw new PluginAvailabilityOperationError(
-                "plugin_ui_artifact_invalid_content",
-            );
-        }
-
-        const archiveHeader = decodePlainArtifactStoredContent(read.artifact.header);
-        const archiveBodyEnvelope = decodePlainArtifactStoredContent(read.artifact.body);
+        const archiveHeader = decodePlainArtifactStoredContent(read.opened.header);
+        const archiveBodyEnvelope = decodePlainArtifactStoredContent(read.opened.body);
         const archiveBodyEncoded = readArtifactArchiveBodyString(archiveBodyEnvelope);
         const archiveBody = archiveBodyEncoded
             ? decodePluginUiArtifactArchiveBodyV1(archiveBodyEncoded)
@@ -3223,14 +3154,12 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 "plugin_ui_artifact_invalid_content",
             );
         }
-        const archive = archiveBody
-            ? openPluginUiArtifactArchiveV1({
-                pluginId: input.release.pluginId,
-                expectedArtifactDigest: input.expectedArtifactDigest,
-                header: archiveHeader,
-                body: archiveBody,
-            })
-            : null;
+        const archive = openPluginUiArtifactArchiveV1({
+            pluginId: input.release.pluginId,
+            expectedArtifactDigest: input.expectedArtifactDigest,
+            header: archiveHeader,
+            body: archiveBody,
+        });
         if (
             !archive
             || archive.artifactGraph.artifactId !== input.artifactId

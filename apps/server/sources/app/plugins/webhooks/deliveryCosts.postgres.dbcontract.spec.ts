@@ -3,7 +3,9 @@ import Fastify from "fastify";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { GENERAL_PLUGIN_PERMISSION_SUBJECT_V1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1, formatPluginWebhookEndpointIdV1, normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, GENERAL_PLUGIN_PERMISSION_SUBJECT_V1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1, formatPluginWebhookEndpointIdV1, normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, createPluginUiArtifactArchiveV1, encodePluginUiArtifactArchiveBodyV1 } from "@happier-dev/protocol/plugins/ui";
+import { encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { initEncrypt } from "@/modules/encrypt";
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
@@ -127,7 +129,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             await db.pluginWebhookRoute.deleteMany({ where: { id: { in: routeIds } } });
             await db.pluginMachineMaterialization.deleteMany({ where: { accountId } });
             await db.accountPluginIntent.deleteMany({ where: { accountId } });
+            await db.accountPluginUiArtifact.deleteMany({ where: { release: { accountId } } });
             await db.accountPluginRelease.deleteMany({ where: { accountId } });
+            await db.artifact.deleteMany({ where: { accountId } });
             await db.accountChange.deleteMany({ where: { accountId } });
             await db.machine.deleteMany({ where: { accountId } });
             await db.account.delete({ where: { id: accountId } });
@@ -268,6 +272,90 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         } finally {
             await app.close();
         }
+    });
+
+    it("opens a current browser frame without a second Account read or a read-only transaction", async () => {
+        vi.stubEnv("HAPPIER_PLUGIN_UI_ARTIFACT_BROWSER_ORIGIN", "https://artifacts.happier.test");
+        vi.stubEnv("HAPPIER_WEBAPP_URL", "https://app.happier.test");
+        const operations = createPluginAvailabilityOperations({
+            resolveHostingCapability: () => ({ enabled: true, maxArtifactBytes: 1024 * 1024, maxAccountBytes: 4 * 1024 * 1024 }),
+        });
+        const pluginId = "acme.browser-frame-cost";
+        const release = { pluginId, version: VERSION };
+        const files = [{ relativePath: "hosted-web/panel/index.html", bytes: new TextEncoder().encode("<p>test frame</p>") }];
+        const graph = {
+            artifactId: "panel", tier: "hostedWeb" as const, entry: files[0]!.relativePath,
+            files: files.map(file => ({
+                relativePath: file.relativePath, digest: computePluginUiArtifactSha256DigestV1(file.bytes), byteSize: file.bytes.byteLength,
+            })),
+            digest: computePluginUiArtifactFileSetSha256DigestV1(files),
+            builtWith: { staging: "staticDirectory" as const }, hostUiApiRange: "^1.0.0",
+        };
+        const archive = createPluginUiArtifactArchiveV1({ pluginId, artifactGraph: graph, files });
+        if (!archive) throw new Error("Expected hosted Web archive");
+        const slot = {
+            contributionId: "panel", artifactId: graph.artifactId, tier: graph.tier, platform: "web" as const,
+            artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange,
+        };
+        await operations.publishRelease({ accountId, input: {
+            sourceClass: "registryPackage",
+            facts: {
+                ref: release, archiveDigestSha256: `sha256:${"a".repeat(64)}`,
+                normalizedManifest: {
+                    schemaVersion: 2, id: pluginId, version: VERSION, displayName: "Frame costs",
+                    engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 }, contributes: {},
+                },
+                collectionContracts: [], uiSlots: [slot],
+                packageAssetArchive: { archiveDigestSha256: `sha256:${"c".repeat(64)}`, resources: [] },
+            },
+        } });
+        await db.accountPluginIntent.create({ data: {
+            accountId, pluginId, desiredVersion: VERSION, enabled: true, offlineUiHosting: "enabled", writableCollections: [],
+        } });
+        await operations.publishUiArtifact({ accountId, input: {
+            release, slot, accountArtifactId: randomUUID(),
+            artifact: {
+                header: encodePlainArtifactStoredContent(archive.header),
+                body: encodePlainArtifactStoredContent({ body: encodePluginUiArtifactArchiveBodyV1(archive.body) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            },
+        } });
+        const input = {
+            release, contributionId: slot.contributionId, artifactId: slot.artifactId, tier: slot.tier,
+            platform: slot.platform, expectedArtifactDigest: slot.artifactDigest,
+        };
+        statements.length = 0;
+        const issued = await operations.issueBrowserArtifactFrame({ accountId, input });
+        const issueCount = statements.length;
+        const capability = new URL(issued.url).pathname.split("/").filter(Boolean).at(-1);
+        if (!capability) throw new Error("Expected frame capability");
+        const serve = () => operations.readBrowserArtifactFrame({
+            capability, requestPath: "index.html", request: { protocol: "https", host: "artifacts.happier.test" },
+        });
+        statements.length = 0;
+        const served = await serve();
+        expect(new TextDecoder().decode(served.bytes)).toBe("<p>test frame</p>");
+        const serveCount = statements.length;
+        const intentWhere = { accountId_pluginId: { accountId, pluginId } };
+        await db.accountPluginIntent.update({ where: intentWhere, data: { offlineUiHosting: "disabled" } });
+        await expect(serve()).rejects.toMatchObject({ code: "plugin_ui_artifact_hosting_not_opted_in" });
+        await expect(operations.issueBrowserArtifactFrame({ accountId, input })).rejects.toMatchObject({
+            code: "plugin_ui_artifact_hosting_not_opted_in",
+        });
+        await db.accountPluginIntent.update({ where: intentWhere, data: { offlineUiHosting: "enabled" } });
+        await expect(operations.issueBrowserArtifactFrame({
+            accountId, input: { ...input, expectedArtifactDigest: `sha256:${"f".repeat(64)}` },
+        })).rejects.toMatchObject({ code: "plugin_release_content_conflict" });
+        await db.account.update({ where: { id: accountId }, data: { encryptionMode: "e2ee" } });
+        try {
+            await expect(serve()).rejects.toMatchObject({ code: "plugin_ui_artifact_browser_e2ee_unavailable" });
+            await expect(operations.issueBrowserArtifactFrame({ accountId, input })).rejects.toMatchObject({
+                code: "plugin_ui_artifact_browser_e2ee_unavailable",
+            });
+        } finally {
+            await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
+        }
+        expect({ issueCount, serveCount }).toEqual({ issueCount: 4, serveCount: 4 });
     });
 
     it("admits through one quota census and still enforces the endpoint byte limit", async () => {

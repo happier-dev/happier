@@ -40,15 +40,19 @@ const LEADING_BASE64_QUANTUM = /^[A-Za-z0-9+/]{4}/;
  */
 function cannotBeStoredJsonObject(value: string): boolean {
   if (!LEADING_BASE64_QUANTUM.test(value)) return false;
-  const first = decodeBase64(value.slice(0, 4), 'base64')[0];
+  return cannotStartStoredJsonObject(decodeBase64(value.slice(0, 4), 'base64')[0]);
+}
+
+function cannotStartStoredJsonObject(first: number | undefined): boolean {
   return first !== 0x7b && first !== 0x20 && first !== 0x09 && first !== 0x0a && first !== 0x0d && first !== 0xef;
 }
 
-function decodeStoredJsonContentEnvelope(value: string): ArtifactStoredJsonContentEnvelope | null {
-  if (cannotBeStoredJsonObject(value)) return null;
+function decodeStoredJsonContentEnvelope(value: string | Uint8Array): ArtifactStoredJsonContentEnvelope | null {
+  if (typeof value === 'string' ? cannotBeStoredJsonObject(value) : cannotStartStoredJsonObject(value[0])) return null;
   try {
+    const bytes = typeof value === 'string' ? decodeBase64(value, 'base64') : value;
     const parsed = createStoredReadSchema(ArtifactStoredJsonContentEnvelopeSchema).safeParse(
-      JSON.parse(new TextDecoder().decode(decodeBase64(value, 'base64'))),
+      JSON.parse(new TextDecoder().decode(bytes)),
     );
     return parsed.success ? parsed.data : null;
   } catch {
@@ -64,7 +68,7 @@ export function isPlainArtifactDataKeyMarker(value: string): boolean {
   return envelope?.t === 'plain' && envelope.v === null;
 }
 
-export function isPlainArtifactStoredContent(value: string): boolean {
+export function isPlainArtifactStoredContent(value: string | Uint8Array): boolean {
   return decodeStoredJsonContentEnvelope(value)?.t === 'plain';
 }
 
@@ -72,7 +76,7 @@ export function encodePlainArtifactStoredContent(value: unknown): string {
   return encodeStoredJsonContentEnvelope(value);
 }
 
-export function decodePlainArtifactStoredContent(value: string): unknown | null {
+export function decodePlainArtifactStoredContent(value: string | Uint8Array): unknown | null {
   const envelope = decodeStoredJsonContentEnvelope(value);
   return envelope?.t === 'plain' ? envelope.v : null;
 }
