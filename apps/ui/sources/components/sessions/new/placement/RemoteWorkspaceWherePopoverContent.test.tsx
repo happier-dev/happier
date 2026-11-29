@@ -1,0 +1,255 @@
+import * as React from 'react';
+import { describe, expect, it, vi } from 'vitest';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { PROJECT_FILES_OPTIONS, type ProjectFilesOptionId } from '@/sync/domains/machines/projectFiles/projectFilesOptions';
+import { t } from '@/text';
+import { RemoteWorkspaceWherePopoverContent } from './RemoteWorkspaceWherePopoverContent';
+import {
+    describeRemoteWorkspaceOutcome,
+    formatRemoteWorkspaceChipLabel,
+} from './remoteWorkspacePlacementPresentation';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock('react-native-reanimated', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock(),
+);
+
+describe('RemoteWorkspaceWherePopoverContent', () => {
+    const baseProps = {
+        workspaceName: 'qa-rws-workspace',
+        projectName: 'qa-rws-repo',
+        controllerName: 'NLDW3-5-36-33',
+        rootPath: '/home/coder/qa-rws-repo',
+        providerTitle: 'Coder',
+        providerPluginId: 'happier.machine.coder',
+        isSsh: false,
+        providerGlyph: 'terminal' as const,
+        gitRepository: 'acme/api',
+        gitBranch: 'main',
+        selected: 'in_place' as const,
+        copyOptionId: null as ProjectFilesOptionId | null,
+        onSelectInPlace: vi.fn(),
+        onSelectCopyOption: vi.fn(),
+        onRequestClose: vi.fn(),
+    };
+
+    it('renders In <workspaceName> (Default) plus On <controller>, in a copy with all four canonical Project files modes and no machine search', async () => {
+        const screen = await renderScreen(<RemoteWorkspaceWherePopoverContent {...baseProps} />);
+        try {
+            const text = screen.getTextContent();
+            expect(text).toContain('Where it runs · qa-rws-repo lives in qa-rws-workspace');
+            expect(text).toContain('In qa-rws-workspace');
+            expect(text).toContain('The agent works in the workspace’s own files');
+            expect(text).toContain('Default');
+            expect(text).toContain('On NLDW3-5-36-33, in a copy');
+            for (const option of PROJECT_FILES_OPTIONS) {
+                expect(text).toContain(t(option.titleKey as never));
+            }
+            expect(text).toContain('Copies /home/coder/qa-rws-repo, uncommitted changes too; ignored files stay behind');
+            expect(text).toContain('acme/api · main, without local changes');
+            expect(text).toContain('Your edits in qa-rws-workspace keep reaching the copy');
+            expect(text).toContain('qa-rws-workspace and the copy change together as the agent works');
+            expect(text).toContain('Advanced');
+            // Caution stays hidden until Two-way sync is selected.
+            expect(screen.findAllByTestId('new-session-remote-where-two-way-caution')).toHaveLength(0);
+            // Generic machine search must not exist in this focused remote popover.
+            expect(text).not.toContain('Search machines');
+        } finally {
+            await screen.unmount();
+            await standardCleanup();
+        }
+    });
+
+    it('selects each of the four Project files modes and shows the Two-way sync caution when Two-way sync is active', async () => {
+        const onSelectCopyOption = vi.fn();
+        const onSelectInPlace = vi.fn();
+        const onRequestClose = vi.fn();
+        const screen = await renderScreen(
+            <RemoteWorkspaceWherePopoverContent
+                {...baseProps}
+                selected="copy"
+                copyOptionId="keep_both_in_sync"
+                onSelectInPlace={onSelectInPlace}
+                onSelectCopyOption={onSelectCopyOption}
+                onRequestClose={onRequestClose}
+            />,
+        );
+        try {
+            expect(screen.findAllByTestId('new-session-remote-where-two-way-caution')).toHaveLength(1);
+            expect(screen.getTextContent()).toContain(
+                'The agent’s edits and deletions reach qa-rws-workspace as it works. A file you both change waits for your review. A sync keeps running between qa-rws-workspace and NLDW3-5-36-33 while the session lasts.',
+            );
+
+            await screen.pressByTestIdAsync('new-session-machine-managed-project-copy');
+            expect(onSelectCopyOption).toHaveBeenLastCalledWith('copy_once');
+
+            await screen.pressByTestIdAsync('new-session-machine-managed-project-git_clone');
+            expect(onSelectCopyOption).toHaveBeenLastCalledWith('git_clone');
+
+            await screen.pressByTestIdAsync('new-session-machine-managed-project-keep_synced');
+            expect(onSelectCopyOption).toHaveBeenLastCalledWith('keep_synced');
+
+            await screen.pressByTestIdAsync('new-session-machine-managed-project-keep_both_in_sync');
+            expect(onSelectCopyOption).toHaveBeenLastCalledWith('keep_both_in_sync');
+
+            await screen.pressByTestIdAsync('new-session-machine-managed-project-in-place');
+            expect(onSelectInPlace).toHaveBeenCalledTimes(1);
+            expect(onRequestClose).toHaveBeenCalledTimes(5);
+        } finally {
+            await screen.unmount();
+            await standardCleanup();
+        }
+    });
+
+    it('renders the tight sheet header with close control on phone presentation', async () => {
+        const onRequestClose = vi.fn();
+        const screen = await renderScreen(
+            <RemoteWorkspaceWherePopoverContent
+                {...baseProps}
+                presentation="sheet"
+                onRequestClose={onRequestClose}
+            />,
+        );
+        try {
+            const text = screen.getTextContent();
+            expect(text).toContain('Where it runs');
+            expect(text).toContain('qa-rws-repo lives in qa-rws-workspace');
+            await screen.pressByTestIdAsync('new-session-remote-where-close');
+            expect(onRequestClose).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
+            await standardCleanup();
+        }
+    });
+
+    it('formats the closed Where chip label and outcome sentences for Coder, SSH, and all four copy modes', () => {
+        expect(formatRemoteWorkspaceChipLabel({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            placement: 'in_place',
+            copyOptionId: null,
+        })).toBe('qa-rws-workspace');
+
+        expect(formatRemoteWorkspaceChipLabel({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            placement: 'copy',
+            copyOptionId: 'copy_once',
+        })).toBe('NLDW3-5-36-33 · copy once');
+
+        expect(formatRemoteWorkspaceChipLabel({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            placement: 'copy',
+            copyOptionId: 'git_clone',
+        })).toBe('NLDW3-5-36-33 · git clone');
+
+        expect(formatRemoteWorkspaceChipLabel({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            placement: 'copy',
+            copyOptionId: 'keep_synced',
+        })).toBe('NLDW3-5-36-33 · one-way sync');
+
+        expect(formatRemoteWorkspaceChipLabel({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            placement: 'copy',
+            copyOptionId: 'keep_both_in_sync',
+        })).toBe('NLDW3-5-36-33 · two-way sync');
+
+        expect(describeRemoteWorkspaceOutcome({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal',
+            placement: 'in_place',
+            copyOptionId: null,
+        })).toEqual({
+            text: 'Runs in qa-rws-workspace on Coder, via NLDW3-5-36-33',
+            glyph: 'terminal',
+        });
+
+        expect(describeRemoteWorkspaceOutcome({
+            workspaceName: 'gpu-box',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/qa-remote/qa-rws-repo',
+            providerTitle: null,
+            providerPluginId: 'happier.machine.ssh',
+            isSsh: true,
+            providerGlyph: 'hard-drives',
+            placement: 'in_place',
+            copyOptionId: null,
+        })).toEqual({
+            text: 'Runs in gpu-box, via NLDW3-5-36-33',
+            glyph: 'hard-drives',
+        });
+
+        expect(describeRemoteWorkspaceOutcome({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal',
+            placement: 'copy',
+            copyOptionId: 'copy_once',
+        })).toEqual({
+            text: 'Copies /home/coder/qa-rws-repo from qa-rws-workspace to a copy on NLDW3-5-36-33; you review what comes back',
+            glyph: 'hard-drives',
+        });
+
+        expect(describeRemoteWorkspaceOutcome({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal',
+            placement: 'copy',
+            copyOptionId: 'git_clone',
+            gitRepository: 'acme/api',
+            gitBranch: 'main',
+        })).toEqual({
+            text: 'Clones acme/api at main into a copy on NLDW3-5-36-33',
+            glyph: 'hard-drives',
+        });
+
+        expect(describeRemoteWorkspaceOutcome({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal',
+            placement: 'copy',
+            copyOptionId: 'keep_synced',
+        })).toEqual({
+            text: 'Syncs /home/coder/qa-rws-repo one way into a copy on NLDW3-5-36-33',
+            glyph: 'hard-drives',
+        });
+
+        expect(describeRemoteWorkspaceOutcome({
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal',
+            placement: 'copy',
+            copyOptionId: 'keep_both_in_sync',
+        })).toEqual({
+            text: 'Syncs /home/coder/qa-rws-repo both ways with a copy on NLDW3-5-36-33',
+            glyph: 'hard-drives',
+        });
+    });
+});

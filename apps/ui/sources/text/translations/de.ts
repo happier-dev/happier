@@ -7907,7 +7907,45 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 
     newSession: {
       managedProjectInPlace: ({ folder }: { folder: string }) => `In ${folder}`,
-      managedProjectControllerCopy: ({ machine }: { machine: string }) => `Auf ${machine}, in einer Kopie arbeiten`,
+      managedProjectControllerCopy: ({ machine }: { machine: string }) => `Auf ${machine}, in einer Kopie`,
+      remoteWorkspaceWhere: {
+        title: 'Wo es läuft',
+        livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} liegt in ${workspace}`,
+        headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `Wo es läuft · ${project} liegt in ${workspace}`,
+        inWorkspace: ({ workspace }: { workspace: string }) => `In ${workspace}`,
+        inWorkspaceUnnamed: 'Im Workspace',
+        inWorkspaceSubtitle: 'Der Agent arbeitet direkt in den Dateien des Workspace',
+        onControllerInCopy: ({ machine }: { machine: string }) => `Auf ${machine}, in einer Kopie`,
+        copyOnceSubtitle: ({ path }: { path: string }) => `Kopiert ${path}, einschließlich uncommitteter Änderungen; ignorierte Dateien bleiben zurück`,
+        gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}, ohne lokale Änderungen`,
+        gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}, ohne lokale Änderungen`,
+        keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `Deine Änderungen in ${workspace} erreichen weiter die Kopie`,
+        twoWaySubtitle: ({ workspace }: { workspace: string }) => `${workspace} und die Kopie ändern sich gemeinsam, während der Agent arbeitet`,
+        twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+          `Änderungen und Löschungen des Agents erreichen ${workspace} während der Arbeit. Eine von beiden Seiten geänderte Datei wartet auf deine Prüfung. Zwischen ${workspace} und ${machine} läuft eine Synchronisierung, solange die Sitzung dauert.`,
+        chipCopyOnce: 'einmal kopieren',
+        chipGitClone: 'Git-Klon',
+        chipOneWaySync: 'Einweg-Sync',
+        chipTwoWaySync: 'Zwei-Wege-Sync',
+        outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+          `Läuft in ${workspace} auf ${provider}, über ${machine}`,
+        outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+          `Läuft in ${workspace}, über ${machine}`,
+        outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+          `Kopiert ${path} aus ${workspace} in eine Kopie auf ${machine}; du prüfst, was zurückkommt`,
+        outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+          `Kopiert ${path} in eine Kopie auf ${machine}; du prüfst, was zurückkommt`,
+        outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+          `Klont ${repository} auf ${branch} in eine Kopie auf ${machine}`,
+        outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+          `Klont ${repository} in eine Kopie auf ${machine}`,
+        outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+          `Klont das Repository von ${path} in eine Kopie auf ${machine}`,
+        outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+          `Synchronisiert ${path} einseitig in eine Kopie auf ${machine}`,
+        outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+          `Synchronisiert ${path} beidseitig mit einer Kopie auf ${machine}`,
+      },
       terminalHostUnavailableTitle: "Terminal-Host nicht verfügbar",
       terminalHostUnavailableBody: ({ host }: { host: string }) => `Installiere oder aktualisiere ${host} und starte dessen Server auf diesem Rechner neu, oder wähle einen anderen Terminal-Host. Dein Entwurf bleibt erhalten.`,
         folder: folderlessSessionTranslations.de.composer,

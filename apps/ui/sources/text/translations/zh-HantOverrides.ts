@@ -6672,7 +6672,45 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `在 ${folder} 中`,
-    managedProjectControllerCopy: ({ machine }: { machine: string }) => `在 ${machine} 上使用副本工作`,
+    managedProjectControllerCopy: ({ machine }: { machine: string }) => `在 ${machine} 的副本中`,
+    remoteWorkspaceWhere: {
+      title: '執行位置',
+      livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} 位於 ${workspace}`,
+      headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `執行位置 · ${project} 位於 ${workspace}`,
+      inWorkspace: ({ workspace }: { workspace: string }) => `在 ${workspace} 中`,
+      inWorkspaceUnnamed: '在工作區中',
+      inWorkspaceSubtitle: '代理直接在工作區自身的檔案中工作',
+      onControllerInCopy: ({ machine }: { machine: string }) => `在 ${machine} 的副本中`,
+      copyOnceSubtitle: ({ path }: { path: string }) => `複製 ${path}，包含未提交的變更；已忽略的檔案不會複製`,
+      gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}，不含本機變更`,
+      gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}，不含本機變更`,
+      keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `你在 ${workspace} 中的編輯會持續同步到副本`,
+      twoWaySubtitle: ({ workspace }: { workspace: string }) => `代理工作時 ${workspace} 與副本會一起變化`,
+      twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `代理工作時，其編輯和刪除會直接同步到 ${workspace}。雙方同時修改的檔案會等待你審核。工作階段期間，${workspace} 與 ${machine} 之間會保持同步執行。`,
+      chipCopyOnce: '複製一次',
+      chipGitClone: 'Git 複製',
+      chipOneWaySync: '單向同步',
+      chipTwoWaySync: '雙向同步',
+      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+        `透過 ${machine} 在 ${provider} 的 ${workspace} 中執行`,
+      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `透過 ${machine} 在 ${workspace} 中執行`,
+      outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+        `將 ${workspace} 中的 ${path} 複製到 ${machine} 的副本；由你審核回傳的變更`,
+      outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+        `將 ${path} 複製到 ${machine} 的副本；由你審核回傳的變更`,
+      outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+        `將 ${repository}（${branch}）複製到 ${machine} 的副本中`,
+      outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+        `將 ${repository} 複製到 ${machine} 的副本中`,
+      outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+        `將 ${path} 的儲存庫複製到 ${machine} 的副本中`,
+      outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `將 ${path} 單向同步到 ${machine} 的副本中`,
+      outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `將 ${path} 與 ${machine} 的副本雙向同步`,
+    },
 
     actionDefault: newSessionActionDefaultTranslations['zh-Hant'],    terminalHostUnavailableTitle: '終端宿主無法使用',
     terminalHostUnavailableBody: ({ host }: { host: string }) => `請在此機器上安裝或更新 ${host} 並重新啟動其伺服器，或選擇其他終端宿主。草稿已保留。`,

@@ -7767,7 +7767,45 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
 
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `Dans ${folder}`,
-    managedProjectControllerCopy: ({ machine }: { machine: string }) => `Sur ${machine}, en travaillant dans une copie`,
+    managedProjectControllerCopy: ({ machine }: { machine: string }) => `Sur ${machine}, dans une copie`,
+    remoteWorkspaceWhere: {
+      title: 'Où cela s’exécute',
+      livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} vit dans ${workspace}`,
+      headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `Où cela s’exécute · ${project} vit dans ${workspace}`,
+      inWorkspace: ({ workspace }: { workspace: string }) => `Dans ${workspace}`,
+      inWorkspaceUnnamed: 'Dans l’espace de travail',
+      inWorkspaceSubtitle: 'L’agent travaille directement dans les fichiers de l’espace de travail',
+      onControllerInCopy: ({ machine }: { machine: string }) => `Sur ${machine}, dans une copie`,
+      copyOnceSubtitle: ({ path }: { path: string }) => `Copie ${path}, modifications non validées incluses ; les fichiers ignorés restent en place`,
+      gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}, sans modifications locales`,
+      gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}, sans modifications locales`,
+      keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `Vos modifications dans ${workspace} continuent d’arriver dans la copie`,
+      twoWaySubtitle: ({ workspace }: { workspace: string }) => `${workspace} et la copie évoluent ensemble pendant que l’agent travaille`,
+      twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Les modifications et suppressions de l’agent atteignent ${workspace} au fil de son travail. Un fichier modifié des deux côtés attend votre révision. Une synchronisation reste active entre ${workspace} et ${machine} pendant toute la session.`,
+      chipCopyOnce: 'copier une fois',
+      chipGitClone: 'clone Git',
+      chipOneWaySync: 'synchro unidirectionnelle',
+      chipTwoWaySync: 'synchro bidirectionnelle',
+      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+        `S’exécute dans ${workspace} sur ${provider}, via ${machine}`,
+      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `S’exécute dans ${workspace}, via ${machine}`,
+      outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+        `Copie ${path} depuis ${workspace} vers une copie sur ${machine} ; vous vérifiez ce qui revient`,
+      outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+        `Copie ${path} vers une copie sur ${machine} ; vous vérifiez ce qui revient`,
+      outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+        `Clone ${repository} sur ${branch} dans une copie sur ${machine}`,
+      outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+        `Clone ${repository} dans une copie sur ${machine}`,
+      outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+        `Clone le dépôt de ${path} dans une copie sur ${machine}`,
+      outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Synchronise ${path} dans un sens vers une copie sur ${machine}`,
+      outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Synchronise ${path} dans les deux sens avec une copie sur ${machine}`,
+    },
         reviewPresetToStart: ({ name }: { name: string }) => `Vérifiez ${name} pour démarrer la session`,
       terminalHostUnavailableTitle: "Hôte de terminal indisponible",
       terminalHostUnavailableBody: ({ host }: { host: string }) => `Installe ou mets à jour ${host} et redémarre son serveur sur cette machine, ou choisis un autre hôte de terminal. Ton brouillon est conservé.`,

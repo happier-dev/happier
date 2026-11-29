@@ -10,7 +10,6 @@ import { createApprovalProfileComposerChip } from '@/components/approvals/create
 import { resolveApprovalProfileMachineDefault, useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
-import { readSessionPathName } from '@/utils/sessions/formatPathRelativeToHome';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { projectAccountManagedSessionDefaults } from '@/sync/ops/teams/managedSessionDefaults';
 import { sanitizeNewSessionConfigOverridesForModelSelection } from '@/components/sessions/new/modules/newSessionConfigOptionOverrideSanitization';
@@ -56,6 +55,7 @@ import { useCurrentRoutePathname } from '@/components/appShell/workspace/current
 import { useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
 import { useNewSessionPlacementSessions } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementSessions';
 import { useNewSessionPlacementMachines } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementMachines';
+import { useRemoteWorkspacePlacementPresentation } from '@/components/sessions/new/placement/useRemoteWorkspacePlacementPresentation';
 import {
     useNewSessionEmbeddedHost,
     useNewSessionHostDemanded,
@@ -3237,23 +3237,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const isBotDraft = Boolean(effectiveCurrentAuthoringDraft.initialSessionFacts?.bot);
     const isolationWorkKind = resolveSessionSpawnIsolationWorkKind({ bot: isBotDraft });
     const managedProjectPlacement = projectFilesPlacement.managedProjectPlacement;
-    const leadingMachineOptions = React.useMemo(() => {
-        if (!managedProjectPlacement) return undefined;
-        const { workspace, selected, select } = managedProjectPlacement;
-        const folder = readSessionPathName(workspace.rootPath) ?? workspace.rootPath;
-        const machine = selectedMachineSentenceName ?? workspace.controller.machineId;
-        return {
-            selectedId: `managed-project-${selected}`,
-            options: [
-                { id: 'managed-project-in_place', testID: 'new-session-machine-managed-project-in-place',
-                    label: t('newSession.managedProjectInPlace', { folder }), onSelect: () => select('in_place') },
-                { id: 'managed-project-copy', testID: 'new-session-machine-managed-project-copy',
-                    label: t('newSession.managedProjectControllerCopy', { machine }), onSelect: () => select('copy') },
-            ],
-        };
-    }, [managedProjectPlacement, selectedMachineSentenceName]);
+    const remoteWorkspacePlacement = useRemoteWorkspacePlacementPresentation(
+        managedProjectPlacement,
+        selectedMachineSentenceName,
+    );
     const { pathPopover: composerPathPopover, machinePopover, resumePopover } = useNewSessionInputPopovers({
-        leadingMachineOptions,
+        remoteWorkspaceWhere: remoteWorkspacePlacement.popover,
         isolationWorkKind,
         managedPlacementPreset,
         managedPlacementSourceLabel: managedPlacementPreset ? describeInheritedDefaultSource(managedPlacementSource, inheritedSourceNames) : null,
@@ -4891,6 +4880,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             managedMachineSelection,
             managedPlacementPreset,
             managedPlacementPresetName: managedPlacementPresetRecord.state.value?.name ?? null,
+            remoteWorkspaceChipLabel: remoteWorkspacePlacement.chipLabel,
             hasMachine,
             executionTarget,
             destination: {
@@ -4939,6 +4929,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             projectFilesOutcome: projectFilesPlacement.projectFilesOutcome,
             onProjectFilesChange: projectFilesPlacement.onProjectFilesChange,
             placementPreset: managedMachineSelection?.selection.kind === 'preset' ? { presetId: managedMachineSelection.selection.id } : null,
+            remoteWorkspace: remoteWorkspacePlacement.outcome,
             ...(!hostSpawnExecutor && selectedMachine && canManageMachine(selectedMachine) ? { onOverrideChange: changeIsolationOverride } : {}) },
         requesterIsolation: ownIsolation,
         instructionsCreation,

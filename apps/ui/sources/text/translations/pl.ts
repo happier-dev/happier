@@ -7796,7 +7796,45 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
 
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `W ${folder}`,
-    managedProjectControllerCopy: ({ machine }: { machine: string }) => `Na ${machine}, z pracą na kopii`,
+    managedProjectControllerCopy: ({ machine }: { machine: string }) => `Na ${machine}, w kopii`,
+    remoteWorkspaceWhere: {
+      title: 'Gdzie działa',
+      livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} znajduje się w ${workspace}`,
+      headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `Gdzie działa · ${project} znajduje się w ${workspace}`,
+      inWorkspace: ({ workspace }: { workspace: string }) => `W ${workspace}`,
+      inWorkspaceUnnamed: 'W przestrzeni roboczej',
+      inWorkspaceSubtitle: 'Agent pracuje bezpośrednio na plikach przestrzeni roboczej',
+      onControllerInCopy: ({ machine }: { machine: string }) => `Na ${machine}, w kopii`,
+      copyOnceSubtitle: ({ path }: { path: string }) => `Kopiuje ${path}, łącznie z niezatwierdzonymi zmianami; ignorowane pliki zostają pominięte`,
+      gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}, bez lokalnych zmian`,
+      gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}, bez lokalnych zmian`,
+      keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `Twoje zmiany w ${workspace} na bieżąco trafiają do kopii`,
+      twoWaySubtitle: ({ workspace }: { workspace: string }) => `${workspace} i kopia zmieniają się razem podczas pracy agenta`,
+      twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Zmiany i usunięcia agenta trafiają do ${workspace} w trakcie pracy. Plik zmieniony po obu stronach czeka na Twoją weryfikację. Synchronizacja między ${workspace} a ${machine} działa przez cały czas trwania sesji.`,
+      chipCopyOnce: 'skopiuj raz',
+      chipGitClone: 'klon Git',
+      chipOneWaySync: 'sync jednokierunkowy',
+      chipTwoWaySync: 'sync dwukierunkowy',
+      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+        `Działa w ${workspace} na ${provider}, przez ${machine}`,
+      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Działa w ${workspace}, przez ${machine}`,
+      outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+        `Kopiuje ${path} z ${workspace} do kopii na ${machine}; Ty sprawdzasz, co wraca`,
+      outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+        `Kopiuje ${path} do kopii na ${machine}; Ty sprawdzasz, co wraca`,
+      outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+        `Klonuje ${repository} na gałęzi ${branch} do kopii na ${machine}`,
+      outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+        `Klonuje ${repository} do kopii na ${machine}`,
+      outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+        `Klonuje repozytorium z ${path} do kopii na ${machine}`,
+      outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Synchronizuje ${path} jednokierunkowo do kopii na ${machine}`,
+      outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Synchronizuje ${path} dwukierunkowo z kopią na ${machine}`,
+    },
     terminalHostUnavailableTitle: "Host terminala niedostępny",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Zainstaluj lub zaktualizuj ${host} i uruchom jego serwer ponownie na tej maszynie albo wybierz inny host terminala. Szkic zostaje zachowany.`,
     folder: folderlessSessionTranslations.pl.composer,

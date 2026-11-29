@@ -8256,7 +8256,45 @@ localTailscale: {
 
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `${folder} 内`,
-    managedProjectControllerCopy: ({ machine }: { machine: string }) => `${machine} でコピーを使って作業`,
+    managedProjectControllerCopy: ({ machine }: { machine: string }) => `${machine} のコピー内`,
+    remoteWorkspaceWhere: {
+      title: '実行場所',
+      livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} は ${workspace} にあります`,
+      headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `実行場所 · ${project} は ${workspace} にあります`,
+      inWorkspace: ({ workspace }: { workspace: string }) => `${workspace} 内`,
+      inWorkspaceUnnamed: 'ワークスペース内',
+      inWorkspaceSubtitle: 'エージェントはワークスペース自身のファイルで作業します',
+      onControllerInCopy: ({ machine }: { machine: string }) => `${machine} のコピー内`,
+      copyOnceSubtitle: ({ path }: { path: string }) => `${path} を未コミットの変更も含めてコピーします。無視されたファイルは残ります`,
+      gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}（ローカル変更なし）`,
+      gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}（ローカル変更なし）`,
+      keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `${workspace} での編集がコピーに反映され続けます`,
+      twoWaySubtitle: ({ workspace }: { workspace: string }) => `エージェントの作業に合わせて ${workspace} とコピーが連動して更新されます`,
+      twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `エージェントの編集と削除は作業中に ${workspace} に反映されます。双方で変更されたファイルは確認待ちになります。セッション中、${workspace} と ${machine} の間で同期が継続します。`,
+      chipCopyOnce: '1回コピー',
+      chipGitClone: 'Git クローン',
+      chipOneWaySync: '片方向同期',
+      chipTwoWaySync: '双方向同期',
+      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+        `${provider} 上の ${workspace} で実行（${machine} 経由）`,
+      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `${workspace} で実行（${machine} 経由）`,
+      outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+        `${workspace} の ${path} を ${machine} のコピーへ複製します。戻す変更は確認できます`,
+      outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+        `${path} を ${machine} のコピーへ複製します。戻す変更は確認できます`,
+      outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+        `${repository}（${branch}）を ${machine} のコピーへクローンします`,
+      outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+        `${repository} を ${machine} のコピーへクローンします`,
+      outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+        `${path} のリポジトリを ${machine} のコピーへクローンします`,
+      outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `${path} を ${machine} のコピーへ片方向同期します`,
+      outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `${path} を ${machine} のコピーと双方向同期します`,
+    },
     terminalHostUnavailableTitle: "ターミナルホストを利用できません",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `このマシンで ${host} をインストールまたは更新してサーバーを再起動するか、別のターミナルホストを選択してください。下書きは保持されます。`,
     folder: folderlessSessionTranslations.ja.composer,

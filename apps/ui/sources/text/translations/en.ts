@@ -9099,7 +9099,45 @@ const enDeps = {
 
 const enNewSession = {
   managedProjectInPlace: ({ folder }: { folder: string }) => `In ${folder}`,
-  managedProjectControllerCopy: ({ machine }: { machine: string }) => `On ${machine}, working in a copy`,
+  managedProjectControllerCopy: ({ machine }: { machine: string }) => `On ${machine}, in a copy`,
+  remoteWorkspaceWhere: {
+    title: 'Where it runs',
+    livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} lives in ${workspace}`,
+    headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `Where it runs · ${project} lives in ${workspace}`,
+    inWorkspace: ({ workspace }: { workspace: string }) => `In ${workspace}`,
+    inWorkspaceUnnamed: 'In workspace',
+    inWorkspaceSubtitle: 'The agent works in the workspace’s own files',
+    onControllerInCopy: ({ machine }: { machine: string }) => `On ${machine}, in a copy`,
+    copyOnceSubtitle: ({ path }: { path: string }) => `Copies ${path}, uncommitted changes too; ignored files stay behind`,
+    gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}, without local changes`,
+    gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}, without local changes`,
+    keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `Your edits in ${workspace} keep reaching the copy`,
+    twoWaySubtitle: ({ workspace }: { workspace: string }) => `${workspace} and the copy change together as the agent works`,
+    twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+      `The agent’s edits and deletions reach ${workspace} as it works. A file you both change waits for your review. A sync keeps running between ${workspace} and ${machine} while the session lasts.`,
+    chipCopyOnce: 'copy once',
+    chipGitClone: 'git clone',
+    chipOneWaySync: 'one-way sync',
+    chipTwoWaySync: 'two-way sync',
+    outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+      `Runs in ${workspace} on ${provider}, via ${machine}`,
+    outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+      `Runs in ${workspace}, via ${machine}`,
+    outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+      `Copies ${path} from ${workspace} to a copy on ${machine}; you review what comes back`,
+    outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+      `Copies ${path} to a copy on ${machine}; you review what comes back`,
+    outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+      `Clones ${repository} at ${branch} into a copy on ${machine}`,
+    outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+      `Clones ${repository} into a copy on ${machine}`,
+    outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+      `Clones the repository of ${path} into a copy on ${machine}`,
+    outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+      `Syncs ${path} one way into a copy on ${machine}`,
+    outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+      `Syncs ${path} both ways with a copy on ${machine}`,
+  },
   terminalHostUnavailableTitle: 'Terminal host unavailable',
   terminalHostUnavailableBody: ({ host }: { host: string }) =>
     `Install or update ${host} and restart its server on this machine, or choose another terminal host. Your draft is kept.`,

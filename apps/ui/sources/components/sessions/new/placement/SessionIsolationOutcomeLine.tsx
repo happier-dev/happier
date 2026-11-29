@@ -14,6 +14,11 @@ import type { proposeMachineIsolationOutcome } from '@/sync/domains/machines/mac
 import { t } from '@/text';
 import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { ProjectFilesOutcomeChoice } from './ProjectFilesOutcomeChoice';
+import {
+  describeRemoteWorkspaceOutcome,
+  type RemoteWorkspaceOutcomeProps,
+} from './remoteWorkspacePlacementPresentation';
+import { RemoteWorkspaceProviderMark } from './RemoteWorkspaceProviderMark';
 
 export type SessionIsolationOutcome = ReturnType<
   typeof proposeMachineIsolationOutcome
@@ -28,7 +33,11 @@ export function sessionIsolationOutcomeSaysMachineStatus(input: Readonly<{
   snapshot: MachineIsolationGetResultV1;
   offline?: boolean;
   managedPresence?: MachineManagedPresence | null;
+  remoteWorkspace?: RemoteWorkspaceOutcomeProps | null;
 }>): boolean {
+  if (input.remoteWorkspace) {
+    return input.managedPresence?.offline?.state === 'resource_absent' || input.offline === true;
+  }
   return Boolean(input.machineName) && (input.managedPresence?.offline?.state === 'resource_absent'
     || input.offline === true && input.snapshot.status === 'ready');
 }
@@ -62,6 +71,8 @@ export function SessionIsolationOutcomeLine(
      * machine from it, not on the chosen Machine, so the line names the preset instead of the Machine's policy.
      */
     placementPreset?: Readonly<{ presetId: string }> | null;
+    /** Remote workspace checkout placement (Coder or SSH): states workspace or copy consequence directly. */
+    remoteWorkspace?: RemoteWorkspaceOutcomeProps | null;
     projectFiles?: Readonly<{
       /** The folder whose files go in; absent before one is chosen. */
       source: SessionProjectFilesSourceV1 | undefined;
@@ -73,12 +84,51 @@ export function SessionIsolationOutcomeLine(
 ): React.ReactElement | null {
   const { snapshot, outcome, machineName } = props;
   const testID = props.testID ?? 'session-isolation-outcome';
-  const presetId = props.placementPreset?.presetId
-    ?? (outcome?.status === 'proposed' && outcome.choice.kind === 'sandbox'
-      ? outcome.configuredSandbox?.presetId
-      : undefined);
+  const presetId = props.remoteWorkspace
+    ? undefined
+    : props.placementPreset?.presetId
+      ?? (outcome?.status === 'proposed' && outcome.choice.kind === 'sandbox'
+        ? outcome.configuredSandbox?.presetId
+        : undefined);
   const presetServerId = presetId ? props.serverId ?? '' : '';
   const { state: { value: preset } } = useMachinePreset(presetServerId, presetId ?? '');
+  if (props.remoteWorkspace) {
+    if (props.managedPresence?.offline?.state === 'resource_absent') {
+      return <OutcomeRow testID={testID} glyph="cloud-slash" text={props.managedPresence.offline.word} link={null} />;
+    }
+    if (props.offline === true) {
+      return (
+        <OutcomeRow
+          testID={testID}
+          glyph="cloud-slash"
+          text={t('machineDetailPage.isolation.outcome.offline', { machine: props.remoteWorkspace.controllerName })}
+          link={null}
+        />
+      );
+    }
+    const remoteOutcome = describeRemoteWorkspaceOutcome(props.remoteWorkspace);
+    if (!remoteOutcome) return null;
+    const remoteMark = props.remoteWorkspace.placement === 'in_place'
+      && !props.remoteWorkspace.isSsh
+      && props.remoteWorkspace.providerPluginId
+      ? (
+        <RemoteWorkspaceProviderMark
+          pluginId={props.remoteWorkspace.providerPluginId}
+          size={OUTCOME_MARK_SIZE}
+          fallbackGlyph={remoteOutcome.glyph}
+        />
+      )
+      : undefined;
+    return (
+      <OutcomeRow
+        testID={testID}
+        glyph={remoteOutcome.glyph}
+        mark={remoteMark}
+        text={remoteOutcome.text}
+        link={null}
+      />
+    );
+  }
   const sandboxRow = (projectFiles: typeof props.projectFiles, text: (syncsBothWays: boolean) => string,
     link: Readonly<{ label: string; onPress: () => void }> | null) => {
     const effective = projectFiles ? projectFiles.override ?? preset?.projectFiles : undefined;

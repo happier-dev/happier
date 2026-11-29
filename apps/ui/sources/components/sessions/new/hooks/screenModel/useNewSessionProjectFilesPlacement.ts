@@ -2,6 +2,11 @@ import * as React from 'react';
 import type { SessionPlacementSelectionV1, SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import {
+    projectFilesOptionId,
+    projectFilesValueForOption,
+    type ProjectFilesOptionId,
+} from '@/sync/domains/machines/projectFiles/projectFilesOptions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
@@ -15,6 +20,18 @@ type ManagedProjectPlacementMode = 'in_place' | 'copy';
 
 const MANAGED_PROJECT_COPY_DEFAULT = { kind: 'copy_once' } as const satisfies SessionProjectFilesV1;
 
+export type ManagedProjectPlacementModel = Readonly<{
+    workspace: Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>['workspace'];
+    selected: ManagedProjectPlacementMode;
+    /** Active Project files mode when `selected === 'copy'` (canonical `ProjectFilesOptionId`). */
+    copyOptionId: ProjectFilesOptionId | null;
+    /** Active Project files choice when `selected === 'copy'`. */
+    projectFiles: SessionProjectFilesV1 | undefined;
+    select: (mode: ManagedProjectPlacementMode) => void;
+    /** Selects controller-copy placement with one of the canonical Project files modes. */
+    selectCopyOption: (optionId: ProjectFilesOptionId) => void;
+}>;
+
 /** Project files is part of the current placement, never an independent preference. */
 export function useNewSessionProjectFilesPlacement(input: Readonly<{
     draftKey: string;
@@ -27,11 +44,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     sessionPlacement: SessionPlacementSelectionV1 | undefined;
     projectFilesOverride: SessionProjectFilesV1 | undefined;
     projectFilesOutcome: NewSessionProjectFilesOutcome;
-    managedProjectPlacement?: Readonly<{
-        workspace: Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>['workspace'];
-        selected: ManagedProjectPlacementMode;
-        select: (mode: ManagedProjectPlacementMode) => void;
-    }>;
+    managedProjectPlacement?: ManagedProjectPlacementModel;
     onProjectFilesChange: (value: SessionProjectFilesV1 | undefined) => void;
 }> {
     const selectedPreset = input.managedMachineSelection?.selection.kind === 'preset'
@@ -83,9 +96,19 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         if (mode === managedProjectMode) return;
         setEdit({ key: placementKey, value: undefined, managedProjectMode: mode });
     }, [managedProjectMode, placementKey]);
-    const managedProjectPlacement = React.useMemo(() => managedProject && managedProjectMode ? {
-        workspace: managedProject, selected: managedProjectMode, select: selectManagedProjectPlacement,
-    } : undefined, [managedProject, managedProjectMode, selectManagedProjectPlacement]);
+    const selectManagedProjectCopyOption = React.useCallback((optionId: ProjectFilesOptionId) => {
+        const nextValue = projectFilesValueForOption(optionId, currentChoice);
+        setEdit({ key: placementKey, value: nextValue, managedProjectMode: 'copy' });
+    }, [currentChoice, placementKey]);
+    const managedCopyOptionId = managedProjectMode === 'copy' ? projectFilesOptionId(projectFilesOverride) : null;
+    const managedProjectPlacement = React.useMemo<ManagedProjectPlacementModel | undefined>(() => managedProject && managedProjectMode ? {
+        workspace: managedProject,
+        selected: managedProjectMode,
+        copyOptionId: managedCopyOptionId,
+        projectFiles: managedProjectMode === 'copy' ? projectFilesOverride : undefined,
+        select: selectManagedProjectPlacement,
+        selectCopyOption: selectManagedProjectCopyOption,
+    } : undefined, [managedCopyOptionId, managedProject, managedProjectMode, projectFilesOverride, selectManagedProjectCopyOption, selectManagedProjectPlacement]);
     const sessionPlacement = React.useMemo(() => {
         if (!placement || inPlace) return undefined;
         const source = managedProject ? { kind: 'managed' as const, workspace: managedProject }

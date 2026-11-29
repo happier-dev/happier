@@ -7397,7 +7397,45 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
 
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `A ${folder}`,
-    managedProjectControllerCopy: ({ machine }: { machine: string }) => `A ${machine}, treballant en una còpia`,
+    managedProjectControllerCopy: ({ machine }: { machine: string }) => `A ${machine}, en una còpia`,
+    remoteWorkspaceWhere: {
+      title: 'On s’executa',
+      livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} viu a ${workspace}`,
+      headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `On s’executa · ${project} viu a ${workspace}`,
+      inWorkspace: ({ workspace }: { workspace: string }) => `A ${workspace}`,
+      inWorkspaceUnnamed: 'A l’espai de treball',
+      inWorkspaceSubtitle: 'L’agent treballa als fitxers propis de l’espai de treball',
+      onControllerInCopy: ({ machine }: { machine: string }) => `A ${machine}, en una còpia`,
+      copyOnceSubtitle: ({ path }: { path: string }) => `Copia ${path}, també els canvis sense confirmar; els fitxers ignorats no es copien`,
+      gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}, sense canvis locals`,
+      gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}, sense canvis locals`,
+      keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `Les teves edicions a ${workspace} continuen arribant a la còpia`,
+      twoWaySubtitle: ({ workspace }: { workspace: string }) => `${workspace} i la còpia canvien junts mentre l’agent treballa`,
+      twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Les edicions i supressions de l’agent arriben a ${workspace} mentre treballa. Un fitxer modificat per tots dos espera la teva revisió. Una sincronització continua en marxa entre ${workspace} i ${machine} mentre dura la sessió.`,
+      chipCopyOnce: 'copia una vegada',
+      chipGitClone: 'clon de Git',
+      chipOneWaySync: 'sincronització en un sentit',
+      chipTwoWaySync: 'sincronització bidireccional',
+      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+        `S’executa a ${workspace} a ${provider}, via ${machine}`,
+      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `S’executa a ${workspace}, via ${machine}`,
+      outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+        `Copia ${path} de ${workspace} a una còpia a ${machine}; tu revises què torna`,
+      outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+        `Copia ${path} a una còpia a ${machine}; tu revises què torna`,
+      outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+        `Clona ${repository} a ${branch} en una còpia a ${machine}`,
+      outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+        `Clona ${repository} en una còpia a ${machine}`,
+      outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+        `Clona el repositori de ${path} en una còpia a ${machine}`,
+      outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Sincronitza ${path} en un sentit cap a una còpia a ${machine}`,
+      outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Sincronitza ${path} en tots dos sentits amb una còpia a ${machine}`,
+    },
         ghCliBanner: { title: 'CLI de GitHub', install: 'Instal·la', update: 'Actualitza', reinstall: 'Reinstal·la' },
         ghCliInstallModal: { installTitle: 'Vols instal·lar el CLI de GitHub?', updateTitle: 'Vols actualitzar el CLI de GitHub?', reinstallTitle: 'Vols reinstal·lar el CLI de GitHub?', description: 'Després de confirmar-ho, s’instal·la la dependència opcional del CLI de GitHub que fan servir els fluxos de control de versions de GitHub.' },
     terminalHostUnavailableTitle: "Terminal no disponible",

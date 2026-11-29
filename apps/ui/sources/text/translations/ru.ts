@@ -7693,7 +7693,45 @@ export const ru: TranslationStructure = {
 
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `В ${folder}`,
-    managedProjectControllerCopy: ({ machine }: { machine: string }) => `На ${machine}, с работой в копии`,
+    managedProjectControllerCopy: ({ machine }: { machine: string }) => `На ${machine}, в копии`,
+    remoteWorkspaceWhere: {
+      title: 'Где выполняется',
+      livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} находится в ${workspace}`,
+      headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `Где выполняется · ${project} находится в ${workspace}`,
+      inWorkspace: ({ workspace }: { workspace: string }) => `В ${workspace}`,
+      inWorkspaceUnnamed: 'В рабочей области',
+      inWorkspaceSubtitle: 'Агент работает напрямую с файлами рабочей области',
+      onControllerInCopy: ({ machine }: { machine: string }) => `На ${machine}, в копии`,
+      copyOnceSubtitle: ({ path }: { path: string }) => `Копирует ${path}, включая незафиксированные изменения; игнорируемые файлы остаются на месте`,
+      gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}, без локальных изменений`,
+      gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}, без локальных изменений`,
+      keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `Ваши правки в ${workspace} продолжают поступать в копию`,
+      twoWaySubtitle: ({ workspace }: { workspace: string }) => `${workspace} и копия меняются вместе по мере работы агента`,
+      twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Правки и удаления агента попадают в ${workspace} по мере работы. Файл, изменённый с обеих сторон, ждёт вашей проверки. Синхронизация между ${workspace} и ${machine} работает, пока длится сессия.`,
+      chipCopyOnce: 'копировать раз',
+      chipGitClone: 'клон Git',
+      chipOneWaySync: 'односторонняя синхр.',
+      chipTwoWaySync: 'двусторонняя синхр.',
+      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+        `Запускается в ${workspace} на ${provider}, через ${machine}`,
+      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Запускается в ${workspace}, через ${machine}`,
+      outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+        `Копирует ${path} из ${workspace} в копию на ${machine}; вы проверяете, что вернуть`,
+      outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+        `Копирует ${path} в копию на ${machine}; вы проверяете, что вернуть`,
+      outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+        `Клонирует ${repository} на ветке ${branch} в копию на ${machine}`,
+      outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+        `Клонирует ${repository} в копию на ${machine}`,
+      outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+        `Клонирует репозиторий из ${path} в копию на ${machine}`,
+      outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Синхронизирует ${path} в одну сторону в копию на ${machine}`,
+      outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Синхронизирует ${path} в обе стороны с копией на ${machine}`,
+    },
     terminalHostUnavailableTitle: "Терминал недоступен",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Установите или обновите ${host} и перезапустите его сервер на этой машине либо выберите другой терминал. Черновик сохранён.`,
     folder: folderlessSessionTranslations.ru.composer,

@@ -312,6 +312,7 @@ export function NewSessionComposerCard(input: Readonly<{
                                 offline={props.sessionIsolation.offline}
                                 managedPresence={props.sessionIsolation.managedPresence}
                                 placementPreset={props.sessionIsolation.placementPreset}
+                                remoteWorkspace={props.sessionIsolation.remoteWorkspace}
                                 override={props.sessionIsolation.override} onOverrideChange={props.sessionIsolation.onOverrideChange}
                                 {...(props.sessionIsolation.onProjectFilesChange ? { projectFiles: {
                                     source: props.sessionIsolation.projectFilesOutcome?.source,

@@ -8171,7 +8171,45 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
 
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `In ${folder}`,
-    managedProjectControllerCopy: ({ machine }: { machine: string }) => `Su ${machine}, lavorando in una copia`,
+    managedProjectControllerCopy: ({ machine }: { machine: string }) => `Su ${machine}, in una copia`,
+    remoteWorkspaceWhere: {
+      title: 'Dove viene eseguito',
+      livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} vive in ${workspace}`,
+      headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `Dove viene eseguito · ${project} vive in ${workspace}`,
+      inWorkspace: ({ workspace }: { workspace: string }) => `In ${workspace}`,
+      inWorkspaceUnnamed: 'Nell’area di lavoro',
+      inWorkspaceSubtitle: 'L’agente lavora direttamente nei file dell’area di lavoro',
+      onControllerInCopy: ({ machine }: { machine: string }) => `Su ${machine}, in una copia`,
+      copyOnceSubtitle: ({ path }: { path: string }) => `Copia ${path}, comprese le modifiche non committate; i file ignorati restano esclusi`,
+      gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}, senza modifiche locali`,
+      gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}, senza modifiche locali`,
+      keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `Le tue modifiche in ${workspace} continuano a raggiungere la copia`,
+      twoWaySubtitle: ({ workspace }: { workspace: string }) => `${workspace} e la copia cambiano insieme mentre l’agente lavora`,
+      twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Le modifiche ed eliminazioni dell’agente raggiungono ${workspace} mentre lavora. Un file modificato da entrambi attende la tua revisione. Una sincronizzazione resta attiva tra ${workspace} e ${machine} per tutta la sessione.`,
+      chipCopyOnce: 'copia una volta',
+      chipGitClone: 'clone Git',
+      chipOneWaySync: 'sync unidirezionale',
+      chipTwoWaySync: 'sync bidirezionale',
+      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+        `Eseguito in ${workspace} su ${provider}, tramite ${machine}`,
+      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Eseguito in ${workspace}, tramite ${machine}`,
+      outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+        `Copia ${path} da ${workspace} in una copia su ${machine}; tu rivedi cosa torna`,
+      outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+        `Copia ${path} in una copia su ${machine}; tu rivedi cosa torna`,
+      outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+        `Clona ${repository} su ${branch} in una copia su ${machine}`,
+      outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+        `Clona ${repository} in una copia su ${machine}`,
+      outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+        `Clona il repository di ${path} in una copia su ${machine}`,
+      outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Sincronizza ${path} in un solo senso verso una copia su ${machine}`,
+      outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Sincronizza ${path} in entrambi i sensi con una copia su ${machine}`,
+    },
     terminalHostUnavailableTitle: "Host del terminale non disponibile",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Installa o aggiorna ${host} e riavvia il suo server su questa macchina, oppure scegli un altro host del terminale. La bozza viene conservata.`,
     folder: folderlessSessionTranslations.it.composer,

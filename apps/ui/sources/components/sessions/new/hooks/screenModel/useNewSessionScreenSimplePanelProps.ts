@@ -134,6 +134,8 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         /** The managed layer that placed the preset; a Team or Group default says so in the chip. */
         /** The placed preset's name once its record is read; the chip says "New machine" until then. */
         managedPlacementPresetName?: string | null;
+        /** Closed Where chip label for a remote workspace checkout (`<workspace>` or `<controller> · <mode>`). */
+        remoteWorkspaceChipLabel?: string | null;
         destination?: Readonly<{
             selectionOrigin?: MachinePoolSelectionOriginV1;
             machineGroups: readonly Readonly<{ serverId: string; serverName: string }>[];
@@ -157,6 +159,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         managedMachineSelection,
         managedPlacementPreset,
         managedPlacementPresetName,
+        remoteWorkspaceChipLabel,
         hasMachine,
         pathPopover,
         ...machineAndResumeProps
@@ -164,14 +167,15 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
     // A chosen destination (a machine being created, a Temporary computer) is named even before it exists.
     const noMachineYet = hasMachine === false && !executionTarget && !selectedMachine && !managedMachineSelection && !managedPlacementPreset;
     const temporaryComputerName = describeExecutionTargetDestination(executionTarget);
-    const machineName = temporaryComputerName ?? getMachineDisplayName(selectedMachine) ?? readManagedMachineSelectionName(managedMachineSelection)
+    const resolvedRemoteWorkspaceChipLabel = remoteWorkspaceChipLabel?.trim() || null;
+    const machineName = resolvedRemoteWorkspaceChipLabel ?? temporaryComputerName ?? getMachineDisplayName(selectedMachine) ?? readManagedMachineSelectionName(managedMachineSelection)
         ?? (managedPlacementPreset ? managedPlacementPresetName || t('managedMachines.picker.newMachine') : undefined);
     const destinationParts = machineName ? [machineName] : [];
     // Chips show the value only; which default placed a preset is said on its machine picker row (owner ruling 2026-11-16).
     const serverId = params.targetServerId;
     // Pool provenance and the Home prefix describe an exact Machine choice; a
-    // Temporary computer has neither, so it keeps its own single-part label.
-    if (temporaryComputerName === null && machineName && destination && serverId) {
+    // Temporary computer or remote workspace checkout keeps its own single-part label.
+    if (resolvedRemoteWorkspaceChipLabel === null && temporaryComputerName === null && machineName && destination && serverId) {
         if (destination.machineGroups.some((group) => group.serverId !== serverId)) {
             destinationParts.unshift(destination.machineGroups.find((group) => group.serverId === serverId)?.serverName
                 ?? serverId);

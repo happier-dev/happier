@@ -69,6 +69,57 @@ describe('Project files authoring in the current placement', () => {
         await reopened.unmount();
     });
 
+    it('selects all four canonical Project files modes for a remote workspace copy and returns to in-place cleanly', async () => {
+        const target = { serverId: 'home', machineId: 'controller' };
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: target.serverId,
+            workspaceId: 'coder-checkout', managedId: 'coder-resource', rootPath: '/home/coder/api',
+            controller: { machineId: target.machineId, installationId: 'install' } };
+        const hook = await renderHook(() => useNewSessionProjectFilesPlacement({
+            draftKey: 'project', selectedPath: workspace.rootPath,
+            executionTarget: { kind: 'machine', target },
+            managedMachineSelection: null, hydratedPlacement: { kind: 'in_place', workspace },
+        }));
+
+        expect(hook.getCurrent().managedProjectPlacement).toMatchObject({
+            workspace, selected: 'in_place', copyOptionId: null,
+        });
+
+        await act(async () => hook.getCurrent().managedProjectPlacement?.selectCopyOption('copy_once'));
+        expect(hook.getCurrent().managedProjectPlacement?.selected).toBe('copy');
+        expect(hook.getCurrent().managedProjectPlacement?.copyOptionId).toBe('copy_once');
+        expect(hook.getCurrent().sessionPlacement).toEqual({
+            kind: 'machine', target, projectFilesSource: { kind: 'managed', workspace },
+            projectFiles: { kind: 'copy_once' },
+        });
+
+        await act(async () => hook.getCurrent().managedProjectPlacement?.selectCopyOption('git_clone'));
+        expect(hook.getCurrent().managedProjectPlacement?.copyOptionId).toBe('git_clone');
+        expect(hook.getCurrent().sessionPlacement).toEqual({
+            kind: 'machine', target, projectFilesSource: { kind: 'managed', workspace },
+            projectFiles: { kind: 'git_clone' },
+        });
+
+        await act(async () => hook.getCurrent().managedProjectPlacement?.selectCopyOption('keep_synced'));
+        expect(hook.getCurrent().managedProjectPlacement?.copyOptionId).toBe('keep_synced');
+        expect(hook.getCurrent().sessionPlacement).toEqual({
+            kind: 'machine', target, projectFilesSource: { kind: 'managed', workspace },
+            projectFiles: { kind: 'sync', mode: 'keep_synced' },
+        });
+
+        await act(async () => hook.getCurrent().managedProjectPlacement?.selectCopyOption('keep_both_in_sync'));
+        expect(hook.getCurrent().managedProjectPlacement?.copyOptionId).toBe('keep_both_in_sync');
+        expect(hook.getCurrent().sessionPlacement).toEqual({
+            kind: 'machine', target, projectFilesSource: { kind: 'managed', workspace },
+            projectFiles: { kind: 'sync', mode: 'keep_both_in_sync' },
+        });
+
+        await act(async () => hook.getCurrent().managedProjectPlacement?.select('in_place'));
+        expect(hook.getCurrent().managedProjectPlacement?.selected).toBe('in_place');
+        expect(hook.getCurrent().managedProjectPlacement?.copyOptionId).toBeNull();
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace });
+        await hook.unmount();
+    });
+
     it('keeps the chosen method and its Included policy when restoring a draft', async () => {
         const policy = { v: 1 as const, selection: 'all_files' as const,
             extraIgnorePatterns: ['private/**'], extraIncludePatterns: ['build/result.txt'] };

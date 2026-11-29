@@ -19,6 +19,12 @@ import type { ManagedSessionPlacementV1 } from '@happier-dev/protocol/teams/mana
 import type { ServerScopedMachinePoolGroup } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 import type { TemporaryComputerAvailability } from '@/components/sessions/new/hooks/useTemporaryComputerAvailability';
 import type { TemporaryComputerLaunchBlock } from '@/components/sessions/new/hooks/temporaryComputerLaunchReadiness';
+import {
+    REMOTE_WORKSPACE_WHERE_POPOVER_MAX_HEIGHT_PX,
+    REMOTE_WORKSPACE_WHERE_POPOVER_WIDTH_PX,
+    RemoteWorkspaceWherePopoverContent,
+} from '@/components/sessions/new/placement/RemoteWorkspaceWherePopoverContent';
+import type { RemoteWorkspaceWherePopoverProps } from '@/components/sessions/new/placement/remoteWorkspacePlacementPresentation';
 import { useSessionMachineChoicePopover, useSessionPathChoicePopover, type SessionMachineChoiceParams } from '@/components/sessions/new/placement/sessionPlacementPopovers';
 import { type ManagedMachineSelectionDraft, type ManagedMachineSelectionOffer, type ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { SessionPlacementCandidateRow } from '@/components/sessions/new/serverStartDraftCandidateSelection';
@@ -65,6 +71,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
     toggleFavoriteMachine: (machine: Machine) => void;
     useMachinePickerSearch: boolean;
     leadingMachineOptions?: SessionMachineChoiceParams['leadingOptions'];
+    /** Focused remote-workspace Where popover (replaces the generic Machine Picker for remote checkouts). */
+    remoteWorkspaceWhere?: RemoteWorkspaceWherePopoverProps | null;
     machinePoolGroups: ReadonlyArray<ServerScopedMachinePoolGroup>;
     machinePoolRequestKey: string;
     selectMachinePoolTarget: (target: Readonly<{ serverId: string; poolId: string; machineId: string }>) => void;
@@ -137,7 +145,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         launchBlock: params.temporaryComputerLaunchBlock,
         select: params.selectTemporaryComputer,
     }), [params.selectTemporaryComputer, params.temporaryComputerAvailability, params.temporaryComputerLaunchBlock]);
-    const machinePopover = useSessionMachineChoicePopover({
+    const standardMachinePopover = useSessionMachineChoicePopover({
         machineInventory: params.machineInventory,
         machineGroups: params.machineGroups,
         selectedMachine: params.selectedMachine,
@@ -167,6 +175,50 @@ export function useNewSessionInputPopovers(params: Readonly<{
         onOpenAddMachine: params.onOpenAddMachine,
         isolationWorkKind: params.isolationWorkKind,
     });
+    const remoteWorkspaceWhere = params.remoteWorkspaceWhere;
+    const remoteWorkspaceWhereRef = React.useRef(remoteWorkspaceWhere);
+    remoteWorkspaceWhereRef.current = remoteWorkspaceWhere;
+    const remoteWorkspaceWhereSignature = remoteWorkspaceWhere
+        ? JSON.stringify([
+            remoteWorkspaceWhere.workspaceName,
+            remoteWorkspaceWhere.projectName,
+            remoteWorkspaceWhere.controllerName,
+            remoteWorkspaceWhere.rootPath,
+            remoteWorkspaceWhere.providerTitle,
+            remoteWorkspaceWhere.providerPluginId,
+            remoteWorkspaceWhere.providerGlyph,
+            remoteWorkspaceWhere.selected,
+            remoteWorkspaceWhere.copyOptionId,
+            remoteWorkspaceWhere.gitRepository ?? null,
+            remoteWorkspaceWhere.gitBranch ?? null,
+            remoteWorkspaceWhere.isSsh,
+        ])
+        : null;
+    const remoteWorkspacePopover = React.useMemo<AgentInputContentPopoverConfig | null>(() => {
+        if (!remoteWorkspaceWhereSignature) return null;
+        return {
+            header: {
+                title: t('newSession.remoteWorkspaceWhere.title'),
+                placement: 'label',
+            },
+            renderContent: ({ requestClose, presentation }) => {
+                const current = remoteWorkspaceWhereRef.current;
+                if (!current) return null;
+                return (
+                    <RemoteWorkspaceWherePopoverContent
+                        {...current}
+                        presentation={presentation}
+                        onRequestClose={requestClose}
+                    />
+                );
+            },
+            maxWidthCap: REMOTE_WORKSPACE_WHERE_POPOVER_WIDTH_PX,
+            maxHeightCap: REMOTE_WORKSPACE_WHERE_POPOVER_MAX_HEIGHT_PX,
+            scrollEnabled: true,
+            keyboardShouldPersistTaps: 'handled',
+        };
+    }, [remoteWorkspaceWhereSignature]);
+    const machinePopover = remoteWorkspacePopover ?? standardMachinePopover;
 
     const resumePopover = React.useMemo<AgentInputContentPopoverConfig>(() => {
         const browseEnabled = params.externalSessionsFeatureEnabled

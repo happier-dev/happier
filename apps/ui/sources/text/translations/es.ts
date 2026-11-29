@@ -7946,7 +7946,45 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
 
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `En ${folder}`,
-    managedProjectControllerCopy: ({ machine }: { machine: string }) => `En ${machine}, trabajando en una copia`,
+    managedProjectControllerCopy: ({ machine }: { machine: string }) => `En ${machine}, en una copia`,
+    remoteWorkspaceWhere: {
+      title: 'Dónde se ejecuta',
+      livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} vive en ${workspace}`,
+      headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `Dónde se ejecuta · ${project} vive en ${workspace}`,
+      inWorkspace: ({ workspace }: { workspace: string }) => `En ${workspace}`,
+      inWorkspaceUnnamed: 'En el espacio de trabajo',
+      inWorkspaceSubtitle: 'El agente trabaja en los archivos propios del espacio de trabajo',
+      onControllerInCopy: ({ machine }: { machine: string }) => `En ${machine}, en una copia`,
+      copyOnceSubtitle: ({ path }: { path: string }) => `Copia ${path}, incluidos los cambios sin confirmar; los archivos ignorados se quedan atrás`,
+      gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}, sin cambios locales`,
+      gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}, sin cambios locales`,
+      keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `Tus cambios en ${workspace} siguen llegando a la copia`,
+      twoWaySubtitle: ({ workspace }: { workspace: string }) => `${workspace} y la copia cambian juntos mientras el agente trabaja`,
+      twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Los cambios y eliminaciones del agente llegan a ${workspace} mientras trabaja. Un archivo modificado por ambos espera tu revisión. Una sincronización sigue ejecutándose entre ${workspace} y ${machine} mientras dure la sesión.`,
+      chipCopyOnce: 'copiar una vez',
+      chipGitClone: 'clon de Git',
+      chipOneWaySync: 'sincronización en un sentido',
+      chipTwoWaySync: 'sincronización bidireccional',
+      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+        `Se ejecuta en ${workspace} en ${provider}, vía ${machine}`,
+      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Se ejecuta en ${workspace}, vía ${machine}`,
+      outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+        `Copia ${path} desde ${workspace} a una copia en ${machine}; revisas lo que vuelve`,
+      outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+        `Copia ${path} a una copia en ${machine}; revisas lo que vuelve`,
+      outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+        `Clona ${repository} en ${branch} a una copia en ${machine}`,
+      outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+        `Clona ${repository} a una copia en ${machine}`,
+      outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+        `Clona el repositorio de ${path} a una copia en ${machine}`,
+      outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Sincroniza ${path} en un sentido hacia una copia en ${machine}`,
+      outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `Sincroniza ${path} en ambos sentidos con una copia en ${machine}`,
+    },
     reviewPresetToStart: ({ name }: { name: string }) => `Revisa ${name} para iniciar la sesión`,
     terminalHostUnavailableTitle: "Host de terminal no disponible",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Instala o actualiza ${host} y reinicia su servidor en esta máquina, o elige otro host de terminal. Se conserva tu borrador.`,

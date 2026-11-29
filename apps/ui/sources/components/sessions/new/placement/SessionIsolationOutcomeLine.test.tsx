@@ -190,4 +190,111 @@ describe('session isolation outcome line', () => {
         link?.onPress();
         expect(onOverrideChange).toHaveBeenCalledWith(undefined);
     });
+
+    it('renders Coder and SSH default remote workspace outcomes and all four controller-copy mode consequences', async () => {
+        const coderBase = {
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal' as const,
+            placement: 'in_place' as const,
+            copyOptionId: null,
+        };
+        const coderInPlace = await render({ remoteWorkspace: coderBase });
+        expect(coderInPlace.text).toContain('newSession.remoteWorkspaceWhere.outcomeInWorkspaceWithProvider');
+        expect(coderInPlace.text).not.toContain('machineDetailPage.isolation.outcome.directly');
+        expect(coderInPlace.link).toBeUndefined();
+
+        const sshInPlace = await render({
+            remoteWorkspace: {
+                ...coderBase,
+                workspaceName: 'gpu-box',
+                providerTitle: null,
+                providerPluginId: 'happier.machine.ssh',
+                isSsh: true,
+                providerGlyph: 'hard-drives' as const,
+            },
+        });
+        expect(sshInPlace.text).toContain('newSession.remoteWorkspaceWhere.outcomeInWorkspace');
+        expect(sshInPlace.text).not.toContain('outcomeInWorkspaceWithProvider');
+
+        const copyOnce = await render({
+            remoteWorkspace: { ...coderBase, placement: 'copy', copyOptionId: 'copy_once' },
+        });
+        expect(copyOnce.text).toContain('newSession.remoteWorkspaceWhere.outcomeCopyOnce');
+        expect(copyOnce.text).not.toContain('machineDetailPage.isolation.outcome.directly');
+
+        const gitClone = await render({
+            remoteWorkspace: {
+                ...coderBase, placement: 'copy', copyOptionId: 'git_clone',
+                gitRepository: 'acme/api', gitBranch: 'main',
+            },
+        });
+        expect(gitClone.text).toContain('newSession.remoteWorkspaceWhere.outcomeGitClone');
+
+        const oneWay = await render({
+            remoteWorkspace: { ...coderBase, placement: 'copy', copyOptionId: 'keep_synced' },
+        });
+        expect(oneWay.text).toContain('newSession.remoteWorkspaceWhere.outcomeOneWaySync');
+
+        const twoWay = await render({
+            remoteWorkspace: { ...coderBase, placement: 'copy', copyOptionId: 'keep_both_in_sync' },
+        });
+        expect(twoWay.text).toContain('newSession.remoteWorkspaceWhere.outcomeTwoWaySync');
+
+        const offline = await render({
+            remoteWorkspace: coderBase,
+            offline: true,
+        });
+        expect(offline.text).toContain('machineDetailPage.isolation.outcome.offline');
+    });
+
+    it('gates useMachinePreset fetches and aligns resource_absent status reporting when remoteWorkspace is set', async () => {
+        const homeId = 'srv_remote_ws_no_preset_fetch';
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'home', serverUrl: 'https://remote-ws-outcome.test', serverIdentityId: homeId, accountId: 'owner' }],
+            route: () => Response.json({ kind: 'not_found' }),
+        });
+        onTestFinished(async () => { await standardCleanup(); await homes.dispose(); });
+        const serverId = homes.homes.home!.id;
+        const { SessionIsolationOutcomeLine, sessionIsolationOutcomeSaysMachineStatus } = await import('./SessionIsolationOutcomeLine');
+        const remoteWorkspace = {
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal' as const,
+            placement: 'in_place' as const,
+            copyOptionId: null,
+        };
+        const outcome = proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined;
+        await renderScreen(
+            <SessionIsolationOutcomeLine
+                serverId={serverId}
+                machineName="NLDW3-5-36-33"
+                snapshot={stored}
+                outcome={outcome}
+                placementPreset={{ presetId: 'node-22' }}
+                remoteWorkspace={remoteWorkspace}
+            />,
+        );
+        expect(homes.requests.filter(request => request.path.startsWith('/v1/machines/presets/'))).toEqual([]);
+
+        const absentPresence = {
+            online: null,
+            offline: { state: 'resource_absent' as const, word: 'Removed from Coder' },
+        };
+        expect(sessionIsolationOutcomeSaysMachineStatus({
+            machineName: null,
+            snapshot: { status: 'unavailable' },
+            offline: false,
+            managedPresence: absentPresence,
+            remoteWorkspace,
+        })).toBe(true);
+    });
 });

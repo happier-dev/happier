@@ -7663,7 +7663,45 @@ export const zhHans: TranslationStructure = {
 
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `在 ${folder} 中`,
-    managedProjectControllerCopy: ({ machine }: { machine: string }) => `在 ${machine} 上使用副本工作`,
+    managedProjectControllerCopy: ({ machine }: { machine: string }) => `在 ${machine} 的副本中`,
+    remoteWorkspaceWhere: {
+      title: '运行位置',
+      livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} 位于 ${workspace}`,
+      headerDesktop: ({ project, workspace }: { project: string; workspace: string }) => `运行位置 · ${project} 位于 ${workspace}`,
+      inWorkspace: ({ workspace }: { workspace: string }) => `在 ${workspace} 中`,
+      inWorkspaceUnnamed: '在工作区中',
+      inWorkspaceSubtitle: '代理直接在工作区自身的文件中工作',
+      onControllerInCopy: ({ machine }: { machine: string }) => `在 ${machine} 的副本中`,
+      copyOnceSubtitle: ({ path }: { path: string }) => `复制 ${path}，包括未提交的更改；已忽略的文件不会复制`,
+      gitCloneSubtitleWithBranch: ({ repository, branch }: { repository: string; branch: string }) => `${repository} · ${branch}，不含本地更改`,
+      gitCloneSubtitleRepo: ({ repository }: { repository: string }) => `${repository}，不含本地更改`,
+      keepSyncedSubtitle: ({ workspace }: { workspace: string }) => `你在 ${workspace} 中的编辑会持续同步到副本`,
+      twoWaySubtitle: ({ workspace }: { workspace: string }) => `代理工作时 ${workspace} 与副本会一起变化`,
+      twoWayCaution: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `代理工作时，其编辑和删除会直接同步到 ${workspace}。双方同时修改的文件会等待你审核。会话期间，${workspace} 与 ${machine} 之间会保持同步运行。`,
+      chipCopyOnce: '复制一次',
+      chipGitClone: 'Git 克隆',
+      chipOneWaySync: '单向同步',
+      chipTwoWaySync: '双向同步',
+      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
+        `通过 ${machine} 在 ${provider} 的 ${workspace} 中运行`,
+      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `通过 ${machine} 在 ${workspace} 中运行`,
+      outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
+        `将 ${workspace} 中的 ${path} 复制到 ${machine} 的副本；由你审核回传的更改`,
+      outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
+        `将 ${path} 复制到 ${machine} 的副本；由你审核回传的更改`,
+      outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
+        `将 ${repository}（${branch}）克隆到 ${machine} 的副本中`,
+      outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>
+        `将 ${repository} 克隆到 ${machine} 的副本中`,
+      outcomeGitCloneFolder: ({ path, machine }: { path: string; machine: string }) =>
+        `将 ${path} 的仓库克隆到 ${machine} 的副本中`,
+      outcomeOneWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `将 ${path} 单向同步到 ${machine} 的副本中`,
+      outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
+        `将 ${path} 与 ${machine} 的副本双向同步`,
+    },
     terminalHostUnavailableTitle: "终端宿主不可用",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `请在此机器上安装或更新 ${host} 并重启其服务器，或选择其他终端宿主。草稿已保留。`,
     folder: folderlessSessionTranslations.zhHans.composer,
