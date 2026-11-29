@@ -1271,6 +1271,12 @@ describe('deployment scoped read transport', () => {
         } });
         expect(homes.requests.filter(request => request.path === '/v1/artifacts/read').slice(beforeDetail).map(request => request.input))
             .toEqual([{ artifactIds: [environmentHeader.contentArtifactId] }]);
+        // The account-erasure refusal names where a blocking Environment runs: a host target has no platform name, and its
+        // raw kind ("ownServer") is never offered as one.
+        expect(targetHeader.targetKind).toBe('ownServer');
+        const identity = await transport.readEnvironmentTargetIdentity(scope, environmentHeader.id, targetHeader.id, options);
+        expect(identity).toMatchObject({ ok: true, value: { name: detail.content.name } });
+        expect(identity.ok && identity.value).not.toHaveProperty('platform');
         expect(await transport.readReceipt(scope, environmentHeader.id, receiptHeader.id, options))
             .toEqual({ ok: true, value: { ...receiptDetail, cancellable: false,
                 cancellationConsequence: { kind: 'service-down-until-rollback' } } });

@@ -778,7 +778,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 ...(label.ok ? { name: label.title } : {}),
                 ...(openedLink?.ok ? { targetName: readPlatformResourceName(openedLink.content)
                     ?? openedLink.content.nativeOrigin?.projectName ?? openedLink.title } : {}),
-                ...(link ? { platform: platform ? readDeploymentTargetDisplayNameV1(platform) : link.targetKind } : {}),
+                // Only a platform's own name: a raw target kind ("ownServer") is never a name to show.
+                ...(platform ? { platform: readDeploymentTargetDisplayNameV1(platform) } : {}),
             } };
         }),
         readEnvironmentNames: (scope, query, options) => scoped(scope, options, async account => {
