@@ -1,7 +1,7 @@
 import { DeploymentTargetPreparationBaseV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { createRailwayProjectOperations, RailwayNativeError } from '@happier-dev/railway-api';
+import { createRailwayProjectOperations } from '@happier-dev/railway-api';
 import { railwayRoleInput } from './coordinates.js';
 import { projectRailwayFailure, railwayAccountAction, railwayIdentity, railwayRequest } from './account.js';
 
@@ -21,16 +21,6 @@ const common = {
 function nameOf(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw new PluginError({ code: 'invalid_parameters' });
   return value.trim();
-}
-
-function refusal(error: unknown): void {
-  if (!(error instanceof RailwayNativeError)) return;
-  const native = error.nativeErrorCode;
-  const code = native === 'PROJECT_LIMIT_REACHED' || native === 'ENVIRONMENT_LIMIT_REACHED' ? 'railway_plan_limit'
-    : native === 'ALREADY_EXISTS' || native === 'CONFLICT' || error.status === 409 ? 'railway_name_taken'
-    : native === 'FORBIDDEN' || native === 'UNAUTHENTICATED' || error.status === 401 || error.status === 403
-      ? 'deployment_access_denied' : undefined;
-  if (code) throw new PluginError({ code, retryable: false });
 }
 
 export const railwayScopeCreateActions: Readonly<Record<string, AccountAction>> = {
@@ -57,8 +47,7 @@ export const railwayScopeCreateActions: Readonly<Record<string, AccountAction>> 
         const created = await createRailwayProjectOperations(railwayRequest(context), context.signal).createProject({ name, workspaceId: input.workspaceId });
         return { ...created, environmentSelection: selectEnvironment(created.project.id, created.environment.id) };
       } catch (error) {
-        refusal(error);
-        return projectRailwayFailure(error, context, 'project.create', true);
+        return projectRailwayFailure(error, context, 'project.create', 'scope-create');
       }
     },
   },
@@ -83,8 +72,7 @@ export const railwayScopeCreateActions: Readonly<Record<string, AccountAction>> 
         const created = await createRailwayProjectOperations(railwayRequest(context), context.signal).createEnvironment({ name, projectId: input.projectId });
         return { ...created, environmentSelection: selectEnvironment(input.projectId, created.id) };
       } catch (error) {
-        refusal(error);
-        return projectRailwayFailure(error, context, 'environment.create', true);
+        return projectRailwayFailure(error, context, 'environment.create', 'scope-create');
       }
     },
   },

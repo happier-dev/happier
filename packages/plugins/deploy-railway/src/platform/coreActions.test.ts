@@ -199,5 +199,10 @@ it('preserves a Railway project limit refusal without exposing vendor prose', ()
     async (kit) => {
       const { credentialRef, credentialPrincipal } = base;
       await expect(kit.invokeAction('project-create', { credentialRef, credentialPrincipal, name: 'Orders', workspaceId: 'team' }))
-        .rejects.toMatchObject({ code: 'railway_plan_limit', data: { retryable: false } });
+        .rejects.toMatchObject({
+          code: 'railway_plan_limit',
+          data: { retryable: false, failureCause: {
+            phase: 'deployment.railway.project.create', httpStatus: 200, nativeErrorCode: 'PROJECT_LIMIT_REACHED',
+          } },
+        });
     }));

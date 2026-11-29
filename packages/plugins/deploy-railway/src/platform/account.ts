@@ -32,19 +32,26 @@ export function railwayGraphql(context: PluginAccountActionContext): ReturnType<
   return createRailwayGraphqlClient(railwayRequest(context), context.signal);
 }
 
-export function projectRailwayFailure(error: unknown, context: PluginAccountActionContext, phase: string, effectAttempted = false): never {
+export function projectRailwayFailure(
+  error: unknown, context: PluginAccountActionContext, phase: string, effect: boolean | 'scope-create' = false,
+): never {
   context.signal.throwIfAborted();
+  const effectAttempted = effect !== false;
   const classified = projectDeploymentTargetHttpFailureV1(error, effectAttempted ? 'write' : 'read', phase);
   if (isPluginError(classified)) throw classified;
   const native = error instanceof RailwayNativeError ? error : null;
   const status = native?.status;
   const graphqlCode = native?.nativeErrorCode;
-  const refusal = native?.code === 'credential_unavailable' || status === 401 || status === 403
-      || graphqlCode === 'FORBIDDEN' || graphqlCode === 'UNAUTHENTICATED' ? 'deployment_access_denied'
+  const planLimit = graphqlCode === 'PROJECT_LIMIT_REACHED' || graphqlCode === 'ENVIRONMENT_LIMIT_REACHED';
+  const conflict = graphqlCode === 'ALREADY_EXISTS' || graphqlCode === 'CONFLICT';
+  const accessDenied = native?.code === 'credential_unavailable' || status === 401 || status === 403
+    || graphqlCode === 'FORBIDDEN' || graphqlCode === 'UNAUTHENTICATED';
+  const refusal = effect === 'scope-create' && planLimit ? 'railway_plan_limit'
+    : effect === 'scope-create' && (conflict || status === 409) ? 'railway_name_taken'
+    : accessDenied ? 'deployment_access_denied'
     : status === 404 ? 'deployment_unavailable'
-    : graphqlCode === 'ALREADY_EXISTS' || graphqlCode === 'CONFLICT' ? 'deployment_conflict'
-    : (status !== undefined && status >= 400 && status < 500 && status !== 408)
-      || graphqlCode === 'PROJECT_LIMIT_REACHED' || graphqlCode === 'ENVIRONMENT_LIMIT_REACHED' ? 'provider_request_failed'
+    : conflict ? 'deployment_conflict'
+    : (status !== undefined && status >= 400 && status < 500 && status !== 408) || planLimit ? 'provider_request_failed'
     : undefined;
   const failureCause = effectAttempted || native
     ? { ...projectActionFailureCauseV1(error, `deployment.railway.${phase}`, { allowUnknownErrorCode: native !== null }),
