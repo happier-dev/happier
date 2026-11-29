@@ -1,11 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { CodeView } from '@/components/ui/media/CodeView';
 import { Text } from '@/components/ui/text/Text';
 import type { PluginUiReviewContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { useAppShellPluginUiPageProjection, useAppShellPluginUiProjectionCurrentness, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { DetailsPaneSlotHost } from '@/components/appShell/panes/details/DetailsPaneSlot';
-import { PluginPageContent } from '@/components/plugins/pages/PluginPageContent';
 import { resolvePluginPageForRoute, selectPluginPagePlacements, usePluginPages, type PluginPage } from '@/components/plugins/pages/pluginPages';
 import { buildPluginPageRoutePath, type PluginPageTarget, type PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
 import { PluginPageLaunchInputScope, usePluginPageCatalogActivationHandler, usePluginPageDestinationHandler } from '@/components/plugins/pages/pluginPageNavigation';
@@ -16,6 +14,10 @@ import { PluginInlineSurfaceHost } from '@/components/plugins/surfaces/PluginSur
 import { selectRenderablePluginInlineSurfacePlacementsForRole } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+
+const CodeView = React.lazy(() => import('@/components/ui/media/CodeView').then(module => ({ default: module.CodeView })));
+const PluginPageContent = React.lazy(() => import('@/components/plugins/pages/PluginPageContent')
+  .then(module => ({ default: module.PluginPageContent })));
 
 type FindingContext = Extract<PluginUiReviewContextV1, { kind: 'finding' }>;
 type OptionsContext = Extract<PluginUiReviewContextV1, { kind: 'engineOptions' }>;
@@ -89,8 +91,8 @@ function ReviewPageNavigation(props: ReviewPageProps & Readonly<{
     testID="review-plugin-page-details" mainColumn={{ hideLabel: t('panes.mainColumn.hidePage', { title }),
       showLabel: t('panes.mainColumn.showPage', { title }), identity: { name: title } }}>{content}</DetailsPaneSlotHost>, [title]);
   return <PluginSurfaceDestinationNavigationBindingProvider binding={binding}>
-    {selection ? <PluginPageContent {...selection} page={page} views={props.pages} projection={props.projection}
-      initialView={selection.view} routePathFor={routePathFor} reviewContext={review} renderContent={renderContent} appChrome />
+    {selection ? <React.Suspense fallback={<Text>{t('common.loading')}</Text>}><PluginPageContent {...selection} page={page} views={props.pages} projection={props.projection}
+      initialView={selection.view} routePathFor={routePathFor} reviewContext={review} renderContent={renderContent} appChrome /></React.Suspense>
       : props.children(menu)}
   </PluginSurfaceDestinationNavigationBindingProvider>;
 }
@@ -123,6 +125,6 @@ function ReviewFindingExtensionFallback({ review }: Readonly<{ review: FindingCo
   const code = React.useMemo(() => JSON.stringify(review.extension, null, 2), [review.extension]);
   return <View testID={`review-finding-extension-fallback:${review.namespace}`}>
     <Text variant="meta" selectable>{review.namespace}</Text>
-    <CodeView code={code} language="json" wrap />
+    <React.Suspense fallback={<Text>{t('common.loading')}</Text>}><CodeView code={code} language="json" wrap /></React.Suspense>
   </View>;
 }

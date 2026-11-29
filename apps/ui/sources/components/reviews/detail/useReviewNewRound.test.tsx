@@ -5,7 +5,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunPublicStateSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -52,6 +52,19 @@ function Harness({ scope }: Readonly<{ scope: ServerAccountScope }>) {
     <Text>New round</Text></Pressable></ModalProvider>;
 }
 
+it('does not inspect retained rounds or demand run details for a read-only recipient', async () => {
+  let roundReads = 0;
+  const record: ReviewArtifactV1 = { ...review, get rounds() { roundReads++; return review.rounds; } };
+  const hook = await renderHook(() => useReviewNewRound({ scope: null, record, canEdit: false, people }));
+  try {
+    expect(hook.getCurrent().available).toBe(false);
+    await act(async () => { await hook.getCurrent().open(); });
+    expect(roundReads).toBe(0);
+    expect(headerReads).toBe(0);
+    expect(rpcRequests).toHaveLength(0);
+  } finally { await hook.unmount(); }
+});
+
 it.each([false, true])('opens the actual native New round with exact inventory and fresh consent (paid=%s)', async paid => {
   await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
     settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
@@ -82,9 +95,9 @@ it.each([false, true])('opens the actual native New round with exact inventory a
   });
   const launches: unknown[] = [];
   await answerExternalActionAccountForHome(account.home, scope.serverId, {
-    machineId: 'selected-machine', actionId: 'execution.run.action', tokenEpoch: 0,
+    machineId: 'selected-machine', actionId: 'review.new_round', tokenEpoch: 0,
     execute(input) {
-      launches.push(getActionSpec('execution.run.action').inputSchema.parse(input));
+      launches.push(getActionSpec('review.new_round').inputSchema.parse(input));
       return { ok: true, result: { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
         reviewRound: { reviewId: review.reviewId, roundOrdinal: 2 } } };
     },
@@ -110,9 +123,9 @@ it.each([false, true])('opens the actual native New round with exact inventory a
   expect(inventoryInputs).toHaveLength(paid ? 2 : 1);
   if (paid) await screen.pressByTestIdAsync('review-start-cost-consent');
   await screen.pressByTestIdAsync('review-new-round:start');
-  await vi.waitFor(() => expect(launches).toHaveLength(1));
-  expect(launches[0]).toMatchObject({ sessionId: null, runId: 'retained-run', actionId: 'review.new_round',
-    input: paid ? { costConsent: true } : {} });
+  await vi.waitFor(() => expect(launches, screen.getTextContent()).toHaveLength(1));
+  expect(launches[0]).toMatchObject({ runId: 'retained-run', target: { kind: 'detached' },
+    ...(paid ? { costConsent: true } : {}) });
   if (paid) {
     await screen.pressByTestIdAsync('open-new-round');
     await vi.waitFor(() => expect(screen.findByTestId('review-start-cost-consent')).not.toBeNull());

@@ -1,8 +1,10 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierReviewGlanceLine, happierPageTextMetrics, type HappierReviewGlance } from '@happier-dev/plugin-ui/presentation';
-import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 
 import type { ReviewRoundQualityUnavailableReasonV1, ReviewRoundQualityV1, ReviewRoundReviewerQualityV1, ReviewRoundStateV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { presentReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewQualityPresentationV1';
@@ -86,6 +88,14 @@ export type ReviewDetailViewProps = Readonly<{
   meta: readonly PageHeaderMetaFact[];
   /** The one primary for this view (Submit review when it is asked of you, else New round once settled). */
   primaryAction?: PageHeaderPrimaryAction | null;
+  /** Selection updates only the header that presents its accepted count. */
+  headerSelection?: Readonly<{
+    store: ListMultiSelectionStore;
+    present: (keys: ReadonlySet<string>) => Readonly<{
+      primaryAction: PageHeaderPrimaryAction | null;
+      menu: readonly PageHeaderMenuAction[];
+    }>;
+  }>;
   menu: readonly PageHeaderMenuAction[];
   glance: ReviewDetailGlance | null;
   /**
@@ -107,6 +117,10 @@ export type ReviewDetailViewProps = Readonly<{
   onSelectRound: (ordinal: number) => void;
   /** The Submit your review panel, when it is open (it replaces the header primary while open). */
   submit?: React.ReactNode;
+  /** The open reviewer draft remains available with every tab. */
+  editor?: React.ReactNode;
+  /** The Changes tab retains its comparison and controls after its first visit. */
+  changes?: React.ReactNode;
   tabs: readonly ReviewDetailTab[];
   activeTab: ReviewDetailTabId;
   onSelectTab: (tab: ReviewDetailTabId) => void;
@@ -133,11 +147,9 @@ const TAB_LABEL_KEYS = {
 export function ReviewDetailView(
   props: ReviewDetailViewProps,
 ): React.ReactElement {
-  const windowHeight = useWindowDimensions().height;
-  const [measuredViewportHeight, setViewportHeight] = React.useState<number | null>(null);
-  const viewportHeight = measuredViewportHeight ?? windowHeight;
-  const measureViewport = React.useCallback((event: { nativeEvent: { layout: { height: number } } }) => {
-    setViewportHeight(event.nativeEvent.layout.height);
+  const changesLayout = React.useRef<((event: LayoutChangeEvent) => void) | null>(null);
+  const forwardChangesLayout = React.useCallback((event: LayoutChangeEvent) => {
+    changesLayout.current?.(event);
   }, []);
   const tabs = React.useMemo(
     (): readonly SegmentedTab<ReviewDetailTabId>[] =>
@@ -157,19 +169,10 @@ export function ReviewDetailView(
   const qualityReviewers = props.qualityReviewers ?? props.quality?.reviewers ?? NO_QUALITY_REVIEWERS;
   const showsQuality = Boolean(props.quality) || props.qualityUnavailableReason === 'partial';
   return (
-    <ItemList testID={props.testID ?? 'review-detail'} pageColumn="wide" onLayout={measureViewport}>
-      <PageHeader
-        title={props.title}
-        meta={props.meta}
-        pagePrimaryAction={props.submit ? undefined : props.primaryAction
-          ?? (props.detailPending ? { title: t('reviewWalkthrough.detail.submitReview'), pending: true } : undefined)}
-        menu={
-          props.menu.length > 0 ? (
-            <PageHeaderMenu testID="review-detail:more" actions={props.menu} />
-          ) : undefined
-        }
-        testID="review-detail:header"
-      />
+    <ItemList testID={props.testID ?? 'review-detail'} pageColumn="wide"
+      onLayout={props.activeTab === 'changes' ? forwardChangesLayout : undefined}>
+      <ReviewDetailHeader title={props.title} meta={props.meta} primaryAction={props.primaryAction}
+        menu={props.menu} selection={props.headerSelection} submitting={Boolean(props.submit)} pending={props.detailPending} />
       <PageContentColumn style={styles.column}>
         {props.glance || props.detailPending || showsQuality || props.notice ? (
           // The glance stands on the sections' sheet edge; the notice line brings that edge itself, so both glyphs align.
@@ -192,16 +195,66 @@ export function ReviewDetailView(
         <>
           {props.submit ?? null}
           <ReviewDetailTabsLine tabs={tabs} activeTab={props.activeTab} onSelectTab={props.onSelectTab} />
+          {props.editor ?? null}
           {/* Changes owns an inner code/index scroller. Its viewport is this physical page's viewport,
               never the wrapped code's content height; the page's heading can still scroll above it. */}
-          <View testID={`review-detail:panel:${props.activeTab}`}
-            style={props.activeTab === 'changes' ? { height: viewportHeight, minHeight: 0 } : undefined}>
+          <RetainedPanelSurface isActive={props.activeTab === 'changes'} mode="content" hiddenMode="activity">
+            <ChangesViewport pageLayout={changesLayout}>
+              {props.changes ?? (props.activeTab === 'changes' ? props.children : null)}
+            </ChangesViewport>
+          </RetainedPanelSurface>
+          {props.activeTab !== 'changes' ? <View testID={`review-detail:panel:${props.activeTab}`}>
             {props.children}
-          </View>
+          </View> : null}
         </>
       </PageContentColumn>
     </ItemList>
   );
+}
+
+/** The physical page supplies its measured height without making the detail page own viewport state. */
+function ChangesViewport(props: Readonly<{
+  pageLayout: React.RefObject<((event: LayoutChangeEvent) => void) | null>;
+  children: React.ReactNode;
+}>) {
+  const windowHeight = useWindowDimensions().height;
+  const [measuredHeight, setMeasuredHeight] = React.useState<number | null>(null);
+  const measure = React.useCallback((event: LayoutChangeEvent) => {
+    setMeasuredHeight(event.nativeEvent.layout.height);
+  }, []);
+  React.useLayoutEffect(() => {
+    props.pageLayout.current = measure;
+    return () => { props.pageLayout.current = null; };
+  }, [measure, props.pageLayout]);
+  return <View testID="review-detail:panel:changes" style={{ height: measuredHeight ?? windowHeight, minHeight: 0 }}>
+    {props.children}
+  </View>;
+}
+
+const noSelection = new Set<string>();
+const subscribeNoSelection = () => () => {};
+const readNoSelection = () => noSelection;
+
+function ReviewDetailHeader(props: Readonly<{
+  title: string;
+  meta: ReviewDetailViewProps['meta'];
+  primaryAction: ReviewDetailViewProps['primaryAction'];
+  menu: ReviewDetailViewProps['menu'];
+  selection: ReviewDetailViewProps['headerSelection'];
+  submitting: boolean;
+  pending?: boolean;
+}>) {
+  const store = props.selection?.store;
+  const selected = React.useSyncExternalStore(store?.subscribe ?? subscribeNoSelection,
+    store ? () => store.getSnapshot().selectedKeys : readNoSelection, readNoSelection);
+  const selectedHeader = props.selection?.present(selected);
+  const primaryAction = selectedHeader ? selectedHeader.primaryAction : props.primaryAction;
+  const menu = selectedHeader?.menu ?? props.menu;
+  return <PageHeader title={props.title} meta={props.meta}
+    pagePrimaryAction={props.submitting ? undefined : primaryAction
+      ?? (props.pending ? { title: t('reviewWalkthrough.detail.submitReview'), pending: true } : undefined)}
+    menu={menu.length > 0 ? <PageHeaderMenu testID="review-detail:more" actions={menu} /> : undefined}
+    testID="review-detail:header" />;
 }
 
 /** The page tabs on their hairline: the loaded page and its loading state draw the same line. */

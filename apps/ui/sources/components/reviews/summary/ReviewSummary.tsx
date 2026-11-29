@@ -10,7 +10,7 @@ import { reviewSeverityLabel } from '@/components/sessions/reviews/findings/revi
 import { reviewFindingDecisionGlyph, type ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { Text } from '@/components/ui/text/Text';
 import { StructuredFindText } from '@/components/sessions/transcript/structured/structuredFindText';
-import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { Typography } from '@/constants/Typography';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';

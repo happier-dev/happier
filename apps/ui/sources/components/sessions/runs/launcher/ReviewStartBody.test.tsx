@@ -1,17 +1,86 @@
 import * as React from 'react';
-import { vi, it, expect } from 'vitest';
+import { vi, it, expect, beforeEach } from 'vitest';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
+import * as candidateProjection from '@/components/discussions/discussionInviteCandidates';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ReviewStartBody } from './ReviewStartBody';
 import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ScmComparisonSourceSchema } from '@happier-dev/protocol/scm/comparison';
 import { SelectionList } from '@/components/ui/selectionList';
+import { getDefaultDynamicSectionCache } from '@/components/ui/selectionList/selectionListDynamicSectionCache';
 import { t } from '@/text';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
     .createSocketIoClientBoundary(importOriginal));
+
+// The singleton seeds options (including control callbacks) across mounts; each test owns a fresh picker.
+beforeEach(() => { getDefaultDynamicSectionCache().clear(); });
+
+it('shares participant discovery when another step opens while retaining that step selections', async () => {
+    const boundary = await createSessionListQuerySourceHarness();
+    // Observe real corpus projection work; no implementation or result is replaced.
+    const projections = vi.spyOn(candidateProjection, 'buildDiscussionInviteCandidates');
+    try {
+        const home = boundary.serverIds[1]!;
+        const scope = await renderHook(() => useServerCredentialAccountScopeBindings([home]));
+        await vi.waitFor(() => expect(scope.getCurrent().get(home)?.isCurrent()).toBe(true));
+        const accountLifetime = scope.getCurrent().get(home)!;
+        boundary.setRows(home, []);
+        boundary.http.answer(home, '/v1/user/profiles', { body: { users: [] } });
+        let current: Record<string, unknown> = {};
+        function Draft() {
+            const [input, onChange] = React.useState<Record<string, unknown>>({ steps: [
+                { kind: 'review', instructions: 'First focus', reviewers: [] },
+                { kind: 'verify', instructions: 'Second focus', reviewers: [
+                    { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: false },
+                ] },
+            ] });
+            current = input;
+            return <ReviewStartBody input={input} onChange={onChange}
+                source={{ enabled: true, sections: [], selectedIds: new Set(),
+                    where: { accountLifetime, target: null, machineName: null, testIDPrefix: 'review-start' } }}
+                choices={[]} transcriptAvailable={false} walkthrough={false} disabled={false} />;
+        }
+        const screen = await renderScreen(<Draft />);
+        expect(projections.mock.calls.length).toBeGreaterThan(0);
+        const before = projections.mock.calls.length;
+        await screen.pressByTestIdAsync('review-start-step:1:header');
+        expect(projections.mock.calls.length - before).toBe(0);
+        await vi.waitFor(() => expect(screen.findByTestId('review-start-required:account:alice')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-start-required:account:alice');
+        expect(current.steps).toMatchObject([{ instructions: 'First focus', reviewers: [] },
+            { instructions: 'Second focus', reviewers: [{ kind: 'person', required: true }] }]);
+        await screen.unmount();
+        await scope.unmount();
+    } finally { projections.mockRestore(); await standardCleanup(); await boundary.dispose(); }
+});
+
+it('keeps another step quiet while its sibling Focus changes', async () => {
+    const counter = createCommittedFiberRenderCounter();
+    let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+    function Draft() {
+        const [input, onChange] = React.useState<Record<string, unknown>>({ steps: [
+            { kind: 'review', instructions: '', reviewers: [] },
+            { kind: 'verify', instructions: 'Keep this focus', reviewers: [] },
+        ] });
+        const source = React.useMemo(() => ({ enabled: true, sections: [], selectedIds: new Set<string>(), where: null }), []);
+        return <ReviewStartBody input={input} onChange={onChange} source={source}
+            choices={runnerChoices} transcriptAvailable={false} walkthrough={false} disabled={false} />;
+    }
+    const screen = await renderScreen(<React.Profiler id="start" onRender={() => {
+        if (readRoot) counter.onCommitRoot(readRoot());
+    }}><Draft /></React.Profiler>);
+    const stepComponent = screen.tree.root.findAll(node => node.props.index === 0 && node.props.step && node.props.renderWho)[0]!.type;
+    readRoot = readTestRendererRoot(screen.tree.root);
+    counter.start();
+    await React.act(async () => screen.changeTextByTestId('review-start-step:0:focus', 'Changed focus'));
+    expect(counter.read().rendersFor(stepComponent)).toBe(1);
+    expect(screen.findHostByTestId('review-start-step:0:focus')?.props.value).toBe('Changed focus');
+    await screen.unmount();
+});
 
 it('authors a required person without changing the other reviewers or step Focus', async () => {
     const boundary = await createSessionListQuerySourceHarness();
@@ -41,10 +110,10 @@ it('authors a required person without changing the other reviewers or step Focus
         const screen = await renderScreen(<Draft />);
         await vi.waitFor(() => expect(screen.findByTestId('review-start-required:account:alice')).not.toBeNull());
         await screen.pressByTestIdAsync('review-start-required:account:alice');
-        await vi.waitFor(() => expect(screen.findHostByTestId('review-start-required:account:alice')?.props['aria-checked']).toBe(true));
         expect(current.steps).toMatchObject([{ instructions: 'Check the changed code', reviewers: [
             { kind: 'engine', engineId: 'claude' }, { kind: 'person', required: true },
         ] }]);
+        await vi.waitFor(() => expect(screen.findHostByTestId('review-start-required:account:alice')?.props['aria-checked']).toBe(true));
         await screen.pressByTestIdAsync('review-start-required:account:alice');
         await vi.waitFor(() => expect(screen.findHostByTestId('review-start-required:account:alice')?.props['aria-checked']).toBe(false));
         expect(current.reviewers).toMatchObject([{ kind: 'engine', engineId: 'claude' }, { kind: 'person', required: false }]);

@@ -77,6 +77,22 @@ function deferred<T>() {
 const settleMenu = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
 
 describe('ReviewCommentsSessionSurface', () => {
+    it('mounts no comment observer behind an external closed header and reads current comments when opened', async () => {
+        const execute = vi.fn(async () => ({ items: [comment()], cursor: null }));
+        const onUnresolvedCountChange = vi.fn();
+        const surface = (open: boolean) => <ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1"
+            header="external" open={open} execute={execute} onUnresolvedCountChange={onUnresolvedCountChange} />;
+        const screen = await renderScreen(surface(false));
+        await flushHookEffects();
+        expect(execute).not.toHaveBeenCalled();
+        expect(onUnresolvedCountChange).not.toHaveBeenCalled();
+        await screen.update(surface(true));
+        await flushHookEffects();
+        expect(screen.getTextContent()).toContain('body');
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(onUnresolvedCountChange).toHaveBeenLastCalledWith(1);
+    });
+
     it('explains filtering a partial window only while state filters narrow its loaded comments', async () => {
         const execute = vi.fn(async (_action: ActionId, input: unknown) => ({
             items: [comment()], cursor: (input as { cursor?: string }).cursor ? null : 'next',

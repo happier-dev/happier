@@ -5,7 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
-import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 

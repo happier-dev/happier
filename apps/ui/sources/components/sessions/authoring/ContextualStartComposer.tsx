@@ -4,7 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import { useExecutableParticipantSections, executableParticipantOptionId } from '@/components/discussions/useExecutableParticipantSections';
+import { useExecutableParticipantSections, useExecutableParticipantDiscovery, useExecutableParticipantSectionsFromDiscovery,
+    executableParticipantOptionId, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
 import { useDiscussionWorkflowProject } from '@/components/discussions/useDiscussionWorkflowProject';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import { SelectionList, type SelectionListFilter, type SelectionListOption, type SelectionListSectionDescriptor, type SelectionListStep } from '@/components/ui/selectionList';
@@ -28,6 +29,7 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { useDetailsTabPresentationField } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { resolveExecutableModelParticipantDisplay, useExecutableParticipantLabels } from './useExecutableParticipantLabel';
 import { t } from '@/text';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/keyboard/escape';
 
 type WhoInput = Parameters<typeof useExecutableParticipantSections>[0];
@@ -46,10 +48,17 @@ export type ContextualStartComposerInput = WhoInput & Readonly<{
 
 /** Discovery for the full participant flow. Run supplies its already-owned choices instead. */
 export function useContextualStartParticipantSource(input: ContextualStartComposerInput) {
-    const [query, setQuery] = React.useState('');
     const [readinessSessionId, setReadinessSessionId] = React.useState<string | null>(null);
-    const who = useExecutableParticipantSections({ ...input, query: input.query ?? query, readinessSessionId,
+    const discovery = useExecutableParticipantDiscovery({ ...input, readinessSessionId,
         onReadinessSessionChange: setReadinessSessionId });
+    return useContextualStartParticipantSourceFromDiscovery(input, discovery);
+}
+
+/** Bind one picker's authored choices to discovery shared by all steps of its start. */
+export function useContextualStartParticipantSourceFromDiscovery(input: ContextualStartComposerInput,
+    discovery: ExecutableParticipantDiscovery) {
+    const [query, setQuery] = React.useState('');
+    const who = useExecutableParticipantSectionsFromDiscovery({ ...input, query: input.query ?? query }, discovery);
     const where = useDiscussionWorkflowProject(input.accountLifetime, input.enabled && input.showWhere, input.initialTarget);
     const { onProject } = input;
     React.useEffect(() => {
@@ -118,7 +127,9 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
                 ? t('session.collaboration.discussion.manage.invitePlaceholder') : undefined,
         };
     }, [admissible.who, source.sections]);
-    const where = source.where;
+    const previousWhere = React.useRef(source.where);
+    const where = source.where === null ? null : retainShallow(previousWhere.current ?? undefined, source.where);
+    React.useLayoutEffect(() => { previousWhere.current = where; }, [where]);
     const retained = React.useRef({ rootStep, target: where?.target, machineName: where?.machineName });
     React.useLayoutEffect(() => {
         if (source.enabled) retained.current = { rootStep, target: where?.target, machineName: where?.machineName };
@@ -131,15 +142,16 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
             : { ...section, resolve: async () => ({ options: [] }) }),
         });
     }, [source.busy, source.enabled, rootStep]);
-    return { source, admissible, where: where && (source.enabled ? where : { ...where,
-        target: retained.current.target, machineName: retained.current.machineName ?? null }),
-        rootStep: displayRoot, selectedIds: source.selectedIds };
+    const displayWhere = React.useMemo(() => where && (source.enabled ? where : { ...where,
+        target: retained.current.target, machineName: retained.current.machineName ?? null }), [source.enabled, where]);
+    return { source, admissible, where: displayWhere, rootStep: displayRoot, selectedIds: source.selectedIds };
 }
 
 export type ContextualStartComposerModel = ReturnType<typeof useContextualStartComposer>;
 
 /** The same placement presentation and admissibility for a combined composer or Review's stepped body. */
-export function ContextualStartWhere({ model, presentation = 'inline' }: Readonly<{ model: ContextualStartComposerModel;
+export function ContextualStartWhere({ model, presentation = 'inline' }: Readonly<{
+    model: Pick<ContextualStartComposerModel, 'where' | 'admissible'> & Readonly<{ source: Pick<ContextualStartSource, 'enabled' | 'busy'> }>;
     /** `chip`: bordered chips on one line, for a sheet footer's Machine (lab `start-sheet`). */
     presentation?: 'inline' | 'chip' }>) {
     const { source, where } = model;

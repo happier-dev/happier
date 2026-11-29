@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
+import { useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -21,7 +21,6 @@ import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames
 import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { ReviewChangesHost } from '../ReviewChangesHost';
 import { formatReviewCommentAnchor, resolveReviewCommentBodyPromptDefault } from '../content';
 import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -63,12 +62,9 @@ import { presentSessionAddressSelection } from '@/components/sessions/transcript
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { useArtifactAudience } from '@/components/artifacts/useArtifactAudience';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { ReviewSubmitPanel } from './ReviewSubmitPanel';
-import { ReviewPeopleEditor } from './ReviewPeopleEditor';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { reviewFindingFacts, reviewHistoryFacts } from './reviewFindingFacts';
 import { projectReviewActivity, type ReviewActivityEvent } from './reviewActivity';
-import { ReviewActivityFeed, ReviewActivityLoading } from './ReviewActivityFeed';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useReviewNewRound } from './useReviewNewRound';
 import { projectReviewGlance } from './reviewGlance';
@@ -79,6 +75,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
+import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -115,6 +112,12 @@ export function isReviewArtifact(
 ): boolean {
   return (artifact.rawHeader ?? artifact.header)?.kind === REVIEW_ARTIFACT_KIND_V1;
 }
+
+const ReviewChangesHost = React.lazy(() => import('../ReviewChangesHost').then(module => ({ default: module.ReviewChangesHost })));
+const ReviewSubmitPanel = React.lazy(() => import('./ReviewSubmitPanel').then(module => ({ default: module.ReviewSubmitPanel })));
+const ReviewPeopleEditor = React.lazy(() => import('./ReviewPeopleEditor').then(module => ({ default: module.ReviewPeopleEditor })));
+const ReviewActivityFeed = React.lazy(() => import('./ReviewActivityFeed').then(module => ({ default: module.ReviewActivityFeed })));
+const ReviewActivityLoading = React.lazy(() => import('./ReviewActivityFeed').then(module => ({ default: module.ReviewActivityLoading })));
 
 type ReviewRecordRound = ReviewArtifactV1['rounds'][number];
 
@@ -177,6 +180,43 @@ function reviewFindingFixedWords(fixCommit: string | null): string {
   return fixCommit ? t('reviewWalkthrough.detail.fixedIn', { sha: formatCodeCommitShortOid(fixCommit) }) : t('reviewWalkthrough.detail.fixed');
 }
 
+type DetailFindingRow = ReturnType<typeof useReviewFindingsModel>['rows'][number];
+type FindingRowProps = React.ComponentProps<typeof ReviewFindingRow>;
+const NO_FINDING_FACTS: readonly string[] = Object.freeze([]);
+const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props: Readonly<{
+  row: DetailFindingRow;
+  reviewId: string;
+  serverId: string | null;
+  divided: boolean;
+  expanded: boolean;
+  roundOrdinal: number;
+  scopeAttribution: Parameters<typeof reviewFindingFacts>[0]['scopeAttribution'];
+  historyFacts: readonly string[];
+  seenBefore: FindingRowProps['seenBefore'];
+  pendingQuestion: string | null;
+  selection: ReviewFindingsRowSelection | undefined;
+  onDecide: FindingRowProps['onDecide'];
+  onAsk: FindingRowProps['onAsk'];
+  onCreateTask: FindingRowProps['onCreateTask'];
+  onToggleExpanded: FindingRowProps['onToggleExpanded'];
+}>) {
+  const { row } = props;
+  const context = React.useMemo(() => props.serverId
+    ? { reviewId: props.reviewId, commentId: row.rowId, serverId: props.serverId } : undefined,
+  [props.reviewId, props.serverId, row.rowId]);
+  const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance,
+    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution }), ...props.historyFacts],
+  [row.appearance, props.roundOrdinal, props.scopeAttribution, props.historyFacts]);
+  return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
+    reviewContext={context} seenBefore={props.seenBefore} attribution={row.attribution} reviewers={row.reviewers}
+    original={row.original} density="page" divided={props.divided} decision={row.decision}
+    decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={null}
+    resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null} onDecide={props.onDecide}
+    followUp={row.followUp} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
+    expanded={props.expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext}
+    onAsk={props.onAsk} onCreateTask={props.onCreateTask} facts={facts} selection={props.selection} />;
+});
+
 const VERDICT_KEYS = {
   approve: 'reviewWalkthrough.detail.verdictApproved',
   request_changes: 'reviewWalkthrough.detail.verdictChangesRequested',
@@ -185,10 +225,9 @@ const VERDICT_KEYS = {
 
 const EMPTY_PRINCIPALS: readonly PrincipalRefV1[] = Object.freeze([]);
 const NO_ACTIVITY: readonly ReviewActivityEvent[] = Object.freeze([]);
-const NO_SELECTED_FINDINGS: ReadonlySet<string> = new Set();
 
 /** Every person the opened Review names, resolved in the page's existing principal batch. */
-function humanPrincipals(human: ReviewHumanActionStateV1 | null, requesterAccountId: string | null): readonly PrincipalRefV1[] {
+function humanPrincipals(human: ReviewHumanActionStateV1 | null, requesterAccountId: string | null, viewerAccountId: string | null): readonly PrincipalRefV1[] {
   if (!human && !requesterAccountId) return EMPTY_PRINCIPALS;
   const byKey = new Map<string, PrincipalRefV1>();
   if (requesterAccountId) {
@@ -200,7 +239,7 @@ function humanPrincipals(human: ReviewHumanActionStateV1 | null, requesterAccoun
     const principal: PrincipalRefV1 = { kind: 'account', accountId: verdict.accountId };
     byKey.set(sharePrincipalKey(principal), principal);
   }
-  return [...byKey.values()];
+  return [...byKey.values()].filter(principal => principal.kind !== 'account' || principal.accountId !== viewerAccountId);
 }
 
 /**
@@ -294,9 +333,11 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     return detail.error ? <ReviewReadFailure testID="review-detail:failed" failure={detail.error} onRetry={detail.refresh} />
       : <ReviewDetailState kind={detail.data ? 'missing' : 'loading'} />;
   }
-  return <OpenedReviewDetailHost {...props} artifact={artifact} detail={detail}
+  return <ServerCredentialAccountScopeBindingProvider serverId={detail.scope?.serverId ?? null} state={detail.bindingState}>
+    <OpenedReviewDetailHost {...props} artifact={artifact} detail={detail}
     bodyState={typeof artifact.body === 'string' ? 'ready' : detail.status === 'error' ? 'failed'
-      : detail.data ? 'missing' : props.bodyState ?? 'loading'} onRetry={props.onRetry ?? detail.refresh} />;
+      : detail.data ? 'missing' : props.bodyState ?? 'loading'} onRetry={props.onRetry ?? detail.refresh} />
+  </ServerCredentialAccountScopeBindingProvider>;
 }
 
 function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 'bodyState' | 'onRetry'> & Readonly<{
@@ -325,6 +366,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   </HomeReachabilityGate>;
   const review = detail.data?.review ?? null;
   const human = detail.data?.human ?? null;
+  const personPending = Boolean(scope) && !detail.data && (detail.status === 'idle' || detail.status === 'loading');
   const lastOrdinal = record?.rounds.at(-1)?.ordinal ?? 1;
   const [selected, setSelected] = React.useState<number | null>(null);
   const selectedRound = selected ?? lastOrdinal;
@@ -339,11 +381,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const selectedChangesReviewer = changesReviewer.key === selectionKey ? changesReviewer.engineId : null;
   const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canEdit });
   useListSelectionBarPresence(canEdit ? selectionStore : null);
-  const selectedFindingIds = React.useSyncExternalStore(selectionStore.subscribe, () => {
-    const selection = selectionStore.getSnapshot();
-    return selection.scopeKey === selectionKey ? selection.selectedKeys : NO_SELECTED_FINDINGS;
-  });
-  const selectedRowIds = React.useMemo(() => [...selectedFindingIds], [selectedFindingIds]);
   // Selection is a mode behind Select (lab `detail-bulk`): rows show only their status glyph until it starts.
   const selecting = React.useSyncExternalStore(selectionStore.subscribe, () => {
     const selection = selectionStore.getSnapshot();
@@ -351,8 +388,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   });
   const requester = reviewRequesterPrincipal(record?.requestedBy, scope?.serverId);
   const requesterAccountId = requester?.accountId ?? null;
-  const principals = React.useMemo(() => humanPrincipals(human, requesterAccountId), [human, requesterAccountId]);
-  const { names } = useSharePrincipalNames(principals.length > 0 ? principals : null, scope?.serverId ?? null);
+  const principals = React.useMemo(() => humanPrincipals(human, requesterAccountId, scope?.accountId ?? null), [human, requesterAccountId, scope?.accountId]);
+  const { names } = useSharePrincipalNames(!personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
   const humanActions = useReviewHumanActions(scope, human);
   const round = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
   const qualityAggregation = useSetting('reviewQualityAggregation');
@@ -383,14 +420,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
   const audience = useArtifactAudience(audienceResource, artifact.sourceServerId);
   const newRoundPeople = React.useMemo(() => {
-    if (!human) return [];
+    if (!canEdit || !human) return [];
     const people = projectPeople({ human, round: lastOrdinal, names, viewerAccountId: scope?.accountId ?? null });
     return people?.participants.flatMap(person => {
       const request = human.requests.find(request => request.id === person.id);
       return request ? [{ id: person.id, label: person.label, mark: person.mark,
         continuity: 'asked_again' as const, required: request.required }] : [];
     }) ?? [];
-  }, [human, lastOrdinal, names, scope?.accountId]);
+  }, [canEdit, human, lastOrdinal, names, scope?.accountId]);
   const newRound = useReviewNewRound({ scope, record, canEdit, people: newRoundPeople });
   // A running Review is stopped through the Workflow run that runs it, by the run's own Stop (U8 R6 RN1).
   const runningWorkflowRunId = round?.state === 'running'
@@ -424,7 +461,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const findings = useReviewFindingsModel({ members: questionRuns.members, record: findingRound,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
-    selectedRowIds: selectedRowIds.length > 0 ? selectedRowIds : undefined,
     onDecideComment: decide, onBulkDecideComments: comments.decideMany });
   const findingsFailurePresentation = findings.failure ? presentActionExecutionFailure(findings.failure) : null;
   const findingsErrorNotice = findings.error ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
@@ -485,27 +521,28 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const openComment = React.useCallback((commentId: string) => { void viewCommands.invoke('review.detail.open_finding', { commentId }); }, [viewCommands]);
   const implementFindings = React.useCallback(async () => {
     if (!scope) return;
+    const selectedRowIds = [...selectionStore.getSnapshot().selectedKeys];
+    const selected = selectedRowIds.length > 0 ? selectedRowIds : undefined;
+    const count = selected ? findings.rows.filter(row => selected.includes(row.rowId) && row.decision === 'accept' && !row.fixed).length
+      : findings.implement.count;
     const picker = presentSessionAddressSelection(scope.serverId, undefined, {
-      excludedSessionId: '', capability: 'submitAgentInput', allowNewSession: true, title: t('runPage.review.implementFixes', { count: findings.implement.count }),
+      excludedSessionId: '', capability: 'submitAgentInput', allowNewSession: true, title: t('runPage.review.implementFixes', { count }),
     });
     const destination = await picker.result;
-    if (destination?.kind === 'existingSession') findings.implement.runInSession(destination.sessionId);
-    else if (destination?.kind === 'newSession') await findings.implement.runInNewSession();
-  }, [findings.implement, scope]);
+    if (destination?.kind === 'existingSession') findings.implement.runInSession(destination.sessionId, selected);
+    else if (destination?.kind === 'newSession') await findings.implement.runInNewSession(selected);
+  }, [findings.implement, findings.rows, scope, selectionStore]);
   // A phone pushes an opened finding as its own page (lab `detail-finding-390`: back to the Review, "High · 3 of 6");
   // wider layouts open it in place. On the pushed page the row stays open, and Back is the way out.
   const phone = useDeviceType() === 'phone';
   const pushedFindingId = phone && props.focusThreadId && findingById.has(props.focusThreadId) ? props.focusThreadId : null;
+  const openedFindingRef = React.useRef(openFinding);
+  React.useLayoutEffect(() => { openedFindingRef.current = openFinding; }, [openFinding]);
   const toggleFinding = React.useCallback((commentId: string) => {
     if (pushedFindingId === commentId) return;
-    if (phone && openFinding !== commentId) { router.push(artifactViewRoute(artifact.id, { thread: commentId }) as never); return; }
-    void viewCommands.invoke('review.detail.open_finding', { commentId: openFinding === commentId ? null : commentId });
-  }, [artifact.id, openFinding, phone, pushedFindingId, router, viewCommands]);
-  const endSelecting = selectionStore.exit;
-  const bulkDecide = React.useCallback(async (decision: ReviewTriageStatus) => {
-    await findings.onDecideMany(selectedRowIds, decision);
-  }, [findings.onDecideMany, selectedRowIds]);
-  const bulkBusy = selectedRowIds.some(id => comments.pending[id] !== undefined);
+    if (phone && openedFindingRef.current !== commentId) { router.push(artifactViewRoute(artifact.id, { thread: commentId }) as never); return; }
+    void viewCommands.invoke('review.detail.open_finding', { commentId: openedFindingRef.current === commentId ? null : commentId });
+  }, [artifact.id, phone, pushedFindingId, router, viewCommands]);
   React.useEffect(() => { setOpenFinding(props.focusThreadId ?? null); }, [artifact.id, props.focusThreadId]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
@@ -532,8 +569,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }
   // Until the Review owner's first read lands, the page stands on its record (title, scores, reviewers) and the glance
   // holds its line. People and person actions wait for metadata; record-backed tabs remain usable.
-  const personPending = Boolean(scope) && !detail.data && (detail.status === 'idle' || detail.status === 'loading');
-
   const canSubmit =Boolean(human?.needsYou.canSubmitVerdict && human.roundOrdinal === selectedRound && submitVerdict);
   const canEditPeople = canEdit && human?.roundOrdinal === selectedRound && setReviewers !== undefined;
   // One primary (lab `detail-findings`): Submit review when the Review asks it of you; otherwise "Implement N fixes"
@@ -559,17 +594,16 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   };
   const renderFindingRow = (rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => {
     const row = findingById.get(rowId);
-    return row ? <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
-      reviewContext={scope ? { reviewId: record.reviewId, commentId: row.rowId, serverId: scope.serverId } : undefined}
+    const comment = commentById.get(rowId);
+    return row ? <ReviewDetailFindingRow row={row} reviewId={record.reviewId} serverId={scope?.serverId ?? null}
       seenBefore={openFinding === row.rowId ? { history: seenBefore, onRetry: () => void seenBefore.refresh(),
         href: match => artifactViewRoute(match.reviewId, { thread: match.commentId }) } : undefined}
-      attribution={row.attribution} reviewers={row.reviewers} original={row.original} density="page" divided={divided}
-      decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={null}
-      resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null}
-      onDecide={findings.onDecide} followUp={row.followUp} threadEntries={row.threadEntries} pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null}
-      expanded={openFinding === row.rowId} onToggleExpanded={toggleFinding} askContext={row.askContext}
+      divided={divided} onDecide={findings.onDecide} pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null}
+      expanded={openFinding === row.rowId} onToggleExpanded={toggleFinding}
       onAsk={findings.onAsk} onCreateTask={canEdit ? findings.onCreateTask : undefined}
-      facts={findingFacts(row)} selection={selection} /> : null;
+      roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
+      historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
+      selection={selection} /> : null;
   };
   if (pushedFindingId) {
     const index = findings.rows.findIndex(row => row.rowId === pushedFindingId);
@@ -632,29 +666,45 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   ];
   // Select mode's one bottom bar (lab `detail-bulk`): the decision verbs for the selected findings, pinned over the
   // page's bottom; applying the decided fixes stays the header's primary, and the rare actions wait under "…".
-  const bulkBar = canEdit ? <SelectionActionBar placement="pinned" testID="review-detail:selection" visible={selecting}
-    label={t('sessionsList.selectionSelectedCount', { count: selectedRowIds.length })}
-    dismiss={{ label: t('common.cancel'), presentation: 'glyph', disabled: bulkBusy, onPress: endSelecting }}
-    actions={[
-      ...REVIEW_FINDING_DECISIONS.map(decision => ({ id: decision, label: reviewFindingDecisionLabel(decision),
-        emphasis: decision === 'accept' ? 'primary' as const : 'secondary' as const,
-        testID: `review-detail:bulk:${decision}`, disabled: bulkBusy || selectedRowIds.length === 0, onPress: () => { void bulkDecide(decision); } })),
-      { id: 'needs_refinement', label: reviewFindingDecisionLabel('undecided'), emphasis: 'secondary',
-        testID: 'review-detail:bulk:needs_refinement', disabled: bulkBusy || selectedRowIds.length === 0, onPress: () => { void bulkDecide('needs_refinement'); } },
-      { id: 'create-task', label: t('runPage.review.createTask'), emphasis: 'secondary', placement: 'menu',
-        testID: 'review-detail:bulk:create-task', disabled: bulkBusy || selectedRowIds.length === 0,
-        onPress: () => { void findings.createTask(selectedRowIds); } },
-    ]} /> : null;
+  const bulkBar = canEdit ? <ReviewFindingBulkBar store={selectionStore} pending={comments.pending}
+    scope={scope} onDecide={findings.onDecideMany} onCreateTask={findings.createTask} /> : null;
   return (
     <ReviewPagePluginContent reviewId={artifact.id} serverId={artifact.sourceServerId ?? artifactScope?.serverId ?? null}
-      selection={props.pluginPageSelection}>{menu => (
+      selection={props.pluginPageSelection}>{menu => {
+    const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
+        disabled: implementAction.disabled, onSelect: implementFindings }] : []),
+        ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
+        title: newRoundAction.title, onSelect: newRound.open }] : []),
+        ...(canEditPeople ? [{ id: 'edit-reviewers', testID: 'review-detail:edit-reviewers', title: t('reviewWalkthrough.detail.people'),
+          disabled: !humanActions.ready, onSelect: () => setPeopleOpen(true) }] : []),
+        { id: 'copy-fix-prompt', testID: 'review-detail:copy-fix-prompt', title: t('reviewWalkthrough.detail.copyFixPrompt'),
+        disabled: findings.implement.destinationDisabled, onSelect: async () => { await findings.implement.copyPrompt(selectionStore.getSnapshot().selectedKeys.size > 0
+          ? [...selectionStore.getSnapshot().selectedKeys] : undefined); } },
+        ...(operations.canShare ? [{ id: 'share', testID: 'review-detail:share', title: t('artifacts.browser.actions.share'),
+          onSelect: () => operations.share() }] : []),
+        ...menu,
+        ...(operations.canManage ? [{ id: 'delete', testID: 'review-detail:delete', title: t('artifacts.delete'), destructive: true,
+          loading: operations.deleting, onSelect: operations.remove }] : [])];
+    return (
     <View style={{ flex: 1 }}>
-    {canEdit && scope && activeTab === 'findings' && (openFinding != null || selecting && selectedRowIds.length > 0)
+    {canEdit && scope && activeTab === 'findings' && openFinding != null
       ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
     <ReviewDetailView
       title={record.title || t('detailsSurface.review.title')}
       meta={meta}
       primaryAction={primaryAction}
+      headerSelection={{ store: selectionStore, present: keys => {
+        if (keys.size === 0) return { primaryAction, menu: headerMenu };
+        const count = findings.rows.filter(row => keys.has(row.rowId) && row.decision === 'accept' && !row.fixed).length;
+        const selectedImplement = implementAction && count > 0 ? { ...implementAction,
+          title: t('runPage.review.implementFixes', { count }) } : null;
+        const selectedPrimary = canSubmit || runningWorkflowRunId && stopAction || personPending || !findingsKnown
+          ? primaryAction : selectedImplement ?? (awaitingDecision ? null : newRoundAction);
+        return { primaryAction: selectedPrimary, menu: headerMenu.flatMap(item => item.id === 'implement'
+          ? selectedImplement ? [{ ...item, title: selectedImplement.title }] : []
+          : item.id === 'copy-fix-prompt' ? [{ ...item, disabled: count === 0 || findings.implement.destinationDisabled }]
+          : item.id === 'new-round' && selectedPrimary === newRoundAction ? [] : [item]) };
+      } }}
       qualityReviewerCount={round?.reviewerIds.length ?? 0}
       qualityAction={newRound.retry && unfinishedReviewers.length > 0 ? <TextLinkButton size="meta"
         testID="review-detail:partial:retry"
@@ -669,19 +719,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {humanActions.approval.approvalPending && humanActions.approval.approvalId && scope ? <ActionApprovalPendingNotice
           testID="review-detail:people-approval" message={t('approvals.title')}
           onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(humanActions.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}</>}
-      menu={[...(canSubmit && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
-        disabled: implementAction.disabled, onSelect: implementFindings }] : []),
-        ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
-        title: newRoundAction.title, onSelect: newRound.open }] : []),
-        ...(canEditPeople ? [{ id: 'edit-reviewers', testID: 'review-detail:edit-reviewers', title: t('reviewWalkthrough.detail.people'),
-          disabled: !humanActions.ready, onSelect: () => setPeopleOpen(true) }] : []),
-        { id: 'copy-fix-prompt', testID: 'review-detail:copy-fix-prompt', title: t('reviewWalkthrough.detail.copyFixPrompt'),
-        disabled: findings.implement.destinationDisabled, onSelect: async () => { await findings.implement.copyPrompt(); } },
-        ...(operations.canShare ? [{ id: 'share', testID: 'review-detail:share', title: t('artifacts.browser.actions.share'),
-          onSelect: () => operations.share() }] : []),
-        ...menu,
-        ...(operations.canManage ? [{ id: 'delete', testID: 'review-detail:delete', title: t('artifacts.delete'), destructive: true,
-          loading: operations.deleting, onSelect: operations.remove }] : [])]}
+      menu={headerMenu}
       detailPending={personPending}
       glance={projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: human?.roundOrdinal === round?.ordinal ? human?.needsYou : undefined })}
       quality={roundQuality.quality}
@@ -691,16 +729,37 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       selectedRound={selectedRound}
       onSelectRound={ordinal => { void viewCommands.invoke('review.detail.round', { ordinal }); }}
       submit={canSubmit && submitOpen ? (
-        <ReviewSubmitPanel roundOrdinal={selectedRound} onCancel={() => setSubmitOpen(false)} onSubmit={submit} />
+        <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewSubmitPanel roundOrdinal={selectedRound} onCancel={() => setSubmitOpen(false)} onSubmit={submit} /></React.Suspense>
       ) : null}
+      editor={canEditPeople && peopleOpen && scope && human ? <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewPeopleEditor key={selectionKey} scope={scope} roundOrdinal={selectedRound}
+        names={names} initialReviewers={human.requests.filter(request => request.roundOrdinal === selectedRound)
+          .map(request => ({ principal: request.principal, required: request.required }))}
+        onCancel={() => setPeopleOpen(false)} onSubmit={savePeople} /></React.Suspense> : null}
+      changes={<React.Suspense fallback={<SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}>
+      {scope ? (
+        <>
+        {changesReviewers.length > 1 ? <View style={{ paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() }}>
+          <SegmentedTabBar role="radiogroup" presentation="pills" segmentSizing="content"
+            accessibilityLabel={t('reviewWalkthrough.start.whoReviews')}
+            overflow={{ label: t('reviewWalkthrough.start.whoReviews') }}
+            tabs={[{ id: 'all', label: t('common.all'), testID: 'review-changes:reviewer:all' },
+              ...changesReviewers.map((engineId, index) => ({ id: `reviewer:${engineId}`,
+                label: reviewCommentEngineName(engineId, index), testID: `review-changes:reviewer:${engineId}` }))]}
+            activeTabId={selectedChangesReviewer === null ? 'all' : `reviewer:${selectedChangesReviewer}`}
+            onSelectTab={id => { void viewCommands.invoke('review.detail.filter_reviewer', { engineId: id === 'all' ? null : id.slice('reviewer:'.length) }); }} />
+        </View> : null}
+        {selectedChangesReviewer !== null && comments.cursor != null ? <SurfaceStateCard
+          testID="review-detail:changes-filtered-within-loaded" kind="empty" size="line"
+          title={t('reviewWalkthrough.collection.filteredWithinLoaded')} /> : null}
+        <ReviewChangesHost active={activeTab === 'changes'} reviewId={record.reviewId} roundOrdinal={selectedRound} scope={scope} capture={capture}
+          comments={roundComments} view={changesView} onSelectView={setChangesView} onOpenComment={openComment} />
+        </>
+      ) : null}
+      </React.Suspense>}
       tabs={tabs}
       activeTab={activeTab}
       onSelectTab={tab => { void viewCommands.invoke('review.detail.tab', { tab }); }}
     >
-      {canEditPeople && peopleOpen && scope && human ? <ReviewPeopleEditor key={selectionKey} scope={scope} roundOrdinal={selectedRound}
-        names={names} initialReviewers={human.requests.filter(request => request.roundOrdinal === selectedRound)
-          .map(request => ({ principal: request.principal, required: request.required }))}
-        onCancel={() => setPeopleOpen(false)} onSubmit={savePeople} /> : null}
       {activeTab === 'findings' ? <>
         {overviewMembers.map(member => <ItemGroup key={member.runId}
           title={member.reviewerLabel} surface="none">
@@ -709,7 +768,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         </ItemGroup>)}
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findingsFollowOverview} />
           : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} followsSection={findingsFollowOverview} hasMore={comments.cursor != null}
-              selection={canEdit ? { store: selectionStore, disabled: bulkBusy } : undefined}
+              selection={canEdit ? { store: selectionStore, pending: comments.pending } : undefined}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
             // A running round that found nothing yet says so too (U8 R6 RN2).
@@ -758,38 +817,50 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           testID="review-detail:approval" message={t('approvals.title')}
           onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(findings.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
       </> : null}
-      {activeTab === 'changes' && scope ? (
-        <>
-        {changesReviewers.length > 1 ? <View style={{ paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() }}>
-          <SegmentedTabBar role="radiogroup" presentation="pills" segmentSizing="content"
-            accessibilityLabel={t('reviewWalkthrough.start.whoReviews')}
-            overflow={{ label: t('reviewWalkthrough.start.whoReviews') }}
-            tabs={[{ id: 'all', label: t('common.all'), testID: 'review-changes:reviewer:all' },
-              ...changesReviewers.map((engineId, index) => ({ id: `reviewer:${engineId}`,
-                label: reviewCommentEngineName(engineId, index), testID: `review-changes:reviewer:${engineId}` }))]}
-            activeTabId={selectedChangesReviewer === null ? 'all' : `reviewer:${selectedChangesReviewer}`}
-            onSelectTab={id => { void viewCommands.invoke('review.detail.filter_reviewer', { engineId: id === 'all' ? null : id.slice('reviewer:'.length) }); }} />
-        </View> : null}
-        {selectedChangesReviewer !== null && comments.cursor != null ? <SurfaceStateCard
-          testID="review-detail:changes-filtered-within-loaded" kind="empty" size="line"
-          title={t('reviewWalkthrough.collection.filteredWithinLoaded')} /> : null}
-        <ReviewChangesHost reviewId={record.reviewId} roundOrdinal={selectedRound} scope={scope} capture={capture}
-          comments={roundComments} view={changesView} onSelectView={setChangesView} onOpenComment={openComment} />
-        </>
-      ) : null}
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         workflowRunId={detail.data?.review.workflowRunId ?? null}
         subjectKind={review?.subjectKind ?? null} onRetry={round.ordinal === lastOrdinal ? newRound.retry : null} /> : null}
-      {activeTab === 'activity' ? (
-        comments.status === 'idle' || comments.status === 'loading' ? <ReviewActivityLoading />
-          : <ReviewActivityFeed events={activityEvents} viewerAccountId={scope?.accountId ?? null} names={names} />
-      ) : null}
+      {activeTab === 'activity' ? <React.Suspense fallback={<ReviewFindingsLoading />}>
+        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewActivityLoading />
+          : <ReviewActivityFeed events={activityEvents} viewerAccountId={scope?.accountId ?? null} names={names} />}
+      </React.Suspense> : null}
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
     {runningWorkflowRunId && canEdit ? <ReviewRunStop runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction} /> : null}
     </View>
-    )}</ReviewPagePluginContent>
+    ); }}</ReviewPagePluginContent>
   );
+}
+
+function ReviewFindingBulkBar(props: Readonly<{
+  store: ListMultiSelectionStore;
+  pending: Readonly<Record<string, ReviewTriageStatus>>;
+  scope: ServerAccountScope | null;
+  onDecide: ReturnType<typeof useReviewFindingsModel>['onDecideMany'];
+  onCreateTask: (rowIds: readonly string[]) => Promise<boolean>;
+}>) {
+  const selection = React.useSyncExternalStore(props.store.subscribe, props.store.getSnapshot);
+  const selectedRowIds = React.useMemo(() => [...selection.selectedKeys], [selection.selectedKeys]);
+  const busy = selectedRowIds.some(id => props.pending[id] !== undefined);
+  return <>
+    {selection.isSelectionMode && selectedRowIds.length > 0 && props.scope
+      ? <ReviewFindingTaskProjectionDemand scope={props.scope} /> : null}
+    <SelectionActionBar placement="pinned" testID="review-detail:selection" visible={selection.isSelectionMode}
+      label={t('sessionsList.selectionSelectedCount', { count: selectedRowIds.length })}
+      dismiss={{ label: t('common.cancel'), presentation: 'glyph', disabled: busy, onPress: props.store.exit }}
+      actions={[
+        ...REVIEW_FINDING_DECISIONS.map(decision => ({ id: decision, label: reviewFindingDecisionLabel(decision),
+          emphasis: decision === 'accept' ? 'primary' as const : 'secondary' as const,
+          testID: `review-detail:bulk:${decision}`, disabled: busy || selectedRowIds.length === 0,
+          onPress: () => { void props.onDecide(selectedRowIds, decision); } })),
+        { id: 'needs_refinement', label: reviewFindingDecisionLabel('undecided'), emphasis: 'secondary',
+          testID: 'review-detail:bulk:needs_refinement', disabled: busy || selectedRowIds.length === 0,
+          onPress: () => { void props.onDecide(selectedRowIds, 'needs_refinement'); } },
+        { id: 'create-task', label: t('runPage.review.createTask'), emphasis: 'secondary', placement: 'menu',
+          testID: 'review-detail:bulk:create-task', disabled: busy || selectedRowIds.length === 0,
+          onPress: () => { void props.onCreateTask(selectedRowIds); } },
+      ]} />
+  </>;
 }
 
 const REVIEWERS_READ_KEYS = {

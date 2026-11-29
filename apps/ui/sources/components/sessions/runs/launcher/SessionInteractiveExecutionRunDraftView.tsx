@@ -943,7 +943,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
 
     const reportToSession = actionInput.notifyParentOnCompletion === true;
     const onPatch = options.onPatch;
-    const chipRevision = JSON.stringify([actionInput, editable]);
+    const sheetHosted = props.sheet !== undefined && intent === 'review';
+    const chipRevision = sheetHosted ? null : JSON.stringify([actionInput, editable]);
     const renderOptions = React.useCallback((
         sections: React.ComponentProps<typeof ExecutionRunLauncherOptions>['sections'],
         includeFieldPath?: (path: string) => boolean,
@@ -1000,7 +1001,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         return label ? [`${field.title ?? field.path}: ${label}`] : [];
     }).join(' · ') : '';
 
-    const sheetHosted = props.sheet !== undefined && intent === 'review';
     // A phone sheet's footer holds only its actions, so the Machine stays in the body there.
     const phoneSheet = useIsBottomSheet();
     const startChips = React.useMemo<ReadonlyArray<AgentInputExtraActionChip>>(() => {
@@ -1178,6 +1178,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         invoke: () => saveReviewAsWorkflow(),
     }] : [], { unbound: 'local' });
     const saveMountedReviewAsWorkflow = useEventCallback(() => { void reviewDraftCommands.invoke('review.start.save_as_workflow'); });
+    const chooseContextualWorkspace = React.useCallback((target: unknown) => {
+        if (isWorkflowProjectTarget(target)) setChosenWorkspace({ machineId: target.machineId, cwd: target.directory });
+    }, []);
     const contextualSource = React.useMemo<ContextualStartSource>(() => ({
         enabled: accountLifetime !== null,
         busy: !editable,
@@ -1201,12 +1204,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         where: { accountLifetime, target: whereTarget, machineName: choosingReviewWorkspace && !workspace ? null : machine.name,
             machines: choosingReviewWorkspace ? reviewMachines ?? undefined : undefined,
             machineHomeDir: session ? readSessionOwnerMetadataView(session)?.homeDir : null,
-            testIDPrefix: 'run-start', choose: target => {
-                if (isWorkflowProjectTarget(target)) setChosenWorkspace({ machineId: target.machineId, cwd: target.directory });
-            } },
+            testIDPrefix: 'run-start', choose: chooseContextualWorkspace },
     }), [accountLifetime, choosingReviewWorkspace, draftModelSelection, editable, exactModelPresentation.subtitle, intent, machine.name, reviewMachines,
         options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, selectBackend,
-        selectedChoice?.targetKey, session, teamCredential.selected, whereTarget, workspace]);
+        selectedChoice?.targetKey, session, teamCredential.selected, whereTarget, workspace, chooseContextualWorkspace]);
     const contextualComposer = useContextualStartComposer(contextualSource,
         choosingReviewWorkspace ? RUN_GLOBAL_REVIEW_ADMISSIBLE
             : props.sessionId === null && !props.comparisonReview ? RUN_DETACHED_ADMISSIBLE : RUN_SESSION_ADMISSIBLE);
@@ -1219,20 +1220,21 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         return setup && serverId && machineId ? [[choice.targetKey, () => <MachineAgentSetupPane agent={setup.agent} serverId={serverId}
             machineId={machineId} machineName={machine.name} />] as const] : [];
     }), [machine.name, machineId, options.backendChoices, options.selectedBackendTargetKeys, serverId]);
+    const agentPickerInput = intent === 'review' ? null : actionInput;
     const agentDetails = React.useMemo(() => new Map<string, () => React.ReactNode>([...setupDetails, ...intent === 'review' ? reviewModelTarget ? [[reviewModelTarget, () => reviewModelChoice] as const] : [] : options.backendChoices.flatMap(choice => choice.setup && !options.selectedBackendTargetKeys.includes(choice.targetKey) ? [] : [[choice.targetKey, () =>
         <ExecutionRunAgentModelPicker choice={choice} sessionId={props.sessionId} machineId={machineId}
-            serverId={serverId} actionInput={actionInput}
+            serverId={serverId} actionInput={agentPickerInput ?? EMPTY_REVIEW_ENGINE_OPTIONS}
             selected={[draftModelSelection, options.inheritedDraftSelection].find(ref => ref && choiceRunsAgent(choice, ref.agentTargetKey)) ?? null}
             inheritedTeamCredentialModel={options.inheritedDraftTeamCredentialModel
                 && choiceRunsAgent(choice, options.inheritedDraftTeamCredentialModel.agentTargetKey) ? options.inheritedDraftTeamCredentialModel : null}
             selectBackend={selectBackend} setActionInput={setActionInput} />] as const])]),
-    [actionInput, draftModelSelection, intent, machineId, options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, reviewModelChoice, reviewModelTarget,
+    [agentPickerInput, draftModelSelection, intent, machineId, options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, reviewModelChoice, reviewModelTarget,
         options.inheritedDraftTeamCredentialModel, props.sessionId, selectBackend, serverId, setActionInput, setupDetails]);
 
-    const reviewInheritedModel = inheritedModelSelection ? {
+    const reviewInheritedModel = React.useMemo(() => inheritedModelSelection ? {
         selection: inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
-    } : undefined;
-    const reviewStepControls: NonNullable<React.ComponentProps<typeof ReviewStartBody>['stepControls']> = (input, setInput, stepIndex) => {
+    } : undefined, [inheritedModelSelection, resolveInheritedModelLabel]);
+    const reviewStepControls = React.useCallback<NonNullable<React.ComponentProps<typeof ReviewStartBody>['stepControls']>>((input, setInput, stepIndex) => {
         const reviewers = readReviewLauncherReviewers(input);
         const configuration = reviewLauncherEngineConfiguration(input);
         const value = typeof configuration.roleId === 'string' ? configuration.roleId : resolveExecutionRunImplicitRoleIdV1('review');
@@ -1296,7 +1298,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             render: (close: () => void) => rolesRail.renderDetailContent?.({ onRequestClose: close }) ?? null,
         } : undefined;
         return { details, whoAccessory };
-    };
+    }, [roles, options.backendChoices, options.profileChoices, openRoleSettings, agentDetails, reviewInheritedModel,
+        props.sessionId, serverId, machineId, editable, rolesStatus, roleItem?.name, roleValue, rolesRail]);
 
     // What to review, as rows first in the sheet: the action's change areas, and the checkout's branch against the
     // base chosen beside it (lab `start-branch`), from the SCM summary and branch reads the start already uses.
@@ -1339,7 +1342,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // folder (a global start, a Hunt's selector) asks for it first, above what it reviews, as the phone does (U8 R9 B2).
     const machineInFooter = sheetHosted && !phoneSheet && contextualComposer.admissible.folder === 'fixed';
     const footerStartDisabled = unavailable || !editable || !mountedComposerRef;
-    const footerMachine = machineInFooter ? <ContextualStartWhere model={contextualComposer} presentation="chip" /> : null;
+    const footerWhereModel = React.useMemo(() => ({ where: contextualComposer.where, admissible: contextualComposer.admissible,
+        source: { enabled: contextualSource.enabled, busy: contextualSource.busy } }),
+    [contextualComposer.where, contextualComposer.admissible, contextualSource.enabled, contextualSource.busy]);
+    const footerMachine = React.useMemo(() => machineInFooter
+        ? <ContextualStartWhere model={footerWhereModel} presentation="chip" /> : null, [machineInFooter, footerWhereModel]);
     React.useLayoutEffect(() => {
         if (!sheetFooterChange || !sheetCancel) return;
         sheetFooterChange(<ModalCardFooterActions lead={footerMachine}
@@ -1352,7 +1359,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 title={selectingReviewInput ? t('newSession.recipeComposerSubmit') : t('runPage.launcher.start.review', { count: 1 })}
                 disabled={footerStartDisabled} loading={phase === 'starting'} onPress={startFromFooter} />
         </ModalCardFooterActions>);
-    });
+    }, [sheetFooterChange, sheetCancel, footerMachine, phoneSheet, selectingReviewInput, editable,
+        saveMountedReviewAsWorkflow, footerStartDisabled, phase, startFromFooter]);
     React.useEffect(() => () => sheetFooterChange?.(null), [sheetFooterChange]);
 
     const startQuestion = <View style={sheetHosted ? undefined : styles.composerHang}><SessionParticipantComposer

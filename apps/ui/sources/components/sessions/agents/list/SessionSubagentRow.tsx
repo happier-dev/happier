@@ -8,7 +8,7 @@ import { SessionAgentActivitySummary } from '@/components/sessions/agents/presen
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import type { SessionAgentActivityRow } from '@/components/sessions/agents/presentation/sessionAgentActivityRows';
 import { ContextMenu } from '@/components/ui/forms/dropdown/ContextMenu';
-import { useWorkTheme } from '@/components/work/map/WorkMapView';
+import { useWorkTheme } from '@/components/work/workTheme';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';

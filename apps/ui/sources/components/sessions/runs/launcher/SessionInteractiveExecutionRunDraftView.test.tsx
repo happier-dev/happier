@@ -1313,8 +1313,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
 
     it('A2: retains comparison-bound placement on a detached Start', async () => {
         let footer: React.ReactNode = null;
+        const onFooterChange = vi.fn((next: React.ReactNode) => { footer = next; });
         await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/captured-folder' }, intent: 'review',
-            sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            sheet: { onFooterChange, onCancel: vi.fn() },
             comparisonReview: { cwd: '/captured-folder', comparison: { kind: 'workingTree' }, comparisonId: 'captured-a2',
                 scopeLabel: 'Pending changes', defaultWalkthrough: false, preselectedEngineIds: ['claude'] } });
         await waitFor(() => expect(screen.findByTestId('contextual-start-who')).not.toBeNull());
@@ -1328,6 +1329,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: '/captured-folder' });
         expect(screen.findAllByType(MachineSelector)).toHaveLength(0);
         expect(emittedStarts).toEqual([]);
+        const publications = onFooterChange.mock.calls.length;
+        await act(async () => screen.changeTextByTestId('review-start-step:0:focus', 'Review only this changed focus'));
+        expect(onFooterChange).toHaveBeenCalledTimes(publications);
         await footerScreen.unmount();
     });
 

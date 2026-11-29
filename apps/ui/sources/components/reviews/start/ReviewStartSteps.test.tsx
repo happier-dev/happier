@@ -58,6 +58,7 @@ function Harness(
     initial: readonly ReviewStepV1[];
     transcriptAvailable?: boolean;
     onSteps?: (steps: readonly ReviewStepV1[]) => void;
+    onWhoDemandChange?: (demanded: boolean) => void;
   }>,
 ) {
   const [steps, setSteps] = React.useState<readonly ReviewStepV1[]>(
@@ -66,6 +67,7 @@ function Harness(
   return (
     <ReviewStartSteps
       steps={steps}
+      onWhoDemandChange={props.onWhoDemandChange}
       onStepsChange={(next) => {
         setSteps(next);
         props.onSteps?.(next);
@@ -105,8 +107,10 @@ describe('ReviewStartSteps', () => {
   });
 
   it("opens a folded step without folding its peers, and says a folded step's warning", async () => {
+    const demand = vi.fn();
     const screen = await renderScreen(
       <Harness
+        onWhoDemandChange={demand}
         initial={[
           { ...TWO_STEPS[1]!, kind: 'review' },
           { ...TWO_STEPS[0]!, kind: 'verify' },
@@ -121,6 +125,11 @@ describe('ReviewStartSteps', () => {
     // The body folds away over the disclosure's motion; the header says the state at once.
     expect(screen.findByTestId('review-start-step:0:header')?.props.accessibilityState).toEqual({ expanded: false });
     expect(screen.findByTestId('review-start-step:1:header')?.props.accessibilityState).toEqual({ expanded: true });
+    expect(demand.mock.calls.map(([value]) => value)).toEqual([true]);
+    await screen.pressByTestIdAsync('review-start-step:1:header');
+    expect(demand.mock.calls.map(([value]) => value)).toEqual([true, false]);
+    await screen.pressByTestIdAsync('review-start-step:0:header');
+    expect(demand.mock.calls.map(([value]) => value)).toEqual([true, false, true]);
     await screen.unmount();
   });
 

@@ -45,7 +45,7 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { HappierSurfaceStateFit, HappierWorkDisclosureLine, HAPPIER_WORK_PANE_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
-import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';

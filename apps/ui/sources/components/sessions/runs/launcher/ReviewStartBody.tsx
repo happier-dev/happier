@@ -1,13 +1,15 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { ReviewStartSteps } from '@/components/reviews/start/ReviewStartSteps';
+import { ReviewStartSteps, type ReviewStartStepsProps } from '@/components/reviews/start/ReviewStartSteps';
 import { ReviewStartOptions, type ReviewStartOptionsProps } from '@/components/reviews/start/ReviewStartOptions';
 import { ReviewStartSubject } from '@/components/reviews/start/ReviewStartSubject';
-import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource, type ContextualStartSource } from '@/components/sessions/authoring/ContextualStartComposer';
+import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSourceFromDiscovery, type ContextualStartSource } from '@/components/sessions/authoring/ContextualStartComposer';
+import { useExecutableParticipantDiscovery, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { ReviewChangeTypeSchema, reviewReviewerIdForSelectionV1, type ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
 import { ScmComparisonSourceSchema } from '@happier-dev/protocol/scm/comparison';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { ReviewPersonRequirementControl } from '@/components/reviews/ReviewPersonRequirementControl';
 import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
@@ -62,12 +64,57 @@ function readReviewBaseBranch(input: Record<string, unknown>): string | null {
     return typeof branch === 'string' ? branch : '';
 }
 
+type ParticipantDiscoverySnapshot = Readonly<{ owner: ServerAccountScopeLifetime; value: ExecutableParticipantDiscovery }>;
+
+/** Only this leaf subscribes to the Home corpus; publishing it leaves the authored steps mounted. */
+const ReviewParticipantDiscovery = React.memo(function ReviewParticipantDiscovery(props: Readonly<{
+    accountLifetime: ServerAccountScopeLifetime;
+    enabled: boolean;
+    onChange: (snapshot: ParticipantDiscoverySnapshot) => void;
+}>) {
+    const [readinessSessionId, onReadinessSessionChange] = React.useState<string | null>(null);
+    const value = useExecutableParticipantDiscovery({ accountLifetime: props.accountLifetime, enabled: props.enabled,
+        readinessSessionId, onReadinessSessionChange });
+    const { accountLifetime, onChange } = props;
+    React.useLayoutEffect(() => { onChange({ owner: readServerAccountScopeOwnerLifetime(accountLifetime), value }); },
+        [accountLifetime, onChange, value]);
+    return null;
+});
+
 /** Bind the visual owner's steps to the retained Run draft and its existing Who source. */
 export function ReviewStartBody(props: Props) {
-    const steps = readReviewLauncherSteps(props.input);
-    const selections = React.useMemo(() => steps.flatMap(step => step.reviewers), [steps]);
+    const steps = React.useMemo(() => readReviewLauncherSteps(props.input), [props.input.steps, props.input.reviewers]);
+    const previousGroups = React.useRef<readonly (typeof steps[number]['reviewers'])[] | undefined>(undefined);
+    const reviewerGroups = retainShallow(previousGroups.current, steps.map(step => step.reviewers));
+    React.useLayoutEffect(() => { previousGroups.current = reviewerGroups; }, [reviewerGroups]);
+    const selections = React.useMemo(() => reviewerGroups.flat(), [reviewerGroups]);
     const labels = useExecutableParticipantLabels(selections, props.source.where?.accountLifetime?.scope.serverId ?? null);
-    const update = (next: typeof steps) => props.onChange(previous => ({ ...previous, steps: next, reviewers: next[0]?.reviewers ?? [] }));
+    const { onChange } = props;
+    const update = React.useCallback((next: typeof steps) => onChange(previous => ({ ...previous, steps: next, reviewers: next[0]?.reviewers ?? [] })), [onChange]);
+    const [whoDemanded, setWhoDemanded] = React.useState(true);
+    const [participantSnapshot, setParticipantSnapshot] = React.useState<ParticipantDiscoverySnapshot | null>(null);
+    const accountLifetime = props.source.where?.accountLifetime;
+    const participantDiscovery = accountLifetime && participantSnapshot?.owner === readServerAccountScopeOwnerLifetime(accountLifetime)
+        ? participantSnapshot.value : null;
+    const { steps: _steps, reviewers: _reviewers, ...sharedFields } = props.input;
+    const previousInput = React.useRef<Record<string, unknown> | undefined>(undefined);
+    const sharedInput = retainShallow(previousInput.current, sharedFields);
+    React.useLayoutEffect(() => { previousInput.current = sharedInput; }, [sharedInput]);
+    const whoProps = React.useMemo<Props>(() => ({ input: sharedInput, onChange, source: props.source, choices: props.choices,
+        inheritedModel: props.inheritedModel, disabled: props.disabled, details: props.details, whoAccessory: props.whoAccessory,
+        consumerSessionId: props.consumerSessionId, stepControls: props.stepControls,
+        transcriptAvailable: props.transcriptAvailable, walkthrough: props.walkthrough }),
+    [sharedInput, onChange, props.source, props.choices, props.inheritedModel, props.disabled, props.details, props.whoAccessory,
+        props.consumerSessionId, props.stepControls, props.transcriptAvailable, props.walkthrough]);
+    const renderWho = React.useCallback<ReviewStartStepsProps['renderWho']>((stepIndex, step) => <StepWho {...whoProps}
+        stepIndex={stepIndex} step={step} participantDiscovery={participantDiscovery} />, [whoProps, participantDiscovery]);
+    const labelsByReviewer = React.useMemo(() => new Map(selections.map((reviewer, index) => [reviewer, labels[index]])), [selections, labels]);
+    const presentReviewer = React.useCallback<ReviewStartStepsProps['presentReviewer']>(reviewer => {
+        const choice = reviewer.kind === 'engine' ? props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId) : null;
+        return { name: choice?.title ?? labelsByReviewer.get(reviewer) ?? (reviewer.kind === 'engine' ? reviewer.engineId : t('session.collaboration.discussion.controls.whoFilterPeople')),
+            mark: choice ? <ExecutionRunAgentMark agentId={choice.agentId} size={16} /> : null,
+            warning: choice?.unavailableReason };
+    }, [props.choices, labelsByReviewer]);
     const costs: ReviewStartOptionsProps['costs'] = steps.flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
         if (reviewer.kind !== 'engine') return [];
         const choice = props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId);
@@ -89,6 +136,8 @@ export function ReviewStartBody(props: Props) {
     const subjectValue = staged ? 'committed' as const : branch && baseBranch !== null ? 'branch' as const
         : changeType.success ? changeType.data : props.subject?.options[0];
     return <View>
+        {accountLifetime ? <ReviewParticipantDiscovery accountLifetime={accountLifetime}
+            enabled={props.source.enabled && whoDemanded} onChange={setParticipantSnapshot} /> : null}
         {props.subject && props.subject.options.length > 0 && subjectValue ? <ReviewStartSubject options={props.subject.options}
             branch={branch ? { head: branch.head } : null}
             value={subjectValue} detail={props.subject.detail}
@@ -104,16 +153,9 @@ export function ReviewStartBody(props: Props) {
             {branch && baseBranch !== null ? branch.renderBase(baseBranch || null,
                 next => props.onChange(previous => ({ ...previous, base: { kind: 'branch', baseBranch: next } }))) : null}
         </ReviewStartSubject> : null}
-        <ReviewStartSteps steps={steps} onStepsChange={update} disabled={props.disabled}
+        <ReviewStartSteps steps={steps} onStepsChange={update} disabled={props.disabled} onWhoDemandChange={setWhoDemanded}
             transcriptAvailable={props.transcriptAvailable}
-            presentReviewer={(reviewer, index, stepIndex) => {
-                const offset = steps.slice(0, stepIndex).reduce((total, step) => total + step.reviewers.length, 0);
-                const choice = reviewer.kind === 'engine' ? props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId) : null;
-                return { name: choice?.title ?? labels[offset + index] ?? (reviewer.kind === 'engine' ? reviewer.engineId : t('session.collaboration.discussion.controls.whoFilterPeople')),
-                    mark: choice ? <ExecutionRunAgentMark agentId={choice.agentId} size={16} /> : null,
-                    warning: choice?.unavailableReason };
-            }}
-            renderWho={stepIndex => <StepWho {...props} stepIndex={stepIndex} steps={steps} onStepsChange={update} />} />
+            presentReviewer={presentReviewer} renderWho={renderWho} />
         {props.children}
         <ReviewStartOptions then={props.input.then === 'fix' ? 'fix' : 'report'}
             onThenChange={then => props.onChange(previous => ({ ...previous, then }))}
@@ -124,9 +166,9 @@ export function ReviewStartBody(props: Props) {
     </View>;
 }
 
-function StepWho(props: Props & Readonly<{ stepIndex: number; steps: ReturnType<typeof readReviewLauncherSteps>;
-    onStepsChange: (steps: ReturnType<typeof readReviewLauncherSteps>) => void }>) {
-    const step = props.steps[props.stepIndex]!;
+function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<typeof readReviewLauncherSteps>[number];
+    participantDiscovery: ExecutableParticipantDiscovery | null }>) {
+    const step = props.step;
     const enginePositions = new Map<string, number[]>();
     for (const [index, reviewer] of step.reviewers.entries()) {
         if (reviewer.kind !== 'engine') continue;
@@ -134,8 +176,8 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; steps: ReturnType<
         positions.push(index);
         enginePositions.set(reviewer.engineId, positions);
     }
-    const changeReviewers = (reviewers: typeof step.reviewers) => props.onStepsChange(props.steps.map((current, index) =>
-        index === props.stepIndex ? { ...current, reviewers } : current));
+    const changeReviewers = (reviewers: typeof step.reviewers) => props.onChange(previous =>
+        updateReviewLauncherStepInput(previous, props.stepIndex, current => ({ ...current, reviewers })));
     const source: ContextualStartSource = { ...props.source, where: null,
         selectedIds: new Set(props.choices.flatMap(choice => {
             const positions = enginePositions.get(choice.reviewEngineId ?? choice.backendId) ?? [];
@@ -167,7 +209,6 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; steps: ReturnType<
             }),
         } })),
     };
-    const model = useContextualStartComposer(source, ADMISSIBLE);
     const { steps: _steps, ...shared } = props.input;
     const input = { ...shared, reviewers: step.reviewers };
     const setInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>> = update =>
@@ -175,10 +216,16 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; steps: ReturnType<
     const controls = props.stepControls?.(input, setInput, props.stepIndex) ?? { details: props.stepIndex === 0 ? props.details : undefined,
         whoAccessory: props.stepIndex === 0 ? props.whoAccessory : undefined };
     const accountLifetime = props.source.where?.accountLifetime;
-    return accountLifetime ? <ParticipantStepWho {...props} accountLifetime={accountLifetime} source={source}
-        input={input} onChange={next => setInput(next)} controls={controls} />
-        : <ContextualStartComposerBody model={model} presentationKey={`review-step:${props.stepIndex}`}
-            whoLabel={t('reviewWalkthrough.start.whoReviews')} {...controls} />;
+    return accountLifetime && props.participantDiscovery ? <ParticipantStepWho {...props} accountLifetime={accountLifetime} source={source}
+        participantDiscovery={props.participantDiscovery} input={input} onChange={setInput} controls={controls} />
+        : <EngineStepWho source={source} stepIndex={props.stepIndex} controls={controls} />;
+}
+
+function EngineStepWho(props: Readonly<{ source: ContextualStartSource; stepIndex: number;
+    controls: Pick<React.ComponentProps<typeof ContextualStartComposerBody>, 'details' | 'whoAccessory'> }>) {
+    const model = useContextualStartComposer(props.source, ADMISSIBLE);
+    return <ContextualStartComposerBody model={model} presentationKey={`review-step:${props.stepIndex}`}
+        whoLabel={t('reviewWalkthrough.start.whoReviews')} {...props.controls} />;
 }
 
 const NO_PROJECT_CHANGE = () => undefined;
@@ -186,6 +233,7 @@ const NO_PROJECT_CHANGE = () => undefined;
 /** Each visible step consumes the same exact-Home participant and recipe owner as second opinions. */
 function ParticipantStepWho(props: Props & Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
+    participantDiscovery: ExecutableParticipantDiscovery;
     stepIndex: number;
     controls: Pick<React.ComponentProps<typeof ContextualStartComposerBody>, 'details' | 'whoAccessory'>;
 }>) {
@@ -220,14 +268,14 @@ function ParticipantStepWho(props: Props & Readonly<{
                 : [...reviewers, { kind: 'person', principal, required: false }]);
         },
     };
-    const participantSource = useContextualStartParticipantSource({ accountLifetime: props.accountLifetime,
+    const participantSource = useContextualStartParticipantSourceFromDiscovery({ accountLifetime: props.accountLifetime,
         enabled: props.source.enabled, busy: props.disabled, selected, onChoose, people,
         requireWorkspaceWriteDenial: true,
         onReplace: (previous, next) => replace(reviewers.map(reviewer => reviewer === previous ? next : reviewer)),
         consumerSessionId: props.consumerSessionId,
         question: '', onQuestionChange: NO_PROJECT_CHANGE, showWhere: false, onProject: NO_PROJECT_CHANGE,
         sessionsContext: t('session.collaboration.discussion.secondOpinion.yourSession'),
-    });
+    }, props.participantDiscovery);
     // A Review step asks for Focus, not a question: the shared participant source's question field stays out.
     const { question: _question, ...participantFields } = participantSource;
     const source: ContextualStartSource = { ...participantFields,

@@ -65,9 +65,10 @@ const FindingRow = React.memo(function FindingRow(props: Readonly<{
   renderRow: (rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => React.ReactNode;
 }>) {
   const selection = useListMultiSelectionRow(props.rowId);
-  return <View style={styles.rows}>{props.renderRow(props.rowId, props.divided,
-    selection.isSelectionMode ? { selected: selection.isSelected, onToggle: selection.toggle,
-      ...(props.disabled ? { disabled: true } : {}) } : undefined)}</View>;
+  const rowSelection = React.useMemo(() => selection.isSelectionMode
+    ? { selected: selection.isSelected, onToggle: selection.toggle, disabled: props.disabled }
+    : undefined, [selection.isSelectionMode, selection.isSelected, selection.toggle, props.disabled]);
+  return <View style={styles.rows}>{props.renderRow(props.rowId, props.divided, rowSelection)}</View>;
 });
 
 /**
@@ -84,7 +85,7 @@ export function ReviewFindingsList(
      * Bulk selection (lab `detail-bulk`): at rest each row shows its status glyph only and the filter line carries
      * "Select"; in selection mode each row's check replaces its glyph. The shared store owns the mode and the host's bar ends it.
      */
-    selection?: Readonly<{ store: ListMultiSelectionStore; disabled?: boolean }>;
+    selection?: Readonly<{ store: ListMultiSelectionStore; disabled?: boolean; pending?: Readonly<Record<string, unknown>> }>;
     /** Above the groups: the reviewers' open questions (structured answer cards). */
     before?: React.ReactNode;
     /** Below the groups: what the reviewers took as given, and anything not shown. */
@@ -153,13 +154,22 @@ export function ReviewFindingsList(
   const precisePointer = useHappierPrecisePrimaryPointer(Platform.OS);
   const selecting = React.useSyncExternalStore(selection?.store.subscribe ?? subscribeInert,
     selection ? () => selection.store.getSnapshot().isSelectionMode : readNoSelection, readNoSelection);
+  const readBusy = React.useCallback(() => selection
+    ? [...selection.store.getSnapshot().selectedKeys].some(key => selection.pending?.[key] !== undefined) : false,
+  [selection?.store, selection?.pending]);
+  const busy = React.useSyncExternalStore(selection?.store.subscribe ?? subscribeInert, readBusy, readNoSelection);
+  const disabled = selection?.disabled === true || busy;
   const eligibleKeys = React.useMemo(() => props.rows.map(findingRowKey), [props.rows]);
+  const selectionStore = selection?.store;
+  const listSelection = React.useMemo(() => selectionStore ? {
+    multiple: { store: selectionStore, retainedSelectionKeys: eligibleKeys }, isItemDisabled: () => disabled,
+  } : undefined, [selectionStore, eligibleKeys, disabled]);
   const sections = React.useMemo(() => groups.map(([severity, rows]) => ({
     key: severity, title: reviewSeverityLabel(severity), data: rows,
   })), [groups]);
   const renderItem = React.useCallback((row: ReviewFindingsListRow, index: number) =>
-    <FindingRow rowId={row.rowId} divided={index > 0} renderRow={props.renderRow} disabled={selection?.disabled} />,
-  [props.renderRow, selection?.disabled]);
+    <FindingRow rowId={row.rowId} divided={index > 0} renderRow={props.renderRow} disabled={disabled} />,
+  [props.renderRow, disabled]);
   // No findings is the page glance's sentence ("Nothing to fix"); the list says it once there, not twice.
   if (props.rows.length === 0) return null;
   return (
@@ -190,8 +200,7 @@ export function ReviewFindingsList(
       <CorePluginUiPresentationScope>
       <List sections={sections} keyForItem={findingRowKey} pageLayout={FINDING_PAGE_LAYOUT}
         accessibilityLabel={t('runPage.review.findings')} accessibilityPattern="grid" density="flush"
-        selection={selection ? { multiple: { store: selection.store, retainedSelectionKeys: eligibleKeys },
-          isItemDisabled: () => selection.disabled === true } : undefined}
+        selection={listSelection}
         renderItem={renderItem} />
       </CorePluginUiPresentationScope>
       {props.after ?? null}

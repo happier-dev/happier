@@ -19,6 +19,44 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 
 afterEach(standardCleanup);
 
+it('reads retained run findings once for follow-up when durable roots already own the list', async () => {
+    let findingReads = 0;
+    const member: ReviewFindingsMember = { runId: 'retained', backendId: 'codex', reviewerLabel: 'Codex',
+        get findings() { findingReads++; return []; }, commentByFindingId: new Map(), originalByFindingId: {},
+        threadsByFindingId: {}, sessionId: null, followUp: { available: true }, threadRefsByFindingId: {}, questions: [], assumptions: [] };
+    const root = buildReviewCommentFixture({ id: 'durable', reviewId: 'durable-review', findingIdentity: '1'.repeat(64),
+        finding: { id: 'durable', title: 'Durable finding', summary: 'Saved', severity: 'high', category: 'correctness' } });
+    const members = [member];
+    const record = { round: { reviewId: 'durable-review', roundOrdinal: 1, state: 'completed' as const, reviewerIds: [] }, comments: [root] };
+    const hook = await renderHook(() => useReviewFindingsModel({ members, record,
+        reviewerCount: 1, scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: false,
+        pending: {}, onDecideComment: async () => false }));
+    try {
+        expect(hook.getCurrent().rows.map(row => row.rowId)).toEqual(['durable']);
+        expect(findingReads).toBe(1);
+    } finally { await hook.unmount(); }
+});
+
+it('changes only the pending finding projection while retaining the other rows and their fields', async () => {
+    const comments = ['first', 'second'].map((id, index) => buildReviewCommentFixture({ id, reviewId: 'pending-review',
+        findingIdentity: String(index + 1).repeat(64),
+        finding: { id, title: id, summary: id, severity: 'high', category: 'correctness' } }));
+    const record = { round: { reviewId: 'pending-review', roundOrdinal: 1, state: 'completed' as const, reviewerIds: [] }, comments };
+    const members: readonly ReviewFindingsMember[] = [];
+    const onDecideComment = async () => true;
+    const hook = await renderHook(({ pending }: { pending: Readonly<Record<string, ReviewTriageStatus>> }) =>
+        useReviewFindingsModel({ members, record, reviewerCount: 0, scope: null, accountLifetime: null, serverId: null,
+            sessionId: null, canAct: true, pending, onDecideComment }), { initialProps: { pending: {} } });
+    try {
+        const previous = hook.getCurrent().rows;
+        await hook.rerender({ pending: { first: 'accept' } });
+        const current = hook.getCurrent().rows;
+        expect(current.find(row => row.rowId === 'first')?.decision).toBe('accept');
+        expect(current.find(row => row.rowId === 'second')).toBe(previous.find(row => row.rowId === 'second'));
+        expect(current.find(row => row.rowId === 'first')?.reviewers).toBe(previous.find(row => row.rowId === 'first')?.reviewers);
+    } finally { await hook.unmount(); }
+});
+
 it('sends selected durable root identities to one bulk writer and refuses View writes', async () => {
     const root = buildReviewCommentFixture({ id: 'selected-root', reviewId: 'bulk-review', findingIdentity: '1'.repeat(64),
         finding: { id: 'engine-local', title: 'Selected finding', summary: 'Selected', severity: 'high', category: 'correctness' } });

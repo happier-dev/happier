@@ -33,16 +33,19 @@ async function renderReview(
     state: 'completed' | 'partial';
     comments: readonly ReviewCommentV1[];
     requestedBy?: ActionActorV1;
+    onPrincipalResolve?: (body: unknown) => void;
     metadataResponse?: () => Response;
   }>,
 ) {
   fixture = await createSessionFilesViewFixture({
     serverUrl: `https://${params.reviewId}.test`,
-    request: async (url) => {
-      if (new URL(String(url)).pathname === '/v1/session-access/principals/resolve')
+    request: async (url, init) => {
+      if (new URL(String(url)).pathname === '/v1/session-access/principals/resolve') {
+        params.onPrincipalResolve?.(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
         return Response.json({ v: 1, principals: [{ kind: 'account',
           accountId: 'd71dfd69-e2d9-4f92-8453-d4fd74f8f2b1', name: 'QA TH B',
           firstName: null, lastName: null, username: 'qa-th-b-1025', avatarUrl: null }] });
+      }
       if (new URL(String(url)).pathname === '/v1/reviews/get' && params.metadataResponse)
         return params.metadataResponse();
       if (new URL(String(url)).pathname === '/v1/reviews/comments')
@@ -101,20 +104,28 @@ async function renderReview(
 }
 
 it('names the admitted requester on a Review whose Machine belongs to another person', async () => {
+  const principalReads: unknown[] = [];
   const screen = await renderReview({ reviewId: 'shared-machine-requester', state: 'completed', comments: [],
+    onPrincipalResolve: body => { principalReads.push(body); },
     requestedBy: { actorKind: 'person', accountId: 'd71dfd69-e2d9-4f92-8453-d4fd74f8f2b1' } });
   try {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Requested by QA TH B'));
     expect(screen.getTextContent()).not.toContain('Requested by alice');
+    expect(principalReads).toEqual([{ v: 1, subjects: [{ kind: 'account', accountId: 'd71dfd69-e2d9-4f92-8453-d4fd74f8f2b1' }] }]);
   } finally { await screen.unmount(); }
 });
 
 it('omits the requester byline on the viewer\'s own Review instead of "Requested by Your account"', async () => {
+  const principalReads: unknown[] = [];
   const screen = await renderReview({ reviewId: 'own-review', state: 'completed', comments: [],
+    onPrincipalResolve: body => { principalReads.push(body); },
     requestedBy: { actorKind: 'person', accountId: 'alice' } });
   try {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Round 1'));
     expect(screen.getTextContent()).not.toContain('Requested by');
+    const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
+    await vi.waitFor(() => expect(getReviewDetailSnapshot(reviewDetailKey({ serverId: fixture!.scope.serverId, accountId: 'alice' }, 'own-review')).status).toBe('error'));
+    expect(principalReads).toEqual([]);
   } finally { await screen.unmount(); }
 });
 

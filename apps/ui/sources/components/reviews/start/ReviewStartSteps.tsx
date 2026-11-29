@@ -45,7 +45,9 @@ export type ReviewStartStepsProps = Readonly<{
     stepIndex: number,
   ) => ReviewStartReviewerPresentation;
   /** The host's shared Who list (ContextualStartComposerBody) bound to this step's reviewers. */
-  renderWho: (stepIndex: number) => React.ReactNode;
+  renderWho: (stepIndex: number, step: ReviewStepV1) => React.ReactNode;
+  /** The expansion owner reports whether any Who picker currently consumes discovery. */
+  onWhoDemandChange?: (demanded: boolean) => void;
   /** The subject is a Session, so the step's reviewers may read its transcript as ordinary input. */
   transcriptAvailable: boolean;
   disabled?: boolean;
@@ -102,6 +104,9 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
     React.useState<ReadonlySet<number>>(NO_STEP_INDEXES);
   const latest = React.useRef(steps);
   latest.current = steps;
+  const { onWhoDemandChange } = props;
+  const whoDemanded = open.size > 0;
+  React.useLayoutEffect(() => { onWhoDemandChange?.(whoDemanded); }, [onWhoDemandChange, whoDemanded]);
 
   const toggle = React.useCallback(
     (index: number, expanded: boolean) =>
@@ -413,7 +418,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       bodyStyle={styles.body}
     >
       {/* The Who list's menu rows hang their own inset onto the sheet's edge; they are not body-edge rows. */}
-      <HappierBodyEdgeContext.Provider value={false}>{props.renderWho(index)}</HappierBodyEdgeContext.Provider>
+      <HappierBodyEdgeContext.Provider value={false}>{props.renderWho(index, step)}</HappierBodyEdgeContext.Provider>
       <View style={styles.field}>
         <ReviewLabel>
           {t('reviewWalkthrough.start.focus')}

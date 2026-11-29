@@ -22,6 +22,19 @@ export type ReviewCommentsListProps = Readonly<{
 
 type CommentRow = Readonly<{ comment: ReviewCommentV1; isReply: boolean; isThreadEnd: boolean }>;
 
+const ReviewCommentListRow = React.memo(function ReviewCommentListRow(props: CommentRow
+    & Pick<ReviewCommentsListProps, 'serverId' | 'labels' | 'cardActions' | 'onReply'>
+    & Readonly<{ expanded: boolean; setExpanded: (commentId: string, expanded: boolean) => void }>) {
+    const { comment, setExpanded } = props;
+    const onExpandedChange = React.useCallback((expanded: boolean) => setExpanded(comment.id, expanded), [comment.id, setExpanded]);
+    return <ReviewCommentThreadRow comment={comment} isReply={props.isReply} isThreadEnd={props.isThreadEnd}
+        serverId={props.serverId} expanded={props.expanded} onExpandedChange={onExpandedChange}
+        labels={props.labels} cardActions={props.cardActions} onReply={props.onReply}
+        testID={`review-comment-row-${comment.id}`} />;
+});
+
+const commentRowKey = (row: CommentRow) => row.comment.id;
+
 function groupCommentRows(comments: readonly ReviewCommentV1[]): readonly CommentRow[] {
     const byThreadId = new Map<string, ReviewCommentV1[]>();
     for (const comment of comments) {
@@ -55,6 +68,7 @@ export function ReviewCommentsList(props: ReviewCommentsListProps) {
         });
     }, []);
     const rows = React.useMemo(() => groupCommentRows(props.comments), [props.comments]);
+    // The recycler revisits visible cells; each memoized row receives only its own expanded bit.
     const rowInputs = React.useMemo(() => ({
         serverId: props.serverId,
         labels: props.labels,
@@ -62,28 +76,22 @@ export function ReviewCommentsList(props: ReviewCommentsListProps) {
         onReply: props.onReply,
         expandedCommentIds,
     }), [props.serverId, props.labels, props.cardActions, props.onReply, expandedCommentIds]);
+    const renderItem = React.useCallback(({ item }: Readonly<{ item: CommentRow }>) => (
+        <ReviewCommentListRow {...item} serverId={rowInputs.serverId}
+            expanded={rowInputs.expandedCommentIds.has(item.comment.id)} setExpanded={setCommentExpanded}
+            labels={rowInputs.labels} cardActions={rowInputs.cardActions} onReply={rowInputs.onReply} />
+    ), [rowInputs, setCommentExpanded]);
     return (
         <VirtualizedList
             testID={props.testID}
             style={styles.list}
             data={rows}
             extraData={rowInputs}
-            keyExtractor={(row) => row.comment.id}
+            keyExtractor={commentRowKey}
             keyboardShouldPersistTaps="handled"
             ListEmptyComponent={<SurfaceStateCard size="line" kind="empty" title={props.labels.empty} />}
             ListFooterComponent={props.listFooter}
-            renderItem={({ item }) => (
-                <ReviewCommentThreadRow
-                    {...item}
-                    serverId={props.serverId}
-                    expanded={expandedCommentIds.has(item.comment.id)}
-                    onExpandedChange={(expanded) => setCommentExpanded(item.comment.id, expanded)}
-                    labels={props.labels}
-                    cardActions={props.cardActions}
-                    onReply={props.onReply}
-                    testID={`review-comment-row-${item.comment.id}`}
-                />
-            )}
+            renderItem={renderItem}
         />
     );
 }

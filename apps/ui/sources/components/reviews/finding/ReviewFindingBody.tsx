@@ -24,7 +24,7 @@ import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedLi
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { useWorkTheme } from '@/components/work/map/WorkMapView';
+import { useWorkTheme } from '@/components/work/workTheme';
 import { Typography } from '@/constants/Typography';
 import type { ReviewHistorySnapshot } from '@/sync/store/domains/reviews/history';
 import { useArtifact } from '@/sync/store/hooks';

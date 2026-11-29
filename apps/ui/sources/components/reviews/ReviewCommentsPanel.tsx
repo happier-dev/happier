@@ -42,15 +42,18 @@ export type ReviewCommentsPanelProps = Readonly<{
     testID?: string;
 }>;
 
-export function ReviewCommentsPanel(props: ReviewCommentsPanelProps) {
+export const ReviewCommentsPanel = React.memo(function ReviewCommentsPanel(props: ReviewCommentsPanelProps) {
     const stateOptions = props.stateOptions ?? ReviewCommentStateV1Schema.options;
-    const eligibleIds = (toState: ReviewCommentStateV1) => props.comments
-        .filter((comment) => !comment.flags.redacted && !comment.tombstone
-            && !(comment.reviewId && comment.finding)
-            && reviewCommentTransitionAllowedV1(comment.state, toState))
-        .map((comment) => comment.id);
-    const resolvableIds = eligibleIds('resolved');
-    const dismissibleIds = eligibleIds('dismissed');
+    const { resolvableIds, dismissibleIds } = React.useMemo(() => {
+        const resolvableIds: string[] = [];
+        const dismissibleIds: string[] = [];
+        for (const comment of props.comments) {
+            if (comment.flags.redacted || comment.tombstone || (comment.reviewId && comment.finding)) continue;
+            if (reviewCommentTransitionAllowedV1(comment.state, 'resolved')) resolvableIds.push(comment.id);
+            if (reviewCommentTransitionAllowedV1(comment.state, 'dismissed')) dismissibleIds.push(comment.id);
+        }
+        return { resolvableIds, dismissibleIds };
+    }, [props.comments]);
     const canBulkTransition = props.onBulkTransition && (resolvableIds.length > 0 || dismissibleIds.length > 0);
     return (
         <View testID={props.testID} style={styles.panel}>
@@ -104,7 +107,7 @@ export function ReviewCommentsPanel(props: ReviewCommentsPanelProps) {
             />
         </View>
     );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
     panel: { gap: theme.space.s8, flex: 1, minHeight: 0 },

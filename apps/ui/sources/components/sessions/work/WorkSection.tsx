@@ -22,7 +22,7 @@ import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosit
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
-import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';

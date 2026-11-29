@@ -164,12 +164,13 @@ async function renderReview(
   viewedLease.setActive(true);
   await viewedLease.source.refresh();
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
   return await fixture.render(
-    <ReviewDetailHost
+    <PluginSurfaceFocusEligibilityProvider active currentUiContextActive><ReviewDetailHost
       artifact={reviewArtifact(fixture.scope.serverId)}
       bodyState="ready"
       onRetry={() => {}}
-    />,
+    /></PluginSurfaceFocusEligibilityProvider>,
   );
 }
 
@@ -181,6 +182,7 @@ it("hides viewed files through the Review's Hide viewed and says what it hid unt
   const { WorkspaceScmReviewBody } =
     await import('@/components/projects/scm/WorkspaceScmReviewBody');
   const { ScmComparisonHeaderToggle } = await import('@/components/sessions/files/comparison/ScmComparisonBar');
+  const { ScmFileViewedFact } = await import('@/components/sessions/files/comparison/ScmFileViewedMark');
   const hideViewedValue = () => screen.findAllByType(ScmComparisonHeaderToggle)
     .find((toggle) => toggle.props.testID === 'review-changes:hide-viewed')?.props.value;
   const listed = () =>
@@ -203,6 +205,7 @@ it("hides viewed files through the Review's Hide viewed and says what it hid unt
     await vi.waitFor(() =>
       expect(screen.findByTestId('scm-file-viewed-fact'), states()).not.toBeNull(),
     { timeout: 10_000 });
+    await vi.waitFor(() => expect(screen.findAllByType(ScmFileViewedFact)[0]?.props.source).toBe(viewedLease?.source));
     expect(
       hideViewedValue(),
     ).toBe(false);
@@ -211,6 +214,11 @@ it("hides viewed files through the Review's Hide viewed and says what it hid unt
     expect(
       hideViewedValue(),
     ).toBe(true);
+    await screen.pressByTestIdAsync('review-detail:tab:findings');
+    await screen.pressByTestIdAsync('review-detail:tab:changes');
+    await vi.waitFor(() => expect(screen.findAllByType(WorkspaceScmReviewBody)).toHaveLength(1));
+    expect(hideViewedValue()).toBe(true);
+    expect(listed()).toEqual([PATHS[0]]);
     expect(
       screen.findAllByTestId('scm-review-viewed-hidden').length,
     ).toBeGreaterThan(0);

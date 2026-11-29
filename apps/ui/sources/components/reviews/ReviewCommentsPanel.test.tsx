@@ -54,6 +54,26 @@ function comment(overrides: Partial<ReviewCommentV1> = {}): ReviewCommentV1 {
 const labels = { ...reviewCommentLabelsFixture, filtersTitle: 'Filters' };
 
 describe('review comments panel components', () => {
+    it('does not revisit unchanged comments when bulk feedback changes', async () => {
+        let visits = 0;
+        const comments = ['first', 'second', 'third'].map(id => {
+            const value = comment({ id });
+            const flags = value.flags;
+            Object.defineProperty(value, 'flags', { get: () => { visits += 1; return flags; } });
+            return value;
+        });
+        const onBulkTransition = vi.fn();
+        const screen = await renderScreen(<ReviewCommentsPanel comments={comments} labels={labels}
+            onBulkTransition={onBulkTransition} testID="comments" />);
+        visits = 0;
+        await screen.update(<ReviewCommentsPanel comments={comments} labels={labels}
+            onBulkTransition={onBulkTransition} testID="comments"
+            bulkTransitionResult={{ bulkActionId: 'bulk', failed: [{ commentId: 'first', errorCode: 'conflict' }] }} />);
+        expect(visits).toBe(0);
+        await screen.pressByTestIdAsync('comments-bulk-resolve');
+        expect(onBulkTransition).toHaveBeenCalledWith({ commentIds: ['first', 'second', 'third'], toState: 'resolved' });
+        await screen.unmount();
+    });
     it('renders filters durable comments history badge and explicit grant copy', async () => {
         const comments = [
             comment({ id: 'open-1', state: 'open', body: 'Open issue.' }),

@@ -85,8 +85,7 @@ export function executableParticipantOptionId(
  * Mount it only while a participant choice is open: it reads the session listing and machines.
  * Discussion invites and Workflow participant inputs both choose through it.
  */
-export function useExecutableParticipantSections(
-  input: Readonly<{
+type ExecutableParticipantSectionsInput = Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     enabled: boolean;
     /** Filters rows when the host owns the search field; omit when the list filters itself. */
@@ -121,22 +120,54 @@ export function useExecutableParticipantSections(
       /** An opinion can invite people and start new reviewers in the same Discussion. */
       includeModels?: boolean;
     }>;
-  }>,
-) {
-  const { theme } = useUnistyles();
+  }>;
+
+/** Shared exact-Home discovery; independent picker selections and recipe editors consume these facts. */
+export function useExecutableParticipantDiscovery(input: Pick<ExecutableParticipantSectionsInput,
+  'accountLifetime' | 'enabled' | 'roster' | 'readinessSessionId' | 'onReadinessSessionChange' | 'modelOptions'>) {
+  const { readinessSessionId, onReadinessSessionChange } = input;
   const serverId = input.accountLifetime.scope.serverId;
   const candidates = useDiscussionInviteCandidates({
     accountLifetime: input.accountLifetime,
     availability: 'available',
     enabled: input.enabled,
     roster: input.roster ?? null,
-    readinessSessionId: input.readinessSessionId,
+    readinessSessionId,
     modelOptions: input.modelOptions,
   });
   const machines = useMachineListForServer(serverId, input.enabled);
   const machinesLoaded = machines != null;
   const presence = useMachinePresenceSummaries(serverId, input.enabled ? (machines ?? []).map(machine => machine.id) : [], input.accountLifetime);
-  const { onChoose, sessionsContext, onReadinessSessionChange } = input;
+  // Setup remains selectable offline. Start re-admits through the ordinary authoring owner.
+  const launchMachines = React.useMemo(() => input.enabled ? resolveMachineActionCandidates(
+    input.accountLifetime.scope,
+    (machines ?? []).filter(isMachineVisibleForLaunchSelection),
+    { onlineOnly: false },
+  ) : [], [input.accountLifetime.scope, input.enabled, machines]);
+  // The viewer has no Machine and nothing else can join (no Session, Bot or model): agents can't be offered
+  // here at all. Decided once: the list says so and how to add a Machine, and the search stops promising them.
+  // A Machine list or Session read that has not landed is unknown, not empty.
+  const noAgentToOffer = machinesLoaded && launchMachines.length === 0 && candidates.candidates.length === 0
+    && candidates.sessions.status === 'ready';
+  const [chosenNames, rememberChosen] = useChosenSharePrincipalPresentations(input.accountLifetime.scope, input.accountLifetime);
+  return React.useMemo(() => ({ candidates, launchMachines, noAgentToOffer, presence, onReadinessSessionChange,
+    chosenNames, rememberChosen }), [candidates, launchMachines, noAgentToOffer, presence, onReadinessSessionChange, chosenNames, rememberChosen]);
+}
+
+export type ExecutableParticipantDiscovery = ReturnType<typeof useExecutableParticipantDiscovery>;
+
+export function useExecutableParticipantSections(input: ExecutableParticipantSectionsInput) {
+  const discovery = useExecutableParticipantDiscovery(input);
+  return useExecutableParticipantSectionsFromDiscovery(input, discovery);
+}
+
+/** Each picker owns its query, chosen participants, actions and in-progress recipe. */
+export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableParticipantSectionsInput,
+  discovery: ExecutableParticipantDiscovery) {
+  const { theme } = useUnistyles();
+  const serverId = input.accountLifetime.scope.serverId;
+  const { candidates, launchMachines, noAgentToOffer, presence, onReadinessSessionChange, chosenNames, rememberChosen } = discovery;
+  const { onChoose, sessionsContext } = input;
   const [recipe, setRecipe] = React.useState<Readonly<{
     seed: SessionServerStartDraftSeed;
     target: SessionServerStartDraftTarget;
@@ -149,17 +180,6 @@ export function useExecutableParticipantSections(
   }, []);
   const busy = input.busy === true;
   const query = input.query ?? '';
-  // Setup remains selectable offline. Start re-admits through the ordinary authoring owner.
-  const launchMachines = React.useMemo(() => input.enabled ? resolveMachineActionCandidates(
-    input.accountLifetime.scope,
-    (machines ?? []).filter(isMachineVisibleForLaunchSelection),
-    { onlineOnly: false },
-  ) : [], [input.accountLifetime.scope, input.enabled, machines]);
-  // The viewer has no Machine and nothing else can join (no Session, Bot or model): agents can't be offered
-  // here at all. Decided once: the list says so and how to add a Machine, and the search stops promising them.
-  // A Machine list or Session read that has not landed is unknown, not empty.
-  const noAgentToOffer = machinesLoaded && launchMachines.length === 0 && candidates.candidates.length === 0
-    && candidates.sessions.status === 'ready';
   const router = useRouter();
   const sections = React.useMemo<readonly ExecutableParticipantSection[]>(() => {
     if (!input.enabled) return [];
@@ -333,7 +353,6 @@ export function useExecutableParticipantSections(
   // (its own pagination and cancellation); the viewer is never offered to themselves.
   const people = input.people;
   const viewerAccountId = input.accountLifetime.scope.accountId;
-  const [chosenNames, rememberChosen] = useChosenSharePrincipalPresentations(input.accountLifetime.scope, input.accountLifetime);
   const chosenPeople = React.useMemo(() => people?.chosen.map(principal => chosenNames[principal.key] ?? principal)
     ?? NO_CHOSEN_PEOPLE, [chosenNames, people?.chosen]);
   const resolvePeople = candidates.people.resolve;

@@ -106,11 +106,17 @@ it('leads with one Implement primary while findings await, and keeps selection b
     expect(screen.findHostByTestId('review-findings:select:pending-root')).toBeNull();
     await screen.pressByTestIdAsync('happier-list-selection-mode');
     expect(screen.findHostByTestId('review-findings:select:pending-root')?.props.accessibilityState.checked).toBe(false);
+    const selectingView = screen.findByType(ReviewDetailView).props;
+    await screen.pressByTestIdAsync('review-findings:select:pending-root');
+    expect(screen.findByType(ReviewDetailView).props).toBe(selectingView);
+    expect(screen.findHostByTestId('review-detail:implement-primary')).toBeNull();
     // Selecting, the row is the checkbox: its check takes the glyph's place, so it no longer opens the finding.
     expect(screen.findHostByTestId('review-finding-toggle:pending-root')).toBeNull();
     // The bottom bar holds the decision verbs only; applying the decided fixes stays the header's one primary.
     expect(screen.findHostByTestId('review-detail:bulk:accept')).not.toBeNull();
     expect(screen.findHostByTestId('review-detail:bulk:implement')).toBeNull();
+    await screen.pressByTestIdAsync('review-findings:select:pending-root');
+    expect(screen.findHostByTestId('review-detail:implement-primary')).not.toBeNull();
   } finally { await screen.unmount(); }
 });
 
@@ -444,21 +450,30 @@ it.each(['http', 'transport'] as const)('edits the opened round’s requested pe
   try {
     const edit = () => screen.findByType(ReviewDetailView).props.menu.find((entry: { id: string }) => entry.id === 'edit-reviewers');
     await vi.waitFor(() => expect(edit()).toMatchObject({ disabled: false }));
+    const admittedReads = detailReads;
     expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.needsAccess'));
+    await screen.pressByTestIdAsync('review-detail:tab:changes');
     await act(async () => { edit().onSelect(); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-people:required:account:bob')).not.toBeNull());
     await screen.pressByTestIdAsync('review-people:required:account:bob');
+    await screen.pressByTestIdAsync('review-detail:tab:findings');
+    expect(screen.findHostByTestId('review-people:required:account:bob')?.props.accessibilityState.checked).toBe(false);
+    await screen.pressByTestIdAsync('review-detail:tab:changes');
+    expect(screen.findHostByTestId('review-people:required:account:bob')?.props.accessibilityState.checked).toBe(false);
     await screen.pressByTestIdAsync('review-people:save');
     expect(writes).toEqual([{ roundOrdinal: 2, reviewers: [{ principal: { kind: 'account', accountId: 'bob' }, required: false }] }]);
+    expect(detailReads, 'failed reviewer mutation retains the admitted detail').toBe(admittedReads);
     expect(screen.findHostByTestId('review-people:required:account:bob')?.props.accessibilityState.checked).toBe(false);
     expect(screen.findHostByTestId('review-people:required:account:bob')?.props['aria-checked']).toBe(false);
     fail = false;
     await screen.pressByTestIdAsync('review-people:save');
     expect(writes).toHaveLength(2);
+    expect(detailReads, 'successful mutation leaves refresh to AccountChange').toBe(admittedReads);
     expect(screen.findByTestId('review-people')).toBeNull();
     // The socket can deliver the committed change after the mutation HTTP reply.
     await act(async () => { publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
       artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })], feedPageConsumed: true }); });
     await vi.waitFor(() => expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.optional')));
-    expect(detailReads).toBe(2); // Initial detail + the producer's AccountChange, without a second consumer refresh.
+    expect(detailReads).toBe(admittedReads + 1); // The producer's AccountChange adds one read; controls add none.
   } finally { await screen.unmount(); }
 });

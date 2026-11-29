@@ -10,7 +10,7 @@ import {
   renderWorkUpdateCardSurface,
   useWorkTheme,
   WORK_HOST,
-} from '@/components/work/map/WorkMapView';
+} from '@/components/work/workTheme';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { savedSkillState } from '@/components/tools/renderers/system/SavedSkillResult';

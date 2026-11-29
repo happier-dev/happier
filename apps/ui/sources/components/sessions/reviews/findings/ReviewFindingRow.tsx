@@ -13,13 +13,13 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
-import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { Typography } from '@/constants/Typography';
 import { t, usePreferredLanguage } from '@/text';
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { ReviewFindingBody, type ReviewFindingReviewer } from '@/components/reviews/finding/ReviewFindingBody';
+import type { ReviewFindingReviewer } from '@/components/reviews/finding/ReviewFindingBody';
 import {
     ReviewFindingThread,
     ReviewFindingThreadEntries,
@@ -35,6 +35,9 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
+const ReviewFindingBody = React.lazy(() => import('@/components/reviews/finding/ReviewFindingBody')
+    .then(module => ({ default: module.ReviewFindingBody })));
 
 export type ReviewFindingDecision = 'accept' | 'reject' | 'defer';
 export const REVIEW_FINDING_DECISIONS: readonly ReviewFindingDecision[] = ['accept', 'reject', 'defer'];
@@ -351,7 +354,7 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
     ) : null;
 
     return (
-        <ReviewFindingBody
+        <React.Suspense fallback={<Text style={styles.note}>{t('common.loading')}</Text>}><ReviewFindingBody
             rowId={rowId}
             finding={finding}
             currentBodyMarkdown={props.currentBodyMarkdown}
@@ -365,7 +368,7 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
                 </>
             )}
             conversation={conversation}
-        />
+        /></React.Suspense>
     );
 }
 

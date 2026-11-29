@@ -8,7 +8,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useUnistyles } from 'react-native-unistyles';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { renderWorkUpdateCardSurface, useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { renderWorkUpdateCardSurface, useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { readTriggerThen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { describeTriggerTarget } from '@/components/workflows/triggers/sessionTriggerGroups';

@@ -140,8 +140,6 @@ const excerptStyles = StyleSheet.create((theme) => ({
 }));
 
 export function ReviewChangesHost(props: ReviewChangesHostProps) {
-    const presented = useLayoutPresentationActive();
-    if (props.active === false || !presented) return null;
     // A finding under its line opens the finding on this page.
     return <ReviewFindingAnchorContext.Provider value={props.onOpenComment}>
         <ScopedReviewChanges {...props} />
@@ -164,6 +162,7 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
     capture: ReviewRoundComparisonCaptureV1;
     comparison: SessionScmReviewComparison;
 }>) {
+    const presented = useLayoutPresentationActive() && props.active !== false;
     const { capture, comparison, identity, scope } = props;
     const { machineId } = capture.target;
     const { cwd } = capture.input;
@@ -174,9 +173,9 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
     const workspaceScope = React.useMemo(() => ({ serverId, machineId, rootPath: cwd }), [serverId, machineId, cwd]);
     const reachability = useCheckoutReachability(workspaceScope);
     const [indexPageSize, setIndexPageSize] = React.useState<number | null>(null);
-    const activeReviewFile = React.useMemo(() => ({ key: identity, presented: true, externalLifecycle: true }), [identity]);
+    const activeReviewFile = React.useMemo(() => ({ key: identity, presented, externalLifecycle: true }), [identity, presented]);
     const index = useCapturedScmComparison({ host, comparisonSessionId: sessionId, machine, identity: machine,
-        serverId, comparison, active: props.view === 'files' && !reachability.unreachable, indexPageSize });
+        serverId, comparison, active: presented && props.view === 'files' && !reachability.unreachable, indexPageSize });
     const marks = useScmReviewedMarks({ host, serverId, comparisonSessionId: sessionId, comparison: props.view === 'files' ? index.comparison : null,
         source: props.view === 'files' ? { repositoryRootPath: cwd, source: capture.input.source, changeKeys: [] } : undefined,
         observation: 'keyed' });

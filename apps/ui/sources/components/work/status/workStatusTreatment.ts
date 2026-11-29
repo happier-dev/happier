@@ -17,7 +17,7 @@ import type { WorkStatusTone } from './resolveWorkStatusTone';
  * Happier core's binding of the shared Work status treatment (`@happier-dev/plugin-ui/presentation`,
  * the one owner plugin authors use too): the app's Work colours and the treatment (INT §5.3, R-11)
  * as Unistyles entries. Kept free of components so every status consumer can import it cheaply; the
- * Work theme and text host for the shared components are bound in `components/work/map/WorkMapView`.
+ * Work theme and text host for the shared components are bound in `components/work/workTheme`.
  *
  * The treatment's rule — healthy work is neutral; work that needs the person or is in trouble gets a
  * soft full ring, a faint tint and its state word in the tone, never a coloured left edge — lives in

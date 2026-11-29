@@ -7,10 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { View, ScrollView } from 'react-native';
 
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
-import { ReviewDetailView } from './ReviewDetailView';
-import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
-import { useScmComparisonLayout } from '@/components/projects/scm/useScmComparisonLayout';
-import { resolveScmChangeCompactRowHeight } from '@/components/workspaces/scm/changes/ScmChangeRow';
+import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -20,6 +17,13 @@ vi.mock('@/components/appShell/workspace/destinationInstanceContext', async (imp
   ...await importOriginal<typeof import('@/components/appShell/workspace/destinationInstanceContext')>(),
   useDestinationRouteNavigation: () => navigation,
 }));
+
+// Prepare the real Sync graph behind its network boundaries before loading the mounted page.
+await initializeRealAppRuntimeForTests();
+const { ReviewDetailView } = await import('./ReviewDetailView');
+const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+const { useScmComparisonLayout } = await import('@/components/projects/scm/useScmComparisonLayout');
+const { resolveScmChangeCompactRowHeight } = await import('@/components/workspaces/scm/changes/ScmChangeRow');
 
 installWebLayoutBridge();
 let root: Root | null = null;

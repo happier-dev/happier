@@ -19,7 +19,7 @@ import {
   renderWorkUpdateCardSurface,
   useWorkTheme,
   WORK_HOST,
-} from '@/components/work/map/WorkMapView';
+} from '@/components/work/workTheme';
 import { workTextStyle } from '@/components/work/workTextStyle';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';

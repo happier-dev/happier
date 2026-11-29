@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { Platform } from 'react-native';
@@ -43,6 +44,7 @@ export type ReviewFindingsMember = ReviewMember & Readonly<{
     assumptions: readonly ReviewFindingsV2['assumptions'][number][];
 }>;
 
+const NO_PENDING: Readonly<Record<string, ReviewTriageStatus>> = Object.freeze({});
 const EMPTY_THREAD: readonly ReviewFindingThreadEntryView[] = Object.freeze([]);
 const EMPTY_COMMENTS: readonly ReviewCommentV1[] = Object.freeze([]);
 
@@ -126,11 +128,13 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const recordReviewId = record?.round.reviewId;
     const followUpExecution = useMountedActionExecution(scope);
     const canActRef = React.useRef(canAct);
+    const pendingRef = React.useRef(pending);
     React.useLayoutEffect(() => {
         canActRef.current = canAct;
-    }, [canAct]);
+        pendingRef.current = pending;
+    }, [canAct, pending]);
     const memberByRunId = React.useMemo(() => new Map(members.map((member) => [member.runId, member] as const)), [members]);
-    const rows = React.useMemo(() => sortReviewFindingRows(mergeReviewFindings(members)), [members]);
+    const rows = React.useMemo(() => record ? [] : sortReviewFindingRows(mergeReviewFindings(members)), [members, Boolean(record)]);
     const rowById = React.useMemo(() => new Map(rows.map((row) => [row.rowId, row] as const)), [rows]);
     const native = React.useMemo(() => projectReviewFindingRoots(recordReviewId ?? '', record?.comments ?? EMPTY_COMMENTS),
         [record?.comments, recordReviewId]);
@@ -225,7 +229,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         if (!canActRef.current) return;
         const root = rootById.get(rowId);
         if (root) {
-            if (readReviewFindingDecision(root.reviewTriageStatus, root.state, pending[root.id]) === decision) return;
+            if (readReviewFindingDecision(root.reviewTriageStatus, root.state, pendingRef.current[root.id]) === decision) return;
             setError(null);
             fireAndForget(onDecideComment({ comment: root }, decision).then(saved => {
                 if (!saved) setError(t('runPage.review.couldNotSaveChoice'));
@@ -238,7 +242,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         // A merged row's decision is recorded on every reviewer's comment for it.
         const decidedIds = new Set<string>();
         for (const source of row.sources) {
-            if (!source.comment || sourceDecision(source, pending) === decision) continue;
+            if (!source.comment || sourceDecision(source, pendingRef.current) === decision) continue;
             if (decidedIds.has(source.comment.id)) continue;
             decidedIds.add(source.comment.id);
             fireAndForget(
@@ -248,7 +252,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 { tag: 'useReviewFindingsModel.decide' },
             );
         }
-    }, [onDecideComment, pending, recordFailure, rootById, rowById]);
+    }, [onDecideComment, recordFailure, rootById, rowById]);
 
     const bulkDecide = React.useCallback(async (rowIds: readonly string[], decision: ReviewTriageStatus): Promise<ReviewFindingBulkDecisionResult> => {
         const ids = [...new Set(rowIds)];
@@ -340,7 +344,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         return sent;
     }, [members, replyToQuestion, sendToEach]);
 
-    const implementFixes = React.useCallback((sessionId: string | null) => {
+    const commentIdsForRows = React.useCallback((rowIds: readonly string[] | undefined) => rowIds === undefined ? selectedCommentIds
+        : [...new Set(rowIds.flatMap(id => rootById.has(id) ? [id]
+            : rowById.get(id)?.sources.flatMap(source => source.comment ? [source.comment.id] : []) ?? []))],
+    [rootById, rowById, selectedCommentIds]);
+    const implementFixes = React.useCallback((sessionId: string | null, rowIds?: readonly string[]) => {
+        const commentIds = commentIdsForRows(rowIds);
         const capturedLifetime = accountLifetime;
         if (!canActRef.current || !scope || !sessionId || !capturedLifetime?.isCurrent() || hasPendingDecisions || acceptedCount === 0) return;
         fireAndForget((async () => {
@@ -352,7 +361,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                     .map(comment => comment.reviewId).filter((reviewId): reviewId is string => Boolean(reviewId))))];
                 if (reviewIds.length > 0) {
                     await Promise.all(reviewIds.map(reviewId => followUpExecution.executeValue('review.apply',
-                        { sessionId, reviewId, ...(selectedCommentIds === undefined ? {} : { commentIds: selectedCommentIds }) },
+                        { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }) },
                         { sessionMessageDisplayText: t('session.reviewFindings.actions.applyAcceptedFindings') })));
                 } else {
                     // Legacy unbound runs have no Review resource yet; retain their admitted
@@ -379,10 +388,11 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 setIsApplying(false);
             }
         })(), { tag: 'useReviewFindingsModel.implementFixes' });
-    }, [acceptedCount, accountLifetime, followUpExecution.executeValue, hasPendingDecisions, members, recordFailure, reviewId, scope, selectedCommentIds]);
+    }, [acceptedCount, accountLifetime, followUpExecution.executeValue, hasPendingDecisions, members, recordFailure, reviewId, scope, commentIdsForRows]);
 
     /** The Review Action prepares one fresh prompt; each destination keeps its own admission and approval. */
-    const applyPreparedPrompt = React.useCallback(async (destination: 'newSession' | 'clipboard'): Promise<boolean> => {
+    const applyPreparedPrompt = React.useCallback(async (destination: 'newSession' | 'clipboard', rowIds?: readonly string[]): Promise<boolean> => {
+        const commentIds = commentIdsForRows(rowIds);
         const capturedLifetime = accountLifetime;
         if ((destination === 'newSession' && !canActRef.current) || !reviewId || !scope || !capturedLifetime?.isCurrent()
             || hasPendingDecisions || acceptedCount === 0) return false;
@@ -393,7 +403,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         setIsApplying(true);
         try {
             const result = ReviewFindingsApplyResultV1Schema.parse(await followUpExecution.executeValue('review.apply',
-                { reviewId, destination: 'prompt', ...(selectedCommentIds === undefined ? {} : { commentIds: selectedCommentIds }) }));
+                { reviewId, destination: 'prompt', ...(commentIds === undefined ? {} : { commentIds }) }));
             if (result.status !== 'prepared') return false;
             if (destination === 'newSession') {
                 const opened = await openSessionAuthoringAction({ seed: { prompt: result.prompt } }, capturedLifetime,
@@ -415,7 +425,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             setIsApplying(false);
         }
     }, [acceptedCount, accountLifetime, followUpExecution.execute, followUpExecution.executeValue,
-        followUpExecution.isCurrent, hasPendingDecisions, recordFailure, reviewId, scope, selectedCommentIds]);
+        followUpExecution.isCurrent, hasPendingDecisions, recordFailure, reviewId, scope, commentIdsForRows]);
 
     const questions = React.useMemo(() => members.flatMap(member => member.questions
         .filter(question => question.status !== 'superseded').map(question => ({ member, question }))), [members]);
@@ -424,7 +434,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const dockMembers = React.useMemo(() => replyToQuestion ? [replyToQuestion.member] : members, [members, replyToQuestion]);
     const followUp = React.useMemo(() => followUpOf(dockMembers), [dockMembers]);
     const dockRecipient = React.useMemo(() => recipientOf(dockMembers), [dockMembers]);
-    const rowViews = React.useMemo(() => record ? sealedRows.map(row => {
+    const baseRowViews = React.useMemo(() => record ? sealedRows.map(row => {
         const rowMembers = nativeSourcesByRowId.get(row.rowId)?.map(source => source.member) ?? [];
         const rowSessionId = rowMembers[0]?.sessionId ?? null;
         const appearances = row.comment.appearances?.filter(appearance => appearance.roundOrdinal === record.round.roundOrdinal) ?? [];
@@ -436,12 +446,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             rowId: row.rowId, finding: row.finding,
             currentBodyMarkdown: readReviewFindingRevisedBodyV1(row.comment),
             taskOrigin: taskOriginOf([row.comment]),
-            decision: readReviewFindingDecision(row.comment.reviewTriageStatus, row.comment.state, pending[row.rowId]),
-            fixed: isReviewFindingFixedV1(row.comment.state, pending[row.rowId]),
+            decision: readReviewFindingDecision(row.comment.reviewTriageStatus, row.comment.state, undefined),
+            fixed: isReviewFindingFixedV1(row.comment.state, undefined),
             // The commit its fix recorded when it resolved the finding ("Fixed in a5c09e2").
-            fixCommit: readReviewFindingFixCommitV1(row.comment, pending[row.rowId]),
+            fixCommit: readReviewFindingFixCommitV1(row.comment, undefined),
             // A fixed finding has nothing left to decide: no decision control (and so no Implement fix).
-            decisionEditable: canAct && !isReviewFindingFixedV1(row.comment.state, pending[row.rowId]),
+            decisionEditable: canAct && !isReviewFindingFixedV1(row.comment.state, undefined),
             decidable: true, reviewers,
             attribution: reviewers.length > 1 ? { label: formatReviewerSet(reviewers.map(reviewer => reviewer.label)),
                 backendIds: reviewers.map(reviewer => reviewer.backendId).filter(Boolean) } : null,
@@ -461,10 +471,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             finding: row.finding,
             currentBodyMarkdown: undefined,
             taskOrigin: taskOriginOf(row.sources.flatMap(source => source.comment ? [source.comment] : [])),
-            decision: rowDecision(row, pending),
-            fixed: rowFixed(row, pending),
+            decision: rowDecision(row, NO_PENDING),
+            fixed: rowFixed(row, NO_PENDING),
             fixCommit: null,
-            decisionEditable: canAct && !rowFixed(row, pending),
+            decisionEditable: canAct && !rowFixed(row, NO_PENDING),
             decidable: row.sources.some(source => source.comment !== null),
             reviewers: rowMembers.map(member => ({ label: member.reviewerLabel, backendId: member.backendId })),
             attribution: reviewerCount > 1 ? {
@@ -484,12 +494,30 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             } satisfies ReviewFindingAskContext : null,
             appearance: null,
         };
-    }), [accountLifetime, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, pending, record, reviewerCount, rows, sealedRows, serverId, threadEntriesByRowId]);
+    }), [accountLifetime, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, sealedRows, serverId, threadEntriesByRowId]);
+
+    const previousRows = React.useRef<readonly (typeof baseRowViews)[number][]>([]);
+    const rowViews = React.useMemo(() => {
+        const next = baseRowViews.map(row => {
+            const root = rootById.get(row.rowId);
+            const merged = rowById.get(row.rowId);
+            const decision = root ? readReviewFindingDecision(root.reviewTriageStatus, root.state, pending[row.rowId])
+                : merged ? rowDecision(merged, pending) : row.decision;
+            const fixed = root ? isReviewFindingFixedV1(root.state, pending[row.rowId])
+                : merged ? rowFixed(merged, pending) : row.fixed;
+            const fixCommit = root ? readReviewFindingFixCommitV1(root, pending[row.rowId]) : row.fixCommit;
+            return decision === row.decision && fixed === row.fixed && fixCommit === row.fixCommit ? row
+                : { ...row, decision, fixed, fixCommit, decisionEditable: canAct && !fixed };
+        });
+        const retained = retainKeyedRows(previousRows.current, next, row => row.rowId);
+        previousRows.current = retained;
+        return retained;
+    }, [baseRowViews, canAct, pending, rootById, rowById]);
 
     const createTask = React.useCallback(async (rowIds: readonly string[]): Promise<boolean> => {
         if (!canActRef.current) return false;
         const selected = new Set(rowIds);
-        const origins = rowViews.filter(row => selected.has(row.rowId)).map(row => row.taskOrigin);
+        const origins = baseRowViews.filter(row => selected.has(row.rowId)).map(row => row.taskOrigin);
         const reviewId = origins[0]?.reviewId;
         if (!reviewId || origins.length !== selected.size || origins.some(origin => !origin || origin.reviewId !== reviewId)) return false;
         const findingIds = [...new Set(origins.flatMap(origin => origin?.findingIds ?? []))];
@@ -507,7 +535,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (followUpExecution.isCurrent()) recordFailure(error, t('common.error'));
         }
         return false;
-    }, [followUpExecution.execute, followUpExecution.isCurrent, recordFailure, rowViews]);
+    }, [followUpExecution.execute, followUpExecution.isCurrent, recordFailure, baseRowViews]);
 
     const createTaskForRow = React.useCallback(async (rowId: string) => { await createTask([rowId]); }, [createTask]);
 
@@ -530,9 +558,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         implement: {
             count: acceptedCount,
             run: () => implementFixes(sessionId),
-            runInSession: (sessionId: string) => implementFixes(sessionId),
-            runInNewSession: () => applyPreparedPrompt('newSession'),
-            copyPrompt: () => applyPreparedPrompt('clipboard'),
+            runInSession: (sessionId: string, rowIds?: readonly string[]) => implementFixes(sessionId, rowIds),
+            runInNewSession: (rowIds?: readonly string[]) => applyPreparedPrompt('newSession', rowIds),
+            copyPrompt: (rowIds?: readonly string[]) => applyPreparedPrompt('clipboard', rowIds),
             busy: isApplying,
             disabled: !sessionId || acceptedCount === 0 || hasPendingDecisions || isApplying,
             destinationDisabled: acceptedCount === 0 || hasPendingDecisions || isApplying,

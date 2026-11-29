@@ -11,7 +11,7 @@ import {
   renderWorkUpdateCardSurface,
   useWorkTheme,
   WORK_HOST,
-} from '@/components/work/map/WorkMapView';
+} from '@/components/work/workTheme';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
 import { t } from '@/text';

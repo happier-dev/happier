@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { HappierWorkRowShell, HappierWorkSummary, isHappierWorkSummaryMultiline, joinHappierFacts, useHappierPageSection, type HappierWorkRowShellProps, type HappierWorkSummaryProps } from '@happier-dev/plugin-ui/presentation';
-import { WORK_HOST, useWorkTheme } from '@/components/work/map/WorkMapView';
+import { WORK_HOST, useWorkTheme } from '@/components/work/workTheme';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { useInboxRowSelection } from './InboxSelection';
 

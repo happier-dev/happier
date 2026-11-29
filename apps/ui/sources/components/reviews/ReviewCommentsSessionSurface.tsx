@@ -96,6 +96,7 @@ function trimPromptValue(value: string | null): string | null {
 }
 
 export function ReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceProps) {
+    if (props.header === 'external' && props.open !== true) return null;
     // Retire reads, continuation and rows together when the addressed comment scope changes.
     const key = JSON.stringify([props.scope ? serverAccountScopeKeySuffix(props.scope) : null,
         props.projectId, props.workspace?.machineId, props.workspace?.path,
@@ -399,8 +400,6 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         onPress={() => loadComments(commentsState.cursor ?? undefined)}
     /> : null, [commentsState.cursor, props.testID, loading, loadComments, language]);
 
-    // A host that draws the disclosure in its own bar shows nothing here until the panel is opened.
-    if (externalHeader && !panelOpen) return null;
     return (
         <View
             testID={props.testID}
