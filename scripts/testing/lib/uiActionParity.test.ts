@@ -260,9 +260,14 @@ test('declared surfaces require actual callable composition and receiver registr
         import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
         import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
         export function registerHappierMcpBuiltInTools(server, params) {
-          const inventory = createHappierToolInventory();
-          for (const { tool } of inventory.registrations) {
+          const prepareInventory = ({ inventory }) => inventory;
+          const buildInventory = () => params.toolInventory ?? prepareInventory({ inventory: createHappierToolInventory() });
+          const registerSingleTool = ({ tool }) => {
             server.registerTool(tool.name, {}, args => dispatchBuiltInHappierTool({ toolName: args.name, deps: params.deps }));
+          };
+          const inventory = buildInventory();
+          for (const registration of inventory.registrations) {
+            registerSingleTool(registration);
           }
         }` },
       { filePath: 'apps/cli/src/agent/tools/happierTools/listBuiltInHappierTools.ts', content: `
@@ -387,6 +392,10 @@ test('declared surfaces require actual callable composition and receiver registr
     const disconnectedCli = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/cli/actions/executeCommand.ts')
       ? { ...file, content: file.content.replace('return executor.execute(command.actionId, {});', 'return null;') } : file));
     assert.equal(disconnectedCli.cliDispatch, false);
+    const disconnectedRegistrar = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/registerHappierMcpBuiltInTools.ts')
+      ? { ...file, content: file.content.replace('registerSingleTool(registration);', 'void registration;') } : file));
+    assert.equal(disconnectedRegistrar.sessionToolDispatch, false);
+    assert.equal(disconnectedRegistrar.standaloneToolDispatch, false);
     const disconnectedTools = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/mcp/createHappierMcpServer.ts')
       ? { ...file, content: file.content.replace('registerHappierMcpBuiltInTools({}, { deps: toolDeps });', 'void actionToolBridge;') } : file));
     assert.equal(disconnectedTools.sessionToolDispatch, false);

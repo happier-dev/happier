@@ -583,14 +583,32 @@ export function readActionDispatchGraph(root: string, sources: readonly Source[]
   const registrar = ownedFunction(toolRegistrar, 'registerHappierMcpBuiltInTools');
   const dispatcher = ownedFunction(toolDispatch, 'dispatchBuiltInHappierTool');
   const bridge = ownedFunction(toolBridge, 'createActionToolExecutorBridge');
-  const toolInventory = variable(registrar, 'inventory');
+  const toolInventoryOwner = 'apps/cli/src/agent/tools/happierTools/listBuiltInHappierTools.ts';
+  function calledFunctions(expression: ts.Expression | undefined): ts.Node[] {
+    if (!expression || !ts.isCallExpression(expression)) return [];
+    return values({ node: expression.expression, args: empty }).map(value => value.node)
+      .filter(node => appInstalled.has(node));
+  }
+  function registersDispatch(owner: ts.Node, server: ts.ParameterDeclaration): boolean {
+    return memberCall(owner, server, ['registerTool'], call =>
+      callsOwned(call.arguments[2], 'dispatchBuiltInHappierTool', toolDispatch, appInstalled));
+  }
   const toolRegistration = Boolean(registrar && dispatcher && bridge
     && appInstalled.has(registrar) && appInstalled.has(dispatcher) && appInstalled.has(bridge)
-    && callsOwned(toolInventory?.initializer, 'createHappierToolInventory', 'apps/cli/src/agent/tools/happierTools/listBuiltInHappierTools.ts')
-    && some(registrar, node => ts.isForOfStatement(node) && ts.isPropertyAccessExpression(node.expression)
-      && node.expression.name.text === 'registrations' && refersTo(node.expression.expression, toolInventory)
-      && memberCall(node.statement, registrar.parameters[0], ['registerTool'], call =>
-        callsOwned(call.arguments[2], 'dispatchBuiltInHappierTool', toolDispatch, appInstalled)))
+    && some(registrar, node => {
+      if (!ts.isForOfStatement(node) || !ts.isPropertyAccessExpression(node.expression)
+        || node.expression.name.text !== 'registrations' || !ts.isIdentifier(node.expression.expression)) return false;
+      const inventory = symbol(node.expression.expression)?.valueDeclaration;
+      if (!inventory || !ts.isVariableDeclaration(inventory)) return false;
+      const createsInventory = (owner: ts.Node | undefined) =>
+        callsOwned(owner, 'createHappierToolInventory', toolInventoryOwner, appInstalled);
+      if (!createsInventory(inventory.initializer) && !calledFunctions(inventory.initializer).some(createsInventory)) return false;
+      if (registersDispatch(node.statement, registrar.parameters[0])) return true;
+      const registration = ts.isVariableDeclarationList(node.initializer) ? node.initializer.declarations[0] : undefined;
+      return registration !== undefined && some(node.statement, candidate => ts.isCallExpression(candidate)
+        && refersTo(candidate.arguments[0], registration)
+        && calledFunctions(candidate).some(owner => registersDispatch(owner, registrar.parameters[0])));
+    })
     && memberCall(dispatcher, dispatcher.parameters[0], ['deps', 'executeActionByToolName'], call =>
       call.arguments[0] !== undefined && ts.isPropertyAccessExpression(call.arguments[0]) && call.arguments[0].name.text === 'toolName')
     && memberCall(bridge, bridge.parameters[0], ['executor', 'execute'], call =>
