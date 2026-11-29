@@ -6,20 +6,24 @@
  * enough", the tab before the selected one was cut through its glyph beside the fixed first tab
  * (ARTIFACTS-STORAGE-ACCEPT-1120 fix 10).
  */
-export function resolveCockpitTrackRevealX(input: Readonly<{ x: number; width: number; offset: number; viewport: number; fade: number }>): number | null {
+export function resolveCockpitTrackRevealX(input: Readonly<{ x: number; width: number; offset: number; viewport: number; fade: number;
+    /** The tabs' whole width: scrolled to its end the last tab sits flush and the tab before it peeks (ORCH-TOP D2). */
+    content?: number }>): number | null {
     const start = input.x - input.fade;
     const end = input.x + input.width + input.fade;
-    if (start < input.offset) return Math.max(0, Math.floor(start / input.width) * input.width);
-    if (end > input.offset + input.viewport) return Math.max(0, Math.ceil((end - input.viewport) / input.width) * input.width);
+    const last = input.content === undefined ? Number.POSITIVE_INFINITY : Math.max(0, input.content - input.viewport);
+    if (start < input.offset) return Math.min(last, Math.max(0, Math.floor(start / input.width) * input.width));
+    if (end > input.offset + input.viewport) return Math.min(last, Math.max(0, Math.ceil((end - input.viewport) / input.width) * input.width));
     return null;
 }
 
 /**
- * The room after a scrolling track's last tab: the peek's part of the viewport, so the track's end is a whole-tab
- * position too and never leaves half a tab at its start.
+ * The track's edge fade (ORCH-TOP D2 ruling, 11-29): a quarter of the tab glyph, so the half tab that peeks keeps the
+ * near half of its visible glyph crisp and reads as a tab, not an empty slot. A 16 pt fade swallowed the ~12 pt of
+ * glyph a half tab shows.
  */
-export function resolveCockpitTrackEndRoom(input: Readonly<{ viewport: number; minWidth: number }>): number {
-    return input.minWidth > 0 ? input.viewport % input.minWidth : 0;
+export function resolveCockpitTrackFadePx(input: Readonly<{ glyph: number }>): number {
+    return input.glyph / 4;
 }
 
 /**

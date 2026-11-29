@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveCockpitTrackEndRoom, resolveCockpitTrackViewportWidth, resolveCockpitTrackRevealTarget, resolveCockpitTrackRevealX } from './cockpitTrackReveal';
+import { resolveCockpitTrackFadePx, resolveCockpitTrackViewportWidth, resolveCockpitTrackRevealTarget, resolveCockpitTrackRevealX } from './cockpitTrackReveal';
 
 describe('a scrolling phone bar keeps its selected tab in view', () => {
     const viewport = 300;
@@ -24,13 +24,21 @@ describe('a scrolling phone bar keeps its selected tab in view', () => {
         expect(resolveCockpitTrackRevealX({ x: 100, width: 50, offset: 120, viewport, fade })).toBe(50);
         expect(resolveCockpitTrackRevealX({ x: 0, width: 50, offset: 60, viewport, fade })).toBe(0);
     });
-    // At the track's end the peek's room stays after the last tab, so the end is a whole-tab position too: four 50 px
-    // tabs in a 175 px track end at 50 (three whole tabs and the peek's room), not at 25 with half a tab cut.
-    it("keeps the peek's room after the last tab, so the track's end starts on a whole tab", () => {
-        const room = resolveCockpitTrackEndRoom({ viewport: 175, minWidth: 50 });
-        expect(room).toBe(25);
-        expect((4 * 50 + room - 175) % 50).toBe(0);
-        expect(resolveCockpitTrackEndRoom({ viewport: 50, minWidth: 50 })).toBe(0);
+    // ORCH-TOP D2 ruling (11-29): fix 10's whole-tab start holds at rest. Scrolled to its end, the last tab sits flush
+    // with the end and the tab before it peeks half under the start fade: no empty room follows the last tab.
+    it('ends flush on the last tab, the tab before it peeking, while every earlier tab still starts on a whole tab', () => {
+        const at = (x: number) => resolveCockpitTrackRevealX({ x, width: 50, offset: 0, viewport: 175, fade: 6, content: 200 });
+        expect(at(150)).toBe(25);
+        expect(at(100)).toBeNull();
+        // A tab before the end still scrolls onto a whole-tab start.
+        expect(resolveCockpitTrackRevealX({ x: 200, width: 50, offset: 0, viewport: 175, fade: 6, content: 300 })).toBe(100);
+    });
+    // The peek reads as a tab: the fade covers only a quarter of the glyph, so a half tab keeps glyph showing.
+    it('fades less than the glyph a peeking half tab shows', () => {
+        const tab = 50;
+        const glyph = 24;
+        const shown = tab / 2 - (tab - glyph) / 2;
+        expect(resolveCockpitTrackFadePx({ glyph })).toBeLessThan(shown);
     });
     it('leaves a fully visible tab where it is', () => {
         expect(resolveCockpitTrackRevealX({ x: 100, width: 50, offset: 0, viewport, fade })).toBeNull();

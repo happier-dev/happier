@@ -24,7 +24,7 @@ import { resolveHorizontalScrollEdgeMaskRamps, resolveHorizontalScrollEdgeMaskSt
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { usePublishCockpitBarScrolls } from './cockpitBarScrollState';
-import { resolveCockpitTrackEndRoom, resolveCockpitTrackRevealTarget, resolveCockpitTrackRevealX, resolveCockpitTrackViewportWidth } from './cockpitTrackReveal';
+import { resolveCockpitTrackFadePx, resolveCockpitTrackRevealTarget, resolveCockpitTrackRevealX, resolveCockpitTrackViewportWidth } from './cockpitTrackReveal';
 import { CockpitBarFoldedContext } from '../pageBarChromeFold';
 import { t } from '@/text';
 
@@ -269,7 +269,7 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                             {props.tabs[0] ? renderTab(props.tabs[0], true) : null}
                             <View style={styles.trackDivider} />
                             <CockpitTabBarTrack activeId={resolveCockpitTrackRevealTarget(props.tabs.map(tab => tab.id), props.activeSurface) ?? undefined}
-                                lastId={props.tabs.at(-1)?.id} tabMinWidth={metrics.tabMinWidth}>
+                                lastId={props.tabs.at(-1)?.id} tabMinWidth={metrics.tabMinWidth} iconSize={metrics.iconSize}>
                                 {props.tabs.slice(1).map(tab => (
                                     <CockpitTabBarTrackItem key={tab.id} id={tab.id}>{renderTab(tab)}</CockpitTabBarTrackItem>
                                 ))}
@@ -293,8 +293,6 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
     );
 }
 
-/** The track's edge fade: its own items fade out, so none reads as cut off at the bar's end. */
-const TRACK_EDGE_FADE = { fadeSize: 16 } as const;
 
 /**
  * The scrolling part of an overflowing bar. Gesture-handler's ScrollView so it takes part in
@@ -318,23 +316,27 @@ function CockpitTabBarTrackItem(props: Readonly<{ id: string; children: React.Re
     );
 }
 
-function CockpitTabBarTrack(props: Readonly<{ children: React.ReactNode; activeId?: string; lastId?: string; tabMinWidth: number }>) {
+function CockpitTabBarTrack(props: Readonly<{ children: React.ReactNode; activeId?: string; lastId?: string; tabMinWidth: number; iconSize: number }>) {
+    // The track's edge fade: its own items fade out, so none reads as cut off at the bar's end; the peek keeps its glyph.
+    const edgeFade = React.useMemo(() => ({ fadeSize: resolveCockpitTrackFadePx({ glyph: props.iconSize }) }), [props.iconSize]);
     const fades = useScrollEdgeFades({ enabledEdges: { left: true, right: true }, overflowThreshold: 4, edgeThreshold: 2 });
     // The selected tab is scrolled into view (Plan 30 §457) when it, or the track's width, changes; a person's own
     // scroll is left alone until then.
     const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView> | null>(null);
     const offset = React.useRef(0);
     const viewport = React.useRef(0);
+    const content = React.useRef(0);
     const layouts = React.useRef(new Map<string, Readonly<{ x: number; width: number }>>());
     const reveal = React.useCallback(() => {
         const active = props.activeId === undefined ? undefined : layouts.current.get(props.activeId);
         if (!active || viewport.current <= 0) return;
-        const x = resolveCockpitTrackRevealX({ ...active, offset: offset.current, viewport: viewport.current, fade: TRACK_EDGE_FADE.fadeSize });
+        const x = resolveCockpitTrackRevealX({ ...active, offset: offset.current, viewport: viewport.current, fade: edgeFade.fadeSize,
+            ...(content.current > 0 ? { content: content.current } : {}) });
         if (x === null) return;
         // The last tab (the open item from More rides there) is the track's end, wherever its content ends.
         if (props.activeId === props.lastId) scrollRef.current?.scrollToEnd({ animated: false });
         else scrollRef.current?.scrollTo({ x, animated: false });
-    }, [props.activeId, props.lastId]);
+    }, [props.activeId, props.lastId, edgeFade.fadeSize]);
     React.useEffect(reveal, [reveal]);
     const report = React.useCallback((id: string, x: number, width: number) => {
         layouts.current.set(id, { x, width });
@@ -353,8 +355,8 @@ function CockpitTabBarTrack(props: Readonly<{ children: React.ReactNode; activeI
         ? resolveCockpitTrackViewportWidth({ room: room.width, minWidth: props.tabMinWidth }) : null;
     const edges = React.useMemo(() => ({ top: false, bottom: false, left: fades.visibility.left, right: fades.visibility.right }),
         [fades.visibility.left, fades.visibility.right]);
-    const webMask = React.useMemo(() => Platform.OS === 'web' ? resolveHorizontalScrollEdgeMaskStyle(edges, TRACK_EDGE_FADE) : undefined, [edges]);
-    const nativeRamps = React.useMemo(() => Platform.OS === 'web' ? null : resolveHorizontalScrollEdgeMaskRamps(edges, TRACK_EDGE_FADE), [edges]);
+    const webMask = React.useMemo(() => Platform.OS === 'web' ? resolveHorizontalScrollEdgeMaskStyle(edges, edgeFade) : undefined, [edges, edgeFade]);
+    const nativeRamps = React.useMemo(() => Platform.OS === 'web' ? null : resolveHorizontalScrollEdgeMaskRamps(edges, edgeFade), [edges, edgeFade]);
     const onViewportLayout = (event: LayoutChangeEvent) => {
         fades.onViewportLayout(event);
         viewport.current = event.nativeEvent.layout.width;
@@ -371,10 +373,10 @@ function CockpitTabBarTrack(props: Readonly<{ children: React.ReactNode; activeI
             horizontal
             showsHorizontalScrollIndicator={false}
             style={[webMask ?? null, trackWidth === null ? null : { width: trackWidth }]}
-            // The peek's room after the last tab, so the track's end starts on a whole tab like every other position.
-            contentContainerStyle={[styles.trackContent, trackWidth === null ? null
-                : { paddingRight: resolveCockpitTrackEndRoom({ viewport: trackWidth, minWidth: props.tabMinWidth }) }]}
-            onContentSizeChange={(width, height) => { fades.onContentSizeChange(width, height); reveal(); }}
+            // At rest the track starts on a whole tab and the next one peeks; scrolled to its end the last tab sits flush
+            // and the one before peeks under the start fade (ORCH-TOP D2 ruling 11-29: no empty room after the last tab).
+            contentContainerStyle={styles.trackContent}
+            onContentSizeChange={(width, height) => { content.current = width; fades.onContentSizeChange(width, height); reveal(); }}
             onScroll={onScroll}
             scrollEventThrottle={32}
         >
