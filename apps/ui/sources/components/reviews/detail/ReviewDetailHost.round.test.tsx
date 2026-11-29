@@ -304,6 +304,7 @@ it.each([true, false])('stops a secondary Home Review through its source Account
     await screen.pressByTestIdAsync('review-detail:stop');
     await vi.waitFor(() => expect(sourceOperations).toContainEqual({ operation: 'cancel', runId, expectedRevision: run.revision }));
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).toBeNull());
+    expect(sourceOperations).not.toContainEqual(expect.objectContaining({ operation: 'invocations.list' }));
     expect(activeOperations).toEqual([]);
     expect(getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, activeScope)]?.summary).toEqual(activeRun);
     expect(sourceOperations.some(input => input && typeof input === 'object' && 'operation' in input && input.operation === 'get')).toBe(!cached);

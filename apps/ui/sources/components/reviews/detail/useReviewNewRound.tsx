@@ -76,7 +76,7 @@ function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & Readonly
     React.useEffect(() => {
         const controller = new AbortController();
         setPreview({ kind: 'loading' });
-        void createWorkflowRunDetailActions({ accountLifetime: props.lifetime }).getRun(props.runId, controller.signal)
+        void createWorkflowRunDetailActions({ accountLifetime: props.lifetime }).getRun(props.runId, controller.signal, { includeUsage: false })
             .then(async opened => {
                 const prepared = prepareWorkflowRunStartV1({ definition: opened.authoredDefinition,
                     acceptedContext: opened.acceptedContext, replay: { runId: props.runId, intent: 'another_round' } });

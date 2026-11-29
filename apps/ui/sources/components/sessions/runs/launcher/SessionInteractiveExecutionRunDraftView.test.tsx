@@ -2408,6 +2408,21 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(
             ReviewRoundBindingV1Schema.parse(accepted.inputs?.reviewRound).reviewId)));
     });
+    it('does not probe discarded model pickers when opening a Review draft', async () => {
+        teamModelsEnabled = true;
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await waitFor(() => expect(composer().canSendMessages).toBe(true));
+        await settle();
+        const modelReads = () => transport.call.mock.calls.filter(([request]) =>
+            request.method === RPC_METHODS.CAPABILITIES_INVOKE || request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION).length;
+        expect(modelReads()).toBe(0);
+        const reviewer = agentRows().find(option => canonicalTargetKey(option.id) === canonicalTargetKey('claude'));
+        if (!reviewer) throw new Error('Expected the selected reviewer');
+        await screen.pressByTestIdAsync(`contextual-start-change:${reviewer.id}`);
+        await waitFor(() => expect(modelReads()).toBeGreaterThan(0));
+        await waitFor(() => expect(screen.getTextContent()).toContain('6.1 Luna'));
+        expect(emittedStarts).toEqual([]);
+    });
     it('removes one chosen reviewer from its shared Who row', async () => {
         await mount({ intent: 'review' });
         await reviewers();

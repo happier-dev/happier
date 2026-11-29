@@ -8,12 +8,12 @@ import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1';
 import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOverridesV1';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewArtifactTransportV1, type ReviewRecordPortV1 } from '../reviews/reviewArtifactV1.js';
-import { WorkflowRunStartRequestV1Schema } from '../workflows/actionsV1.js';
+import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1 } from '../reviews/reviewStart.js';
 import { dispatchReviewDispatch2 } from './executor/review/dispatch.js';
 import { startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
-import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
+import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '../scm/diffSummary.js';
 import { createScmCapabilities, SCM_OPERATION_ERROR_CODES } from '../scm/index.js';
 import { SessionAccessGrantSetActionInputV1Schema } from '../sessions/access/sessionAccessActionsV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -278,24 +278,35 @@ describe('createActionExecutor (review.start)', () => {
     expect(await running).toMatchObject({ ok: false, errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE });
   });
 
-  it('starts a detached Review Project read while its selected transcript is pending', async () => {
-    let release!: () => void;
-    const pending = new Promise<void>(resolve => { release = resolve; });
+  it('starts independent Project, transcript and reviewer identity reads while comparison capture is pending', async () => {
+    const capture = Promise.withResolvers<void>();
     const reads: string[] = [];
-    const executor = createActionExecutor({
-      sessionTranscriptGet: async ({ sessionId }) => { reads.push('transcript'); await pending;
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'review.plugin', localId: 'reviewer' } } as const;
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => createInMemoryReviewRecordPortV1(),
+      scmActionExecute: async () => { reads.push('comparison'); await capture.promise;
+        return ScmComparisonCaptureOutputSchema.parse({ success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Diff unavailable' }); },
+      sessionTranscriptGet: async ({ sessionId }) => { reads.push('transcript');
         return { ok: true, sessionId, items: [], nextCursor: null, hasMore: false,
           diagnostics: { rawRowsScanned: 0, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 } }; },
       projectWorkspaceRefs: async () => { reads.push('project'); return { workspaceRefs: [] }; },
-      workflowAction: async () => ({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' }),
+      agentsBackendsList: async () => { reads.push('catalog'); return { items: [
+        { targetKey: buildBackendTargetKeyV2(agentTarget), agentTarget, label: 'Reviewer', enabled: true },
+      ] }; },
+      sessionStatusGet: async ({ sessionId }) => { reads.push(sessionId); return { session: { id: sessionId,
+        createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryption: null, title: 'Selected Session', machineId: 'machine-1' } }; },
     });
-    const running = executor.execute('review.start', { target: { kind: 'detached' }, cwd: '/repo', scope: 'repository',
+    const running = executor.execute('review.start', { target: { kind: 'detached' }, cwd: '/repo',
+      source: { kind: 'workingTree', area: 'pending' },
       sourceSession: { serverId: 'home', sessionId: 'source' }, instructions: 'Review.',
-      reviewers: [{ kind: 'session', session: { serverId: 'home', sessionId: 'reviewer' }, includeSessionTranscript: true }],
+      reviewers: [{ kind: 'session', session: { serverId: 'home', sessionId: 'reviewer' }, includeSessionTranscript: true },
+        { kind: 'model', launch: { agentTarget, executionTarget: { serverId: 'home', machineId: 'machine-1' },
+          directory: { kind: 'path', path: '/repo' } } }],
     }, { surface: 'ui', serverId: 'home', executionRunTargetMachineId: 'machine-1' });
-    try { await vi.waitFor(() => expect([...reads].sort()).toEqual(['project', 'transcript'])); }
-    finally { release(); }
-    expect(await running).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+    try { await vi.waitFor(() => expect([...reads].sort()).toEqual(['catalog', 'comparison', 'project', 'reviewer', 'transcript'])); }
+    finally { capture.resolve(); }
+    const result = await running;
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'DIFF_UNAVAILABLE' });
   });
 
   it('reads selected Session identities while model catalog display names are pending', async () => {
@@ -612,10 +623,40 @@ describe('createActionExecutor (review.start)', () => {
     const admission = starts.mock.calls[0]?.[0];
     if (!admission) throw new Error('Expected Review admission');
     const review = records.readMetadata(admission.reviewId);
-    expect(review?.workflowRunId).toBe(caller === 'direct' ? childRunId : 'visible-run');
+    expect(review?.workflowRunId).toBe(caller === 'direct' ? undefined : 'visible-run');
     expect(review?.sourceKind).toBe(caller === 'direct' ? 'direct' : 'workflow');
     expect(review?.sourceSessionId).toBe(caller === 'detached workflow' ? undefined : 's1');
     if (caller !== 'direct') expect(childRunId).not.toBe('visible-run');
+  });
+  it('publishes the composed Workflow identity only after its start commits', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const starts = vi.spyOn(records, 'start');
+    let committedRunId: string | undefined;
+    const executor = createActionExecutor({ reviewRecords: () => records,
+      workflowAction: async invocation => {
+        const request = WorkflowRunStartRequestV1Schema.parse(invocation.input);
+        const admission = starts.mock.calls[0]?.[0];
+        if (!admission) throw new Error('Expected Review publication before Workflow launch');
+        expect(records.readMetadata(admission.reviewId)?.workflowRunId).toBeUndefined();
+        committedRunId = request.runId;
+        return WorkflowRunStartResultV1Schema.parse({ admission: 'created', run: {
+          id: request.runId, sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+          origin: { kind: 'direct', originSessionId: 's1' }, state: 'running', revision: 1, machineId: 'machine-1',
+          workflowCustodyState: 'pending', originDeliveryAckRevision: null, attentionSeenFailureAt: null,
+          failureUnseen: false, invocationAttentionRequired: false, attentionRequired: false, finishedAt: null,
+          availability: { pause: true, resumeBoundary: false, restoreWorkspace: false,
+            cancel: true, inspectExecution: true, disabledReasons: [] },
+          createdAt: '2026-11-29T00:00:00.000Z', updatedAt: '2026-11-29T00:00:00.000Z',
+        } });
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] }, { surface: 'ui' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    const admission = starts.mock.calls[0]?.[0];
+    if (!admission || !committedRunId) throw new Error('Expected committed Workflow');
+    expect(records.readMetadata(admission.reviewId)?.workflowRunId).toBe(committedRunId);
+    expect((await records.read(admission.reviewId))?.rounds).toHaveLength(1);
   });
   it('admits an ordered mixed engine roster once through the canonical Workflow start', async () => {
     const records = createInMemoryReviewRecordPortV1();
@@ -1134,6 +1175,7 @@ describe('createActionExecutor (review.start)', () => {
     expect(result).toMatchObject({ ok: true, result: { intent: 'review', sessionId: null } });
     expect(reviewEnginesList.mock.calls[0]?.[0]).toEqual({
       sessionId: null, machineId: 'machine-1', includeDisabled: true, scope: 'worktree',
+      includeNarrationCapabilities: false,
       engineIds: ['agent:happier.agent.codex/codex'],
     });
     expect(executionRunStart).toHaveBeenCalledWith(null, expect.objectContaining({ intent: 'review', cwd: '/repo' }),
@@ -1529,6 +1571,7 @@ describe('createActionExecutor (review.start)', () => {
       includeDisabled: true,
       scope: 'paths',
       engineIds: ['coderabbit'],
+      includeNarrationCapabilities: false,
     });
     expect(res).toMatchObject({
       ok: true,

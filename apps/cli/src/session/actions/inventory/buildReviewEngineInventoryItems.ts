@@ -119,6 +119,7 @@ export function selectReviewEngineAgentIds(
 export async function buildReviewEngineInventoryItems(params: Readonly<{
   limit?: unknown;
   includeDisabled?: boolean;
+  includeNarrationCapabilities?: boolean;
   engineIds?: readonly string[];
   accountSettings?: AccountSettings | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
@@ -190,7 +191,7 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
     const unavailableCode = params.scope && !item.reviewScopes?.includes(params.scope) ? REVIEW_ENGINE_SCOPE_UNSUPPORTED
       : !item.enabled ? 'account_disabled' : isAgentStartReadinessBlockingV1(state) ? state : undefined;
     let model: AgentModelDescriptor | undefined;
-    if (!unavailableCode) {
+    if (!unavailableCode && params.includeNarrationCapabilities !== false) {
       try {
         if (selection?.providerConnectionId) {
           model = await params.readProviderOfferedModel?.(selection);

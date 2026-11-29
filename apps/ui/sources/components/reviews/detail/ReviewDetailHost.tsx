@@ -907,7 +907,7 @@ function ReviewRunStop(props: Readonly<{ runId: string; sourceServerId: string |
   React.useEffect(() => {
     if (known || !lifetime) return;
     const controller = new AbortController();
-    void createWorkflowRunDetailActions({ accountLifetime: lifetime }).getRun(props.runId, controller.signal).then(detail => {
+    void createWorkflowRunDetailActions({ accountLifetime: lifetime }).getRun(props.runId, controller.signal, { includeUsage: false }).then(detail => {
       if (!controller.signal.aborted && lifetime.isCurrent()) publishOpenedWorkflowRunDetail(detail, lifetime.scope);
     }, () => undefined);
     return () => controller.abort();

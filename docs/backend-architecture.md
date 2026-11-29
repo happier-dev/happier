@@ -570,7 +570,10 @@ erDiagram
   round history and qualified run references in that content. Its one-to-one
   `ReviewMetadata` relation holds only source identifiers, subject/source kinds,
   current round, lifecycle state and timestamps for discovery. Source identity
-  includes `workflowRunId`, the Workflow run that created the Review. Each round
+  includes `workflowRunId`, the Workflow run that created the Review. A direct
+  composed Review publishes without that id while its Workflow is being admitted;
+  after `workflow.run.start` succeeds, the existing Artifact update attaches the
+  id once without restarting the round. A refused start leaves no unborn run id. Each round
   also records `sourceSessionId`, the Session whose changes it reviews, and
   `sourceSessionSeq`, that Session's message seq read by the server when the
   round started. Session-scoped Review admission retains that source even when

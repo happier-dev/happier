@@ -106,7 +106,6 @@ import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShe
 import { ReviewChangeTypeSchema, type ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { useExecutionRunLaunchContext } from './useExecutionRunLaunchContext';
-import { useDetachedExecutionRunProtocolSupport } from './useDetachedExecutionRunProtocolSupport';
 import { useExactModelChoice } from '@/components/sessions/modelPicker/useExactModelChoice';
 import { useExecutionRunChildChoice } from './useExecutionRunChildChoice';
 import {
@@ -301,9 +300,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const selectingReviewInput = props.reviewSelectionProjection !== undefined;
     const runtimeSessionId = selectingReviewInput ? null : props.sessionId;
     const credentialSelectionOnly = props.reviewSelectionProjection === 'executionRunLaunch';
-    const launcher = useExecutionRunLaunchContext(props.sessionId, serverId, workspace);
+    const launcher = useExecutionRunLaunchContext(props.sessionId, serverId, workspace, runtimeSessionId === null);
     const { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
-        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, startAction } = launcher;
+        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, startAction, detachedProtocol } = launcher;
     const [mountedComposerRef, setMountedComposerRef] = React.useState<Extract<ComposerRefV1, { kind: 'participantMessage' | 'newSession' }> | null>(null);
     const initialComposerFocusApplied = React.useRef(false);
     const sessionLaunchability = useSessionExecutionRunLaunchability(
@@ -318,12 +317,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         request: { requests: [{ id: 'tool.executionRuns', ...(runtimeSessionId ? { params: { sessionId: runtimeSessionId } } : {}) }] },
     });
     const executionRunsEnabled = useFeatureEnabled('execution.runs', { scopeKind: 'spawn', serverId });
-    const detachedProtocol = useDetachedExecutionRunProtocolSupport(
-        runtimeSessionId === null && executionRunsEnabled === true && machineReachable ? machineId : null,
-        accountBinding?.scope ?? null,
-    );
     const canLaunchExecutionRuns = runtimeSessionId === null
-        ? executionRunsEnabled === true && machineReachable && detachedProtocol?.ok === true
+        ? executionRunsEnabled === true && machineReachable && detachedProtocol?.result.ok === true
         : sessionLaunchability.canLaunchExecutionRuns;
     const launchUnavailableReason = runtimeSessionId === null
         ? executionRunsEnabled !== true ? 'notEnabled' : !machineReachable ? 'machineOffline' : null
@@ -429,7 +424,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         setActionInput,
         inheritedSelection: options.inheritedDraftTeamCredentialModel,
         onSelectionChange: () => setError(null),
-        modelSelectionEnabled: intent === 'review' && !childChoice.choice,
+        modelSelectionEnabled: intent === 'review' && credentialSelectionOnly && !childChoice.choice,
         credentialSelectionOnly,
         busy: phase !== 'idle',
     });
@@ -1424,7 +1419,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     size="line"
                     kind={checkingCapabilities ? 'loading' : launchUnavailableReason === 'machineOffline' || capabilityRead === 'unreadable' ? 'warning' : 'denied'}
                     title={blockedReason}
-                    diagnosticCode={detachedProtocol?.ok === false && !checkingCapabilities ? detachedProtocol.errorCode : null}
+                    diagnosticCode={detachedProtocol?.result.ok === false && !checkingCapabilities ? detachedProtocol.result.errorCode : null}
                 />
             ) : null}
             {pendingChildChoice ? (

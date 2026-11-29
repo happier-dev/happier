@@ -39,6 +39,7 @@ export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps,
       ...(detached && targetMachineId ? { machineId: targetMachineId } : {}), includeDisabled: true,
       engineIds: [...new Set(reviewers.flatMap(selection => selection.kind === 'engine' ? [selection.engineId] : []))],
       ...(profileSelections.length > 0 ? { profileSelections } : {}), scope: reviewScopeForInput(input),
+      includeNarrationCapabilities: input.outputs?.includes('walkthrough') === true,
     }, context);
     return { ok: true, inventory };
   } catch (error) {

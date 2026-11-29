@@ -39,7 +39,15 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ reviewId: 
     const { reviewId, metadata } = input;
     const current = await tx.reviewMetadata.findUnique({ where: { artifactId: reviewId } });
     if (metadata.state === 'running') {
-        if (current?.currentRoundOrdinal === metadata.currentRoundOrdinal) return false;
+        if (current?.currentRoundOrdinal === metadata.currentRoundOrdinal) {
+            // A direct Review publishes before its composed Workflow exists. Attach
+            // that committed run once without changing the round or its lifecycle.
+            if (metadata.workflowRunId && !current.workflowRunId) {
+                await tx.reviewMetadata.update({ where: { artifactId: reviewId }, data: { workflowRunId: metadata.workflowRunId } });
+                return true;
+            }
+            return false;
+        }
         if (metadata.currentRoundOrdinal !== (current?.currentRoundOrdinal ?? 0) + 1) notAdmitted();
         const data = { state: metadata.state, currentRoundOrdinal: metadata.currentRoundOrdinal,
             startedAt: new Date(metadata.startedAt), finishedAt: null, ...await readSourceSessionPosition(tx, { metadata, actorAccountId: input.actorAccountId,

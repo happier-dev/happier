@@ -264,18 +264,18 @@ describe('buildReviewEngineInventoryItems', () => {
     expect(items.find(item => item.engineId === 'codex')?.value).toBe(buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }));
   });
 
-  it('offers narration for a native default described by the model catalog', async () => {
+  it.each([undefined, false])('reads the native narration catalog only when requested (%s)', async includeNarrationCapabilities => {
     registryMocks.getResolvedContributionRegistry.mockReturnValue({
       agentDefinitionsById: new Map([['codex', {
         id: 'codex', definition: { id: 'codex', title: 'Codex' },
         richDefinition: { definition: runCapableDefinition({ id: 'codex', title: 'Codex' }) },
       }]]), executionRunProfiles: [],
     });
-    const items = await buildReviewEngineInventoryItems({
-      readNativeOfferedModel: async ({ modelId }) => modelId === 'default'
-        ? { id: modelId, name: 'Default', capabilities: { structuredOutput: 'supported' } } : undefined,
-    });
-    expect(items).toMatchObject([{ engineId: 'codex', capabilities: { structuredNarration: true } }]);
+    const probe = vi.fn(async ({ modelId }: { modelId: string }) => modelId === 'default'
+      ? { id: modelId, name: 'Default', capabilities: { structuredOutput: 'supported' as const } } : undefined);
+    const items = await buildReviewEngineInventoryItems({ includeNarrationCapabilities, readNativeOfferedModel: probe });
+    expect(probe).toHaveBeenCalledTimes(includeNarrationCapabilities === false ? 0 : 1);
+    expect(items).toMatchObject([{ engineId: 'codex', capabilities: { structuredNarration: includeNarrationCapabilities !== false } }]);
     expect(items[0]).not.toHaveProperty('launchModelId');
   });
 

@@ -29,15 +29,14 @@ import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, pro
 import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
+import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { collectReviewRoundOutcomes, dispatchReviewSettlementAction } from './settlement.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import type { JsonObject } from '../../../json/strictJsonValue.js';
-import { SessionStatusResultSchema } from '../../../sessions/control/contract.js';
-import { AgentsBackendsListOutputSchema } from '../../agentBackendInventory.js';
-import { buildQualifiedPluginContributionKey } from '../../../plugins/contributionIdentity.js';
 import { resolveBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
+import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { readReviewStartEngineInventoryV1, selectReviewEngineItemV1, type ReviewEngineAdmissionV1 } from './engineAdmission.js';
 
 export { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
@@ -354,12 +353,24 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (needsComparison && (!comparisonCwd || !comparisonTarget)) {
           return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' };
         }
-        // PR After observers need the captured head, including when reusing a retained capture.
-        if (needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource || selectedSource.kind === 'pullRequest')) {
-          initialComparison = await captureReviewComparisonV1({ ctx, executeHostChild }, { cwd: comparisonCwd,
-            ...(selectedSource ? { source: selectedSource } : {}),
-            ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
-            ...(sourceSessionId ? { sessionId: sourceSessionId } : {}) });
+        const reviewers = reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers;
+        const transcriptReviewers = reviewers.filter(reviewer => reviewer.kind !== 'person' && reviewer.includeSessionTranscript === true);
+        // SCM capture and display/transcript/Project reads consume the same admitted
+        // workspace but none depends on the captured comparison.
+        const [capturedComparison, transcript, projectSourceId, reviewerIdentities] = await Promise.all([
+          needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource || selectedSource.kind === 'pullRequest')
+            ? captureReviewComparisonV1({ ctx, executeHostChild }, { cwd: comparisonCwd,
+              ...(selectedSource ? { source: selectedSource } : {}),
+              ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
+              ...(sourceSessionId ? { sessionId: sourceSessionId } : {}) }) : undefined,
+          transcriptReviewers.length > 0 && reviewInput.sourceSession
+            ? readReviewTranscriptInput(reviewInput.sourceSession, executeHostChild, ctx) : null,
+          reviewInput.reviewRound ? undefined
+            : resolveReviewProjectSourceV1(deps, ctx, sourceSessionId, serverId ?? undefined, comparisonCwd, executeHostChild, sourceSessionStatus),
+          workflowComposition ? readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild) : undefined,
+        ]);
+        initialComparison = capturedComparison;
+        if (initialComparison) {
           selectedSource = initialComparison.source;
           reviewInput = { ...reviewInput, source: initialComparison.source, comparisonId: initialComparison.id };
         }
@@ -375,8 +386,6 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             repository: pr.source.locator.repository, number: pr.source.locator.number }, headOid: pr.endpoints.after,
             ...(pr.pullRequest?.url === undefined ? {} : { url: pr.pullRequest.url }) } }
           : {};
-        const reviewers = reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers;
-        const transcriptReviewers = reviewers.filter(reviewer => reviewer.kind !== 'person' && reviewer.includeSessionTranscript === true);
         const workflowReviewRound = reviewInput.reviewRoundSettlement === 'workflow' ? reviewInput.reviewRound : undefined;
         const workflowReviewerId = reviewInput.reviewReviewerId;
         const completedLaunchRefusals = (results: readonly Readonly<{ key: string; ok: boolean; errorCode?: string }>[]) => ({
@@ -404,12 +413,6 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               defaultOptions, profileOptions)?.capabilities.sessionTranscript !== true;
           })) return { ok: false, errorCode: 'invalid_input', error: 'The selected review profile does not accept ordinary instructions.' };
         }
-        const [transcript, projectSourceId] = await Promise.all([
-          transcriptReviewers.length > 0 && reviewInput.sourceSession
-            ? readReviewTranscriptInput(reviewInput.sourceSession, executeHostChild, ctx) : null,
-          reviewInput.reviewRound ? undefined
-            : resolveReviewProjectSourceV1(deps, ctx, sourceSessionId, serverId ?? undefined, comparisonCwd, executeHostChild, sourceSessionStatus),
-        ]);
         if (transcript && !transcript.ok) return transcript;
         if (workflowComposition) {
           const selectedConsents = new Map<string, { consent: NonNullable<ReviewStartInput['teamCredentialSessionBindingConsent']>;
@@ -461,72 +464,27 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           if (!records) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
           // Resolve display content once from each selected Session's own Home.
           // Later rounds retain these identities with the admitted roster in the Artifact.
-          const sessionKey = (session: Readonly<{ serverId: string; sessionId: string }>) => JSON.stringify([session.serverId, session.sessionId]);
-          const selectedSessions = new Map(reviewers.flatMap(reviewer => reviewer.kind === 'session'
-            ? [[sessionKey(reviewer.session), reviewer.session] as const] : []));
-          type ReviewerCatalog = { ok: true; items: ReturnType<typeof AgentsBackendsListOutputSchema.parse>['items'] }
-            | Extract<ActionExecuteResult, { ok: false }>;
-          const catalogs = new Map<string, Promise<ReviewerCatalog>>();
-          const catalogFor = (serverId: string, machineId?: string | null) => {
-            const key = JSON.stringify([serverId, machineId ?? null]);
-            const cached = catalogs.get(key);
-            if (cached) return cached;
-            const read = (async (): Promise<ReviewerCatalog> => {
-              const listed = await executeHostChild('agents.backends.list', { ...(machineId ? { machineId } : {}) }, { ...ctx, serverId });
-              return listed.ok ? { ok: true, items: AgentsBackendsListOutputSchema.parse(listed.result).items } : listed;
-            })();
-            catalogs.set(key, read);
-            return read;
-          };
-          const modelNamesRead = Promise.all(reviewers.flatMap(reviewer => reviewer.kind !== 'model' ? [] : [(async () => {
-            const { executionTarget, agentTarget } = reviewer.launch;
-            const targetKey = resolveBackendTargetKeyV2(agentTarget);
-            // The catalog supplies copy only. Its availability does not decide whether to launch this reviewer.
-            const catalog = await catalogFor(executionTarget.serverId, executionTarget.machineId);
-            return [reviewer, catalog.ok ? catalog.items.find(item => item.targetKey === targetKey)?.label : undefined] as const;
-          })()]));
-          const sessionIdentitiesRead = Promise.all([...selectedSessions].map(async ([key, session]) => {
-            const context = { ...ctx, serverId: session.serverId };
-            const response = await executeHostChild('session.status.get', { sessionId: session.sessionId, live: false }, context);
-            if (!response.ok) throw createActionExecuteFailureError(response);
-            const status = SessionStatusResultSchema.parse(response.result);
-            if (status.session.id !== session.sessionId) throw createActionExecuteFailureError({
-              ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
-            const target = status.agentTarget;
-            const agentId = target ? buildQualifiedPluginContributionKey(target.identity) : undefined;
-            if (status.session.title || !target) return [key, { displayName: status.session.title, agentId }] as const;
-            const catalog = await catalogFor(session.serverId, status.session.machineId);
-            if (!catalog.ok) throw createActionExecuteFailureError(catalog);
-            const item = catalog.items.find(item => {
-              const candidate = item.agentTarget?.identity ?? item.identity;
-              return candidate && buildQualifiedPluginContributionKey(candidate) === agentId
-                && item.agentTarget?.definitionId === target.definitionId;
-            });
-            return [key, { displayName: item?.label, agentId }] as const;
-          }));
-          const [modelNameEntries, sessionIdentityEntries] = await Promise.all([modelNamesRead, sessionIdentitiesRead]);
-          const modelNames = new Map(modelNameEntries);
-          const sessionIdentities = new Map(sessionIdentityEntries);
           const composedRunId = globalThis.crypto.randomUUID();
-          const { reviewRound } = await prepareReviewRoundV1({ reviewInput,
-            ...(initialComparison ? { comparison: initialComparison } : {}),
-            ...(comparisonCapture ? { comparisonCapture: comparisonCapture.input } : {}),
-            reviewStart: { reviewId: globalThis.crypto.randomUUID(),
+          const startedAt = Date.now();
+          const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: globalThis.crypto.randomUUID(),
               ...(requestedBy ? { requestedBy } : {}),
               ...(projectSourceId ? { projectSourceId } : {}),
               subjectKind,
               sourceKind: creatingWorkflowRunId ? 'workflow' : 'direct',
               ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),
-              // The Workflow run a person watches: the calling run, else the run composed below.
-              workflowRunId: creatingWorkflowRunId ?? composedRunId,
+              // A calling Workflow already exists; the composed run is linked after start commits.
+              ...(creatingWorkflowRunId ? { workflowRunId: creatingWorkflowRunId } : {}),
               ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
               ...(comparisonCapture ? { comparisonCapture } : {}),
               ...(sourceSessionId ? { sourceSessionId } : {}),
               reviewerIds: reviewReviewerIdsForStartV1(reviewInput),
-              ...reviewReviewerIdentitiesForStartV1(reviewInput, undefined,
-                reviewer => sessionIdentities.get(sessionKey(reviewer.session)), reviewer => modelNames.get(reviewer)),
-            },
-          }, { reviewRecords: records, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt: Date.now(), signal: ctx.signal,
+              ...reviewerIdentities,
+          };
+          const { reviewRound } = await prepareReviewRoundV1({ reviewInput,
+            ...(initialComparison ? { comparison: initialComparison } : {}),
+            ...(comparisonCapture ? { comparisonCapture: comparisonCapture.input } : {}),
+            reviewStart,
+          }, { reviewRecords: records, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt, signal: ctx.signal,
             captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request) });
           const people = (reviewInput.steps ?? [{ reviewers: reviewInput.reviewers }]).flatMap(step =>
             step.reviewers.flatMap(reviewer => reviewer.kind === 'person'
@@ -576,6 +534,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             }
             return started;
           }
+          if (!creatingWorkflowRunId) await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
+            workflowRunId: composedRunId, startedAt, signal: ctx.signal });
           return { ok: true, result: { ...readRecord(started.result), ...privateTarget, reviewRound } };
         }
         if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

@@ -274,6 +274,32 @@ it('admits an exact detached workspace without resuming or acquiring a Session',
     await bindingHook.unmount();
 });
 
+it('reuses mounted detached protocol support without another Describe RPC', async () => {
+    const { input, bindingHook } = await launchFixture();
+    boundary.rpc.mockResolvedValue(supportedDescribeCapabilities);
+    try {
+        const { machineCapabilitiesDescribe } = await import('@/sync/ops/capabilities');
+        const capability = await machineCapabilitiesDescribe(input.machineId!, {
+            serverId: input.serverId, accountId: input.accountLifetime.scope.accountId });
+        const detachedProtocolObservation = { machineId: input.machineId!, scope: input.accountLifetime.scope, capability };
+        const describes = () => boundary.rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.CAPABILITIES_DESCRIBE).length;
+        expect(describes()).toBe(1);
+        await expect(admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null,
+            cwd: '/work/rejoined', defaultBackend: null,
+            detachedProtocolObservation, requirements: { secretReferenceOverlay: false, teamCredentialModel: false } })).resolves.toBeUndefined();
+        expect(describes()).toBe(1);
+        // The same Describe also contains the actual credential feature facts.
+        await admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null, cwd: '/work/rejoined', defaultBackend: null,
+            detachedProtocolObservation, requirements: { secretReferenceOverlay: true, teamCredentialModel: false } });
+        expect(describes()).toBe(1);
+        // A different Account's observation must never establish this launch's support.
+        await admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null, cwd: '/work/rejoined', defaultBackend: null,
+            detachedProtocolObservation: { ...detachedProtocolObservation,
+                scope: { ...input.accountLifetime.scope, accountId: 'another-account' } } });
+        expect(describes()).toBe(2);
+    } finally { await bindingHook.unmount(); }
+});
+
 beforeEach(() => {
     resetAcpCatalogEngineForTests();
     resetAcpCatalogSnapshotsForTests();

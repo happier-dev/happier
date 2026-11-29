@@ -22,6 +22,8 @@ import { useProfileCatalog } from '@/sync/store/useProfileCatalog';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useDetachedExecutionRunProtocolSupport } from './useDetachedExecutionRunProtocolSupport';
 import { admitExecutionRunLaunchTarget, isExecutionRunSessionProfileReady } from './executionRunLaunchAdmission';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readAppliedModelSelection } from '@/sync/domains/models/describeEffectiveModelMode';
@@ -39,7 +41,7 @@ import { t } from '@/text';
 
 /** Exact Account, Session and Machine admission shared by every Run launcher presentation. */
 export function useExecutionRunLaunchContext(sessionId: string | null, serverId: string | null,
-    workspace?: Readonly<{ machineId: string; cwd: string }>) {
+    workspace?: Readonly<{ machineId: string; cwd: string }>, detachedProtocolRequired = sessionId === null) {
     const storedSession = useSessionViewShellSession(sessionId ?? '', serverId);
     const session = sessionId ? storedSession : null;
     const activeSettings = useSettingsValues(['backendEnabledByTargetKey', 'secrets', 'executionRunsNotifyParentOnCompletionDefault']);
@@ -135,6 +137,11 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         machineId, serverId, accountScope: accountBinding?.scope ?? null, settings, enabled: session?.active === false });
     const sessionReachability = useSessionMachineReachability(sessionId ?? '', serverId);
     const machineReachable = sessionId ? sessionReachability.machineReachable : workspaceMachine.reachability === 'reachable';
+    const executionRunsEnabled = useFeatureEnabled('execution.runs', { scopeKind: 'spawn', serverId });
+    const detachedProtocol = useDetachedExecutionRunProtocolSupport(
+        detachedProtocolRequired && executionRunsEnabled === true && machineReachable ? machineId : null,
+        accountBinding?.scope ?? null,
+    );
     const accountLifetime = accountBinding;
     const executorOptions = React.useMemo(() => ({ resolveServerIdForSessionId: () => serverId }), [serverId]);
     const executor = useMountedActionExecution(accountBinding?.scope, { executorOptions });
@@ -146,8 +153,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
             signal: executor.getSignal(),
             ...(workspace ? { cwd: workspace.cwd } : {}),
             machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable, resumeCapabilityOptions,
-            defaultBackend, runBackendTargets, requirements: requires, readinessOperationId });
-    }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.getSignal]);
+            defaultBackend, runBackendTargets, requirements: requires, readinessOperationId, detachedProtocolObservation: detachedProtocol });
+    }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.getSignal, detachedProtocol]);
     // The start and unsaved authoring copy share the exact selected placement.
     const prepareStartInput = React.useCallback((actionId: ActionId, input: Record<string, unknown>) => ({
         ...input,
@@ -182,7 +189,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 ...(launchOrigin ? { executionRunLaunchOrigin: launchOrigin } : {}),
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
     }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
-    return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
+    return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
         backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, admitExactTarget, prepareStartInput, startAction,
         executeAction: executor.execute,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };

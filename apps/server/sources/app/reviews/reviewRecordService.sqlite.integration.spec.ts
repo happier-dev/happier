@@ -30,6 +30,22 @@ describe('durable Review lifecycle metadata', () => {
     afterAll(async () => {
         await harness?.close();
     });
+    it('attaches a committed Workflow without restarting or reopening its Review round', async () => {
+        const artifactId = randomUUID();
+        await db.artifact.create({ data: { id: artifactId, accountId, kind: 'v1:other:review.v1',
+            header: Buffer.from('header'), body: Buffer.from('body'), dataEncryptionKey: Buffer.from('key') } });
+        const start = { projectSourceId: null, workflowId: null, subjectKind: 'repository' as const,
+            sourceKind: 'direct' as const, state: 'running' as const, currentRoundOrdinal: 1, startedAt: 10, finishedAt: null };
+        await inTx(tx => writeReviewRoundState(tx, { reviewId: artifactId, actorAccountId: accountId, metadata: start }));
+        expect(await inTx(tx => writeReviewRoundState(tx, { reviewId: artifactId, actorAccountId: accountId,
+            metadata: { ...start, workflowRunId: 'committed-run' } }))).toBe(true);
+        await inTx(tx => writeReviewRoundState(tx, { reviewId: artifactId, actorAccountId: accountId,
+            metadata: { state: 'completed', currentRoundOrdinal: 1, finishedAt: 20 } }));
+        expect(await inTx(tx => writeReviewRoundState(tx, { reviewId: artifactId, actorAccountId: accountId,
+            metadata: { ...start, workflowRunId: 'replacement-run' } }))).toBe(false);
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({
+            workflowRunId: 'committed-run', state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(10), finishedAt: new Date(20) });
+    });
     it('keeps an absent finding unknown after real partial settlement without changing its decision', async () => {
         const artifactId = randomUUID();
         const read: ReviewArtifactTransportV1['read'] = async id => {

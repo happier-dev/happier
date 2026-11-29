@@ -190,6 +190,14 @@ export function resolveReviewSourceSessionIdV1(capture: ReviewRoundComparisonCap
   if ((source?.kind === 'session' || source?.kind === 'turnCheckpoint') && source.sessionId) return source.sessionId;
   return capture?.input.sessionId;
 }
+function reviewRoundStartMetadata(input: Omit<ReviewRoundStartV1, 'title'>, ordinal: number): ReviewMetadataWriteV1 {
+  const sourceSessionId = resolveReviewSourceSessionIdV1(input.comparisonCapture) ?? input.sourceSessionId;
+  return { projectSourceId: input.projectSourceId ?? null,
+        workflowId: input.workflowId ?? null, subjectKind: input.subjectKind, sourceKind: input.sourceKind,
+        state: 'running', currentRoundOrdinal: ordinal, startedAt: input.startedAt, finishedAt: null,
+        ...(input.workflowRunId ? { workflowRunId: input.workflowRunId } : {}),
+        ...(sourceSessionId ? { sourceSessionId } : {}) };
+}
 function settleReviewerOutcome(reviewerId: string, displayName: string | undefined, agentId: string | undefined,
   input: ReviewRoundSettlementV1): ReviewRoundReviewerOutcomeV1 {
   const own = (input.reviewerOutcomes ?? []).filter(item => item.key === reviewerId);
@@ -253,12 +261,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         return agentId ? [[id, agentId]] : [];
       }));
       const comparisonId = input.comparisonCapture?.input.comparisonId ?? input.comparisonId;
-      const sourceSessionId = resolveReviewSourceSessionIdV1(input.comparisonCapture) ?? input.sourceSessionId;
-      const reviewMetadata: ReviewMetadataWriteV1 = { projectSourceId: input.projectSourceId ?? null,
-        workflowId: input.workflowId ?? null, subjectKind: input.subjectKind, sourceKind: input.sourceKind,
-        state: 'running', currentRoundOrdinal: ordinal, startedAt: input.startedAt, finishedAt: null,
-        ...(input.workflowRunId ? { workflowRunId: input.workflowRunId } : {}),
-        ...(sourceSessionId ? { sourceSessionId } : {}) };
+      const reviewMetadata = reviewRoundStartMetadata(input, ordinal);
       const requestedBy = previous ? previous.requestedBy : input.requestedBy;
       const next: ReviewArtifactV1 = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: input.reviewId,
         // Later writers and rounds cannot replace the person who requested this Review.
@@ -284,6 +287,14 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         if (!result.ok) refused(result.errorCode);
       }
       return { reviewId: input.reviewId, roundOrdinal: ordinal };
+    },
+    /** The composed Workflow exists before its identity becomes visible in the Review. */
+    async linkWorkflowRun(input: Omit<ReviewRoundStartV1, 'title'> & ReviewRoundBindingV1 & Readonly<{ workflowRunId: string }>): Promise<void> {
+      const row = await transport.read(input.reviewId, { signal: input.signal });
+      if (!row) refused('artifact_not_found');
+      const result = await transport.update({ artifactId: input.reviewId, expectedRevision: row.revision,
+        ...content(openReviewArtifactV1(row)), reviewMetadata: reviewRoundStartMetadata(input, input.roundOrdinal), signal: input.signal });
+      if (!result.ok) refused(result.errorCode);
     },
     async settle(input: ReviewRoundSettlementV1): Promise<ReviewArtifactBodyV1['rounds'][number]> {
       input.signal?.throwIfAborted();
