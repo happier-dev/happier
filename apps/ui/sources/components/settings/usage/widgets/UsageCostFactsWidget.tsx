@@ -35,17 +35,15 @@ const KIND_ORDER: readonly UsageAnalyticsCostFactKind[] = [
 
 const KIND_TITLE: Readonly<
   Record<
-    UsageAnalyticsCostFactKind,
+    Exclude<UsageAnalyticsCostFactKind, 'reported'>,
     | 'usage.board.page.factApiEquivalent'
     | 'usage.board.page.factInvoice'
-    | 'usage.board.page.factReported'
     | 'usage.board.page.factEstimated'
     | 'usage.board.page.factUnpriced'
   >
 > = {
   api_equivalent: 'usage.board.page.factApiEquivalent',
   invoice: 'usage.board.page.factInvoice',
-  reported: 'usage.board.page.factReported',
   estimated: 'usage.board.page.factEstimated',
   unpriced: 'usage.board.page.factUnpriced',
 };
@@ -84,7 +82,7 @@ function withExactBasis(figure: React.ReactElement, fact: CostFact, appCalls: bo
 }
 
 function costFactTitle(kind: UsageAnalyticsCostFactKind, appCalls: boolean): string {
-  return kind === 'reported' && appCalls ? t('usage.board.page.factReportedByProvider') : t(KIND_TITLE[kind]);
+  return kind === 'reported' ? usageCostKindPhrase(kind, appCalls, 'title') : t(KIND_TITLE[kind]);
 }
 
 /**
@@ -122,7 +120,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const prices = <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
   const leadTokens = leadFact ? resolveUsageMeasuredTokens(leadFact.tokens).total : null;
   // The qualifier comes before the token basis, so a two-line caption never cuts it off (J-B77).
-  const leadCaption = total === null ? '' : [usageCostKindPhrase(total.selection.kind),
+  const leadCaption = total === null ? '' : [usageCostKindPhrase(total.selection.kind, appCalls),
     leadFact && !leadFact.complete && !partialOnce ? t('usage.board.page.factIncomplete') : null,
     leadFact ? costFactTokensCaption(leadFact, leadTokens === null ? null : formatTokenCount(leadTokens)) : null].filter(Boolean).join(' · ');
   const leadFigure = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="hero"

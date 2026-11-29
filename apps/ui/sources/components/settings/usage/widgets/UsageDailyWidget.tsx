@@ -190,7 +190,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     },
     [drill, drillable, agentForSeries],
   );
-  const costCaption = metric === 'cost' && view ? usagePageCostCaption(view.pageCost) : undefined;
+  const costCaption = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources) : undefined;
   const lens = useUsageSeriesLens({
     series,
     format,

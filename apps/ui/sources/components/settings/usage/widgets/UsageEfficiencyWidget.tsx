@@ -110,7 +110,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
         1e6
       : null;
   const perMtokComparison = usageComparison(efficiency.costPerMtokUsd, previousPerMtok);
-  const costCaption = usagePageCostCaption(view.pageCost);
+  const costCaption = usagePageCostCaption(view.pageCost, props.query.sources);
   const hasRatios =
     efficiency.cacheHitRatePct !== null || efficiency.costPerMtokUsd !== null;
   const perMergedPr = selectEfficiencyPerMergedPr(props, view.pageCost.amountUsd);

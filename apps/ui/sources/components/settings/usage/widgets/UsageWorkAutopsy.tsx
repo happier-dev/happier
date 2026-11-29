@@ -265,7 +265,7 @@ export function UsageWorkAutopsy(
               value={amount ?? '—'}
               valueFormatter={value => metric === 'cost' ? formatUsageCost(value, costCurrency) : format(value)}
               // The caption qualifies the amount with its cost basis or token provenance.
-              caption={[metric === 'cost' && cost ? usagePageCostCaption(cost)
+              caption={[metric === 'cost' && cost ? usagePageCostCaption(cost, props.query.sources)
                 : accounting?.hero.totalTokensFromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ')}
             />
             {metric !== 'cost' && cost ? (
@@ -276,7 +276,7 @@ export function UsageWorkAutopsy(
                 label={t('usage.cost')}
                 value={cost.amountUsd ?? '—'}
                 valueFormatter={value => formatUsageCost(value, costCurrency)}
-                caption={usagePageCostCaption(cost)}
+                caption={usagePageCostCaption(cost, props.query.sources)}
               />
             ) : null}
             <HappierDataMetric

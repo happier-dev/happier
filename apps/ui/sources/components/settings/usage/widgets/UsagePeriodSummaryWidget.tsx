@@ -37,7 +37,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const cost = props.query.metric === 'cost';
   const selectedCost = view.pageCost;
   const currency = selectedCost.selection?.currency ?? view.costPresentation.currency;
-  const costCaption = usagePageCostCaption(selectedCost);
+  const costCaption = usagePageCostCaption(selectedCost, props.query.sources);
   // The measured token figure is the analytics owner's (`resolveUsageMeasuredTokens`): the reported total, or else
   // the sum of the parts agents reported, said as such (USAGE-ACCEPT #13).
   const tokens = view.hero.totalTokens;

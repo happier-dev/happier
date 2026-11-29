@@ -74,6 +74,28 @@ describe('the Usage body height memory (sweep 1110 N3)', () => {
     expect(readUsageQueryBodyReadState(query, model(read('available')))).toEqual({ facts: true, settled: true });
   });
 
+  it.each([184, 268])('holds the last drawn Cost facts body on another read of the same occurrence (%i px)', async (height) => {
+    const occurrence = `home:usage-area.widget.costs:${height}`;
+    const body = await renderHook(
+      (state: { facts: boolean; settled: boolean }) => useUsageBodyHeightMemory(occurrence, state),
+      { initialProps: { facts: false, settled: false } },
+    );
+    expect(body.getCurrent()!.style).toBeUndefined();
+
+    await body.rerender({ facts: true, settled: true });
+    expect(body.getCurrent()!.style).toBeUndefined();
+    await act(async () => {
+      body.getCurrent()!.onLayout(layout(height));
+    });
+
+    await body.rerender({ facts: false, settled: false });
+    expect(body.getCurrent()!.style).toEqual({ height, overflow: 'hidden' });
+    await body.unmount();
+
+    const fallback = await renderHook(() => useUsageBodyRememberedHeight(occurrence));
+    expect(fallback.getCurrent()).toBe(height);
+  });
+
   it("never remembers a reading placeholder as the body's height", async () => {
     const reading = await renderHook(() =>
       useUsageBodyHeightMemory('home:usage-area.widget.coach:0', {

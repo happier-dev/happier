@@ -148,7 +148,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
     },
     [drill, drillable, agentForSeries],
   );
-  const costCaption = cost && view ? usagePageCostCaption(view.pageCost) : undefined;
+  const costCaption = cost && view ? usagePageCostCaption(view.pageCost, props.query.sources) : undefined;
   const lens = useUsageSeriesLens({
     series,
     format,

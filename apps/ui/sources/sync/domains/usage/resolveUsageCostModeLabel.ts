@@ -2,13 +2,19 @@ import { t } from '@/text';
 import type { UsageCostMode } from '@/sync/api/account/usageAnalytics';
 
 /** Labels for witnessed money facts; selection remains at the Protocol cost owner. */
-export function usageCostKindPhrase(kind: string): string {
+export function usageCostKindPhrase(
+    kind: string,
+    appCalls = false,
+    reportedForm: 'caption' | 'title' = 'caption',
+): string {
     switch (kind) {
         case 'api_equivalent':
         case 'provider_reported_api_equivalent': return t('usage.board.page.kindApiEquivalent');
         case 'invoice': return t('usage.board.page.kindInvoice');
         case 'reported':
-        case 'provider_reported': return t('usage.board.page.kindReported');
+        case 'provider_reported':
+            if (appCalls) return t('usage.board.page.factReportedByProvider');
+            return t(reportedForm === 'title' ? 'usage.board.page.factReported' : 'usage.board.page.kindReported');
         case 'estimated':
         case 'pricing_estimate': return t('usage.board.page.kindEstimated');
         case 'unpriced': return t('usage.board.page.kindUnpriced');

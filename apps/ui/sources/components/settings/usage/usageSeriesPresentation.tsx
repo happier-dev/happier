@@ -12,6 +12,7 @@ import { ChartTooltip } from '@/components/ui/charts';
 import { rankUsageTimelineSeries, resolveUsageMeasuredTokens, USAGE_MODEL_MIX_OTHER_KEY, type UsageHourRhythm, type UsageModelMix } from '@/sync/api/account/usageAnalytics';
 import { formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import { t } from '@/text';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { formatTokenCount, formatTokenCountLong, formatUsageCost } from '@/utils/format/usageNumbers';
 import { useMotionPreferences } from '@/components/instrument';
 import { ChartInkFade } from '@/components/instrument/charts/LineFade';
@@ -274,7 +275,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
         const executionLabel = execution === 'happier' ? t('usage.board.page.executionHappier')
             : execution === 'outside' ? t('usage.board.page.executionOutside') : t('usage.board.page.executionUnknown');
         const reading = selected ? projectUsageSelectedCostBucket(selected) : null;
-        const basisLabel = reading ? usageCostBucketLabel(reading) : undefined;
+        const basisLabel = reading ? usageCostBucketLabel(reading, readUsageAppCallsEnvironmentIds([source]) !== null) : undefined;
         return { id, execution, value: reading ? reading.amountUsd : value,
             label: [executionLabel, usageSourceTitle(source), basisLabel].filter(Boolean).join(' · ') };
     };

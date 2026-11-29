@@ -74,9 +74,15 @@ export function useUsageBodyHeightMemory(occurrence: string, state: Readonly<{ f
   onLayout: (event: LayoutChangeEvent) => void;
 }> {
   const key = useHeightKey(occurrence);
-  const remembered = React.useMemo(() => readHeight(key), [key]);
-  const written = React.useRef<Readonly<{ key: string; height: number | null }>>({ key, height: remembered });
   const { facts, settled } = state;
+  const remembered = React.useMemo(() => {
+    // A new read can begin while this occurrence is still mounted. Reuse the room its latest layout recorded.
+    const height = readHeight(key);
+    const style: ViewStyle | undefined = height === null || settled ? undefined
+      : facts ? { minHeight: height } : { height, overflow: 'hidden' };
+    return { height, style };
+  }, [key, facts, settled]);
+  const written = React.useRef<Readonly<{ key: string; height: number | null }>>({ key, height: remembered.height });
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
     if (!facts) return;
     const height = Math.ceil(event.nativeEvent.layout.height);
@@ -84,9 +90,7 @@ export function useUsageBodyHeightMemory(occurrence: string, state: Readonly<{ f
     written.current = { key, height };
     store()?.set(key, height);
   }, [facts, key]);
-  const style = React.useMemo((): ViewStyle | undefined => remembered === null || settled ? undefined
-    : facts ? { minHeight: remembered } : { height: remembered, overflow: 'hidden' }, [remembered, settled, facts]);
-  return { style, onLayout };
+  return { style: remembered.style, onLayout };
 }
 
 /**

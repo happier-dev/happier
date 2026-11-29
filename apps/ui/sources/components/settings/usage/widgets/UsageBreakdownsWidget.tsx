@@ -120,7 +120,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   const accounting = metric === 'cost' ? view?.pageCost.accounting : props.slice.accounting;
   const selection = view?.pageCost.selection ?? null;
   // The money basis is the card's: said once beside its period, and on a row only where that row's differs.
-  const basisPhrase = metric === 'cost' && view ? usagePageCostCaption(view.pageCost) ?? null : null;
+  const basisPhrase = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources) ?? null : null;
   // On a Session page opened through a share the rows are the viewer's own usage in it (r226 #62).
   const viewerOwn = useUsageSessionRecipient(usageQuerySingleSession(props.query), props.serverId);
   const period = usagePeriodPhrase(props.query, { viewerOwn });
@@ -150,7 +150,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
         annotation:
           // Unknown tokens leave no "—" ahead of the basis (sweep 1110 N5); the basis still says why money is missing.
           cost ? [tokens.total === null ? null : formatTokenCount(tokens.total),
-            rowBasis(usageCostBucketLabel(cost))].filter(Boolean).join(' · ') : undefined,
+            rowBasis(usageCostBucketLabel(cost, appsShown))].filter(Boolean).join(' · ') : undefined,
       };
     });
     // Keep measured order within each group, with every named model ahead of unattributed usage.

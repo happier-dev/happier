@@ -321,7 +321,9 @@ it('holds the phone header to one line while the page reads', async () => {
 
 // r223 #66: Cost facts lead with figures, so their first read holds figure-shaped room (the shared pending metric),
 // never generic list rows that grow by a figure's height when the read lands.
-it('holds the Cost facts figures during the first read and announces one named loading indicator', async () => {
+it.each([390, 1440])('holds the Cost facts figures during the first read and announces one named loading indicator at %i', async (width) => {
+  Object.assign(viewport, { width, height: 900 });
+  if (width === 1440) vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 });
   const held = createDeferred<Response>();
   const release = () => held.resolve(Response.json(accounting));
   readHeld = { promise: held.promise, release };
@@ -351,6 +353,48 @@ it('holds the Cost facts figures during the first read and announces one named l
       (props.role ?? props.accessibilityRole) === 'progressbar')).toHaveLength(0);
   } finally { readHeld = null; release(); }
 });
+
+it('attributes App calls money to the provider in Cost facts and the hourly tooltip', async () => {
+  const { usageAppCallsSourceId } = await import('@/sync/domains/usage/usageAppCallsSource');
+  const { UsageDailyWidget } = await import('./widgets/UsageDailyWidget');
+  const { ScrubLens } = await import('./UsageScrubLens');
+  const hour = 3_600_000;
+  const query = normalizeUsageQuery({
+    period: { startMs: 0, endMs: hour }, timeZoneOffsetMinutes: 0,
+    metric: 'cost', costBasis: 'reported', granularity: 'hour',
+    sources: [usageAppCallsSourceId('test-app')], breakdown: ['model'],
+  });
+  const preciseTotals = { ...totals, cost: { ...totals.cost, reportedUsd: 0.061234 } };
+  const slice = resolveUsagePageAggregation({
+    queries: [query],
+    accounting: [{ query, status: 'available', value: {
+      ...accounting,
+      totals: preciseTotals,
+      series: [{ ...preciseTotals, bucketStartMs: 0, bucketEndMs: hour }],
+    } }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const props = {
+    query, slice, serverId: 'home',
+    model: {
+      requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+      freshness: 'fresh' as const, updatingPreviousPeriod: false, refreshing: false,
+      refresh: async () => {},
+    },
+  };
+  const screen = await renderScreen(<>
+    <UsageCostFactsWidget {...props} id="usage_cost_facts" testID="facts" />
+    <UsageDailyWidget {...props} id="usage_daily" testID="daily" />
+  </>);
+  const providerLabel = t('usage.board.page.factReportedByProvider');
+  const lead = screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'facts.total');
+  expect.soft(lead?.props.caption).toContain(providerLabel);
+
+  await act(async () => {
+    screen.findHostByTestId('daily.chart')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });
+  });
+  expect(screen.findByType(ScrubLens).props.resolveContent(0)?.footer).toBe(providerLabel);
+});
+
 
 it.each([
   { width: 1440, refused: true },

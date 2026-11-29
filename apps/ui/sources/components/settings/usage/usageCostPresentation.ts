@@ -1,15 +1,16 @@
 import { projectUsageCostBucket, resolveUsageCostForSelection, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { usageCostKindPhrase } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { t } from '@/text';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageAnalytics';
 
 /** Name the actual money or the cost owner's reason the selected basis is incomplete. */
-export function usageCostBucketLabel(reading: ReturnType<typeof projectUsageCostBucket>): string | undefined {
+export function usageCostBucketLabel(reading: ReturnType<typeof projectUsageCostBucket>, appCalls: boolean): string | undefined {
   switch (reading.unavailableReason) {
     case 'unpriced': return t('usage.board.page.factUnpriced');
     case 'part_unpriced': return t('usage.board.page.costRowPartUnpriced');
     case 'basis_unavailable': return t('usage.board.page.costBasisUnavailable');
-    case null: return reading.basis ? usageCostKindPhrase(reading.basis.kind) : undefined;
+    case null: return reading.basis ? usageCostKindPhrase(reading.basis.kind, appCalls) : undefined;
   }
 }
 
@@ -29,12 +30,17 @@ export function usageHasRecordedUnpricedCost(eventCount: number, reason: UsagePa
 }
 
 /** The selected money basis or the cost owner's reason it could not supply a total. */
-export function usagePageCostCaption(projection: UsagePageCostProjection): string | undefined {
+export function usagePageCostCaption(
+  projection: UsagePageCostProjection,
+  sources: readonly string[],
+): string | undefined {
   switch (projection.unavailableReason) {
     case 'unpriced': return t('usage.board.page.factUnpriced');
     case 'part_unpriced': return t('usage.board.page.costUnpricedCaption');
     case 'basis_unavailable': return t('usage.board.page.costBasisUnavailable');
-    case null: return projection.selection ? usageCostKindPhrase(projection.selection.kind) : undefined;
+    case null: return projection.selection
+      ? usageCostKindPhrase(projection.selection.kind, readUsageAppCallsEnvironmentIds(sources) !== null)
+      : undefined;
   }
 }
 

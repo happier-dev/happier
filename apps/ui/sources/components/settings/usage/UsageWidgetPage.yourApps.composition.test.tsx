@@ -20,10 +20,11 @@ import { CurrentUiContextProvider, useOptionalCurrentUiContextReader } from '@/c
 import { createCurrentUiContextVoiceToolPort } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { registerCurrentUiContextActionPort } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { usageAppCallsSourceId } from '@/sync/domains/usage/usageAppCallsSource';
+import { t } from '@/text';
 import { UsageWidgetPage } from './UsageWidgetPage';
 import { UsageFilterBar } from './UsageFilterBar';
 import { UsageCostFactsWidget } from './widgets/UsageCostFactsWidget';
-import { UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataMetric, UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import {
@@ -99,7 +100,11 @@ const tokens = {
   cacheWrite: 0,
   total: 2_000_000,
 };
-const operand = (modelId: string, callCount: number) => ({
+const operand = (
+  modelId: string,
+  callCount: number,
+  reportedCost: { amount: number; currency: string } | null = null,
+) => ({
   bucketStartMs: 1_000,
   provider: 'vendor',
   modelId,
@@ -108,7 +113,7 @@ const operand = (modelId: string, callCount: number) => ({
   callCount,
   tokens,
   tokenCategories: tokens,
-  reportedCost: null,
+  reportedCost,
   firstSeenMs: 1_000,
   lastSeenMs: 2_000,
 });
@@ -139,10 +144,10 @@ function CurrentContextPort() {
 
 // The route is the page's display-choice owner: it echoes what the page writes, with no approval or setting.
 let routed: Record<string, string | undefined> = {};
-function RoutedUsagePage() {
+function RoutedUsagePage({ costMode }: { costMode?: 'reported' }) {
   const [params, setParams] = React.useState<
     Record<string, string | undefined>
-  >({ layoutId: 'costs', period: '30days' });
+  >({ layoutId: 'costs', period: '30days', costMode });
   routed = params;
   const initialFilters = React.useMemo(
     () => resolveUsagePageInitialFilters(params),
@@ -174,13 +179,17 @@ const visibleGeometry = {
   ) => done(0, 0, 1000, 300),
 };
 
-async function mountUsagePageWithApps(items: readonly ReturnType<typeof operand>[]) {
+async function mountUsagePageWithApps(
+  items: readonly ReturnType<typeof operand>[],
+  costMode?: 'reported',
+) {
     const serverIdentityId = 'srv_usage_apps_page';
     const callCount = items.reduce((sum, item) => sum + item.callCount, 0);
+    const reportedCostCallCount = items.reduce((sum, item) => sum + (item.reportedCost ? item.callCount : 0), 0);
     const collector = createTelemetryCollectorActionBoundary({ machineId: 'collector-1', accountId: 'account-a',
       serverIdentityId, readCosts: (input) => ({ ok: true, source: input.source, since: input.since,
         until: input.until, items: [...items],
-        coverage: { callCount, tokenCategoryCallCount: callCount, reportedCostCallCount: 0, lostObservations: 0, reason: null } }) });
+        coverage: { callCount, tokenCategoryCallCount: callCount, reportedCostCallCount, lostObservations: 0, reason: null } }) });
     daemonRpc.mockImplementation(collector.answerDaemonRpc);
     const mountedHome = await serveActionHomes({
       homes: [
@@ -250,7 +259,7 @@ async function mountUsagePageWithApps(items: readonly ReturnType<typeof operand>
           <AppPaneProvider>
             <CurrentUiContextProvider>
               <CurrentContextPort />
-              <RoutedUsagePage />
+              <RoutedUsagePage costMode={costMode} />
             </CurrentUiContextProvider>
           </AppPaneProvider>
         </MainAppTabStateProvider>
@@ -365,6 +374,30 @@ describe('Usage Sources: Agents or Your apps', () => {
       expect(frameTitles(screen)).toContain('Agents');
     });
     expect(screen.findByTestId('usage-page.appsNothingRecorded') ?? null).toBeNull();
+  });
+
+  it('attributes reported Costs to the provider after Show switches to Your apps', async () => {
+    const { screen, sources } = await mountUsagePageWithApps(
+      [operand('gpt-5-mini', 1, { amount: 4, currency: 'USD' })], 'reported',
+    );
+    await waitForHomeGovernance(() => expect(sources()?.options.map(option => option.id)).toContain(USAGE_SOURCES_SHOW_APPS));
+    await act(async () => { await sources()!.select(USAGE_SOURCES_SHOW_APPS); });
+    const perMillion = () => screen.findAllByType(HappierDataMetric)
+      .find(metric => String(metric.props.testID).endsWith('.perMtok'));
+    const breakdowns = () => screen.findAllByType(WidgetFrame).find(frame => frame.props.title === 'Environments');
+    await waitForHomeGovernance(() => {
+      expect(sources()?.shown).toBe('apps');
+      expect(perMillion()?.props.value).toBe(2);
+      expect(breakdowns()).toBeDefined();
+    });
+
+    const providerLabel = t('usage.board.page.factReportedByProvider');
+    expect.soft(perMillion()?.props.caption).toContain(providerLabel);
+    expect.soft(breakdowns()?.props.source).toContain(providerLabel);
+    expect(screen.getTextContent()).not.toMatch(/reported by agents/i);
+    const rows = screen.findAllByType(UsageBreakdownsBody)[0]?.props.model.blocks[0]?.rows;
+    expect(rows).toHaveLength(1);
+    expect(rows![0]?.annotation).not.toContain(providerLabel);
   });
 
   it('says once, with its scene and a way to the apps, when the shown apps recorded no model call in the period', async () => {
