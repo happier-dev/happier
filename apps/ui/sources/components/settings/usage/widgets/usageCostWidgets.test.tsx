@@ -1,3 +1,5 @@
+// Initialise the Agent catalog before the Cost bodies reach it through the Usage test harness.
+import '@/agents/backendCatalog/agentCatalogProjection';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import * as React from 'react';
@@ -328,10 +330,7 @@ describe('one selected money basis across Usage bodies', () => {
     expect(metrics.some(metric => metric.props.testID === 'facts.fact.reported')).toBe(!absorbed);
   });
 
-  // Usage ruling 11-26 (J-B77): the first read holds two figures; a scope whose only fact is the lead's money lands with
-  // none, the lead carrying that fact's token basis. That one collapse is the accepted glitch; a same-scope refresh keeps
-  // the settled lead and basis and never shows the pending figures again.
-  it('holds two figures on the first read, lands a sole absorbed fact as the lead alone, and keeps it through a refresh', async () => {
+  it('holds the lead on the first read, lands a sole absorbed fact as the lead alone, and keeps it through a refresh', async () => {
     const props = mountedCosts();
     const soleFacts = (props.slice.costFactTotals ?? []).filter(fact => fact.kind === 'reported');
     expect(soleFacts).toHaveLength(1);
@@ -341,22 +340,22 @@ describe('one selected money basis across Usage bodies', () => {
       serverId="home" testID="mounted" facts={{ authority, query: props.query, slice, pending, error: null, refresh: async () => {} }} />;
     const screen = await renderScreen(body(null, true));
     const metrics = () => screen.findAllByType(HappierDataMetric);
-    const pendingStats = () => metrics().filter(metric => metric.props.pending === true && metric.props.size === 'stat');
+    const pendingMetrics = () => metrics().filter(metric => metric.props.pending === true);
     const factCells = () => metrics().filter(metric => String(metric.props.testID).startsWith('mounted.fact.'));
     const lead = () => metrics().find(metric => metric.props.testID === 'mounted.total');
-    expect(pendingStats()).toHaveLength(2);
+    expect(pendingMetrics().map(metric => metric.props.size)).toEqual(['hero']);
     expect(lead()).toBeUndefined();
     await screen.update(body(sole, false));
-    expect(pendingStats()).toHaveLength(0);
+    expect(pendingMetrics()).toHaveLength(0);
     expect(factCells()).toHaveLength(0);
     expect(lead()?.props.value).toBe(3);
     const settledCaption = String(lead()!.props.caption);
     // The lead carries the absorbed fact's token basis beside the page cost's basis.
     const basis = t('usage.board.page.factCostTokens', { tokens: formatTokenCount(soleFacts[0]!.tokens.total) });
     expect(settledCaption).toContain(basis);
-    // Same scope, refreshing: the settled lead and its basis stay; the pending figures do not come back.
+    // The same-scope refresh keeps the settled lead and its basis.
     await screen.update(body(sole, true));
-    expect(pendingStats()).toHaveLength(0);
+    expect(pendingMetrics()).toHaveLength(0);
     expect(factCells()).toHaveLength(0);
     expect(lead()?.props.value).toBe(3);
     expect(String(lead()!.props.caption)).toBe(settledCaption);

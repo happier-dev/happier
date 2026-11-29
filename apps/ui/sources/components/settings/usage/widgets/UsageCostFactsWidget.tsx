@@ -207,10 +207,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
 /** Room for a line whose words arrive with the read: drawn nowhere, it only holds the line. */
 const HELD_LINE = '\u00a0';
 
-/**
- * Cost facts' first read in the shape that lands (r223 #66): the lead figure, the row of labelled facts (four, as an
- * Account with every kind of money draws them; a phone wraps them 2 × 2), the overlap note and the prices line, each held by the shared pending metric (the declarative loading mechanism, fc934452b71), not three list rows.
- */
+/** Hold the lead, note and prices line while reading. The returned facts determine the money grid. */
 export function UsageCostFactsReading(props: Readonly<{ testID: string }>) {
   const chartTheme = useUsagePluginTheme();
   useRegisterUsageBodyReadingPlaceholder();
@@ -228,16 +225,6 @@ export function UsageCostFactsReading(props: Readonly<{ testID: string }>) {
       aria-busy
     >
       <HappierDataMetric theme={chartTheme} size="hero" pending decorative label={t('usage.cost')} value={0} caption={HELD_LINE} />
-      {/* The lead says the fact it is, so the settled grid holds the other money: one row of two figures is the
-          common landing at 1440 and 390 (design review D2, J-B77). A warm read keeps its remembered room. */}
-      <View style={styles.grid}>
-        {[0, 1].map((index) => (
-          <View key={index} style={styles.cell}>
-            <HappierDataMetric theme={chartTheme} size="stat" pending decorative showLabel label={HELD_LINE} value={0} caption={HELD_LINE} />
-          </View>
-        ))}
-      </View>
-      {/* The overlap note under the figures and the prices line keep their lines. */}
       <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         <UsageBodyNote testID={`${props.testID}.note`}>{HELD_LINE}</UsageBodyNote>
       </View>

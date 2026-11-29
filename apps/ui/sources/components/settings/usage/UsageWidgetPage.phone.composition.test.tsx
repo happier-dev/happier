@@ -319,9 +319,7 @@ it('holds the phone header to one line while the page reads', async () => {
   } finally { readHeld = null; release(); }
 });
 
-// r223 #66: Cost facts lead with figures, so their first read holds figure-shaped room (the shared pending metric),
-// never generic list rows that grow by a figure's height when the read lands.
-it.each([390, 1440])('holds the Cost facts figures during the first read and announces one named loading indicator at %i', async (width) => {
+it.each([390, 1440])('holds the Cost facts lead during the first read and announces one named loading indicator at %i', async (width) => {
   Object.assign(viewport, { width, height: 900 });
   if (width === 1440) vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 });
   const held = createDeferred<Response>();
@@ -333,8 +331,8 @@ it.each([390, 1440])('holds the Cost facts figures during the first read and ann
       .some(line => line.props.testID === 'usage-page.header.reading')).toBe(true));
     const pending = () => phone.findAllByType(HappierDataMetric).filter(metric => metric.props.pending === true);
     await waitForHomeGovernance(() => expect(pending().length).toBeGreaterThan(0));
-    // The lead and one row of two figures: the common settled shape once the lead says its fact (J-B77).
-    expect(pending().map(metric => metric.props.size)).toEqual(['hero', 'stat', 'stat']);
+    // Hold the lead while the money facts are unknown. The remembered room also contains the note and prices.
+    expect(pending().map(metric => metric.props.size)).toEqual(['hero']);
     const loading = phone.findByType(UsageCostFactsReading);
     const announcements = findAllHostTestInstances(loading, ({ props }) => {
       const role = props.role ?? props.accessibilityRole;
