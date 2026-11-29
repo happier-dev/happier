@@ -118,6 +118,7 @@ function createContext(input: Readonly<{
     callerPluginId?: string;
     hostSurface?: PluginAccountActionContext['surface'];
     relationFailure?: Error;
+    readReview?: (reviewId: string) => Promise<unknown>;
     sources?: readonly TriageAdmittedSourceV1[];
 }>): PluginAccountActionContext {
     return {
@@ -138,7 +139,13 @@ function createContext(input: Readonly<{
                     dispose: () => {},
                 }),
             },
-            actions: { executeAdmittedTargetedOperation: async () => { throw input.relationFailure; } },
+            actions: {
+                executeAdmittedTargetedOperation: async () => { throw input.relationFailure; },
+                execute: async (actionId: string, actionInput: { reviewId: string }) => {
+                    if (actionId !== 'review.get' || input.readReview === undefined) throw new Error('Unexpected Action');
+                    return await input.readReview(actionInput.reviewId);
+                },
+            },
             storage: {
                 account: {
                     collection: (definition: PluginAccountCollectionDefinition) => (
@@ -381,11 +388,16 @@ describe('the entry detail read', () => {
         })).not.toThrow();
     });
 
-    it('carries the entry\'s admitted Review and round into the mounted detail input, and none when never admitted', async () => {
+    it('carries the entry\'s admitted Review and round into the mounted detail input, and omits a missing Review without erasing the stored relation', async () => {
         const { collections } = await seedTwoConnections();
         const admittedReview = { reviewId: 'review-admitted', roundOrdinal: 3 };
+        let refusal: string | undefined;
+        const readReview = vi.fn(async (reviewId: string) => {
+            if (refusal !== undefined) throw new PluginError({ code: refusal });
+            return { review: { reviewId } };
+        });
         const read = async () => await readTriageEntryDetailState({ executeAction: async (_action, input) => (
-            await createTriageReadEntryDetailActionHandler()(TriageReadEntryDetailInputV1Schema.parse(input), createContext({ collections }))
+            await createTriageReadEntryDetailActionHandler()(TriageReadEntryDetailInputV1Schema.parse(input), createContext({ collections, readReview }))
         ) }, { selection: { entryRef: ENTRY_REF, sourceInstanceId: INSTANCE_A }, observation: {
             entryRef: ENTRY_REF, observedAtMs: 2_000, locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
         } });
@@ -396,6 +408,16 @@ describe('the entry detail read', () => {
             displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' }, nowMs: 2_000 });
         const after = await read();
         expect(after.kind === 'ready' ? after.input.admittedReview : 'unread').toEqual(admittedReview);
+        refusal = 'plugin_action_unavailable';
+        const unavailable = await read();
+        expect(unavailable.kind === 'ready' ? unavailable.input.admittedReview : 'unread').toEqual(admittedReview);
+        refusal = 'review_not_found';
+        const deleted = await read();
+        expect(deleted.kind === 'ready' ? deleted.input.admittedReview : 'unread').toBeUndefined();
+        expect(readReview.mock.calls).toEqual([[admittedReview.reviewId], [admittedReview.reviewId], [admittedReview.reviewId]]);
+        refusal = undefined;
+        const visibleAgain = await read();
+        expect(visibleAgain.kind === 'ready' ? visibleAgain.input.admittedReview : 'unread').toEqual(admittedReview);
     });
 
     it('carries the entry\'s skipped Review only while it judged the observed head', async () => {

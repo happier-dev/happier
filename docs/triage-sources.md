@@ -364,7 +364,9 @@ For Review starts in 0.3 development source, GitHub, GitLab, Bitbucket, and
 Azure DevOps resolve a provider-attested pull request URL using the configured
 source Account. GitLab matches the configured deployment, including its port
 and any path prefix. The Review relation is recorded only after the resolved
-entry is read back at the head recorded in the receipt.
+entry is read back at the head recorded in the receipt. Entry detail omits the
+relation when the requester's Review read returns `review_not_found`. The
+stored relation remains available if that requester regains access.
 
 In 0.3 development source, `get` accepts the optional source-minted
 `lastKnownLocator` for the exact entry. Without one, a source may use its own

@@ -1,5 +1,5 @@
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
-import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import {
     type TriageAdmittedReviewV1,
     type TriageReviewSkipV1,
@@ -38,7 +38,7 @@ const UNAVAILABLE: TriageReadEntryDetailResultV1 = Object.freeze({ kind: 'unavai
 
 export type TriageReadEntryDetailDepsV1 = Readonly<{
     sourceRelations: Pick<ReturnType<typeof createTriageSourceSessionRelations>, 'findConfiguredInstance' | 'read'>;
-    /** The user-mark owner's recorded Review relation and latest skip for the entry; absent reads as none. */
+    /** The entry's readable Review relation and latest recorded skip. */
     readReviewOutcome?: (entryRef: TriageEntryRefV1, options?: PluginCancellationOptions) => Promise<Readonly<{
         admittedReview?: TriageAdmittedReviewV1; reviewSkip?: TriageReviewSkipV1;
     }>>;
@@ -99,8 +99,21 @@ export function createTriageReadEntryDetailActionHandler(): TriageDataActionHand
             sourceRelations: createTriageSourceSessionRelations(context, { sourceInstances, sessionLinks }, {
                 entryRef: input.entryRef, sources, record,
             }),
-            readReviewOutcome: (entryRef, readOptions) => readReviewOutcome({ collections: { userMarks }, entryRef,
-                ...(readOptions?.signal ? { signal: readOptions.signal } : {}) }),
+            readReviewOutcome: async (entryRef, readOptions) => {
+                const outcome = await readReviewOutcome({ collections: { userMarks }, entryRef,
+                    ...(readOptions?.signal ? { signal: readOptions.signal } : {}) });
+                const { admittedReview, ...remainingOutcome } = outcome;
+                if (admittedReview === undefined) return outcome;
+                try {
+                    await context.services.actions.execute('review.get', { reviewId: admittedReview.reviewId }, readOptions);
+                } catch (error) {
+                    context.signal.throwIfAborted();
+                    // Review reads own visibility. Keep the durable mark because the same refusal
+                    // also covers a Review the current requester cannot see.
+                    if (isPluginError(error) && error.code === 'review_not_found') return remainingOutcome;
+                }
+                return outcome;
+            },
             ...(context.signal ? { signal: context.signal } : {}),
         });
         if (input.forSessionPullRequest && detail.kind === 'unavailable') throw disconnectedSourceError();
