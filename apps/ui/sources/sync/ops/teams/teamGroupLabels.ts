@@ -10,7 +10,7 @@ import type {
 import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
 
 type PrivateLabelOpener = Pick<ReturnType<typeof createPrivateLabelClient>, 'open'>;
-type PrivateLabelSealer = Pick<ReturnType<typeof createPrivateLabelClient>, 'seal'>;
+type PrivateLabelSealer = Pick<ReturnType<typeof createPrivateLabelClient>, 'sealMany'>;
 
 // A Group's admitted stored arm, not the viewing Account's current mode,
 // decides whether a recipient projection may be opened.
@@ -63,19 +63,20 @@ export async function openTeamGroupLabelProjection(params: Readonly<{
     });
 }
 
-/** Seals one human-authored Group label through the canonical census owner. */
-export async function sealTeamGroupLabel(params: Readonly<{
+/** Both create fields have the same Team audience and distinct field bindings. */
+export async function sealTeamGroupCreateLabels(params: Readonly<{
     client: PrivateLabelSealer;
-    field: 'name' | 'description';
     teamId: string;
     groupId: string;
-    value: string;
-    signal?: AbortSignal;
-}>): Promise<PrivateLabelStoredV1 | null> {
-    return await params.client.seal({
-        owner: { kind: 'team', teamId: params.teamId },
-        binding: teamGroupLabelBinding(params.groupId, params.field),
-        value: params.value,
-        signal: params.signal,
-    });
+    name: string;
+    description: string | null;
+}>): Promise<Readonly<{ sealedName: PrivateLabelStoredV1; sealedDescription: PrivateLabelStoredV1 | null }> | null> {
+    const { client, teamId, groupId, name, description } = params;
+    const labels = [{ binding: teamGroupLabelBinding(groupId, 'name'), value: name }];
+    if (description !== null) labels.push({ binding: teamGroupLabelBinding(groupId, 'description'), value: description });
+    const sealed = await client.sealMany({ owner: { kind: 'team', teamId }, labels });
+    const [sealedName, sealedDescription = null] = sealed ?? [];
+    return sealedName && (description === null || sealedDescription)
+        ? { sealedName, sealedDescription }
+        : null;
 }

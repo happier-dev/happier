@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
+import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryRefusal, type HomeAuthEntryFetchResult } from '@/auth/entry/authEntryClient';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveServerProfileScopeId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -24,15 +24,17 @@ export type ExactSavedHomeAuthenticationCatalog = Readonly<{
     retry: () => void;
 }>;
 
-type TransportState =
-    | Readonly<{ kind: 'loading' }>
-    | Readonly<{ kind: 'ready'; transport: HomeAuthTransport }>
-    | Readonly<{ kind: 'unavailable' }>;
-
-type EntryState =
-    | Readonly<{ kind: 'loading' }>
-    | Readonly<{ kind: 'ready'; observation: UsableAuthEntryObservation }>
-    | Readonly<{ kind: 'unavailable'; incompatible: boolean; refusal?: HomeAuthEntryRefusal }>;
+type EntryTarget = Readonly<{
+    canonicalServerUrl: string;
+    homeServerIdentityId: string;
+    scopeId: string;
+    attempt: number;
+}>;
+type EntryObservation = Readonly<{
+    target: EntryTarget;
+    transport: HomeAuthTransport | null;
+    entry: HomeAuthEntryFetchResult;
+}>;
 
 const NO_ACTIONS: AuthenticationActions = [];
 
@@ -51,80 +53,41 @@ export function useExactSavedHomeAuthenticationCatalog(
     const canonicalServerUrl = homeServerIdentityId ? profile?.canonicalServerUrl ?? profile?.serverUrl ?? null : null;
     const snapshot = useServerFeaturesSnapshotForServerId(scopeId, { enabled: Boolean(scopeId) });
     const [attempt, setAttempt] = React.useState(0);
-    const [transportState, setTransportState] = React.useState<TransportState>({ kind: 'loading' });
-    const [entryState, setEntryState] = React.useState<EntryState>({ kind: 'loading' });
+    const target = React.useMemo<EntryTarget | null>(() => canonicalServerUrl && homeServerIdentityId && scopeId
+        ? { canonicalServerUrl, homeServerIdentityId, scopeId, attempt }
+        : null, [attempt, canonicalServerUrl, homeServerIdentityId, scopeId]);
+    const [observation, setObservation] = React.useState<EntryObservation | null>(null);
 
     React.useEffect(() => {
-        if (!canonicalServerUrl || !homeServerIdentityId) {
-            setTransportState({ kind: 'unavailable' });
-            return;
-        }
-        let current = true;
+        if (!target) return;
+        const controller = new AbortController();
+        const { signal } = controller;
         let close = async () => {};
-        setTransportState({ kind: 'loading' });
-        void acquireAccountServiceAuthTransport({
-            serverIdentityId: homeServerIdentityId,
-            canonicalServerUrl,
-        }).then((acquired) => {
+        void (async () => {
+            const acquired = await acquireAccountServiceAuthTransport({
+                serverIdentityId: target.homeServerIdentityId,
+                canonicalServerUrl: target.canonicalServerUrl,
+            });
+            if (signal.aborted) {
+                await acquired.close();
+                return;
+            }
             close = acquired.close;
-            if (current) setTransportState({ kind: 'ready', transport: acquired.transport });
-            else void acquired.close();
-        }).catch(() => {
-            if (current) setTransportState({ kind: 'unavailable' });
+            const entry = await fetchHomeAuthEntry({
+                endpointUrl: target.canonicalServerUrl,
+                serverId: target.scopeId,
+                ...acquired.transport,
+                signal,
+            });
+            if (!signal.aborted) setObservation({ target, transport: acquired.transport, entry });
+        })().catch(() => {
+            if (!signal.aborted) setObservation({ target, transport: null, entry: { kind: 'unavailable' } });
         });
         return () => {
-            current = false;
+            controller.abort();
             void close();
         };
-    }, [attempt, canonicalServerUrl, homeServerIdentityId]);
-
-    React.useEffect(() => {
-        if (!canonicalServerUrl || !scopeId || snapshot.status !== 'ready' || transportState.kind !== 'ready') {
-            setEntryState({ kind: 'loading' });
-            return;
-        }
-        let current = true;
-        const controller = new AbortController();
-        setEntryState({ kind: 'loading' });
-        void fetchHomeAuthEntry({
-            endpointUrl: canonicalServerUrl,
-            serverId: scopeId,
-            ...transportState.transport,
-            signal: controller.signal,
-        }).then((entry) => {
-            if (!current) return;
-            if (entry.kind === 'ready' && entry.projection.state === 'ready') {
-                setEntryState({ kind: 'ready', observation: createUsableAuthEntryObservation({
-                    features: snapshot.features,
-                    entryProjection: entry.projection,
-                    authEntryUnavailable: false,
-                }) });
-                return;
-            }
-            if (entry.kind === 'unsupported') {
-                // An older Home without contextual auth entry: its released
-                // feature catalog is the method list.
-                setEntryState({ kind: 'ready', observation: createUsableAuthEntryObservation({
-                    features: snapshot.features,
-                    entryProjection: null,
-                    authEntryUnavailable: false,
-                }) });
-                return;
-            }
-            setEntryState({
-                kind: 'unavailable',
-                incompatible: entry.kind === 'incompatible'
-                    || (entry.kind === 'ready' && entry.projection.state === 'update_required'),
-                refusal: readHomeAuthEntryRefusal(entry),
-            });
-        }).catch(() => {
-            if (current) setEntryState({ kind: 'unavailable', incompatible: false });
-        });
-        return () => {
-            current = false;
-            controller.abort();
-        };
-    }, [canonicalServerUrl, scopeId, snapshot, transportState]);
+    }, [target]);
 
     const retry = React.useCallback(() => {
         if (scopeId) {
@@ -135,27 +98,35 @@ export function useExactSavedHomeAuthenticationCatalog(
         setAttempt((value) => value + 1);
     }, [scopeId]);
 
-    if (!profile || !homeServerIdentityId || snapshot.status === 'error' || snapshot.status === 'unsupported'
-        || transportState.kind === 'unavailable' || entryState.kind === 'unavailable') {
+    const current = observation?.target === target ? observation : null;
+    const entry = current?.entry;
+    const projection = entry?.kind === 'ready' && entry.projection.state === 'ready' ? entry.projection : null;
+    const features = snapshot.status === 'ready' ? snapshot.features : null;
+    // Older Homes without contextual auth entry still use the released feature catalog.
+    const usable = React.useMemo(() => features && (projection || entry?.kind === 'unsupported')
+        ? createUsableAuthEntryObservation({ features, entryProjection: projection, authEntryUnavailable: false })
+        : null, [entry?.kind, features, projection]);
+    if (!target || snapshot.status === 'error' || snapshot.status === 'unsupported' || current?.transport === null
+        || (features && entry && !usable)) {
         return {
             state: 'unavailable',
             actions: NO_ACTIONS,
             transport: null,
             keyChallengeV2Available: false,
-            incompatible: snapshot.status === 'unsupported'
-                || (entryState.kind === 'unavailable' && entryState.incompatible),
-            refusal: entryState.kind === 'unavailable' ? entryState.refusal : undefined,
+            incompatible: snapshot.status === 'unsupported' || entry?.kind === 'incompatible'
+                || (entry?.kind === 'ready' && entry.projection.state === 'update_required'),
+            refusal: entry ? readHomeAuthEntryRefusal(entry) : undefined,
             retry,
         };
     }
-    if (snapshot.status === 'loading' || transportState.kind === 'loading' || entryState.kind === 'loading') {
+    if (!usable || !current) {
         return { state: 'loading', actions: NO_ACTIONS, transport: null, keyChallengeV2Available: false, incompatible: false, retry };
     }
     return {
         state: 'ready',
-        actions: entryState.observation.options.authenticationActions,
-        transport: transportState.transport,
-        keyChallengeV2Available: entryState.observation.options.keyChallengeV2Available,
+        actions: usable.options.authenticationActions,
+        transport: current.transport,
+        keyChallengeV2Available: usable.options.keyChallengeV2Available,
         incompatible: false,
         retry,
     };

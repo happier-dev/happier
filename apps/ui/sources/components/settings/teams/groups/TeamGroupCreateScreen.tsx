@@ -17,7 +17,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
-import { sealTeamGroupLabel } from '@/sync/ops/teams/teamGroupLabels';
+import { sealTeamGroupCreateLabels } from '@/sync/ops/teams/teamGroupLabels';
 import { createTeamGroup } from '@/sync/ops/teams/teamGroupOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
@@ -113,21 +113,18 @@ const CreateGroupForm = React.memo(function CreateGroupForm(props: Readonly<{
         }
         let outcome: Awaited<ReturnType<typeof createTeamGroup>>;
         try {
-            const client = createPrivateLabelClient(context.scope);
-            let sealedName = submission.sealedName;
+            let { sealedName, sealedDescription } = submission;
             if (!sealedName) {
-                sealedName = await sealTeamGroupLabel({ client, field: 'name', teamId: context.address.teamId,
-                    groupId: submission.groupId, value: submission.name });
-                if (!sealedName) throw new Error('Group name unavailable');
-                submission = { ...submission, sealedName };
-                submissionRef.current = submission;
-            }
-            let sealedDescription = submission.sealedDescription;
-            if (submission.description !== null && !sealedDescription) {
-                sealedDescription = await sealTeamGroupLabel({ client, field: 'description', teamId: context.address.teamId,
-                    groupId: submission.groupId, value: submission.description });
-                if (!sealedDescription) throw new Error('Group description unavailable');
-                submission = { ...submission, sealedDescription };
+                const sealed = await sealTeamGroupCreateLabels({
+                    client: createPrivateLabelClient(context.scope),
+                    teamId: context.address.teamId,
+                    groupId: submission.groupId,
+                    name: submission.name,
+                    description: submission.description,
+                });
+                if (!sealed) throw new Error('Group labels unavailable');
+                ({ sealedName, sealedDescription } = sealed);
+                submission = { ...submission, ...sealed };
                 submissionRef.current = submission;
             }
             outcome = await createTeamGroup({
