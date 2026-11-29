@@ -212,12 +212,16 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             if (signal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted', effectAttempted: false };
             const scope = input.projectionScope;
             const cancellationTarget = scope && machineId && contributed && declaration?.operation?.cancellation === 'supported'
-                ? { ...scope, machineId, requestIdentity: { actionId: buildQualifiedPluginContributionKey(contributed), requestId } }
+                ? { ...scope, machineId, actionId: buildQualifiedPluginContributionKey(contributed) }
                 : null;
+            let operationRequestId = requestId;
             // Stop is a request to the operation owner. Keep the admitted dispatch
             // connected so that its terminal result can settle the control.
             const context = { ...input.hostAction.context, signal: cancellationTarget ? input.signal : signal, actionRequestId: requestId,
                 presentedActionControlRequestId: requestId,
+                ...(cancellationTarget ? { onActionControlRequestReissued: (issuedRequestId: string) => {
+                    operationRequestId = issuedRequestId;
+                } } : {}),
                 surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
                 bypassApprovals: false,
                 ...(machineId ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}) };
@@ -240,7 +244,9 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 // on this still-mounted control requests cancellation of its run.
                 if (!current() || !cancellationTarget) return;
                 void observeActionOperationByRequestId({
-                    ...cancellationTarget, signal: stopObservation.signal,
+                    serverId: cancellationTarget.serverId, accountId: cancellationTarget.accountId,
+                    machineId: cancellationTarget.machineId, signal: stopObservation.signal,
+                    requestIdentity: { actionId: cancellationTarget.actionId, requestId: operationRequestId },
                     onUpdate: operation => {
                         if (isActionOperationTerminal(operation.state)) return;
                         stopObservation.abort();

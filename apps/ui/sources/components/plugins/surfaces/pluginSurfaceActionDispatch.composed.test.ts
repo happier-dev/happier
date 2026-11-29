@@ -1258,6 +1258,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         { name: 'runs a contributed Action with its declared exact mounted review and no second prompt', change: 'reviewed-control' },
         { name: 'refuses a declared mounted review when preparation changes the reviewed input', change: 'changed-control' },
         { name: 'COORD R2 confirms an explicitly Ask-gated Account Action through the runtime relay', change: 'ask-control' },
+        { name: 'cancels a mounted daemon Action after its carried Ask', change: 'ask-stop' },
         { name: 'COORD R2 leaves a declined carried review editable without executing the Action', change: 'ask-cancel' },
         { name: 'reports an unknown outcome when the mount retires after the approved write commits', change: 'ask-retired' },
         { name: 'retains the acquired declaration when the mounted Account row is cold', change: 'cold-declaration' },
@@ -1281,12 +1282,14 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const { createPluginUiPrivatePresentationHost } = await import('./pluginUiPrivatePresentationHost');
         const home = rpcHomes.get('server-client-action')!;
         const lifetime = clientAccountLifetime(home.id);
+        const askStop = change === 'ask-stop';
         const mountedReview = change === 'reviewed-control' || change === 'changed-control';
+        const machineExecution = mountedReview || askStop;
         const usesInlineReview = mountedReview || change === 'contributed-control';
         const pluginId = 'acme.reviewed-picker';
         const localId = 'assign';
         const input = { issue: 'ISSUE-42', assignee: 'alice' };
-        const carriedReview = change === 'ask-control' || change === 'ask-cancel' || change === 'ask-retired';
+        const carriedReview = change === 'ask-control' || change === 'ask-cancel' || change === 'ask-retired' || askStop;
         const isControl = change === 'contributed-control' || carriedReview || mountedReview;
         const previous = getStorage().getState();
         let effects = 0;
@@ -1297,20 +1300,44 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         let boundaryFailure: unknown;
         let dispatches = 0;
         let retireMount: (() => void) | undefined;
-        const accountSource = change === 'bundled' || mountedReview
+        const accountSource = change === 'bundled' || machineExecution
             ? { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'fixture-cli-root' } }
             : { kind: 'account_release' as const, pluginId, version: '1.2.3', archiveDigestSha256: `sha256:${'a'.repeat(64)}` };
         const runtimeOptions = { localId, surfaces: ['ui', 'plugin'] as const, placementBindings: ['detailsPanel'] as const,
-            ...(mountedReview ? { approvalInputCustody: 'live_only' as const } : { executionTarget: 'account' as const }),
+            ...(machineExecution ? { approvalInputCustody: 'live_only' as const } : { executionTarget: 'account' as const }),
             pluginVersion: '1.2.3', sourceCustody: accountSource, onInput: (value: unknown) => expect(value).toEqual(input),
             ...(mountedReview ? { confirmation: { title: 'Assign reviewer?', mountedReview: 'exact_input' as const } } : {}),
+            ...(askStop ? { operation: { version: 1 as const, cancellation: 'supported' as const, visibility: 'activity' as const,
+                    progress: 'indeterminate' as const, presentation: { onStart: 'activity' as const } } } : {}),
             ...(carriedReview ? { confirmationWhen: { presentUserUi: false } } : {}),
         };
-        const runtime = createExternalActionRuntime('global', pluginId, () => { effects++; }, mountedReview ? () => ({
+        const stop = new AbortController();
+        const nativeCompletion = new AbortController();
+        const operationScope = { accountId: lifetime.scope.accountId, machineId: 'machine-local' };
+        const { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationCancelV1RequestSchema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/operations/actionIdsV1');
+        const { createHostActionOperationRuntime } = await import('../../../../../cli/src/daemon/actionOperations/createHostActionOperationRuntime');
+        const operationHost = askStop ? createHostActionOperationRuntime({ ...operationScope,
+            serverId: home.id, resolveAccountId: async () => operationScope.accountId }) : undefined;
+        const runtime = createExternalActionRuntime('global', pluginId, async context => {
+            effects++;
+            if (!askStop) return;
+            await new Promise<void>(resolve => {
+                if (context.signal.aborted || nativeCompletion.signal.aborted) resolve();
+                else {
+                    context.signal.addEventListener('abort', () => resolve(), { once: true });
+                    nativeCompletion.signal.addEventListener('abort', () => resolve(), { once: true });
+                }
+            });
+            if (context.signal.aborted) {
+                const { PluginError } = await import('@happier-dev/plugin-sdk/errors');
+                throw new PluginError({ code: 'cancelled', message: 'cancelled' });
+            }
+        }, machineExecution ? () => ({
             serverIdentityId: 'srv_client_action', materializationRef: { pluginId, machineId: 'machine-local', materializationId: 'fixture-materialization' },
         }) : undefined, undefined,
             undefined, undefined, 'writesRemote', undefined, runtimeOptions);
-        const published = mountedReview ? undefined : await publishAccountExternalActionRuntime(runtime);
+        const published = machineExecution ? undefined : await publishAccountExternalActionRuntime(runtime);
         onTestFinished(() => published ? published.dispose() : runtime.dispose());
         let selectedColdOccurrence: string | undefined;
         if (change === 'cold-declaration') {
@@ -1340,6 +1367,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease: published?.acquire ?? (async () => ({
             registry: runtime, source: 'ephemeral', durableRevision: runtime.durableRevision ?? -1, release: async () => {},
         })),
+            ...(operationHost ? { observePluginExecution: operationHost.observePluginExecution } : {}),
             requestCurrentIntent: createTargetActionCurrentIntentAdapter({
                 create: async () => { secondArtifacts++; throw new Error('A second approval Artifact was requested'); },
                 read: async () => null, update: async () => ({ ok: true }),
@@ -1410,6 +1438,16 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 return result.response.execution.result;
             } });
         const machine = boundary.machine;
+        const cancelBoundary = operationHost ? await createExternalActionAccountHttpBoundary({
+            serverUrl: 'https://server-client-action', serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId,
+            machineId: machine.id, installationId: machine.installationId, actionId: ACTION_OPERATION_CANCEL_ACTION_ID_V1,
+            tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: input => {
+                if (typeof input !== 'object' || input === null || !('operationId' in input)) throw new Error('Invalid Stop input');
+                const { operationId } = ActionOperationCancelV1RequestSchema.parse({ operationId: input.operationId });
+                return operationHost.runner.cancel(operationScope, operationId);
+            },
+        }) : undefined;
         const callerOrigin = await runtime.resolveCurrentPluginExecutionOrigin!(pluginId);
         if (!callerOrigin) throw new Error('Expected the fixture runtime caller origin');
         const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -1418,8 +1456,9 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         getStorage().getState().applyMachines([visible], true, { sourceServerId: home.id });
         network.setHttpResponder(async (url, init) => {
             try {
-                return await boundary.handle(new URL(String(url)), init)
-                    ?? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init);
+                const route = new URL(String(url));
+                return await boundary.handle(route, init) ?? await cancelBoundary?.handle(route, init)
+                    ?? createEmptyAccountBootstrapHttpResponse(route.pathname, init);
             } catch (error) {
                 boundaryFailure = error && typeof error === 'object' ? {
                     name: 'name' in error ? error.name : undefined,
@@ -1435,7 +1474,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 throw error;
             }
         });
-        const activation = mountedReview ? null : createClientActionActivation({ pluginId, localId, accountPlacement: true, accountLifetime: lifetime,
+        const activation = machineExecution ? null : createClientActionActivation({ pluginId, localId, accountPlacement: true, accountLifetime: lifetime,
             dangerLevel: 'writesRemote', surfaces: ['ui', 'plugin'], accountActionDeclaration: declaration,
             confirmationWhen: runtimeOptions.confirmationWhen,
             omitProjectedAccountDeclaration: change === 'cold-declaration', occurrenceId: selectedColdOccurrence ?? published!.selection.custodyId,
@@ -1449,7 +1488,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const daemonAction = activation?.daemonAction ?? PluginProjectedActionV2Schema.parse({
             id: localId, pluginId, occurrenceId: runtime.readPluginOccurrenceId!(pluginId), available: true, approvalScope: 'environment',
             title: declaration.title, scopes: declaration.scopes, surfaces: declaration.surfaces, execution: declaration.execution,
-            dangerLevel: declaration.dangerLevel, confirmation: declaration.confirmation,
+            dangerLevel: declaration.dangerLevel, confirmation: declaration.confirmation, operation: declaration.operation,
         });
         const action = activation?.action ?? {
             ...daemonAction, executionOrigin: callerOrigin,
@@ -1465,11 +1504,16 @@ describe('mounted picker approval through the Account relay to the daemon', () =
             await activation.composition.unload();
             await activation.composition.reconcile([activation.activation]);
         }
-        if (isControl) daemonRpc.mockImplementation(async (request: { method: string }) =>
-            request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+        if (isControl) daemonRpc.mockImplementation(async (request: { method: string; payload?: unknown }) => {
+            if (operationHost && request.method === ACTION_OPERATION_RPC_METHODS_V2.list) {
+                const { requestIdentity } = request.payload as { requestIdentity: { actionId: string; requestId: string } };
+                return operationHost.store.list({ ...operationScope, requestIdentity });
+            }
+            return request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
                 ? { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
                     actionsById: { [qualifiedId]: daemonAction } }) }
-                : answerActionSchemasRead(request));
+                : answerActionSchemasRead(request);
+        });
         let confirmations = 0;
         nestedActionConfirmation.onShow = (confirm, cancel) => {
             confirmations++;
@@ -1478,6 +1522,46 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         accountBrowserRelay.enabled = true;
         const withdrawProjection = isControl ? publishCommittedAppShellPluginUiProjection(() => projection) : () => {};
         onTestFinished(withdrawProjection);
+        if (askStop) {
+            const { createPluginSurfaceActionControls } = await import('./pluginSurfaceActionControls');
+            const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+            const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+            const requestSurface = { ...surfaceContext(), pluginId };
+            const controls = createPluginSurfaceActionControls({ pluginId, surfaceId: requestSurface.surfaceId,
+                hostAction: { execute: scopedHomeActionExecutor(lifetime.scope),
+                    context: { serverId: home.id, runtimeAccountId: lifetime.scope.accountId } },
+                resolveContributedAction: resolveExactClientAction(PluginProjectedActionV2Schema.parse(daemonAction)),
+                readMountedActionMachineId: () => machine.id, projectionScope: lifetime.scope,
+                signal: nativeCompletion.signal, isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent });
+            const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: { actionControl: controls.handleRequest } });
+            const carrier = await physicalHostApiCarrier('react-native', host, lifetime.isCurrent, 'plain', requestSurface);
+            const onSettled = vi.fn();
+            let pressed: Promise<void> | undefined;
+            try {
+                await carrier.api.actionControl({ action: { pluginId, localId }, presentation: { title: 'Run' } },
+                    { prepare: () => ({ input }), onSettled }, { signal: stop.signal });
+                pressed = controls.press(controls.getSnapshot()[0]!.id);
+                const operation = () => operationHost!.store.list(operationScope).items[0];
+                await vi.waitFor(() => expect(operation()?.state,
+                    JSON.stringify({ carriedRequests, confirmations })).toBe('running'));
+                expect(operation()?.requestId).not.toBe(carriedRequests[0]?.requestId);
+                stop.abort();
+                await vi.waitFor(() => expect(operation()?.state, JSON.stringify({ requestId: operation()?.requestId,
+                    carriedRequests, methods: network.requests.map(request => request.method) })).toBe('cancelled'));
+                await pressed;
+                expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errorCode: 'cancelled' }));
+                expect(confirmations).toBe(1);
+                expect(effects).toBe(1);
+            } finally {
+                nativeCompletion.abort();
+                await pressed;
+                controls.dispose(); host.dispose?.(); await carrier.dispose(); actionOperationStore.reset();
+                accountBrowserRelay.enabled = false;
+                nestedActionConfirmation.onShow = null;
+                getStorage().setState(previous, true);
+            }
+            return;
+        }
         const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
             pluginId, contributionId: 'issue-assignee-picker', surfaceId: 'approved-picker', placement: 'appSurface', platform: 'web', channel: 'internal',
             machineId: machine.id, serverId: home.id, occurrenceId: runtime.readPluginOccurrenceId!(pluginId)!, executionOrigin: callerOrigin,

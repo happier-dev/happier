@@ -5621,8 +5621,14 @@ type VoiceActionExecutorBinding = Readonly<{
   // A confirmed re-execution after a receiving executor's refusal re-sends the same exact input, bound (at each
   // path's existing binding site) to the review that executor carried back. It is a new invocation unless the
   // Action's review binds a proof to the reviewed request, which the confirm must then replay.
-  const confirmationRequest = (actionId: ActionId, context: ActionExecutorContext): ActionExecutorContext =>
-    keepsReviewedRequestOnConfirmV1(actionId) ? context : { ...context, actionRequestId: randomUUID() };
+  const confirmationRequest = (actionId: ActionId, context: UiActionExecutorContext): UiActionExecutorContext => {
+    if (keepsReviewedRequestOnConfirmV1(actionId)) return context;
+    const actionRequestId = randomUUID();
+    if (context.presentedActionControlRequestId && context.presentedActionControlRequestId === context.actionRequestId) {
+      context.onActionControlRequestReissued?.(actionRequestId);
+    }
+    return { ...context, actionRequestId };
+  };
   const executeMachineAction = async (actionId: ActionId, input: unknown,
     context: ActionExecutorContext & Pick<UiActionExecutorContext, 'rollbackResponseRecovery'>, confirmInFlow = false) => {
     // Direct Machine ingress shares the canonical Home normalization used by the core executor,
