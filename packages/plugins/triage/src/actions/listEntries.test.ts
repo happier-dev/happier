@@ -530,6 +530,43 @@ describe('the aggregate list coverage claim', () => {
             failure: { class: 'unsupportedContract', code: 'triage/sortUnsupported' } });
     });
 
+    it('starts an unsorted provider scan while the configured scope projection is pending', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        control.sourceInstances.seed(toCorpusStoredValue(configuredRow({
+            instanceTag: paddedInstanceTag('a'), sourceInstanceId: INSTANCE_ID, configuredAtMs: 1,
+        })));
+        const admitted: TriageAdmittedSourceV1 = { ...ADMITTED_SOURCE,
+            descriptor: { ...ADMITTED_SOURCE.descriptor,
+                scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects' } },
+            operations: { ...ADMITTED_SOURCE.operations,
+                listScopeUnits: {} as NonNullable<TriageAdmittedSourceV1['operations']['listScopeUnits']> },
+        };
+        const scope = Promise.withResolvers<TriageListScopeUnitsResultV1>();
+        const executeScopeUnits = vi.fn(() => scope.promise);
+        const executeScan = vi.fn(async (): Promise<TriageScanResultV1> => ({
+            kind: 'complete', evidence: { kind: 'walkFinished' }, observations: [{
+                kind: 'present', localRef: { kindId: 'pull-request', collisionScope: 'repo', entryId: 'first' },
+                snapshot: testkitSnapshot({ createdAtMs: 10 }), sourceUpdatedAtMs: 20, locator: testkitLocator(), viewer: testkitViewer(),
+            }],
+        }));
+        const projection = { kind: 'page', status: 'complete', selection: { kind: 'all' }, units: [],
+            sortFields: ['created'] } satisfies TriageListScopeUnitsResultV1;
+        const list = listTriageEntries({ v: 1, limit: 1, order: 'newest',
+            sources: await selectTestkitConfiguredSources([INSTANCE_ID], collections.sourceInstances) }, {
+            sourceInstances: collections.sourceInstances, readSourceSnapshot: async () => ({ contributions: [admitted] }),
+            executeScopeUnits, executeScan, nowMs: () => 1000,
+        });
+        try {
+            await vi.waitFor(() => expect(executeScopeUnits).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(executeScan).toHaveBeenCalledTimes(1));
+        } finally {
+            scope.resolve(projection);
+        }
+        const result = await list;
+        expect(result.configuredSources[0]).toMatchObject({ scope: { projection }, sortFields: ['created'] });
+        expect(result.window.rows.map(row => row.entryRef.entryId)).toEqual(['first']);
+    });
+
     it('projects configured scope only for sources that can appear in Tasks', async () => {
         const { collections, control } = createTestkitCorpusCollections();
         control.sourceInstances.seed(toCorpusStoredValue(configuredRow({

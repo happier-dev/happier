@@ -59,9 +59,12 @@ export async function readTriageEntryDetail(
     );
     if (row === null) return UNAVAILABLE;
 
-    const sourceLinks = await deps.sourceRelations.read({ entryRef: input.entryRef, sourceInstanceId: input.sourceInstanceId,
-        paged: true, ...(input.linkedSessionsCursor === undefined ? {} : { cursor: input.linkedSessionsCursor }) });
-    const { admittedReview, reviewSkip } = await deps.readReviewOutcome?.(input.entryRef, options) ?? {};
+    const [sourceLinks, reviewOutcome] = await Promise.all([
+        deps.sourceRelations.read({ entryRef: input.entryRef, sourceInstanceId: input.sourceInstanceId,
+            paged: true, ...(input.linkedSessionsCursor === undefined ? {} : { cursor: input.linkedSessionsCursor }) }),
+        deps.readReviewOutcome?.(input.entryRef, options),
+    ]);
+    const { admittedReview, reviewSkip } = reviewOutcome ?? {};
     return Object.freeze({
         kind: 'read',
         instance: row.value.configured,

@@ -118,6 +118,7 @@ function createContext(input: Readonly<{
     callerPluginId?: string;
     hostSurface?: PluginAccountActionContext['surface'];
     relationFailure?: Error;
+    readRelations?: () => Promise<unknown>;
     readReview?: (reviewId: string) => Promise<unknown>;
     sources?: readonly TriageAdmittedSourceV1[];
 }>): PluginAccountActionContext {
@@ -132,7 +133,7 @@ function createContext(input: Readonly<{
                         contributor: { pluginId: SOURCE.pluginId, contributionId: SOURCE.localId },
                         descriptor: { v: 1, purpose: 'triage-source', displayName: 'Example source', kinds: [
                             { id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Pull request' },
-                        ] }, operations: input.relationFailure === undefined ? {} : {
+                        ] }, operations: input.relationFailure === undefined && input.readRelations === undefined ? {} : {
                             readSessionLinks: { role: 'readSessionLinks' }, linkSession: { role: 'linkSession' },
                         },
                     } as unknown as TriageAdmittedSourceV1] }),
@@ -140,7 +141,10 @@ function createContext(input: Readonly<{
                 }),
             },
             actions: {
-                executeAdmittedTargetedOperation: async () => { throw input.relationFailure; },
+                executeAdmittedTargetedOperation: async () => {
+                    if (input.readRelations !== undefined) return await input.readRelations();
+                    throw input.relationFailure;
+                },
                 execute: async (actionId: string, actionInput: { reviewId: string }) => {
                     if (actionId !== 'review.get' || input.readReview === undefined) throw new Error('Unexpected Action');
                     return await input.readReview(actionInput.reviewId);
@@ -386,6 +390,28 @@ describe('the entry detail read', () => {
             linkedSessions: result.linkedSessions,
             linkedSessionsHasMore: result.linkedSessionsNextCursor !== undefined,
         })).not.toThrow();
+    });
+
+    it('reads the admitted Review while the configured source Session-link read is pending', async () => {
+        const { collections } = await seedTwoConnections();
+        const admittedReview = { reviewId: 'review-admitted', roundOrdinal: 3 };
+        await setAdmittedReview({ collections, entryRef: ENTRY_REF, admittedReview,
+            displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' }, nowMs: 2_000 });
+        const relations = Promise.withResolvers<unknown>();
+        const readRelations = vi.fn(() => relations.promise);
+        const readReview = vi.fn(async (reviewId: string) => ({ review: { reviewId } }));
+        const outcome = createTriageReadEntryDetailActionHandler()(detailInput(INSTANCE_A),
+            createContext({ collections, readRelations, readReview }));
+        try {
+            await vi.waitFor(() => expect(readRelations).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(readReview.mock.calls).toEqual([[admittedReview.reviewId]]));
+        } finally {
+            relations.resolve({ kind: 'complete', links: [{ sessionId: SESSION_ID,
+                linkedAtMs: 2_000, displayPath: 'example/repository#17',
+                localRef: { kindId: ENTRY_REF.kindId, collisionScope: ENTRY_REF.collisionScope,
+                    entryId: ENTRY_REF.entryId } }] });
+        }
+        expect(await outcome).toMatchObject({ kind: 'read', admittedReview, linkedSessions: [{ sessionId: SESSION_ID }] });
     });
 
     it('carries the entry\'s admitted Review and round into the mounted detail input, and omits a missing Review without erasing the stored relation', async () => {

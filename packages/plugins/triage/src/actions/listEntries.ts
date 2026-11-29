@@ -218,7 +218,11 @@ export async function assembleTriageListPass(
         const selectedKindIds = deps.taskOnly
             ? contribution?.descriptor.kinds.filter(kind => kind.task === true).map(kind => kind.id)
             : undefined;
-        return selectedKindIds?.length === 0 ? [] : [{ row, contribution, selectedKindIds }];
+        if (selectedKindIds?.length === 0) return [];
+        const declaredKindIds = contribution?.descriptor?.kinds.map((kind) => kind.id) ?? [];
+        // Missing contribution admission cannot invoke a source or retire its configured row.
+        return [{ row, contribution, selectedKindIds, declaredKindIds,
+            available: contribution !== undefined && declaredKindIds.length > 0 }];
     });
     const selectedSortSourceIds = input.sort === undefined ? undefined : new Set(selectTriageListSourcesV1(
         configured.rows.map(row => row.configured.instance), input.filters ?? TRIAGE_LIST_NO_FILTERS_V1,
@@ -229,7 +233,6 @@ export async function assembleTriageListPass(
 
     const availabilityFailures = indexTriageSourceAvailabilityFailuresV1(sourceSnapshot, deps.requestId);
 
-    const configuredSources: TriageListEntriesResultV1['configuredSources'][number][] = [];
     /** Every instance this request set out to cover, invocable or not. */
     const intended: TriageListIntendedSourceV1[] = [];
     const lanes: TriageScanLaneV1[] = [];
@@ -241,7 +244,7 @@ export async function assembleTriageListPass(
         record,
     ]));
     const configuredScopes = new Map<string, NonNullable<TriageListEntriesResultV1['configuredSources'][number]['scope']>>();
-    await Promise.all(configuredRows.map(async ({ row, contribution }) => {
+    const configuredSourcesRead = Promise.all(configuredRows.map(async ({ row, contribution }) => {
         if (contribution === undefined) return;
         const sourceInstanceId = row.configured.instance.sourceInstanceId;
         const unit = contribution.descriptor.scopeUnit;
@@ -271,18 +274,11 @@ export async function assembleTriageListPass(
                 : { class: 'unknown', code: 'scope_projection_unavailable' } };
         }
         configuredScopes.set(sourceInstanceId, { unit, projection });
-    }));
-    for (const { row, contribution, selectedKindIds } of configuredRows) {
+    })).then(() => configuredRows.map(({ row, contribution, available }): TriageListEntriesResultV1['configuredSources'][number] => {
         const source = {
             pluginId: row.configured.instance.source.pluginId,
             localId: row.configured.instance.source.localId,
         };
-        const declaredKindIds = contribution?.descriptor?.kinds.map((kind) => kind.id) ?? [];
-        // A source with no admitted contribution, or one whose descriptor
-        // declares no kind, cannot be invoked at all — and its configured row
-        // stays exactly as it is, because absence from the admitted view is
-        // never retirement evidence.
-        const available = contribution !== undefined && declaredKindIds.length > 0;
         const configuration = configurationBySourceInstanceId.get(
             row.configured.instance.sourceInstanceId,
         )!;
@@ -298,7 +294,7 @@ export async function assembleTriageListPass(
         const sortFields = configuredScope?.projection.kind === 'failed' ? undefined
             : configuredScope?.projection.sortFields ?? contribution?.descriptor.sortFields;
         const availabilityFailure = available ? undefined : availabilityFailures.get(source.pluginId);
-        configuredSources.push({
+        return {
             sourceInstanceId: row.configured.instance.sourceInstanceId,
             configurationRowId: configuration.rowId,
             source,
@@ -310,7 +306,10 @@ export async function assembleTriageListPass(
             ...(availabilityFailure === undefined ? {} : { availabilityFailure }),
             ...(sortFields === undefined ? {} : { sortFields }),
             ...(configuredScope === undefined ? {} : { scope: configuredScope }),
-        });
+        };
+    }));
+    for (const { row, contribution, selectedKindIds, declaredKindIds, available } of configuredRows) {
+        const source = row.configured.instance.source;
         if (input.limit === 0 || !walkAdmits(input, row.configured.instance.sourceInstanceId)
             || selectedSortSourceIds !== undefined && !selectedSortSourceIds.has(row.configured.instance.sourceInstanceId)) continue;
         // Selected, so this window is answering for it either way. A source that
@@ -354,7 +353,7 @@ export async function assembleTriageListPass(
 
     // Admission owns the selected-source capability decision. An agent cannot
     // request a field that the same lens would not offer in the UI.
-    const sortSupported = input.sort === undefined || readTriageListSortFieldsV1(configuredSources.filter(source =>
+    const sortSupported = input.sort === undefined || readTriageListSortFieldsV1((await configuredSourcesRead).filter(source =>
         selectionAdmits(input, source.sourceInstanceId) && selectedSortSourceIds?.has(source.sourceInstanceId),
     )).includes(input.sort.field);
     const admittedLanes = sortSupported ? lanes : lanes.map(lane => ({ ...lane,
@@ -384,22 +383,28 @@ export async function assembleTriageListPass(
     ];
     const taskLane = deps.readInternalTasks === undefined ? undefined
         : lanes.find(lane => isInternalTaskConfiguredInstanceV1(lane.configured));
-    if (taskLane !== undefined && lens.limit > 0) {
-        try { taskList = await deps.readInternalTasks!(); }
-        catch (error) {
-            if (deps.signal?.aborted) throw error;
-            // The existing scan pass projects the native refusal on its lane while peers remain readable.
-            taskReadFailure = { error };
-        }
-    }
-    const pass = await runTriageScanPass({
-        lanes: orderedLanes,
-        pageLimit,
-        observationBudget: lens.limit,
-        nowMs: deps.nowMs,
-        logger: deps.logger,
-        ...(deps.signal ? { signal: deps.signal } : {}),
-    });
+    const [{ pass, loadedTaskList }, configuredSources] = await Promise.all([
+        (async () => {
+            if (taskLane !== undefined && lens.limit > 0) {
+                try { taskList = await deps.readInternalTasks!(); }
+                catch (error) {
+                    if (deps.signal?.aborted) throw error;
+                    // The scan pass projects the native refusal on its lane while peers remain readable.
+                    taskReadFailure = { error };
+                }
+            }
+            const pass = await runTriageScanPass({
+                lanes: orderedLanes,
+                pageLimit,
+                observationBudget: lens.limit,
+                nowMs: deps.nowMs,
+                logger: deps.logger,
+                ...(deps.signal ? { signal: deps.signal } : {}),
+            });
+            return { pass, loadedTaskList: taskList };
+        })(),
+        configuredSourcesRead,
+    ]);
 
     const settledLanes = pass.lanes.map(lane => (
         unknownCompletedCoverage.has(lane.sourceInstanceId) ? { ...lane, exhausted: false,
@@ -434,9 +439,9 @@ export async function assembleTriageListPass(
     if (taskLane !== undefined) {
         const refs = window.rows.filter(row => row.content?.sourceInstanceId === taskLane.sourceInstanceId).map(row => row.entryRef);
         const keyOf = (ref: typeof refs[number]) => JSON.stringify(entryReferenceComponents(ref));
-        const relation = taskList === null ? { kind: 'failed' as const,
+        const relation = loadedTaskList === null ? { kind: 'failed' as const,
             failure: INTERNAL_TASK_DATA_UNAVAILABLE_V1 }
-            : projectInternalTaskSessionLinks({}, taskList);
+            : projectInternalTaskSessionLinks({}, loadedTaskList);
         // A partial inventory says which retained entries could not be opened.
         // Publish those facts even though this scan cannot produce their rows.
         const refKeys = new Set(refs.map(keyOf));
@@ -446,9 +451,9 @@ export async function assembleTriageListPass(
         }
         const selectedIds = new Set(refs.filter(ref => ref.collisionScope === 'personal').map(ref => ref.entryId));
         const claimsByEntry = new Map<string, NonNullable<InternalTaskListProjection['entries'][number]['claim']>>();
-        if (taskList !== null) for (const task of taskList.todos) {
+        if (loadedTaskList !== null) for (const task of loadedTaskList.todos) {
             if (!task.attemptBinding || task.version === undefined) continue;
-            const owner = task.ownerAccountId === taskList.scope.accountId ? undefined : task.ownerAccountId;
+            const owner = task.ownerAccountId === loadedTaskList.scope.accountId ? undefined : task.ownerAccountId;
             const key = keyOf({ source: taskLane.source, ...internalTaskLocalRefV1(task.id, owner) });
             if (refKeys.has(key)) claimsByEntry.set(key, { attemptBinding: task.attemptBinding, version: task.version,
                 ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) });
@@ -465,8 +470,8 @@ export async function assembleTriageListPass(
             ? relation.unavailableRefs.map(ref => keyOf({ source: taskLane.source, ...ref })) : []);
         taskProjection = {
             sourceInstanceId: taskLane.sourceInstanceId,
-            ...(taskList === null ? {} : { order: { scope: taskList.scope,
-                undoneOrder: taskList.undoneOrder.filter(id => selectedIds.has(id)) } }),
+            ...(loadedTaskList === null ? {} : { order: { scope: loadedTaskList.scope,
+                undoneOrder: loadedTaskList.undoneOrder.filter(id => selectedIds.has(id)) } }),
             ...(relation.kind === 'failed' ? { failure: relation.failure } : {}),
             entries: refs.map(entryRef => {
                 const key = keyOf(entryRef);
