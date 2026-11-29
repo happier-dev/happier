@@ -200,9 +200,9 @@ it('continues an empty filtered Store page and lets the user choose either exact
   expect(screen.findByTestId(rowId)).not.toBeNull();
 });
 
-it('owns Back from a nested phone route and returns to the preview on Cancel in the copy form', async () => {
-  viewport(390);
-  const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://new-bot-phone.test', {
+async function renderChooserWithDrafts(width: number) {
+  viewport(width);
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://new-bot-drafts.test', {
     key: 'registry-sources',
     value: {
       v: 2,
@@ -234,7 +234,12 @@ it('owns Back from a nested phone route and returns to the preview on Cancel in 
       <MainAppTabStateProvider><AppPaneProvider><NewBotChooser onClose={vi.fn()} /></AppPaneProvider></MainAppTabStateProvider>
     </InjectedAuthProvider>,
   );
-  await measureChooser(screen, 390);
+  await measureChooser(screen, width);
+  return screen;
+}
+
+it('owns Back from a nested phone route and returns to the preview on Cancel in the copy form', async () => {
+  const screen = await renderChooserWithDrafts(390);
   const template = listBundledBotTemplates()[0]!;
   await screen.pressByTestIdAsync(`new-bot.template.bundled.${template.source.contributionId}`);
   await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
@@ -250,4 +255,39 @@ it('owns Back from a nested phone route and returns to the preview on Cancel in 
   expect(shownTemplate(screen)).toEqual(template.source);
   await screen.pressByTestIdAsync('new-bot.back');
   expect(shownTemplate(screen)).toBeUndefined();
+});
+
+it('switches the split chooser preview from both a preview and an open setup form', async () => {
+  const screen = await renderChooserWithDrafts(1000);
+  const templates = listBundledBotTemplates();
+  const template = (id: string) => templates.find(({ source }) => source.contributionId === id)!;
+  const release = template('release-captain');
+  const spec = template('spec-drafter');
+  const reviewer = template('pr-reviewer');
+  const expectPreview = async (selected: typeof release) => {
+    await waitForHomeGovernance(() => {
+      const header = screen.findByTestId('bot-template-header');
+      expect(header?.findAll(node => node.props.accessibilityRole === 'header'
+        && React.Children.toArray(node.props.children).includes(selected.identity.name)).length).toBeGreaterThan(0);
+      expect(screen.findByTestId('bot-template-make-own')).not.toBeNull();
+      expect(screen.findByTestId('bot-template-copy')).toBeNull();
+    });
+  };
+  const select = (selected: typeof release) => screen.pressByTestIdAsync(`new-bot.template.bundled.${selected.source.contributionId}`);
+  await expectPreview(release);
+  await select(release);
+  await expectPreview(release);
+  await select(spec);
+  await expectPreview(spec);
+  await select(release);
+  await expectPreview(release);
+  await act(async () => {
+    await import('../templates/BotTemplateCopyForm');
+    await screen.pressByTestIdAsync('bot-template-make-own');
+  });
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-copy-name')?.props.value).toBe(release.identity.name));
+  await select(spec);
+  await expectPreview(spec);
+  await select(reviewer);
+  await expectPreview(reviewer);
 });
