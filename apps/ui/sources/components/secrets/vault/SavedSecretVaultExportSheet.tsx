@@ -21,7 +21,9 @@ import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGly
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { SavedSecretSourceOption } from '@/sync/api/account/savedSecretCatalogPresentation';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -190,23 +192,36 @@ function SavedSecretVaultExportSheet(
           .map((result) => result.secretRef),
       )
     : null;
-  const footer = (
+  const onRetryFailed = useEventCallback(() => {
+    if (!failedRefs) return;
+    const remaining = props.candidates
+      .filter((entry) => failedRefs.has(entry.ref))
+      .map((entry) => entry.ref);
+    setChosen(new Set(remaining));
+    setPhase({ kind: 'editing' });
+  });
+  const onCancelExport = useEventCallback(() => {
+    lifetime.current?.abort();
+    props.onClose();
+  });
+  const onMove = useEventCallback(() => {
+    void move();
+  });
+  const isSettled = settled !== null;
+  const hasFailedRefs = Boolean(failedRefs && failedRefs.size > 0);
+  const selectedCount = selected.length;
+  const confirmDisabled = busy || !target || selectedCount === 0;
+  const footer = React.useMemo(() => (
     <RoundButtonSizeScope size="normal" presentation="uniform">
       <View style={styles.actions}>
-        {settled ? (
+        {isSettled ? (
           <>
-            {failedRefs && failedRefs.size > 0 ? (
+            {hasFailedRefs ? (
               <RoundButton
                 testID="saved-secret-export:retry"
                 display="secondary"
                 title={t('secretsSettings.exportRetryFailed')}
-                onPress={() => {
-                  const remaining = props.candidates
-                    .filter((entry) => failedRefs.has(entry.ref))
-                    .map((entry) => entry.ref);
-                  setChosen(new Set(remaining));
-                  setPhase({ kind: 'editing' });
-                }}
+                onPress={onRetryFailed}
               />
             ) : null}
             <RoundButton
@@ -221,37 +236,31 @@ function SavedSecretVaultExportSheet(
               testID="saved-secret-export:cancel"
               display="secondary"
               title={t('common.cancel')}
-              onPress={() => {
-                lifetime.current?.abort();
-                props.onClose();
-              }}
+              onPress={onCancelExport}
             />
             <RoundButton
               testID="saved-secret-export:confirm"
               title={t('secretsSettings.exportConfirm', {
-                count: selected.length,
+                count: selectedCount,
               })}
               loading={busy}
-              disabled={busy || !target || selected.length === 0}
-              onPress={() => {
-                void move();
-              }}
+              disabled={confirmDisabled}
+              onPress={onMove}
             />
           </>
         )}
       </View>
     </RoundButtonSizeScope>
-  );
+  ), [styles.actions, isSettled, hasFailedRefs, onRetryFailed, props.onClose, onCancelExport, selectedCount, busy, confirmDisabled, onMove]);
   const { setChrome } = props;
-  React.useEffect(() => {
-    setChrome?.({
-      kind: 'card',
-      subtitle: settled
-        ? undefined
-        : t('secretsSettings.exportPurpose', { provider }),
-      footer,
-    });
-  });
+  const chrome = React.useMemo(() => ({
+    kind: 'card' as const,
+    subtitle: isSettled
+      ? undefined
+      : t('secretsSettings.exportPurpose', { provider }),
+    footer,
+  }), [isSettled, provider, footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
 
   if (settled) {

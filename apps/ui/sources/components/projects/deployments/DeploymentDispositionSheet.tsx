@@ -17,7 +17,9 @@ import { readDeploymentActionError } from './deploymentActionOutcome';
 import { keepNamesWhole } from '@/utils/text/keepNamesWhole';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 import { Modal } from '@/modal';
 
@@ -225,27 +227,29 @@ function DeploymentDispositionSheet(
     }
     if (outcome.kind === 'refused') setRefused(outcome);
   };
-  const footer = (
+  const onConfirm = useEventCallback(() => {
+    void confirm();
+  });
+  const confirmDisplay = resource && target && choice === 'detach' ? 'default' : 'destructive';
+  const confirmDisabled = busy || (choice === 'remove' && (!props.canRemove || !domainsReady || !volumesReady || !volumesConfirmed || !resourceConfirmed));
+  const footer = React.useMemo(() => (
     <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'project-deployments.disposition.cancel', disabled: busy }}>
       <RoundButton
         testID="project-deployments.disposition.confirm"
         size="normal"
         // Unlinking a provider target keeps everything running, so it is the plain primary; every removal is destructive.
-        display={resource && target && choice === 'detach' ? 'default' : 'destructive'}
+        display={confirmDisplay}
         titleNumberOfLines="complete"
         loading={busy}
-        disabled={busy || (choice === 'remove' && (!props.canRemove || !domainsReady || !volumesReady || !volumesConfirmed || !resourceConfirmed))}
+        disabled={confirmDisabled}
         title={confirmTitle}
-        onPress={() => {
-          void confirm();
-        }}
+        onPress={onConfirm}
       />
     </ModalCardFooterActions>
-  );
+  ), [onClose, busy, confirmDisplay, confirmDisabled, confirmTitle, onConfirm]);
   const { setChrome } = props;
-  React.useEffect(() => {
-    setChrome?.({ kind: 'card', footer });
-  });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
 
   // A removal says what stops in one line: its services, then the addresses that go with them.

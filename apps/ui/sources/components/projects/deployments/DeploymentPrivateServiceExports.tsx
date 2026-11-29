@@ -16,7 +16,9 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -128,11 +130,13 @@ function PrivateServiceExportDetailSheet(props: Readonly<{
     void change.press(async () => editing.actions.updateEnvironment(props.detail.environment,
       buildStopPrivateServiceExportPatch(props.detail.content, entry.key)));
   };
-  const footer = <ModalCardFooterActions cancel={{ onPress: onClose, disabled: change.running }}>
+  const onStop = useEventCallback(stop);
+  const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: onClose, disabled: change.running }}>
     <RoundButton testID={`${id}.stop`} title={t('projects.deployments.settingsSections.privateSharingStop')} size="normal"
-      display="destructive" disabled={change.running} loading={change.running} onPress={stop} />
-  </ModalCardFooterActions>;
-  React.useEffect(() => { setChrome?.({ kind: 'card', footer }); });
+      display="destructive" disabled={change.running} loading={change.running} onPress={onStop} />
+  </ModalCardFooterActions>, [onClose, change.running, onStop]);
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   const [details, setDetails] = React.useState(false);
   // The lead says who reaches the service (the title already names it); the values a developer checks wait in one
@@ -249,17 +253,23 @@ function PrivateServiceExportSheet(props: SheetInput & CustomModalInjectedProps)
       return editing.actions.updateEnvironment(props.detail.environment, reviewed.patch);
     });
   };
-  const footer = <ModalCardFooterActions cancel={{ onPress: onClose, disabled: change.running }}>
-    {reviewed ? <>
+  const onEdit = useEventCallback(() => setReviewed(null));
+  const onSave = useEventCallback(save);
+  const onReview = useEventCallback(review);
+  const isReviewed = reviewed !== null;
+  const showReviewButton = services.length > 0 && canShare;
+  const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: onClose, disabled: change.running }}>
+    {isReviewed ? <>
       <RoundButton testID={`${id}.edit`} title={t('common.back')} size="normal" display="inverted"
-        disabled={change.running} onPress={() => setReviewed(null)} />
+        disabled={change.running} onPress={onEdit} />
       <RoundButton testID={`${id}.save`} title={t('common.save')} size="normal" disabled={change.running}
-        loading={change.running} onPress={save} />
-    </> : services.length > 0 && canShare ? <RoundButton testID={`${id}.review`}
+        loading={change.running} onPress={onSave} />
+    </> : showReviewButton ? <RoundButton testID={`${id}.review`}
       title={t('projects.deployments.settingsSections.privateSharingReview')}
-      size="normal" disabled={!canReview} onPress={review} /> : null}
-  </ModalCardFooterActions>;
-  React.useEffect(() => { setChrome?.({ kind: 'card', footer }); });
+      size="normal" disabled={!canReview} onPress={onReview} /> : null}
+  </ModalCardFooterActions>, [onClose, change.running, isReviewed, onEdit, onSave, showReviewButton, canReview, onReview]);
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   const reachTiles = <SelectionTiles<string> testIdPrefix={`${id}.reach`} density="compact" subtitleLines={0} minimumTileWidth={220}
     accessibilityLabel={t('projects.deployments.settingsSections.privateSharingWho')} options={reachOptions}

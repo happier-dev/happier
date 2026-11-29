@@ -23,7 +23,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { readProjectDeploymentDefaults } from '@/sync/api/projects/projectDeploymentDefaults';
 import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -262,7 +264,12 @@ export function DeploymentTelemetrySheet(
     });
   });
   const collectorName = name(collectorId);
-  const footer = (
+  const onSave = useEventCallback(save);
+  const saveTitle = confirmingDelete
+    ? t('deploymentTelemetry.sheet.deleteAndSave')
+    : t('deploymentTelemetry.sheet.save');
+  const saveDisabled = saving || !ready || !canManage;
+  const footer = React.useMemo(() => (
     <ModalCardFooterActions
       cancel={{
         onPress: props.onClose,
@@ -273,20 +280,15 @@ export function DeploymentTelemetrySheet(
       <RoundButton
         testID="project-deployments.telemetry.save"
         size="normal"
-        title={
-          confirmingDelete
-            ? t('deploymentTelemetry.sheet.deleteAndSave')
-            : t('deploymentTelemetry.sheet.save')
-        }
+        title={saveTitle}
         loading={saving}
-        disabled={saving || !ready || !canManage}
-        onPress={save}
+        disabled={saveDisabled}
+        onPress={onSave}
       />
     </ModalCardFooterActions>
-  );
-  React.useEffect(() => {
-    props.setChrome?.({ kind: 'card', footer });
-  });
+  ), [props.onClose, saving, saveTitle, saveDisabled, onSave]);
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(props.setChrome, chrome);
   React.useEffect(() => () => props.setChrome?.(null), [props.setChrome]);
   const refused = refusalText(refusal?.error ?? null);
   const rejectedMachineId = refusal?.error === 'telemetry_role_inactive'

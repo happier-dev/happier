@@ -46,6 +46,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
     const dismissible = config.dismissible !== false;
     const dismissalPendingRef = React.useRef(false);
     const [chromeOverride, setChromeOverride] = React.useState<CustomModalChromeConfig | null | undefined>(undefined);
+    const chromeOverrideRef = React.useRef<CustomModalChromeConfig | null | undefined>(undefined);
     const effectiveChrome = chromeOverride === undefined ? config.chrome : chromeOverride;
     const deviceType = useDeviceType();
     const presentation = resolveCustomModalPresentation(effectiveChrome, deviceType, config.phonePresentation);
@@ -124,17 +125,21 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
         // Null retires the content's own override: the card returns to the chrome it was opened with (its title,
         // size and presentation), so a step that cleans up on unmount never leaves the next step an untitled card.
         if (nextChrome === null) {
+            if (chromeOverrideRef.current === undefined) {
+                return;
+            }
+            chromeOverrideRef.current = undefined;
             setChromeOverride(undefined);
             return;
         }
-        setChromeOverride((prevOverride) => {
-            const prevEffective = prevOverride === undefined ? (config.chrome ?? null) : prevOverride;
-            const nextEffective = mergeChromeConfig(prevEffective, nextChrome);
-            if (areChromeConfigsEqual(prevEffective, nextEffective)) {
-                return prevOverride;
-            }
-            return nextEffective;
-        });
+        const prevOverride = chromeOverrideRef.current;
+        const prevEffective = prevOverride === undefined ? (config.chrome ?? null) : prevOverride;
+        const nextEffective = mergeChromeConfig(prevEffective, nextChrome);
+        if (areChromeConfigsEqual(prevEffective, nextEffective)) {
+            return;
+        }
+        chromeOverrideRef.current = nextEffective;
+        setChromeOverride(nextEffective);
     }, [config.chrome]);
 
     // Card chrome is derived from the modal content's own render output, so applying it must not

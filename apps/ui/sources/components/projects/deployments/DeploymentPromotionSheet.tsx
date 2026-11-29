@@ -10,7 +10,9 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
 import type { createDeploymentActions } from './deploymentActions';
@@ -126,14 +128,18 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
     && press.outcome.code === 'rollback_image_unavailable';
   // What the promotion carries is one sentence of the lead, not a bordered row without a control (R13 leftover).
   const effect = ownServer ? t('projects.deployments.promotion.imageBody') : target.consequence ?? null;
-  const footer = (
-    <ModalCardFooterActions cancel={{ onPress: cancel, testID: 'project-deployments.promote.cancel' }}>
+  const onCancel = useEventCallback(cancel);
+  const onConfirm = useEventCallback(confirm);
+  const confirmDisabled = busy || destination === null;
+  const footer = React.useMemo(() => (
+    <ModalCardFooterActions cancel={{ onPress: onCancel, testID: 'project-deployments.promote.cancel' }}>
       <RoundButton testID="project-deployments.promote.confirm" title={t('projects.deployments.promotion.review')}
-        disabled={busy || destination === null} loading={press.running} onPress={confirm} />
+        disabled={confirmDisabled} loading={press.running} onPress={onConfirm} />
     </ModalCardFooterActions>
-  );
+  ), [onCancel, confirmDisabled, press.running, onConfirm]);
   const { setChrome } = props;
-  React.useEffect(() => { setChrome?.({ kind: 'card', footer }); });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   return (
     <ListPresentationProvider value="page" pageInsets="contained">

@@ -22,7 +22,9 @@ import { composeSessionServerStartDraft } from '@/components/sessions/new/server
 import { presentSessionServerStartDraftComposer } from '@/components/sessions/new/serverStartDraftComposerPresentation';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -228,21 +230,27 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
         }
         finally { retired.dispose(); authoring.current = null; setBusy(false); }
     };
-    const footer = <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy,
+    const onChooseRailpack = useEventCallback(() => {
+        props.onClose();
+        openNewApp(null, null, { projectSourceId, prepareRailpack: { scope: lifetime.scope, recognized: readAtHandoff } });
+    });
+    const onConfirm = useEventCallback(() => { void confirm(); });
+    const showRailpack = props.mode === 'prepare' && Boolean(props.allowRailpack) && Boolean(repository);
+    const confirmTitle = props.mode === 'prepare' ? t('projects.deployments.preparation.askAgent') : title;
+    const confirmDisabled = busy || !chosen || !repository || (props.mode === 'import' && (!tool.trim() || configurationPaths.length === 0));
+    const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy,
         testID: 'project-deployments.prepare.cancel' }}>
-        {props.mode === 'prepare' && props.allowRailpack && repository ? <RoundButton
+        {showRailpack ? <RoundButton
             testID="project-deployments.prepare.railpack" display="secondary"
-            title={t('projects.deployments.preparation.railpack.chooseRailpack')} disabled={busy} onPress={() => {
-                props.onClose();
-                openNewApp(null, null, { projectSourceId, prepareRailpack: { scope: lifetime.scope, recognized: readAtHandoff } });
-            }} /> : null}
+            title={t('projects.deployments.preparation.railpack.chooseRailpack')} disabled={busy} onPress={onChooseRailpack} /> : null}
         <RoundButton testID="project-deployments.prepare.confirm"
-            title={props.mode === 'prepare' ? t('projects.deployments.preparation.askAgent') : title} loading={busy}
-            disabled={busy || !chosen || !repository || (props.mode === 'import' && (!tool.trim() || configurationPaths.length === 0))}
-            onPress={() => { void confirm(); }} />
-    </ModalCardFooterActions>;
+            title={confirmTitle} loading={busy}
+            disabled={confirmDisabled}
+            onPress={onConfirm} />
+    </ModalCardFooterActions>, [props.onClose, busy, showRailpack, onChooseRailpack, confirmTitle, confirmDisabled, onConfirm]);
     const { setChrome } = props;
-    React.useEffect(() => { setChrome?.({ kind: 'card', footer }); });
+    const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+    useModalCardChrome(setChrome, chrome);
     React.useEffect(() => () => setChrome?.(null), [setChrome]);
     return <ListPresentationProvider value="page" pageInsets="contained">
         <View testID="project-deployments.prepare.sheet" style={deploymentSheetStyles.body}>

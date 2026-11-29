@@ -547,4 +547,92 @@ describe('CustomModal', () => {
         expect(legacyOnRequestClose).toHaveBeenCalledTimes(0);
         expect(onClose).toHaveBeenCalledTimes(1);
     });
+
+    it('causes zero extra CustomModal renders and setChrome publications when child state changes leave chrome unchanged', async () => {
+        const { CustomModal } = await import('./CustomModal');
+        const { useEventCallback } = await import('@/hooks/ui/useEventCallback');
+        let modalCommits = 0;
+        let childSetText: ((next: string) => void) | null = null;
+        let capturedSetChrome: CustomModalInjectedProps['setChrome'] | undefined;
+        let capturedFooter: React.ReactElement | null = null;
+        const publishedChromes: Array<unknown> = [];
+        const submitted: string[] = [];
+
+        function KeystrokeSheet(props: CustomModalInjectedProps) {
+            const [text, setText] = React.useState('a');
+            childSetText = setText;
+            capturedSetChrome = props.setChrome;
+            const onSubmit = useEventCallback(() => {
+                submitted.push(text);
+            });
+            const disabled = text.length === 0;
+            const footer = React.useMemo(
+                () => React.createElement('SheetFooter', { disabled, onPress: onSubmit }),
+                [disabled, onSubmit],
+            );
+            capturedFooter = footer;
+            const wrappedSetChrome = React.useCallback((next: Parameters<NonNullable<CustomModalInjectedProps['setChrome']>>[0]) => {
+                publishedChromes.push(next);
+                props.setChrome?.(next);
+            }, [props.setChrome]);
+            // Intentionally pass an inline object literal to verify useModalCardChrome deduplicates equal chrome.
+            useModalCardChrome(wrappedSetChrome, { kind: 'card', title: 'Form', footer });
+            return React.createElement('KeystrokeSheet', { text });
+        }
+
+        const screen = await renderScreen(
+            React.createElement(
+                React.Profiler,
+                {
+                    id: 'custom-modal',
+                    onRender: () => {
+                        modalCommits += 1;
+                    },
+                },
+                React.createElement(CustomModal, {
+                    config: {
+                        id: 'render-count-modal',
+                        type: 'custom',
+                        component: KeystrokeSheet,
+                        props: {},
+                        chrome: { kind: 'card', title: 'Form' },
+                    },
+                    onClose: vi.fn(),
+                    visible: true,
+                }),
+            ),
+        );
+
+        const initialPublishCount = publishedChromes.length;
+        expect(initialPublishCount).toBe(1);
+        expect(screen.findByType(ModalCardFrame).props.title).toBe('Form');
+
+        // Reset commit counter after mount + initial footer publish settle.
+        modalCommits = 0;
+
+        // Simulate 5 keystrokes that keep disabled=false and leave chrome unchanged.
+        for (const nextText of ['ab', 'abc', 'abcd', 'abcde', 'abcdef']) {
+            await act(async () => {
+                childSetText?.(nextText);
+            });
+        }
+
+        // Unchanged chrome must not republish through useModalCardChrome.
+        expect(publishedChromes.length).toBe(initialPublishCount);
+        // Directly calling setChrome with structurally equal chrome must not re-render CustomModal.
+        const commitsAfterKeystrokes = modalCommits;
+        for (let i = 0; i < 5; i += 1) {
+            await act(async () => {
+                capturedSetChrome?.({ kind: 'card', title: 'Form', footer: capturedFooter });
+            });
+        }
+        expect(modalCommits).toBe(commitsAfterKeystrokes);
+
+        // Pressing the memoized footer still invokes the latest state via useEventCallback.
+        const footerElement = screen.findByType(ModalCardFrame).props.footer as React.ReactElement<{ onPress: () => void }>;
+        act(() => {
+            footerElement.props.onPress();
+        });
+        expect(submitted).toEqual(['abcdef']);
+    });
 });

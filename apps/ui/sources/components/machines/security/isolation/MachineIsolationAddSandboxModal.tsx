@@ -33,6 +33,8 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SetupSteps, type SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { LeadSentence } from '@/components/ui/text/LeadSentence';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalInjectedProps } from '@/modal';
@@ -129,90 +131,125 @@ export function MachineIsolationAddSandboxModal(
   // Authoring a new preset, the configurator publishes its Save and Cancel as the sheet's footer (judge r8 item 1, r11
   // item 3): one set of actions, in the footer, like every other step.
   const [authorFooter, setAuthorFooter] = React.useState<React.ReactNode | null>(null);
-  const footer =
-    step === 'author' ? authorFooter : (
-      // The note leads; the way out (Cancel, or Back one step in) and the step's primary stand together on the right,
-      // so the title never moves for a Back in the head.
-      <ModalCardFooterActions note={t('machineDetailPage.isolation.add.footerNote')}>
-        {installs && kindSetup.running ? (
-          // The run keeps going without the sheet (lab setup-running): the way out closes it.
-          <RoundButton testID="machine-isolation-add.close" size="normal" display="secondary" title={t('common.close')} onPress={onClose} />
-        ) : (
-          <RoundButton
-            testID={step === 'kind' ? 'machine-isolation-add.cancel' : 'machine-isolation-add.back'}
-            size="normal"
-            display="secondary"
-            title={step === 'kind' ? t('common.cancel') : t('common.back')}
-            onPress={step === 'kind' ? onClose : back}
-          />
-        )}
-        {installs ? (
-          kindSetup.running || kindSetup.setup.approvalId ? null
-          : kindSetup.setup.failure ? (
-            <RoundButton testID="machine-isolation-add.setup-retry" size="normal" title={t('common.retry')} onPress={kindSetup.review} />
+  const onBackOrCancel = useEventCallback(() => {
+    if (step === 'kind') onClose();
+    else back();
+  });
+  const onSetupRetry = useEventCallback(() => {
+    kindSetup.review();
+  });
+  const onSetupInstall = useEventCallback(() => {
+    void kindSetup.setup.apply();
+  });
+  const onProceed = useEventCallback(proceed);
+  const onSetupAction = useEventCallback(() => {
+    if (!picked) return;
+    if (!pickedReady && picked.action.kind === 'choose') catalog.catalog.refresh();
+    else picked.action.onPress();
+  });
+  const onAddPreset = useEventCallback(() => {
+    if (presetId) add(presetId);
+  });
+  const setupRunning = kindSetup.running;
+  const setupHasApproval = Boolean(kindSetup.setup.approvalId);
+  const setupHasFailure = Boolean(kindSetup.setup.failure);
+  const setupPrepared = Boolean(kindSetup.setup.review?.prepared);
+  const setupPending = kindSetup.setup.pending !== null;
+  const kindContinueDisabled = !picked || (picked.action.kind === 'choose' && picked.action.disabled === true);
+  const setupActionTitle = picked
+    ? pickedReady
+      ? t('common.continue')
+      : picked.action.kind === 'choose'
+        ? t('machinePresets.setup.tab.checkAgain')
+        : picked.action.label
+    : '';
+  const setupActionLoading = Boolean(picked && !pickedReady && picked.repairPending === true);
+  const setupActionDisabled = Boolean(picked && !pickedReady && picked.action.disabled === true);
+  const hasPicked = picked !== null && picked !== undefined;
+  const confirmDisabled = !presetId;
+  const footer = React.useMemo(
+    () =>
+      step === 'author' ? authorFooter : (
+        // The note leads; the way out (Cancel, or Back one step in) and the step's primary stand together on the right,
+        // so the title never moves for a Back in the head.
+        <ModalCardFooterActions note={t('machineDetailPage.isolation.add.footerNote')}>
+          {installs && setupRunning ? (
+            // The run keeps going without the sheet (lab setup-running): the way out closes it.
+            <RoundButton testID="machine-isolation-add.close" size="normal" display="secondary" title={t('common.close')} onPress={onClose} />
           ) : (
             <RoundButton
-              testID="machine-isolation-add.install"
+              testID={step === 'kind' ? 'machine-isolation-add.cancel' : 'machine-isolation-add.back'}
               size="normal"
-              title={t('common.install')}
-              disabled={!kindSetup.setup.review?.prepared || kindSetup.setup.pending !== null}
-              loading={kindSetup.setup.pending !== null}
-              onPress={() => { void kindSetup.setup.apply(); }}
+              display="secondary"
+              title={step === 'kind' ? t('common.cancel') : t('common.back')}
+              onPress={onBackOrCancel}
             />
-          )
-        ) : step === 'kind' ? (
-          <RoundButton
-            testID="machine-isolation-add.continue"
-            size="normal"
-            title={t('common.continue')}
-            disabled={!picked || (picked.action.kind === 'choose' && picked.action.disabled === true)}
-            onPress={proceed}
-          />
-        ) : step === 'setup' && picked ? (
-          // Its own next step: Continue once ready, else the kind's install or sign-in, else check it again.
-          <RoundButton
-            testID="machine-isolation-add.setup-action"
-            size="normal"
-            title={
-              pickedReady
-                ? t('common.continue')
-                : picked.action.kind === 'choose'
-                  ? t('machinePresets.setup.tab.checkAgain')
-                  : picked.action.label
-            }
-            loading={!pickedReady && picked.repairPending === true}
-            disabled={!pickedReady && picked.action.disabled === true}
-            onPress={!pickedReady && picked.action.kind === 'choose' ? catalog.catalog.refresh : picked.action.onPress}
-          />
-        ) : (
-          <RoundButton
-            testID="machine-isolation-add.confirm"
-            size="normal"
-            title={t('machineDetailPage.isolation.add.addAndUse')}
-            disabled={!presetId}
-            onPress={() => {
-              if (presetId) add(presetId);
-            }}
-          />
-        )}
-      </ModalCardFooterActions>
-    );
-  React.useEffect(() => {
-    setChrome?.({
-      kind: 'card',
-      title: t('machineDetailPage.isolation.add.titleOn', { machine: props.machineName }),
-      // The title names the Machine; the context line says what the sheet was opened for, from every door.
-      subtitle: props.useFor ? t(`machineDetailPage.isolation.add.forWork.${props.useFor}`) : t('machineDetailPage.isolation.add.forAnyWork'),
-      subtitleLines: 1 as const,
-      dimensions: { width: HAPPIER_PAGE_METRICS.columnMaxWidthPx.reading, maxHeightRatio: 0.9 },
-      phonePresentation: 'sheet',
-      scrollHost: 'bounded',
-      // One screen from Kind to Preset: the card keeps its tallest height across steps instead of re-fitting each.
-      screenKey: step === 'author' ? 'author' : 'add',
-      bodyScroll: 'auto',
-      footer,
-    });
-  });
+          )}
+          {installs ? (
+            setupRunning || setupHasApproval ? null
+            : setupHasFailure ? (
+              <RoundButton testID="machine-isolation-add.setup-retry" size="normal" title={t('common.retry')} onPress={onSetupRetry} />
+            ) : (
+              <RoundButton
+                testID="machine-isolation-add.install"
+                size="normal"
+                title={t('common.install')}
+                disabled={!setupPrepared || setupPending}
+                loading={setupPending}
+                onPress={onSetupInstall}
+              />
+            )
+          ) : step === 'kind' ? (
+            <RoundButton
+              testID="machine-isolation-add.continue"
+              size="normal"
+              title={t('common.continue')}
+              disabled={kindContinueDisabled}
+              onPress={onProceed}
+            />
+          ) : step === 'setup' && hasPicked ? (
+            // Its own next step: Continue once ready, else the kind's install or sign-in, else check it again.
+            <RoundButton
+              testID="machine-isolation-add.setup-action"
+              size="normal"
+              title={setupActionTitle}
+              loading={setupActionLoading}
+              disabled={setupActionDisabled}
+              onPress={onSetupAction}
+            />
+          ) : (
+            <RoundButton
+              testID="machine-isolation-add.confirm"
+              size="normal"
+              title={t('machineDetailPage.isolation.add.addAndUse')}
+              disabled={confirmDisabled}
+              onPress={onAddPreset}
+            />
+          )}
+        </ModalCardFooterActions>
+      ),
+    [
+      step, authorFooter, installs, setupRunning, onClose, onBackOrCancel,
+      setupHasApproval, setupHasFailure, onSetupRetry, setupPrepared, setupPending, onSetupInstall,
+      kindContinueDisabled, onProceed, hasPicked, setupActionTitle, setupActionLoading, setupActionDisabled, onSetupAction,
+      confirmDisabled, onAddPreset,
+    ],
+  );
+  const chrome = React.useMemo(() => ({
+    kind: 'card' as const,
+    title: t('machineDetailPage.isolation.add.titleOn', { machine: props.machineName }),
+    // The title names the Machine; the context line says what the sheet was opened for, from every door.
+    subtitle: props.useFor ? t(`machineDetailPage.isolation.add.forWork.${props.useFor}`) : t('machineDetailPage.isolation.add.forAnyWork'),
+    subtitleLines: 1 as const,
+    dimensions: { width: HAPPIER_PAGE_METRICS.columnMaxWidthPx.reading, maxHeightRatio: 0.9 },
+    phonePresentation: 'sheet' as const,
+    scrollHost: 'bounded' as const,
+    // One screen from Kind to Preset: the card keeps its tallest height across steps instead of re-fitting each.
+    screenKey: step === 'author' ? 'author' : 'add',
+    bodyScroll: 'auto' as const,
+    footer,
+  }), [props.machineName, props.useFor, step, footer]);
+  useModalCardChrome(setChrome, chrome);
 
   if (step === 'author' && selection) {
     return (

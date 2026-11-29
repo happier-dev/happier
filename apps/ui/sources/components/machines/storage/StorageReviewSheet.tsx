@@ -27,7 +27,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type {
@@ -223,13 +225,28 @@ function StorageReviewBody(props: ReviewProps) {
   const allRebuild =
     !!review && review.going.every((row) => row.verdict === 'safe');
 
+  const onRun = useEventCallback(() => {
+    void run();
+  });
+  const hasReview = review !== null;
+  const freesBytes = plan?.freesBytes ?? 0;
+  const planCount = plan?.count ?? 0;
+  const holdersCount = plan?.holders.length ?? 0;
+  const confirmDisabled = !plan || planCount === 0 || applying;
+  const confirmTitle = applying
+    ? t('machineStorage.review.applying', { count: planCount })
+    : holdersCount > 0
+      ? t('machineStorage.review.stopAndRemove', { count: holdersCount })
+      : mode === 'trash'
+        ? t('machineStorage.review.moveToTrash', { count: planCount })
+        : t('machineStorage.review.deleteForGood', { count: planCount });
   // The total and the apply stay pinned in the card's footer while the list scrolls (lab `rs` R).
-  const footer = review ? (
+  const footer = React.useMemo(() => hasReview ? (
     <View style={styles.footer}>
       {phone ? null : (
         <Text style={[styles.sum, styles.grow]}>
           {`${t('machineStorage.review.frees')} `}
-          <Text style={styles.sumStrong}>{amount(plan?.freesBytes ?? 0)}</Text>
+          <Text style={styles.sumStrong}>{amount(freesBytes)}</Text>
         </Text>
       )}
       <RoundButton
@@ -246,35 +263,20 @@ function StorageReviewBody(props: ReviewProps) {
         display={mode === 'delete' ? 'destructive' : 'default'}
         titleNumberOfLines="complete"
         loading={applying}
-        disabled={!plan || plan.count === 0 || applying}
-        title={
-          applying
-            ? t('machineStorage.review.applying', { count: plan?.count ?? 0 })
-            : plan && plan.holders.length > 0
-              ? t('machineStorage.review.stopAndRemove', { count: plan.holders.length })
-              : mode === 'trash'
-              ? t('machineStorage.review.moveToTrash', {
-                  count: plan?.count ?? 0,
-                })
-              : t('machineStorage.review.deleteForGood', {
-                  count: plan?.count ?? 0,
-                })
-        }
-        onPress={() => {
-          void run();
-        }}
+        disabled={confirmDisabled}
+        title={confirmTitle}
+        onPress={onRun}
       />
     </View>
-  ) : null;
+  ) : null, [hasReview, styles.footer, styles.sum, styles.grow, styles.sumStrong, phone, freesBytes, onClose, mode, applying, confirmDisabled, confirmTitle, onRun]);
   const { setChrome } = props;
   // One count story: once the check keeps some where they are, the title counts what goes out of what was
   // checked, as the Going and Staying sections and the action do.
   const title = review && review.staying.length > 0
     ? t('machineStorage.review.titleGoing', { going: review.going.length, checked: review.going.length + review.staying.length })
     : undefined;
-  React.useEffect(() => {
-    setChrome?.({ kind: 'card', footer, ...(title ? { title } : {}) });
-  });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer, ...(title ? { title } : {}) }), [footer, title]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
 
   if (!review) {

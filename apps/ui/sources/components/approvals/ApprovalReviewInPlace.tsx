@@ -10,6 +10,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 
@@ -51,16 +52,16 @@ function ApprovalReviewModal(props: ApprovalReviewModalProps) {
   });
   const ready = review.kind === 'ready' ? review : null;
   const decision = ready ? (ready.decisionBar ?? ready.capabilityDecisions ?? null) : null;
-  // Chrome follows the review on every render; the modal skips republishing equal chrome.
-  React.useEffect(() => {
-    setChrome?.({
-      kind: 'card',
-      ...(ready
-        ? { title: ready.title, subtitle: ready.description ?? null }
-        : {}),
-      footer: decision,
-    });
-  });
+  const readyTitle = ready?.title;
+  const readySubtitle = ready ? (ready.description ?? null) : undefined;
+  const chrome = React.useMemo(() => ({
+    kind: 'card' as const,
+    ...(readyTitle !== undefined
+      ? { title: readyTitle, subtitle: readySubtitle }
+      : {}),
+    footer: decision,
+  }), [readyTitle, readySubtitle, decision]);
+  useModalCardChrome(setChrome, chrome);
 
   if (review.kind === 'loading') {
     return (

@@ -26,7 +26,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { randomUUID } from '@/platform/randomUUID';
@@ -312,52 +314,67 @@ function DeploymentRestoreSheet(
       {uploaded ? <Item testID="project-deployments.restore.uploaded" title={t('projects.deployments.settingsSections.restoreExtended.uploaded')} mode="info" /> : null}
     </ItemGroup>
   ) : null;
-  const footer =
-    step.kind === 'settled' ? (
-      <ModalCardFooterActions>
-        <RoundButton
-          testID="project-deployments.restore.done"
-          size="normal"
-          title={t('common.done')}
-          onPress={onClose}
-        />
-      </ModalCardFooterActions>
-    ) : (
-      <ModalCardFooterActions cancel={{ onPress: () => { uploadController.current?.abort(); onClose(); }, testID: 'project-deployments.restore.cancel', disabled: busy && !uploadController.current }}>
-        {snapshotStopped && lastConfirmation.current ? (
-          <RoundButton testID="project-deployments.restore.continueWithoutSnapshot" size="normal" display="destructive"
-            title={t('projects.deployments.settingsSections.restoreExtended.continueWithoutSnapshot')} disabled={busy} loading={busy}
-            onPress={() => { if (lastConfirmation.current) void run({ ...lastConfirmation.current, snapshot: false }); }} />
-        ) : step.kind === 'choose' ? null : step.kind === 'prepared' ? (
-          <RoundButton
-            testID="project-deployments.restore.confirm"
-            size="normal"
-            display={freshRestore ? undefined : 'destructive'}
-            loading={busy}
-            disabled={busy}
-            title={t(freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshConfirm' : 'projects.deployments.restoreConfirm')}
-            onPress={() => {
-              void replace();
-            }}
-          />
-        ) : (
-          <RoundButton
-            testID="project-deployments.restore.check"
-            size="normal"
-            loading={busy}
-            disabled={busy || !target}
-            title={t('projects.deployments.restoreCheck')}
-            onPress={() => {
-              void check();
-            }}
-          />
-        )}
-      </ModalCardFooterActions>
-    );
-  const { setChrome } = props;
-  React.useEffect(() => {
-    setChrome?.({ kind: 'card', footer });
+  const onCancelRestore = useEventCallback(() => {
+    uploadController.current?.abort();
+    onClose();
   });
+  const onContinueWithoutSnapshot = useEventCallback(() => {
+    if (lastConfirmation.current) void run({ ...lastConfirmation.current, snapshot: false });
+  });
+  const onReplace = useEventCallback(() => {
+    void replace();
+  });
+  const onCheck = useEventCallback(() => {
+    void check();
+  });
+  const cancelDisabled = busy && !uploadController.current;
+  const showContinueWithoutSnapshot = Boolean(snapshotStopped && lastConfirmation.current);
+  const checkDisabled = busy || !target;
+  const stepKind = step.kind;
+  const footer = React.useMemo(
+    () =>
+      stepKind === 'settled' ? (
+        <ModalCardFooterActions>
+          <RoundButton
+            testID="project-deployments.restore.done"
+            size="normal"
+            title={t('common.done')}
+            onPress={onClose}
+          />
+        </ModalCardFooterActions>
+      ) : (
+        <ModalCardFooterActions cancel={{ onPress: onCancelRestore, testID: 'project-deployments.restore.cancel', disabled: cancelDisabled }}>
+          {showContinueWithoutSnapshot ? (
+            <RoundButton testID="project-deployments.restore.continueWithoutSnapshot" size="normal" display="destructive"
+              title={t('projects.deployments.settingsSections.restoreExtended.continueWithoutSnapshot')} disabled={busy} loading={busy}
+              onPress={onContinueWithoutSnapshot} />
+          ) : stepKind === 'choose' ? null : stepKind === 'prepared' ? (
+            <RoundButton
+              testID="project-deployments.restore.confirm"
+              size="normal"
+              display={freshRestore ? undefined : 'destructive'}
+              loading={busy}
+              disabled={busy}
+              title={t(freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshConfirm' : 'projects.deployments.restoreConfirm')}
+              onPress={onReplace}
+            />
+          ) : (
+            <RoundButton
+              testID="project-deployments.restore.check"
+              size="normal"
+              loading={busy}
+              disabled={checkDisabled}
+              title={t('projects.deployments.restoreCheck')}
+              onPress={onCheck}
+            />
+          )}
+        </ModalCardFooterActions>
+      ),
+    [stepKind, onClose, onCancelRestore, cancelDisabled, showContinueWithoutSnapshot, busy, onContinueWithoutSnapshot, freshRestore, onReplace, checkDisabled, onCheck],
+  );
+  const { setChrome } = props;
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
 
   const preparation = step.kind === 'prepared' ? step.preparation : null;

@@ -9,7 +9,9 @@ import type {
 
 import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { Modal } from '@/modal';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -289,16 +291,16 @@ function DockerReview(props: Readonly<{ candidates: readonly Candidate[]; removi
 function DockerReviewSheet(props: CustomModalInjectedProps & Readonly<{ candidates: readonly Candidate[]; onRemove: () => Promise<void> }>) {
   const [removing, setRemoving] = React.useState(false);
   const { setChrome, onClose, onRemove } = props;
-  const footer = (
-    <DockerReviewActions removing={removing} fill onCancel={onClose}
-      onRemove={() => {
-        setRemoving(true);
-        void onRemove().finally(onClose);
-      }} />
-  );
-  React.useEffect(() => {
-    setChrome?.({ kind: 'card', footer });
+  const onRemovePress = useEventCallback(() => {
+    setRemoving(true);
+    void onRemove().finally(onClose);
   });
+  const footer = React.useMemo(() => (
+    <DockerReviewActions removing={removing} fill onCancel={onClose}
+      onRemove={onRemovePress} />
+  ), [removing, onClose, onRemovePress]);
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   return (
     <View style={styles.sheetBody}>

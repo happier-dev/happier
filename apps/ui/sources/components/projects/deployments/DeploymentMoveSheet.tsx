@@ -12,7 +12,9 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineListForServer } from '@/sync/store/hooks';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -98,13 +100,16 @@ export function DeploymentMoveSheet(props: DeploymentMoveSheetInput & CustomModa
             }
         } finally { setStarting(false); }
     };
-    const footer = <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy,
+    const onConfirm = useEventCallback(() => { void confirm(); });
+    const confirmDisabled = busy || !primaryService || !stateless || !sourceId || !destination;
+    const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy,
         testID: 'project-deployments.move.cancel' }}>
         <RoundButton testID="project-deployments.move.confirm" size="normal" title={t('projects.deployments.move.run')}
-            loading={busy} disabled={busy || !primaryService || !stateless || !sourceId || !destination}
-            onPress={() => { void confirm(); }} />
-    </ModalCardFooterActions>;
-    React.useEffect(() => { props.setChrome?.({ kind: 'card', footer }); });
+            loading={busy} disabled={confirmDisabled}
+            onPress={onConfirm} />
+    </ModalCardFooterActions>, [props.onClose, busy, confirmDisabled, onConfirm]);
+    const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+    useModalCardChrome(props.setChrome, chrome);
     React.useEffect(() => () => props.setChrome?.(null), [props.setChrome]);
     const name = (machineId: string) => {
         const machine = machines.find(candidate => candidate.id === machineId);

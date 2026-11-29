@@ -11,7 +11,9 @@ import { Text } from '@/components/ui/text/Text';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMachineListForServer } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -93,28 +95,28 @@ function DeploymentLinkMachineSheet(
     }
     if (outcome.kind === 'refused') setRefused(outcome.code);
   };
-  const footer = (
+  const onConfirm = useEventCallback(() => {
+    void confirm();
+  });
+  const confirmDisabled = busy || !chosen || alreadyLinked;
+  const confirmTitle = chosenName
+    ? t('projects.deployments.linkConfirm', { machine: chosenName })
+    : t('projects.deployments.linkMachine');
+  const footer = React.useMemo(() => (
     <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'project-deployments.link.cancel', disabled: busy }}>
       <RoundButton
         testID="project-deployments.link.confirm"
         size="normal"
         loading={busy}
-        disabled={busy || !chosen || alreadyLinked}
-        title={
-          chosenName
-            ? t('projects.deployments.linkConfirm', { machine: chosenName })
-            : t('projects.deployments.linkMachine')
-        }
-        onPress={() => {
-          void confirm();
-        }}
+        disabled={confirmDisabled}
+        title={confirmTitle}
+        onPress={onConfirm}
       />
     </ModalCardFooterActions>
-  );
+  ), [onClose, busy, confirmDisabled, confirmTitle, onConfirm]);
   const { setChrome } = props;
-  React.useEffect(() => {
-    setChrome?.({ kind: 'card', footer: creatingMachine ? null : footer });
-  });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer: creatingMachine ? null : footer }), [creatingMachine, footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
 
   if (creatingMachine) return <MachineCreationContinuation serverId={props.serverId}

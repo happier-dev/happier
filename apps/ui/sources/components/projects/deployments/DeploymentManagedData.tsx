@@ -25,6 +25,8 @@ import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { useFirstConnection } from './useFirstConnection';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
@@ -200,16 +202,22 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       if (outcome.kind === 'approval') approval(outcome.artifactId); else if (outcome.kind === 'refused') setError(outcome.failure ?? { ok: false, errorCode: outcome.code, error: outcome.code });
     } finally { if (shouldContinue()) setBusy(false); }
   };
-  const footer = <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy }}>
+  const onLink = useEventCallback(() => { void link(); });
+  const onRun = useEventCallback(() => { void run(); });
+  const runTitle = operation ? (reviewing ? t('projects.deployments.managedData.reviewCreate') : operation.title) : null;
+  const runDisabled = busy || !draft || missing || Boolean(blockedCreate);
+  const showRun = Boolean(operation && !needsConnect);
+  const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy }}>
     {canLink ? <RoundButton testID="managed-data.link" title={t('projects.deployments.managedData.link')}
-      loading={busy} disabled={busy} onPress={() => { void link(); }} />
+      loading={busy} disabled={busy} onPress={onLink} />
       // Until the provider is connected, Connect is the sheet's one action.
-      : operation && !needsConnect ? <RoundButton testID="managed-data.run" title={reviewing ? t('projects.deployments.managedData.reviewCreate') : operation.title}
-        loading={busy} disabled={busy || !draft || missing || Boolean(blockedCreate)}
-        onPress={() => { void run(); }} /> : null}
-  </ModalCardFooterActions>;
+      : showRun && runTitle !== null ? <RoundButton testID="managed-data.run" title={runTitle}
+        loading={busy} disabled={runDisabled}
+        onPress={onRun} /> : null}
+  </ModalCardFooterActions>, [props.onClose, busy, canLink, onLink, showRun, runTitle, runDisabled, onRun]);
   const { setChrome } = props;
-  React.useEffect(() => { setChrome?.({ kind: 'card', footer }); });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   // Choices are what the person does, in their words: create, link, or find what is there. Reading creation
   // options is creation's own review step, never a choice beside it.

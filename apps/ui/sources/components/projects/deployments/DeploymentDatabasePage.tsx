@@ -42,7 +42,9 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -844,18 +846,21 @@ function DeploymentConnectSheet(props: Readonly<{
         set: [{ purpose: 'variable', name: variable, phase: 'runtime',
           source: { kind: 'reference', environmentId: props.sourceEnvironmentId, export: exportKey, via: 'auto' } }] }));
   };
-  const footer = done ? (
+  const onConnect = useEventCallback(connect);
+  const hasExports = props.exports.length > 0;
+  const footer = React.useMemo(() => done ? (
     <ModalCardFooterActions>
       <RoundButton testID="project-deployments.connect.done" size="normal" title={t('common.done')} onPress={onClose} />
     </ModalCardFooterActions>
   ) : (
     <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'project-deployments.connect.cancel', disabled: busy }}>
-      {props.exports.length > 0 ? <RoundButton testID="project-deployments.connect.confirm" size="normal"
-        title={t('projects.deployments.databaseConnectConfirm')} disabled={!valid || busy} loading={busy} onPress={connect} /> : null}
+      {hasExports ? <RoundButton testID="project-deployments.connect.confirm" size="normal"
+        title={t('projects.deployments.databaseConnectConfirm')} disabled={!valid || busy} loading={busy} onPress={onConnect} /> : null}
     </ModalCardFooterActions>
-  );
+  ), [done, onClose, busy, hasExports, valid, onConnect]);
   const { setChrome } = props;
-  React.useEffect(() => { setChrome?.({ kind: 'card', footer }); });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   return (
     <ListPresentationProvider value="page" pageInsets="contained">

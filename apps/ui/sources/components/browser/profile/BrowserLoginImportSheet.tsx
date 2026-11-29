@@ -29,7 +29,9 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import {
   useMachineDisplayNamesById,
   useMachineListForServer,
@@ -335,19 +337,27 @@ export function BrowserLoginImportSheet(
   });
 
   const settled = phase.kind === 'settled' ? phase.result : null;
+  const onBackToEditing = useEventCallback(() => setPhase({ kind: 'editing' }));
+  const onCancel = useEventCallback(cancel);
+  const onRunImport = useEventCallback(() => {
+    void runImport();
+  });
+  const isSettled = settled !== null;
+  const showRetry = Boolean(settled && settled.status === 'unavailable' && settled.code !== 'canceled');
+  const importDisabled = !input || busy;
   // The card's footer holds the decision, so it stays in view while the body scrolls (sibling:
   // DeploymentLinkMachineSheet). Without card chrome (an embedding host) it ends the body.
-  const footer = (
+  const footer = React.useMemo(() => (
     <RoundButtonSizeScope size="normal" presentation="uniform">
       <View style={styles.actions}>
-        {settled ? (
+        {isSettled ? (
           <>
-            {settled.status === 'unavailable' && settled.code !== 'canceled' ? (
+            {showRetry ? (
               <RoundButton
                 testID="browser-login-import:back"
                 display="secondary"
                 title={t('common.retry')}
-                onPress={() => setPhase({ kind: 'editing' })}
+                onPress={onBackToEditing}
               />
             ) : null}
             <RoundButton
@@ -362,7 +372,7 @@ export function BrowserLoginImportSheet(
               testID="browser-login-import:cancel"
               display="secondary"
               title={t('common.cancel')}
-              onPress={cancel}
+              onPress={onCancel}
             />
             <RoundButton
               testID="browser-login-import:import"
@@ -372,24 +382,21 @@ export function BrowserLoginImportSheet(
                   : t('browserShell.loginImport.import')
               }
               loading={busy}
-              disabled={!input || busy}
-              onPress={() => {
-                void runImport();
-              }}
+              disabled={importDisabled}
+              onPress={onRunImport}
             />
           </>
         )}
       </View>
     </RoundButtonSizeScope>
-  );
+  ), [styles.actions, isSettled, showRetry, onBackToEditing, props.onClose, onCancel, busy, importDisabled, onRunImport]);
   const { setChrome } = props;
-  React.useEffect(() => {
-    setChrome?.({
-      kind: 'card',
-      subtitle: settled ? undefined : t('browserShell.loginImport.purpose'),
-      footer,
-    });
-  });
+  const chrome = React.useMemo(() => ({
+    kind: 'card' as const,
+    subtitle: isSettled ? undefined : t('browserShell.loginImport.purpose'),
+    footer,
+  }), [isSettled, footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   const inlineFooter = setChrome ? null : (
     <View style={styles.inlineFooter}>{footer}</View>

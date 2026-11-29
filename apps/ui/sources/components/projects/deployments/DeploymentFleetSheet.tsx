@@ -11,7 +11,9 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineListForServer } from '@/sync/store/hooks';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -68,13 +70,17 @@ export function DeploymentFleetSheet(props: DeploymentFleetSheetInput & CustomMo
                 router.push(createWorkflowRunRoute(accepted.run.id, lifetime.scope.serverId) as never); }
         } finally { setStarting(false); }
     };
-    const footer = <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy }}>
+    const onConfirm = useEventCallback(() => { void confirm(); });
+    const confirmDisabled = busy || !ready;
+    const confirmTitle = t(change.kind === 'add'
+        ? 'projects.deployments.settingsSections.fleet.add' : 'projects.deployments.settingsSections.fleet.remove');
+    const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy }}>
         <RoundButton testID="project-deployments.fleet.confirm" size="normal" loading={busy}
-            disabled={busy || !ready} title={t(change.kind === 'add'
-                ? 'projects.deployments.settingsSections.fleet.add' : 'projects.deployments.settingsSections.fleet.remove')}
-            onPress={() => { void confirm(); }} />
-    </ModalCardFooterActions>;
-    React.useEffect(() => { props.setChrome?.({ kind: 'card', footer }); });
+            disabled={confirmDisabled} title={confirmTitle}
+            onPress={onConfirm} />
+    </ModalCardFooterActions>, [props.onClose, busy, confirmDisabled, confirmTitle, onConfirm]);
+    const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+    useModalCardChrome(props.setChrome, chrome);
     React.useEffect(() => () => props.setChrome?.(null), [props.setChrome]);
     return <ListPresentationProvider value="page" pageInsets="contained">
         <View testID="project-deployments.fleet" style={deploymentSheetStyles.body}>

@@ -13,7 +13,9 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 import { DeploymentEnvironmentChooser } from './DeploymentEnvironmentCollection';
 import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
@@ -205,16 +207,19 @@ function DeploymentDatabaseMoveSheet(props: Input & CustomModalInjectedProps) {
           tab: 'settings', section: prerequisite.section }) as never);
       },
     } } : {})} /> : null;
-  const footer = <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy }}>
+  const onReviewDestination = useEventCallback(() => { void reviewDestination(); });
+  const copyDisabled = busy || !selection || !props.backupTarget;
+  const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy }}>
     <RoundButton testID="project-deployments.move.copy" size="normal" title={t('projects.deployments.databaseMoveTitle')}
-      disabled={busy || !selection || !props.backupTarget} loading={busy} onPress={() => { void reviewDestination(); }} />
-  </ModalCardFooterActions>;
+      disabled={copyDisabled} loading={busy} onPress={onReviewDestination} />
+  </ModalCardFooterActions>, [props.onClose, busy, copyDisabled, onReviewDestination]);
   // The app this database serves, by its Compose services ("points web at the copy"), when its definition names them.
   const definition = props.source.content.definition;
   const appServices = definition.kind === 'stored' ? definition.services.filter(service => service !== props.data.service) : [];
   const appNames = appServices.length > 0 ? appServices.join(', ') : null;
   const { setChrome } = props;
-  React.useEffect(() => { setChrome?.({ kind: 'card', footer }); });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   return <ListPresentationProvider value="page" pageInsets="contained">
     <View testID="project-deployments.move" style={deploymentSheetStyles.body}>
@@ -293,12 +298,14 @@ function DeploymentDatabaseMoveCutoverSheet(props: Readonly<{ prepared: Prepared
       }
     } finally { setStarting(false); }
   };
-  const footer = <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy }}>
+  const onConfirm = useEventCallback(() => { void confirm(); });
+  const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy }}>
     <RoundButton testID="project-deployments.move.save" size="normal" title={t('projects.deployments.move.run')} loading={busy}
-      disabled={busy} onPress={() => { void confirm(); }} />
-  </ModalCardFooterActions>;
+      disabled={busy} onPress={onConfirm} />
+  </ModalCardFooterActions>, [props.onClose, busy, onConfirm]);
   const { setChrome } = props;
-  React.useEffect(() => { setChrome?.({ kind: 'card', footer }); });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   return <ListPresentationProvider value="page" pageInsets="contained">
     <View testID="project-deployments.move.review" style={deploymentSheetStyles.body}>

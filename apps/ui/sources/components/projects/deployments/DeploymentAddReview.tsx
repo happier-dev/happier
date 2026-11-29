@@ -8,6 +8,8 @@ import { describeRegistrySourceFailure } from '@/registries/describeRegistrySour
 import { useStoreAppListing } from '@/components/store/useStoreAppListing';
 import { buildCatalogAppTemplateBindings } from '@/sync/ops/actions/deploymentPublishActions';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DeploymentAddPortsFacts } from '@/components/approvals/DeploymentAddPortsFacts';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
@@ -135,29 +137,39 @@ export function DeploymentAddReview(props: Readonly<{
   const filePaths = [...new Set([...currentFiles.map(file => file.path), ...proposedFiles.map(file => file.path)])];
   // A lost confirmation means the Add may have landed: pressing it again would race the change it just made.
   const outcomeUnknown = press.outcome?.kind === 'refused' && press.outcome.code === 'outcome_unknown';
-  const footer = added || partial || outcomeUnknown ? (
+  const onDonePress = useEventCallback(() => {
+    props.onClose();
+    if (partial) props.onNavigate?.({ tab: deploymentPartialRecoveryTab(partial), section: null });
+  });
+  const onPrimaryPress = useEventCallback(() => {
+    if (choicesChanged) reviewChoices();
+    else add();
+  });
+  const showDoneFooter = added || Boolean(partial) || outcomeUnknown;
+  const doneTitle = t(partial && props.onNavigate ? 'projects.deployments.openEnvironment' : outcomeUnknown ? 'common.close' : 'common.done');
+  const confirmTitle = choicesChanged ? t('capabilities.store.appPage.review')
+    : t(props.operands.destination.kind === 'repositoryPullRequest'
+      ? 'projects.deployments.settingsSections.moveToRepository.review' : props.update ? 'common.save' : 'projects.deployments.addConfirm');
+  const confirmDisabled = !templateRef || invalidDomain || press.running || preflight.status === 'checking' || (!choicesChanged && preflight.status !== 'ready');
+  const footer = React.useMemo(() => showDoneFooter ? (
     <ModalCardFooterActions>
       <RoundButton testID="project-deployments.add.done" size="normal"
-        title={t(partial && props.onNavigate ? 'projects.deployments.openEnvironment' : outcomeUnknown ? 'common.close' : 'common.done')}
-        onPress={() => {
-          props.onClose();
-          if (partial) props.onNavigate?.({ tab: deploymentPartialRecoveryTab(partial), section: null });
-        }} />
+        title={doneTitle}
+        onPress={onDonePress} />
     </ModalCardFooterActions>
   ) : (
     <ModalCardFooterActions cancel={{ onPress: props.onClose, testID: 'project-deployments.add.cancel', disabled: press.running }}>
       {props.update ? null : <RoundButton testID="project-deployments.add.back" size="normal" display="secondary" disabled={press.running}
         title={t('projects.deployments.addBack')} onPress={props.onBack} />}
       {/* Changed choices are reviewed by the same primary press, so Add never sits disabled without saying why (D27). */}
-      <RoundButton testID="project-deployments.add.confirm" size="normal" title={choicesChanged ? t('capabilities.store.appPage.review')
-        : t(props.operands.destination.kind === 'repositoryPullRequest'
-          ? 'projects.deployments.settingsSections.moveToRepository.review' : props.update ? 'common.save' : 'projects.deployments.addConfirm')}
-        disabled={!templateRef || invalidDomain || press.running || preflight.status === 'checking' || (!choicesChanged && preflight.status !== 'ready')}
-        loading={press.running} onPress={choicesChanged ? reviewChoices : add} />
+      <RoundButton testID="project-deployments.add.confirm" size="normal" title={confirmTitle}
+        disabled={confirmDisabled}
+        loading={press.running} onPress={onPrimaryPress} />
     </ModalCardFooterActions>
-  );
+  ), [showDoneFooter, doneTitle, onDonePress, props.onClose, props.update, props.onBack, press.running, confirmTitle, confirmDisabled, onPrimaryPress]);
   const { setChrome } = props;
-  React.useEffect(() => { setChrome?.({ kind: 'card', footer }); });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   return (
     <ListPresentationProvider value="page" pageInsets="contained">

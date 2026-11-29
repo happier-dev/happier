@@ -10,7 +10,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSavedSecretCatalogName } from '@/components/secrets/useSavedSecretCatalog';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 
@@ -60,7 +62,10 @@ function DeploymentReinstallSheet(
     }
     if (outcome.kind === 'refused') setRefused(outcome.code);
   };
-  const footer = (
+  const onConfirm = useEventCallback(() => {
+    void confirm();
+  });
+  const footer = React.useMemo(() => (
     <ModalCardFooterActions
       cancel={{
         onPress: onClose,
@@ -74,16 +79,13 @@ function DeploymentReinstallSheet(
         loading={busy}
         disabled={busy}
         title={t('projects.deployments.overviewStatus.reinstallAction')}
-        onPress={() => {
-          void confirm();
-        }}
+        onPress={onConfirm}
       />
     </ModalCardFooterActions>
-  );
+  ), [onClose, busy, onConfirm]);
   const { setChrome } = props;
-  React.useEffect(() => {
-    setChrome?.({ kind: 'card', footer });
-  });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
   return (
     <ListPresentationProvider value="page" pageInsets="contained">
