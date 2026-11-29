@@ -40,14 +40,15 @@ export default function StoreBotsKindSurface(props: Readonly<{ kind: string; inp
     const query = props.input.mode !== 'listing' && props.input.query !== undefined ? props.input.query : directory.state?.query ?? '';
     const source = directory.state?.filters.source;
     const sourceId = source?.include.length === 1 && source.exclude.length === 0 ? source.include[0]! : null;
-    const { sourceIds } = useStoreDirectorySources(directory.state?.filters ?? NO_FILTERS, presented && directory.state !== null);
-    const list = useRegistryItems({ kind: 'plugin', contributionFamily: 'botTemplates', query, sourceIds }, presented && directory.state !== null);
-    const received = useReceivedBotTemplates(query, presented && directory.state !== null);
+    const [selected, setSelected] = React.useState<StoreBotTemplateItemRef | null>(null);
+    const browsing = presented && directory.state !== null && selected === null;
+    const { sourceIds } = useStoreDirectorySources(directory.state?.filters ?? NO_FILTERS, browsing);
+    const list = useRegistryItems({ kind: 'plugin', contributionFamily: 'botTemplates', query, sourceIds }, browsing);
+    const received = useReceivedBotTemplates(query, browsing);
     const sourceTitle = useSourceTitle();
     const anatomy = useStoreBotCardAnatomy();
     const router = useRouter();
     const scope = useAccountSettingsScope();
-    const [selected, setSelected] = React.useState<StoreBotTemplateItemRef | null>(null);
     const { read, payload, templates, sourceOf, onlySource } = useStoreBotTemplateItem(selected, presented);
     const open = React.useCallback((template: BotTemplateReleaseSourceV1) => {
         if (scope) router.push(buildBotTemplateRecipientRoute(template, scope.serverId));

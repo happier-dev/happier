@@ -2,8 +2,14 @@ import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
+import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks, promptRegistriesRouterPushSpy } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
+import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 
 vi.mock('@/components/ui/popover/measure', () => ({ measureInWindow: async () => ({ x: 0, y: 0, width: 800, height: 600 }) }));
 installPromptRegistriesCommonModuleMocks({ storage: original => original() });
@@ -37,12 +43,15 @@ it('leaves a vendor plugin with no Happier listing out of Bot template selection
     expect(hook.getCurrent().onlySource).toBeNull();
 });
 
-it.each(['open', 'add', 'bundled'] as const)('reaches the shared preview from the %s Store entry without installation', async path => {
+it.each(['open', 'add', 'bundled', 'picker'] as const)('opens the %s Store entry without installing the plugin', async path => {
     const serverUrl = `https://store-bot-${path}.test`;
     const sourceUrl = `${serverUrl}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const catalog = createRegistryPluginCatalogFixture({ sourceUrl, entries: [
-        { pluginId: 'garden.bot', title: 'Garden', botTemplates: [{ id: 'gardener', path: './templates/garden.json' }] },
+        { pluginId: 'garden.bot', title: 'Garden', botTemplates: [
+            { id: 'gardener', path: './templates/garden.json' },
+            ...(path === 'picker' ? [{ id: 'grower', path: './templates/grower.json' }] : []),
+        ] },
         { pluginId: 'ordinary.plugin', title: 'Ordinary' },
     ] });
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, { key: 'registry-sources',
@@ -116,6 +125,29 @@ it.each(['open', 'add', 'bundled'] as const)('reaches the shared preview from th
     const rowId = `store.kind.bot.row.${row.key}`;
     // The card's one verb, Make my own, is its own control at the foot (lab G1); it opens the same preview the card does.
     await screen.pressByTestIdAsync(path === 'add' ? `${rowId}.make` : rowId);
+    if (path === 'picker') {
+        const directoryRows = () => screen.findAllByType(Directory).flatMap(node => node.props.rows).map(row => row.title);
+        await waitForHomeGovernance(() => expect(directoryRows()).toEqual(['gardener', 'grower']));
+        const listReads = () => fixture.requests.filter(request => new URL(request.path, serverUrl).pathname === '/v1/artifacts').length;
+        const before = listReads();
+        const header = { v: 1, kind: BOT_TEMPLATE_ARTIFACT_KIND_V1, state: 'released', title: 'Shared gardener',
+            description: '', version: '1.0.0', changelog: '' };
+        const kind = deriveArtifactStoredKindV1(header);
+        fixture.boundary.replaceStoredRow({ id: 'shared-gardener', ownerAccountId: 'another-account', access: 'view', publicAudience: 'none',
+            encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ...projectArtifactStoredKind(kind),
+            header: encodePlainArtifactStoredContent(header), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        fixture.boundary.seedAccountGrant('shared-gardener', 'artifact-account', 'view');
+        await act(async () => {
+            publishHomeAccountChangeWake(fixture.home.id,
+                { t: 'account-change', changeKinds: ['artifact'], entityIds: ['shared-gardener'], artifactKinds: [kind] }, 'socket');
+        });
+        expect(listReads() - before).toBe(0);
+        const back = screen.findAllByType(RoundButton).find(button => button.props.title === 'common.back');
+        await act(async () => { back?.props.onPress?.(); });
+        await waitForHomeGovernance(() => expect(directoryRows()).toContain('Shared gardener'));
+        expect(listReads() - before).toBe(1);
+        return;
+    }
     await waitForHomeGovernance(() => expect(promptRegistriesRouterPushSpy).toHaveBeenCalled());
     const href = promptRegistriesRouterPushSpy.mock.lastCall![0];
     expect(href.pathname).toBe('/bot-template');
