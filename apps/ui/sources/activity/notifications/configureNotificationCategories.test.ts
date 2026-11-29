@@ -74,6 +74,10 @@ describe('native notification categories', () => {
         ]);
         const answer = [...categories.values()].flat().find(action => action.identifier === PUSH_NOTIFICATION_ACTION_IDS.userActionOpenV1);
         expect(answer?.options?.opensAppToForeground).toBe(true);
+        expect(categories.get(PUSH_NOTIFICATION_CATEGORY_IDS.accountSignInNoticeV1)?.[0]).toMatchObject({
+            identifier: PUSH_NOTIFICATION_ACTION_IDS.accountSignInSignOutV1,
+            options: { opensAppToForeground: true, isAuthenticationRequired: true, isDestructive: true },
+        });
         expect(categories.get(PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices3V1)?.map(action => ({
             identifier: action.identifier, buttonTitle: action.buttonTitle, options: action.options,
         }))).toEqual([PUSH_NOTIFICATION_ACTION_IDS.questionChoice1V1, PUSH_NOTIFICATION_ACTION_IDS.questionChoice2V1,
@@ -108,6 +112,7 @@ describe('native notification categories', () => {
             PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices3V1,
             PUSH_NOTIFICATION_CATEGORY_IDS.questionTextV1,
             PUSH_NOTIFICATION_CATEGORY_IDS.guardStopWarningV1,
+            PUSH_NOTIFICATION_CATEGORY_IDS.accountSignInNoticeV1,
         ];
         for (const id of expected) {
             await vi.waitFor(() => expect(releases.has(id)).toBe(true));

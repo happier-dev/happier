@@ -1,7 +1,8 @@
 import type { AccountSignIn } from "@happier-dev/protocol/auth/accountSignIns";
 
 import { db } from "@/storage/db";
-import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
+import { log } from "@/utils/logging/log";
 
 type AccountSignInKind = AccountSignIn["kind"];
 
@@ -12,6 +13,7 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
     accountId: string;
     kind: AccountSignInKind;
     method?: string;
+    notify?: boolean;
 }>): Promise<string> {
     const { id } = await tx.accountSignIn.create({
         data: {
@@ -22,6 +24,13 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
         },
         select: { id: true },
     });
+    if (input.notify) {
+        afterTx(tx, () => {
+            void import("./publishAccountSignInNotice")
+                .then(({ publishAccountSignInNotice }) => publishAccountSignInNotice(input.accountId, id))
+                .catch(() => log({ module: "account-sign-in-notice", level: "warn", reason: "push_failed" }, "Sign-in notification delivery failed"));
+        });
+    }
     return id;
 }
 

@@ -32,6 +32,23 @@ afterEach(() => {
 
 const { InboxNoticeDetail } = await import('./InboxItemDetail');
 
+it('offers Sign out and It was me on a sign-in notice', async () => {
+  const signOut = vi.fn(async () => {});
+  const onDismiss = vi.fn(async () => {});
+  const screen = await renderScreen(<InboxNoticeDetail title="New sign-in" body="Work browser" source={null}
+    createdAt={Date.now()} serverId="home-a" onDismiss={onDismiss}
+    accountSignIn={{ signOut, changePassword: false }} />);
+  const buttons = screen.findAllByType(RoundButton);
+  const revoke = buttons.find(button => button.props.testID === 'inbox.notice.sign-out');
+  const dismiss = buttons.find(button => button.props.testID === 'inbox.notice.dismiss');
+  expect(revoke).toBeDefined();
+  expect(dismiss?.props.title).toBe('settingsAccount.deviceSignIns.itWasMe');
+  await act(async () => { await revoke?.props.onPress(); });
+  expect(signOut).toHaveBeenCalledOnce();
+  await act(async () => { await dismiss?.props.onPress(); });
+  expect(onDismiss).toHaveBeenCalledOnce();
+});
+
 function render(answer: HealthNoticeInvestigationOutcome | ((call: number, options: unknown, delivery: unknown) => HealthNoticeInvestigationOutcome)) {
   let call = 0;
   return renderScreen(

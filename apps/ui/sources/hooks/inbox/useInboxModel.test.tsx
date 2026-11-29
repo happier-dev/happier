@@ -21,6 +21,9 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { SetSessionAttentionStandingRequestSchema, SetSessionAttentionStandingResponseSchema } from '@happier-dev/protocol/sessions/organization/standings';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
 import { SessionQuestionContextV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+    AccountSignInsRevokeInputSchema, type AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
+import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { createDeferred, createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -119,6 +122,8 @@ const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), fo
 let executionRunRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let attentionConflict = false;
+let accountSignInRows: readonly AccountSignIn[] = [];
+let accountSignInLists = 0;
 function seedArtifacts(artifacts: Record<string, DecryptedArtifact>, opaqueRows: readonly Artifact[] = []) {
     artifactStore.clear();
     for (const artifact of Object.values(artifacts)) {
@@ -1053,6 +1058,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         executionRunCount = null;
         executed.length = 0;
         attentionConflict = false;
+        accountSignInRows = [];
+        accountSignInLists = 0;
         listRuns.mockReset();
         automationBoundary.request.mockReset();
         resourceBoundary.request.mockReset();
@@ -1096,6 +1103,15 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
+                accountSignInLists++;
+                return Response.json({ signIns: accountSignInRows });
+            }
+            if (path === ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1) {
+                const input = AccountSignInsRevokeInputSchema.parse(JSON.parse(String(init?.body)));
+                executed.push({ actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, input });
+                return Response.json({ status: 'signed_out' });
+            }
             if (path === '/v1/machines/managed/actions/list') {
                 managedMachineReads += 1;
                 return Response.json({ machines: managedMachines });
@@ -1660,6 +1676,38 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             encryptedContentAvailability: 'encrypted_content_unavailable' } } }); });
         expect(model!.items.find(item => item.source.kind === 'approval')?.source.displayName).toBeNull();
         await screen.unmount();
+    });
+
+    it('hides its current device notice, loads devices once, and signs out the other device after confirmation', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const own = { id: 'minting-device', kind: 'account', method: 'email_password', label: 'This browser', createdAt: 1,
+            lastSeenAt: null, machineId: null, current: true } as const;
+        const other = { ...own, id: 'other-device', label: 'Work browser', current: false };
+        accountSignInRows = [own, other];
+        const notices = [own, other].map(device => {
+            const content = { v: 1, source: { kind: 'host', topic: 'account_sign_in' } as const, type: 'update',
+                resolved: false, signInId: device.id } as const;
+            const header = { ...content, kind: 'account_notice.v1', title: 'New sign-in', status: 'open' } as const;
+            return createUsageNoticeArtifactFixture({ id: `notice-${device.id}`,
+                header, rawHeader: header, body: JSON.stringify(content) });
+        });
+        seedArtifacts(Object.fromEntries(notices.map(notice => [notice.id, notice])));
+        const screen = await renderModel();
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce({ confirmed: true, checked: false });
+        try {
+            await vi.waitFor(() => expect(model?.items.filter(item => item.producer === 'notice')).toEqual([
+                expect.objectContaining({ focus: expect.objectContaining({ id: notices[1].id }),
+                    context: expect.stringContaining('Work browser') }),
+            ]));
+            expect(accountSignInLists).toBe(1);
+            expect(model?.accountSignIns?.names.has(other.id)).toBe(true);
+            await act(async () => { await model?.accountSignIns?.signOut(other.id, other.label); });
+            expect(executed).toContainEqual({ actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, input: { signInId: other.id } });
+            expect(model?.accountSignIns?.names.has(other.id)).toBe(false);
+        } finally {
+            confirm.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it('keeps the exact selected approval through missing and crossed revisions and its admitted answer', async () => {

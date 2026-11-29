@@ -6,6 +6,7 @@ export const PUSH_NOTIFICATION_CATEGORY_IDS = {
   questionChoices3V1: 'happier.questionChoices3.v1',
   questionTextV1: 'happier.questionText.v1',
   guardStopWarningV1: 'happier.guardStopWarning.v1',
+  accountSignInNoticeV1: 'happier.accountSignInNotice.v1',
 } as const;
 
 export const PUSH_NOTIFICATION_ACTION_IDS = {
@@ -18,6 +19,7 @@ export const PUSH_NOTIFICATION_ACTION_IDS = {
   questionTextV1: 'HAPPIER_QUESTION_TEXT_V1',
   guardKeepRunningV1: 'HAPPIER_GUARD_KEEP_RUNNING_V1',
   guardStopNowV1: 'HAPPIER_GUARD_STOP_NOW_V1',
+  accountSignInSignOutV1: 'HAPPIER_ACCOUNT_SIGN_IN_SIGN_OUT_V1',
 } as const;
 
 const PLUGIN_NOTIFICATION_CATEGORY_PREFIX = 'happier.pluginNotification.v1/';

@@ -1,23 +1,28 @@
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { randomBytes } from "node:crypto";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { Expo } from "expo-server-sdk";
 import { io as ioClient } from "socket.io-client";
 import { Server as SocketServer } from "socket.io";
 import { box } from "tweetnacl";
-import { encodeBase64 } from "privacy-kit";
+import { decodeBase64, encodeBase64 } from "privacy-kit";
 
 import { startSocket } from "@/app/api/socket";
 import { getSignInRevocationSocketRoom } from "@/app/api/socketRooms";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
+import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { listAccountSignIns } from "@/app/auth/accountSignIns";
 import { db } from "@/storage/db";
 import { createDbMaintenanceClient, createDefaultPrismaClient, onDbClientQuery } from "@/storage/prismaClientConstruction";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { AccountSignInsListOutputSchema } from "@happier-dev/protocol/auth/accountSignIns";
+import { AccountNoticeArtifactHeaderV1Schema, AccountNoticePushDataV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
+import { decodePlainArtifactStoredContent, openEncryptedDataKeyEnvelopeV1, openSessionDataKeyBundleV0 } from "@happier-dev/protocol";
 import { sealTerminalProvisioningV3TokenOnlyPayload } from "@happier-dev/protocol/crypto/terminalProvisioningV2";
 
 import { authRoutes } from "./authRoutes";
@@ -36,26 +41,95 @@ afterAll(async () => {
     await harness?.close();
 });
 
+it.each(["plain", "e2ee", "quota"] as const)("publishes the new sign-in push with %s notice storage, without repeating it on re-mint", async storage => {
+    const keys = storage === "e2ee" ? box.keyPair() : null;
+    const account = await db.account.create({ data: keys ? {
+        encryptionMode: "e2ee", ...createSignedAccountContentBinding(keys.publicKey),
+    } : { encryptionMode: "plain" } });
+    const initial = await auth.createToken(account.id, undefined, {
+        kind: "account", authority: "present_user", signIn: { replaces: { tokenEpoch: account.tokenEpoch } },
+    });
+    const token = `ExponentPushToken[account-sign-in-${storage}]`;
+    await db.accountPushToken.create({ data: { accountId: account.id, token, clientServerUrl: "https://home.example" } });
+    const send = vi.spyOn(Expo.prototype, "sendPushNotificationsAsync")
+        .mockImplementation(async messages => messages.map(() => ({ status: "ok", id: "test-ticket" })));
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    artifactsRoutes(app);
+    const readNotices = async () => {
+        const result = await app.inject({ method: "GET", url: "/v1/artifacts", headers: { authorization: `Bearer ${initial}` } });
+        expect(result.statusCode, result.body).toBe(200);
+        return result.json<{ id: string; header: string; dataEncryptionKey: string }[]>();
+    };
+    try {
+        expect(await readNotices()).toEqual([]);
+        if (storage === 'quota') vi.stubEnv("HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES", "1");
+        await auth.createToken(account.id, undefined, {
+            kind: "account", authority: "present_user", signIn: "new", signInMethod: "email_password",
+        });
+        const rows = await listAccountSignIns(account.id, undefined);
+        const signIn = rows.find(row => row.method === "email_password");
+        if (!signIn) throw new Error("Expected the new signed-in device");
+        await auth.createToken(account.id, undefined, {
+            kind: "account", authority: "present_user", signIn: { existing: signIn.id },
+        });
+        await expect.poll(() => send.mock.calls.flatMap(([messages]) => messages)).toEqual([
+            expect.objectContaining({ to: token }),
+        ]);
+        const created = await readNotices();
+        if (storage === 'quota') {
+            expect(created).toEqual([]);
+            expect(send.mock.calls[0][0][0].data).toBeUndefined();
+        } else {
+            expect(created).toHaveLength(1);
+            const [artifact] = created;
+            let rawHeader: unknown;
+            if (keys) {
+                const key = openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(artifact.dataEncryptionKey), recipientSecretKeyOrSeed: keys.secretKey,
+                });
+                if (!key) throw new Error("The notice key must open with the Account content key");
+                const opened = await openSessionDataKeyBundleV0(decodeBase64(artifact.header), key);
+                if (opened.status !== "authenticated") throw new Error("The notice header did not authenticate");
+                rawHeader = opened.value;
+            } else {
+                rawHeader = decodePlainArtifactStoredContent(artifact.header);
+            }
+            const header = AccountNoticeArtifactHeaderV1Schema.parse(rawHeader);
+            expect(header.signInId).toBe(signIn.id);
+            const data = AccountNoticePushDataV1Schema.parse(send.mock.calls[0][0][0].data);
+            expect(data).toMatchObject({ accountId: account.id, artifactId: artifact.id });
+        }
+    } finally {
+        vi.unstubAllEnvs();
+        send.mockRestore();
+        await app.close();
+    }
+});
+
 it("lists and signs out only the caller's devices, closes their live access, and refuses terminal re-poll", async () => {
     async function createAccount() {
         return await db.account.create({ data: { publicKey: randomBytes(32).toString("hex"), encryptionMode: "plain" } });
     }
     const own = await createAccount();
     const other = await createAccount();
-    const mint = (id: string) => auth.createToken(id, undefined, {
+    const mint = (account: { id: string; tokenEpoch: number }) => auth.createToken(account.id, undefined, {
         kind: "account",
         authority: "present_user",
-        ...{ signIn: "new" as const },
+        signIn: { replaces: { tokenEpoch: account.tokenEpoch } },
     });
-    const current = await mint(own.id);
-    const target = await mint(own.id);
-    const outsider = await mint(other.id);
+    const current = await mint(own);
+    const target = await mint(own);
+    const outsider = await mint(other);
     const app = Fastify().withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     enableAuthentication(app);
     startSocket(app);
     authRoutes(app);
+    artifactsRoutes(app);
     const request = (token: string, action: "list" | "revoke" | "logout", payload: object) =>
         app.inject({
             method: "POST",
@@ -75,6 +149,8 @@ it("lists and signs out only the caller's devices, closes their live access, and
     const stopObserving = observePrismaRequests(db, { before: event => {
         if (event.model === "AccountSignIn" && event.action === "updateMany") activityWrites++;
     } });
+    const send = vi.spyOn(Expo.prototype, "sendPushNotificationsAsync")
+        .mockImplementation(async messages => messages.map(() => ({ status: "ok", id: "test-ticket" })));
     async function connectAndConfirmAdmission() {
         const connected = new Promise<void>((resolve, reject) => {
             socket.once("connect", resolve);
@@ -123,6 +199,8 @@ it("lists and signs out only the caller's devices, closes their live access, and
         await refused;
         expect((await request(target, "list", {})).statusCode).toBe(401);
         expect((await request(current, "list", {})).json().signIns).toEqual([signIns[0]]);
+        const phone = "ExponentPushToken[account-terminal-test]";
+        await db.accountPushToken.create({ data: { accountId: own.id, token: phone } });
         const { publicKey } = box.keyPair();
         const publicKeyBase64 = encodeBase64(publicKey);
         const poll = () => app.inject({ method: "POST", url: "/v1/auth/request",
@@ -149,17 +227,28 @@ it("lists and signs out only the caller's devices, closes their live access, and
         expect(terminal).toMatchObject({ state: "authorized", token: expect.any(String) });
         const terminalList = await request(terminal.token, "list", {});
         expect(terminalList.statusCode).toBe(200);
-        expect(terminalList.json().signIns[0]).toMatchObject({ kind: "terminal", current: true });
+        const terminalSignIn = AccountSignInsListOutputSchema.parse(terminalList.json()).signIns[0];
+        expect(terminalSignIn).toMatchObject({ kind: "terminal", current: true });
         expect((await request(terminal.token, "logout", {})).statusCode).toBe(200);
         const rePoll = await poll();
         expect(rePoll.statusCode).toBe(410);
         expect(rePoll.json()).toEqual({ error: "consumed" });
         expect((await request(terminal.token, "list", {})).statusCode).toBe(401);
+        await expect.poll(() => send.mock.calls.flatMap(([messages]) => messages)).toEqual([
+            expect.objectContaining({ to: phone }),
+        ]);
+        const notices = await app.inject({ method: "GET", url: "/v1/artifacts", headers: { authorization: `Bearer ${current}` } });
+        expect(notices.statusCode, notices.body).toBe(200);
+        const inventory = notices.json<{ id: string; header: string }[]>();
+        expect(inventory).toHaveLength(1);
+        expect(AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(inventory[0].header)).signInId).toBe(terminalSignIn.id);
+        expect(AccountNoticePushDataV1Schema.parse(send.mock.calls[0][0][0].data).artifactId).toBe(inventory[0].id);
 
         expect((await request(current, "logout", {})).statusCode).toBe(200);
         expect((await request(current, "list", {})).statusCode).toBe(401);
         expect((await request(outsider, "list", {})).statusCode).toBe(200);
     } finally {
+        send.mockRestore();
         stopObserving();
         socket.disconnect();
         await app.close();
@@ -228,7 +317,7 @@ it("does not admit handlers when the sign-in is revoked before its socket joins 
         adapter.addAll = addAll;
         socket.disconnect();
         await app.close();
-        await db.account.delete({ where: { id: account.id } });
+        // The isolated database harness also disposes the notices written by these sign-ins.
     }
 });
 

@@ -78,6 +78,18 @@ In the 0.3 development CLI, an interactive E2EE password change asks for
 your recovery key when the CLI has only a content key. In scripts, use
 `--recovery-key-stdin` to pass it through standard input.
 
+## Review a new sign-in
+
+In the 0.3 development build, an Inbox notice shows the new device when its
+details are available. If you recognize the sign-in, choose **It was me** to
+dismiss the notice. Choose **Sign out** to end that device's sign-in. You can
+also open **Settings → Account → Devices** to review your devices and sign out
+an individual one.
+
+If your Home sends push notifications to your phone, the new-sign-in alert
+opens the same notice. An Account at its Artifact quota can receive the push
+without an Inbox notice. Use **Devices** to review the sign-in in that case.
+
 ## Automation and plugin boundary
 
 The safe Account Security read returns only the authenticated Account's sign-in

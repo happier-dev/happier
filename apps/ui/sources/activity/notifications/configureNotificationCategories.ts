@@ -72,6 +72,12 @@ export function configureNotificationCategories(Notifications: Pick<ExpoNotifica
             { identifier: PUSH_NOTIFICATION_ACTION_IDS.guardKeepRunningV1, buttonTitle: t('machineGuard.session.keepRunning'), options: { opensAppToForeground: true } },
             { identifier: PUSH_NOTIFICATION_ACTION_IDS.guardStopNowV1, buttonTitle: t('common.stop'), options: { opensAppToForeground: true, isDestructive: true } },
         ]).catch(() => { console.warn('[notifications] Guard notification category registration unavailable'); });
+        await Notifications.setNotificationCategoryAsync(PUSH_NOTIFICATION_CATEGORY_IDS.accountSignInNoticeV1, [
+            { identifier: PUSH_NOTIFICATION_ACTION_IDS.accountSignInSignOutV1,
+                buttonTitle: t('settingsAccount.deviceSignIns.signOut'),
+                options: { opensAppToForeground: true, isDestructive: true,
+                    ...(Platform.OS === 'ios' ? { isAuthenticationRequired: true } : {}) } },
+        ]).catch(() => { console.warn('[notifications] Sign-in notification category registration unavailable'); });
         if (pluginOptions) await registerPluginCategories(Notifications, pluginOptions);
     });
 }

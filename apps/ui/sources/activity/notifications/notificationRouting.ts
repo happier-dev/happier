@@ -12,7 +12,7 @@ import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { GuardStopWarningPushDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 import { resolveNotificationSavedHome } from './resolveNotificationSavedHome';
 import { AccountNoticePushDataV1Schema, PluginSessionPushDataV1Schema, type PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { parsePluginNotificationButtonId } from '@happier-dev/protocol/push/pushNotificationActions';
+import { parsePluginNotificationButtonId, PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 
@@ -105,7 +105,9 @@ export function parseNotificationTap(params: Readonly<{
         if (!notice.success) return { command: { kind: 'ignore', reason: 'malformed' }, dedupeKey };
         // Plugin buttons never enter Session permission response admission.
         const press = readPluginButtonPress(actionIdentifier, notice.data.pluginNotification);
-        if (actionIdentifier !== params.defaultActionIdentifier && !press) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
+        const signOut = actionIdentifier === PUSH_NOTIFICATION_ACTION_IDS.accountSignInSignOutV1
+            && notice.data.source.kind === 'host' && notice.data.source.topic === 'account_sign_in';
+        if (actionIdentifier !== params.defaultActionIdentifier && !press && !signOut) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
         const home = resolveNotificationSavedHome({ serverId: notice.data.serverId, serverUrl: notice.data.serverUrl ?? '' });
         if (!home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId: notice.data.accountId,

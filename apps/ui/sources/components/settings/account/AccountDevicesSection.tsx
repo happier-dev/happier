@@ -1,14 +1,10 @@
 import React from 'react';
+import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import {
-    ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
-    ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
-} from '@happier-dev/protocol/actions/actionIds';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { AccountSignInsListOutputSchema, type AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
+import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -16,39 +12,20 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
-import { CollectionList } from '@/components/ui/lists/collection/CollectionList';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
-import { Modal } from '@/modal';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { getPreferredLanguage } from '@/text/i18n';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { ACCOUNT_SETTINGS } from './accountSettings';
+import { describeAccountSignIn } from './accountSignInPresentation';
+import { useAccountSignIns } from './useAccountSignIns';
 
 const EMPTY_SIGN_INS: readonly AccountSignIn[] = [];
-const signInKey = (signIn: AccountSignIn) => signIn.id;
 type SignInList = readonly AccountSignIn[];
 
-function formatDeviceDate(timestamp: number): string {
-    return formatWithCachedDateTimeFormatter(timestamp, getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' });
-}
-
-function describeSignInMethod(method: string | null): string | null {
-    switch (method) {
-        case 'email_password': return t('settingsAccount.deviceSignIns.methods.password');
-        case 'key_challenge': return t('settingsAccount.deviceSignIns.methods.recoveryKey');
-        case 'terminal_pairing': return t('settingsAccount.deviceSignIns.methods.terminalPairing');
-        case 'deployment_app': return t('settingsAccount.deviceSignIns.methods.deploymentApp');
-        case 'mtls': return t('settingsAccount.deviceSignIns.methods.certificate');
-        case 'qr': return t('settingsAccount.deviceSignIns.methods.qr');
-        case 'account_directory': return t('settingsAccount.deviceSignIns.methods.accountDirectory');
-        case 'upgraded': return t('settingsAccount.deviceSignIns.methods.upgraded');
-        default: return method;
-    }
-}
+/** This device's own glyph from what it runs on; another device's platform is not reported, so it keeps the app glyph. */
+const THIS_DEVICE_GLYPH = Platform.OS === 'web' ? 'browsers' : 'device-mobile';
 
 const AccountDeviceRow = React.memo(function AccountDeviceRow(props: Readonly<{
     signIn: AccountSignIn;
@@ -60,30 +37,30 @@ const AccountDeviceRow = React.memo(function AccountDeviceRow(props: Readonly<{
 }>) {
     const { signIn, machineName, onSignOut, onMachinePress } = props;
     const { theme } = useUnistyles();
-    const kind = signIn.kind === 'terminal' || signIn.machineId ? 'cli'
-        : signIn.kind === 'account_directory' ? 'accountDirectory' : 'app';
-    const method = describeSignInMethod(signIn.method);
-    const category = [t(`settingsAccount.deviceSignIns.kinds.${kind}`), method].filter(Boolean).join(' · ');
-    const name = kind === 'cli' && machineName ? machineName : signIn.label ?? category;
+    const { kind, kindName, name: deviceName, method } = describeAccountSignIn(signIn, machineName);
+    const name = deviceName ?? kindName;
+    // Ages, not dates: when a device was last here is what decides whether to sign it out.
+    const lastSeenAge = useRelativeTime(signIn.lastSeenAt ?? signIn.createdAt);
+    const signedInAge = useRelativeTime(signIn.createdAt);
     const lastSeen = signIn.lastSeenAt === null ? t('settingsAccount.deviceSignIns.neverSeen')
-        : t('settingsAccount.deviceSignIns.lastSeen', { date: formatDeviceDate(signIn.lastSeenAt) });
-    const signedIn = t('settingsAccount.deviceSignIns.signedInAt', { date: formatDeviceDate(signIn.createdAt) });
+        : t('settingsAccount.deviceSignIns.lastSeen', { date: lastSeenAge });
+    const signedIn = t('settingsAccount.deviceSignIns.signedInAt', { date: signedInAge });
     const [pending, actOnDevice] = useHappyAction(async () => {
         if (signIn.current) await props.onLogout();
         else await onSignOut(signIn.id, name);
     });
-    const actionName = t(signIn.current ? 'settingsAccount.deviceSignIns.logOut' : 'settingsAccount.deviceSignIns.signOut');
+    // One verb on every row, this device's included.
+    const actionName = t('settingsAccount.deviceSignIns.signOut');
     const title = signIn.current ? t('settingsAccount.deviceSignIns.current', { name }) : name;
     const machineId = signIn.machineId;
     const openMachine = machineId && onMachinePress ? () => onMachinePress(machineId) : undefined;
     return (
         <Item
-            rowRole="catalogRow"
             testID={`settings-account-device:${signIn.id}`}
             title={title}
-            subtitle={[name === category ? null : category, lastSeen, signedIn, machineName && machineName !== name ? machineName : null].filter(Boolean).join(' · ')}
+            subtitle={[name === kindName ? null : kindName, method, lastSeen, signedIn, machineName && machineName !== name ? machineName : null].filter(Boolean).join(' · ')}
             subtitleLines={0}
-            icon={<Icon name={kind === 'cli' ? 'terminal' : kind === 'accountDirectory' ? 'house' : 'device-mobile'} size={20} color={theme.colors.text.secondary} />}
+            icon={<Icon name={kind === 'cli' ? 'terminal' : kind === 'accountDirectory' ? 'house' : signIn.current ? THIS_DEVICE_GLYPH : 'device-mobile'} size={20} color={theme.colors.text.secondary} />}
             onPress={openMachine}
             showChevron={Boolean(openMachine)}
             keepChevronWithRightElement
@@ -133,12 +110,13 @@ export function AccountDevicesSectionView(props: AccountDevicesSectionViewProps)
     )), [signIns, props.machineNames, props.disabled, props.onLogout, props.onSignOut, props.onMachinePress]);
     return (
         <ItemGroup
-            title={signIns ? t('settingsAccount.deviceSignIns.countTitle', { count: signIns.length }) : t(ACCOUNT_SETTINGS.settings.devices.titleKey)}
+            title={t(ACCOUNT_SETTINGS.settings.devices.titleKey)}
             description={t('settingsAccount.deviceSignIns.description')}
             action={props.addDevice}
         >
             {signIns && signIns.length > 0 ? (
-                <CollectionList testID="settings-account-device-list" scrollContent={rowContent} />
+                // The section's own rows on its sheet, like every sibling section (a pane list here drew no sheet edges).
+                rowContent
             ) : null}
             {failed ? (
                 <ItemLoadStateRows testID="settings-account-devices-unavailable" state={{
@@ -164,10 +142,8 @@ export function AccountDevicesSection({ scope, addDevice, onLogout }: Readonly<{
     addDevice: React.ReactNode;
     onLogout: () => Promise<void>;
 }>) {
-    const { executeForPresentation, isCurrent, ready, getSignal } = useMountedActionExecution(scope);
+    const { signIns, failed, ready, refresh, signOut } = useAccountSignIns(scope);
     const router = useRouter();
-    const [signIns, setSignIns] = React.useState<SignInList | null>(null);
-    const [failed, setFailed] = React.useState(false);
     const serverId = scope?.serverId;
     const homeServerIds = React.useMemo(() => serverId ? [serverId] : undefined, [serverId]);
     const machineIds = React.useMemo(() => (signIns ?? EMPTY_SIGN_INS).flatMap(row => row.machineId ? [row.machineId] : []), [signIns]);
@@ -175,46 +151,6 @@ export function AccountDevicesSection({ scope, addDevice, onLogout }: Readonly<{
     const openMachine = React.useCallback((machineId: string) => {
         router.push(machinePageHref({ door: 'settings', target: { machineId, serverId } }));
     }, [router, serverId]);
-
-    const refresh = React.useCallback(async () => {
-        try {
-            const result = await executeForPresentation(ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {});
-            if (!result) return;
-            const parsed = result.ok && AccountSignInsListOutputSchema.safeParse(result.result);
-            if (!parsed || !parsed.success) {
-                setFailed(true);
-                return;
-            }
-            const rows = parsed.data.signIns;
-            setSignIns(previous => retainKeyedRows(previous ?? EMPTY_SIGN_INS, rows, signInKey));
-            setFailed(false);
-        } catch {
-            if (isCurrent()) setFailed(true);
-        }
-    }, [executeForPresentation, isCurrent]);
-
-    React.useEffect(() => {
-        if (ready) void refresh();
-    }, [ready, refresh]);
-
-    const signOut = React.useCallback(async (id: string, name: string) => {
-        if (!isCurrent()) return;
-        const confirmed = await Modal.confirm(
-            t('settingsAccount.deviceSignIns.confirmTitle', { name }),
-            t('settingsAccount.deviceSignIns.consequence'),
-            { confirmText: t('settingsAccount.deviceSignIns.signOut'), destructive: true, signal: getSignal() },
-        );
-        if (!confirmed || !isCurrent()) return;
-        const result = await executeForPresentation(ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, { signInId: id }, { confirmed: true });
-        if (!result) return;
-        if (result.ok) {
-            setSignIns(previous => previous?.filter(row => row.id !== id) ?? null);
-        } else if (!isActionApprovalDeclinedErrorCode(result.errorCode)) {
-            const gone = result.errorCode === 'sign_in_not_found';
-            await Modal.alertAsync(t('common.error'), t(gone ? 'settingsAccount.deviceSignIns.notFound' : 'settingsAccount.deviceSignIns.signOutFailed'));
-            if (gone || result.errorCode === 'outcome_unknown') await refresh();
-        }
-    }, [executeForPresentation, getSignal, isCurrent, refresh]);
 
     return (
         <SettingAnchor setting={ACCOUNT_SETTINGS.settings.devices}>

@@ -1,0 +1,68 @@
+import React from 'react';
+import {
+    ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
+    ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { AccountSignInsListOutputSchema, type AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
+
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { Modal } from '@/modal';
+import { accountSettingsScopeKeySuffix, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
+import { t } from '@/text';
+
+const EMPTY_SIGN_INS: readonly AccountSignIn[] = [];
+const signInKey = (signIn: AccountSignIn) => signIn.id;
+
+/** Account devices load when a mounted consumer needs them, and share the same confirmed sign-out. */
+export function useAccountSignIns(scope: AccountSettingsScope | null) {
+    const { executeForPresentation, isCurrent, ready, getSignal } = useMountedActionExecution(scope);
+    const scopeKey = scope ? accountSettingsScopeKeySuffix(scope) : null;
+    const [snapshot, setSnapshot] = React.useState<Readonly<{ scopeKey: string | null; rows: readonly AccountSignIn[] }> | null>(null);
+    const [failedScopeKey, setFailedScopeKey] = React.useState<string | null>(null);
+    const refresh = React.useCallback(async () => {
+        try {
+            const result = await executeForPresentation(ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {});
+            if (!result) return;
+            const parsed = result.ok && AccountSignInsListOutputSchema.safeParse(result.result);
+            if (!parsed || !parsed.success) {
+                setFailedScopeKey(scopeKey);
+                return;
+            }
+            const rows = parsed.data.signIns;
+            setSnapshot(previous => ({ scopeKey, rows: retainKeyedRows(previous?.scopeKey === scopeKey
+                ? previous.rows : EMPTY_SIGN_INS, rows, signInKey) }));
+            setFailedScopeKey(null);
+        } catch {
+            if (isCurrent()) setFailedScopeKey(scopeKey);
+        }
+    }, [executeForPresentation, isCurrent, scopeKey]);
+
+    React.useEffect(() => {
+        if (ready) void refresh();
+    }, [ready, refresh]);
+
+    const signOut = React.useCallback(async (id: string, name: string) => {
+        if (!isCurrent()) return;
+        const confirmed = await Modal.confirm(
+            t('settingsAccount.deviceSignIns.confirmTitle', { name }),
+            t('settingsAccount.deviceSignIns.consequence'),
+            { confirmText: t('settingsAccount.deviceSignIns.signOut'), destructive: true, signal: getSignal() },
+        );
+        if (!confirmed || !isCurrent()) return;
+        const result = await executeForPresentation(ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, { signInId: id }, { confirmed: true });
+        if (!result) return;
+        if (result.ok) {
+            setSnapshot(previous => previous?.scopeKey === scopeKey
+                ? { ...previous, rows: previous.rows.filter(row => row.id !== id) } : previous);
+        } else if (!isActionApprovalDeclinedErrorCode(result.errorCode)) {
+            const gone = result.errorCode === 'sign_in_not_found';
+            await Modal.alertAsync(t('common.error'), t(gone ? 'settingsAccount.deviceSignIns.notFound' : 'settingsAccount.deviceSignIns.signOutFailed'));
+            if (gone || result.errorCode === 'outcome_unknown') await refresh();
+        }
+    }, [executeForPresentation, getSignal, isCurrent, refresh, scopeKey]);
+
+    return { signIns: scopeKey && snapshot?.scopeKey === scopeKey ? snapshot.rows : null,
+        failed: scopeKey !== null && failedScopeKey === scopeKey, ready, refresh, signOut };
+}

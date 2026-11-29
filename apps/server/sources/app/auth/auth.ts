@@ -1305,6 +1305,7 @@ class AuthModule {
                 accountId: userId,
                 kind: options.kind,
                 method: signIn === "new" ? options.signInMethod : "upgraded",
+                notify: signIn === "new",
             });
         }
 

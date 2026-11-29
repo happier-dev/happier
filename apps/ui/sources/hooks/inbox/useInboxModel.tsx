@@ -80,6 +80,9 @@ import { useInboxDiscussionSource } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactItems, type InboxArtifactSource } from './useInboxArtifactSource';
 import { WorkflowAttentionSourceBoundary, type WorkflowAttentionSource } from './useWorkflowAttentionSource';
+import { useAccountSignIns } from '@/components/settings/account/useAccountSignIns';
+import { describeAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 
 /** Public summary only. ORC renders the item and opens the exact existing Run route. */
 export type AutomationInboxItem = Readonly<{
@@ -102,6 +105,9 @@ export type InboxModel = Readonly<{
     /** Includes resolved records so an already-open detail can report its owner's current state. */
     accountNotices: readonly AccountNoticeArtifact[];
     openAccountNotices: readonly AccountNoticeArtifact[];
+    accountSignIns?: Pick<ReturnType<typeof useAccountSignIns>, 'ready' | 'signOut'> & Readonly<{
+        names: ReadonlyMap<string, string>;
+    }>;
     dismissAccountNotice: (entry: AccountNoticeArtifact) => Promise<void>;
     setAccountNoticeReminder: (entry: AccountNoticeArtifact, remindAt: number | null) => Promise<void>;
     items: readonly InboxItem[];
@@ -199,13 +205,35 @@ function useCreateInboxModel(
         attentionStandings, sessionsById, sessionPresentation, workGroups } = projection;
     const friends = useInboxFriendRequests();
     const { openApprovals, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
+    const hasSignInNotices = storedAccountNotices.some(entry => entry.header.signInId && isOpenAccountNotice(entry.header));
+    const { signIns, failed: signInsFailed, ready: signInsReady, signOut } = useAccountSignIns(hasSignInNotices ? profileScope : null);
+    const signInsLoading = signInsReady && signIns === null && !signInsFailed;
+    const currentSignInId = signIns?.find(signIn => signIn.current)?.id;
+    const signInMachineIds = React.useMemo(() => signIns?.flatMap(signIn => signIn.machineId ? [signIn.machineId] : []) ?? [], [signIns]);
+    const signInMachineNames = useMachineDisplayNamesById(signInMachineIds, { serverId: profileScope?.serverId });
+    const signInPresentation = React.useMemo(() => {
+        const names = new Map<string, string>();
+        const descriptions = new Map<string, string>();
+        for (const signIn of signIns ?? []) {
+            const { name: deviceName, kindName, method } = describeAccountSignIn(signIn, signIn.machineId ? signInMachineNames[signIn.machineId] : undefined);
+            const name = deviceName ?? kindName;
+            names.set(signIn.id, name);
+            descriptions.set(signIn.id, method ? `${name} · ${method}` : name);
+        }
+        return { names, descriptions };
+    }, [signIns, signInMachineNames]);
+    const accountSignIns = React.useMemo(() => ({ ready: signInsReady, signOut, names: signInPresentation.names }),
+        [signInsReady, signOut, signInPresentation.names]);
     const readableOperations = useActiveActionOperations();
     const previousNotices = React.useRef<readonly AccountNoticeArtifact[]>([]);
     const accountNotices = React.useMemo(() => {
-        const next = storedAccountNotices.map(entry => projectExpectedHealthNotice(entry, readableOperations, profileScope));
+        const next = storedAccountNotices
+            .filter(({ header }) => !header.signInId || (header.signInId !== currentSignInId
+                && (!isOpenAccountNotice(header) || !signInsLoading)))
+            .map(entry => projectExpectedHealthNotice(entry, readableOperations, profileScope));
         previousNotices.current = retainKeyedRows(previousNotices.current, next, entry => entry.artifact.id);
         return previousNotices.current;
-    }, [storedAccountNotices, readableOperations, profileScope]);
+    }, [storedAccountNotices, readableOperations, profileScope, signInsLoading, currentSignInId]);
     const openAccountNotices = React.useMemo(() => accountNotices.filter(entry => isOpenAccountNotice(entry.header)), [accountNotices]);
     const reviewRequesterPrincipals = React.useMemo(() => {
         const ids = new Set<string>();
@@ -284,7 +312,7 @@ function useCreateInboxModel(
     const items = React.useMemo(() => {
         const next = buildInboxItems({ workGroups, sessionPresentation, isRecordingVisible, workflowServerId: workflowAttention.serverId,
             workflowRunOnceDeliveries, automationPresentation,
-            accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices,
+            accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, signInDescriptions: signInPresentation.descriptions,
             executionRuns: executionRuns.entries,
             machineDeletionEntries, machineSignIns,
             pluginSessionRows: pluginSessionInbox.rows,
@@ -294,7 +322,7 @@ function useCreateInboxModel(
             reviewRequesterNames, viewerAccountId: profileScope?.accountId ?? null }, previousItems.current);
         previousItems.current = next;
         return next;
-    }, [workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
+    }, [workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
     const spansHomes = React.useMemo(
         () => new Set(overview.candidates.map((candidate) => candidate.address?.serverId ?? candidate.serverId ?? '')).size > 1,
@@ -309,6 +337,7 @@ function useCreateInboxModel(
     const isLoading = (
         (friends.visible && !friendsLoaded)
         || artifactSource.phase === 'loading'
+        || signInsLoading
         || discussionAttention.loading
         || executionRuns.loading
         || (!source.isDataReady && overview.candidates.length === 0)
@@ -454,6 +483,7 @@ function useCreateInboxModel(
         dismissUsageNotice,
         accountNotices,
         openAccountNotices,
+        accountSignIns,
         dismissAccountNotice,
         setAccountNoticeReminder,
         items,
@@ -509,6 +539,7 @@ function useCreateInboxModel(
         dismissUsageNotice,
         accountNotices,
         openAccountNotices,
+        accountSignIns,
         dismissAccountNotice,
         setAccountNoticeReminder,
         items,

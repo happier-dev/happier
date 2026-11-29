@@ -42,6 +42,11 @@ import {
 } from './healthNoticeInvestigation';
 import { InvestigationAgentActionButtons } from './InvestigationAgentActionButtons';
 import { useBoundFailureInvestigation } from '@/hooks/inbox/useInvestigateFailure';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
+import { AccountSignOutEverywhereButton } from '@/components/settings/account/AccountSessionSecuritySection';
+import { ACCOUNT_SECURITY_SETTINGS } from '@/components/settings/account/accountSecuritySettings';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { t } from '@/text';
 
 import { INBOX_ITEM_DETAIL_REGISTRY, createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, resolveInboxNoticeSubjectRoute, type InboxItemFocus } from '../inboxItemFocus';
@@ -193,11 +198,16 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
     ? { id: entry.header.source.pluginId, name: item?.source.displayName ?? entry.header.source.pluginId } : undefined;
   // A notice with its own page (a failed deploy's receipt) shows that page; the page draws the notice's recovery
   // choices itself (`DeploymentNoticeRecoveryChoices`), so every way in lands on the same choices.
-  const content = ownPage ? <PageDetailAdapter {...props} plugin={plugin} /> : <InboxNoticeDetail title={item?.title ?? entry.header.title} body={item?.excerpt ?? entry.header.body ?? null}
+  const signInId = entry.header.signInId;
+  const signIns = model.accountSignIns;
+  const name = signInId ? signIns?.names.get(signInId) : undefined;
+  const signInAction = signInId && name && signIns?.ready ? () => signIns.signOut(signInId, name) : undefined;
+  const content = ownPage ? <PageDetailAdapter {...props} plugin={plugin} /> : <InboxNoticeDetail title={item?.title ?? (signInId ? t('settingsAccount.deviceSignIns.newSignIn') : entry.header.title)} body={item?.excerpt ?? entry.header.body ?? null}
     source={item?.source.displayName ?? null} createdAt={item?.createdAt ?? entry.artifact.createdAt}
     serverId={props.focus.serverId} subject={subject} investigation={investigation}
     subjectRoute={resolveInboxNoticeSubjectRoute(entry.header)}
     recovery={recovery}
+    accountSignIn={signInId ? { signOut: signInAction, changePassword: signIns?.ready === true } : undefined}
     onDismiss={async () => { await model.dismissAccountNotice(entry); props.onClose(); }} />;
   return entry.header.source.kind === 'plugin'
     ? <InboxPluginAvailability detail serverId={props.focus.serverId} pluginId={entry.header.source.pluginId}
@@ -226,6 +236,7 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
   subjectRoute?: string | null;
   /** The notice's recovery choices (Restart, Roll back…) as its owner offers and runs them. */
   recovery?: Readonly<{ entry: AccountNoticeArtifact; binding: React.ComponentProps<typeof AccountNoticeRecoveryChoices>['recovery'] }> | null;
+  accountSignIn?: Readonly<{ signOut?: () => Promise<void>; changePassword: boolean }>;
 }>) {
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -234,6 +245,7 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
   const age = useWorkRelativeTime(props.createdAt);
   const [pending, setPending] = React.useState(false);
   const { onDismiss, subject } = props;
+  const [signOutPending, signOut] = useHappyAction(async () => { await props.accountSignIn?.signOut?.(); });
   const service = subject?.kind === 'service' ? subject : null;
   const dismiss = React.useCallback(async () => {
     setPending(true);
@@ -266,12 +278,21 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
               }]} pending={investigation.pending} compact={false}
                 onLaunch={(mode, actionId) => { void investigation.launch(mode, actionId); }} />
             ) : null}
-            <RoundButton testID="inbox.notice.dismiss" display="secondary" disabled={pending}
-              title={t('inbox.actionOperations.dismiss')} onPress={dismiss} />
+            {props.accountSignIn?.signOut ? <RoundButton testID="inbox.notice.sign-out" display="secondary"
+              loading={signOutPending} disabled={pending} title={t('settingsAccount.deviceSignIns.signOut')} onPress={signOut} /> : null}
+            <RoundButton testID="inbox.notice.dismiss" display="secondary" disabled={pending || signOutPending}
+              title={t(props.accountSignIn ? 'settingsAccount.deviceSignIns.itWasMe' : 'inbox.actionOperations.dismiss')} onPress={dismiss} />
           </>
         )}
         actionsPlacement="page"
       />
+      {props.accountSignIn?.changePassword ? (
+        <ItemGroup surface="none">
+          <Item title={t('settingsAccount.nativePassword.changePassword')}
+            onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.accountSecurity, ACCOUNT_SECURITY_SETTINGS.settings.password))} />
+          <AccountSignOutEverywhereButton />
+        </ItemGroup>
+      ) : null}
       {investigation.showOutcome && investigation.outcome ? <InvestigationOutcomeBanner outcome={investigation.outcome} serverId={props.serverId} onChoosePlacement={investigation.investigateWithPlacement} pending={investigation.pending} /> : null}
       {props.recovery ? (
         // The decisions the notice offers lead; its owner decides which exist and runs them.

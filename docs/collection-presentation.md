@@ -1056,6 +1056,12 @@ Opt-in Usage notices consume the existing Account Artifact sync and Inbox branch
 
 These are unreleased 0.3 development contracts. Focused producer and Inbox owner tests do not establish loaded-runtime notification creation, cross-device arrival or delivery by a third-party channel.
 
+After a new sign-in commits, the Home writes a private Account Notice through
+the Artifact writer and sends an Account push pointing to that notice. The
+Inbox uses the same device inventory and confirmed revocation Action as
+Account → Devices. The Artifact writer's typed quota refusal is logged and
+the Home still sends a generic push. The sign-in remains visible in Devices.
+
 ## Contributor rules
 
 Ordinary Collection list rows can draw `listDetail` below the byline.

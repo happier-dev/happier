@@ -182,6 +182,7 @@ export type InboxItemsInput = Readonly<{
     workflowServerId: string | null;
     accountServerId: string | null;
     notices: readonly AccountNoticeInboxEntry[];
+    signInDescriptions?: ReadonlyMap<string, string>;
     executionRuns?: readonly InboxExecutionRun[];
     machineDeletionEntries?: ReturnType<typeof useManagedMachineDeletionAttention>;
     /** Pending sign-ins with the managed Machine's name from its inventory (null until read). */
@@ -384,7 +385,12 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 formatReviewRequesterByline(reviewRequesterPrincipal(review.requestedBy, input.accountServerId),
                     input.reviewRequesterNames, input.viewerAccountId),
             ].filter(label => label !== null).join(' · ') } : {};
-            rows.push({ ...row, ...failing, ...reviewByline, ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
+            const signInDescription = entry.header.signInId ? input.signInDescriptions?.get(entry.header.signInId) ?? null : null;
+            const signInPresentation = entry.header.signInId ? {
+                title: t('settingsAccount.deviceSignIns.newSignIn'), context: signInDescription, excerpt: signInDescription,
+            } : {};
+            rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
+                ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
         }
     }
     if (input.discussions) {

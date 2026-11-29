@@ -528,6 +528,7 @@ export function registerTerminalAuthRequestRoutes(
                     accountId: request.userId,
                     kind: "terminal",
                     method: authRequest.deploymentAppEnrollment ? "deployment_app" : "terminal_pairing",
+                    notify: true,
                 });
                 return approved(evidenceSnapshot !== null);
             }

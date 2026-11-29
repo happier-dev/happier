@@ -57,6 +57,20 @@ describe('activity remote alert taps', () => {
         } })?.command).toMatchObject({ kind: 'openNotice', pluginNotificationPress: { notification: encoded, buttonId: 'Show / review' } });
     });
 
+    it('opens a sign-out push on the corresponding Inbox notice and its exact saved Home', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://account.example.test', name: 'Account Home' });
+        const data = { v: 1, topic: 'account_notice', serverId: home.id, serverUrl: home.serverUrl, accountId: 'owner',
+            artifactId: 'device-notice', source: { kind: 'host', topic: 'account_sign_in' } };
+        const defaultTap = parseNotificationTap({ response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER });
+        expect(defaultTap?.command).toMatchObject({ kind: 'openNotice', serverId: home.id, accountId: 'owner' });
+        const actionIdentifier = PUSH_NOTIFICATION_ACTION_IDS.accountSignInSignOutV1;
+        const parseSignOut = (payload: unknown) => parseNotificationTap({
+            response: { ...tapResponse(payload), actionIdentifier }, defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER,
+        })?.command;
+        expect(parseSignOut(data)).toEqual(defaultTap?.command);
+        expect(parseSignOut({ ...data, source: { kind: 'host', topic: 'usage' } })).toMatchObject({ kind: 'ignore' });
+    });
+
     it('opens an external plugin notice on its exact saved Home without becoming a permission response', async () => {
         const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://plugin.example.test', name: 'Plugin Home' });
         const data = { v: 1, topic: 'account_notice', serverId: home.id, serverUrl: home.serverUrl, accountId: 'owner',
