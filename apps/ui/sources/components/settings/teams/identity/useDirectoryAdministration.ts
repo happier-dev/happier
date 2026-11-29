@@ -6,8 +6,9 @@ import {
     type TeamAddress,
 } from '@/sync/domains/teams/teamAddress';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { useManagedIdentityObservationTarget, useManagedIdentityWake } from '@/components/settings/home/identity/useManagedIdentityObservationTarget';
+import { createLiveIdentityList } from './useIdentityAdministration';
 import { loadTeamPageRange } from '@/sync/engine/teams/loadTeamPageRange';
+import { managedIdentityQueryKey } from '@/sync/store/home/governance/homeGovernanceSnapshots';
 import { teamDirectorySourcePages } from '@/sync/store/teams/teamsSnapshots';
 import type {
     TeamDirectoryActionIdV1,
@@ -48,6 +49,44 @@ function seedDirectoryState(value: ReturnType<typeof teamDirectorySourcePages.ge
     );
 }
 
+const readDirectoryPage = (
+    client: ReturnType<typeof createIdentityAdministrationClient>,
+    teamId: string,
+    cursor: string | null,
+    signal: AbortSignal,
+) => executeIdentityAdministrationRead<TeamDirectorySourcePageV1>(
+    (options) => client.executeDirectory('teams.directory.sources.list', { v: 1, teamId, ...(cursor === null ? {} : { cursor }) }, options),
+    signal,
+);
+
+const useDirectorySources = createLiveIdentityList<DirectoryAdministrationState>({
+    initial: INITIAL_DIRECTORY_ADMINISTRATION_STATE,
+    seed: (key) => seedDirectoryState(teamDirectorySourcePages.get(key)),
+    begin: (state) => state.kind === 'ready' && state.refreshing ? state : beginDirectoryAdministrationRefresh(state),
+    load: async (key, teamId, list, { signal, isCurrent }) => {
+        if (teamId === null) return;
+        const state = list.get();
+        const isCancelled = () => !isCurrent() || !list.current();
+        const result = await loadTeamPageRange({
+            loadedRowCount: state.kind === 'ready' ? state.items.length : 0,
+            isCancelled,
+            loadPage: async (cursor) => {
+                const result = await readDirectoryPage(list.client, teamId, cursor, signal);
+                return result.ok ? { kind: 'succeeded', value: result.value } : { kind: 'failed', failure: result.failure };
+            },
+        });
+        if (result === null || isCancelled()) return;
+        const withdrawn = result.kind === 'failed' && result.failure.domainFailure !== undefined
+            && isAuthoritativeScopedSnapshotRefusalKind(result.failure.domainFailure.kind);
+        if (list.binding && withdrawn) teamDirectorySourcePages.apply(key, list.binding, null);
+        if (list.binding && result.kind === 'succeeded') teamDirectorySourcePages.apply(key, list.binding, result.value);
+        list.publish(settleDirectoryAdministrationRefresh(
+            withdrawn ? INITIAL_DIRECTORY_ADMINISTRATION_STATE : list.get(),
+            result.kind === 'succeeded' ? { ok: true, ...result.value } : { ok: false, failure: result.failure },
+        ));
+    },
+});
+
 export function useDirectoryAdministration(
     scope: ServerAccountScope,
     teamId: string,
@@ -58,125 +97,31 @@ export function useDirectoryAdministration(
     refresh: () => void;
     loadMore: () => Promise<void>;
 }> {
-    const { queryKey: bindingKey, binding, resolving } = useManagedIdentityObservationTarget(scope, teamId, enabled);
-    const [boundState, setBoundState] = React.useState(() => ({
-        bindingKey, binding, value: seedDirectoryState(enabled && binding ? teamDirectorySourcePages.get(bindingKey) : undefined),
-    }));
-    const [refreshGeneration, setRefreshGeneration] = React.useState(0);
-    const requestEpochRef = React.useRef(0);
-    const requestControllerRef = React.useRef<AbortController | null>(null);
-    const client = React.useMemo(
-        () => createIdentityAdministrationClient(scope, { onApprovalPending }),
-        [onApprovalPending, scope.serverId, scope.accountId],
-    );
-    const hasMountedObservation = enabled && !resolving && boundState.bindingKey === bindingKey && boundState.binding === binding;
-    const retained = enabled && !hasMountedObservation && (binding || resolving) ? teamDirectorySourcePages.get(bindingKey) : undefined;
-    const seed = React.useMemo(() => seedDirectoryState(retained), [retained]);
-    const state = hasMountedObservation ? boundState.value : seed;
-    const readPage = React.useCallback((cursor: string | null, signal: AbortSignal) => executeIdentityAdministrationRead<TeamDirectorySourcePageV1>(
-        (options) => client.executeDirectory('teams.directory.sources.list', { v: 1, teamId, ...(cursor === null ? {} : { cursor }) }, options),
-        signal,
-    ), [client, teamId]);
-
-    React.useEffect(() => {
-        if (!enabled || resolving) return;
-        const controller = new AbortController();
-        requestControllerRef.current = controller;
-        const requestEpoch = requestEpochRef.current + 1;
-        requestEpochRef.current = requestEpoch;
-        const stored = binding ? teamDirectorySourcePages.get(bindingKey) : undefined;
-        setBoundState((current) => ({
-            bindingKey, binding,
-            value: current.bindingKey === bindingKey && current.binding === binding
-                ? beginDirectoryAdministrationRefresh(current.value)
-                : seedDirectoryState(stored),
-        }));
-        const isCancelled = () => controller.signal.aborted || requestEpochRef.current !== requestEpoch || (binding !== null && !binding.isCurrent());
-        void loadTeamPageRange({
-            loadedRowCount: stored?.items.length ?? 0,
-            isCancelled,
-            loadPage: async (cursor) => {
-                const result = await readPage(cursor, controller.signal);
-                return result.ok ? { kind: 'succeeded', value: result.value } : { kind: 'failed', failure: result.failure };
-            },
-        }).then((result) => {
-            if (result === null || isCancelled()) return;
-            const withdrawn = result.kind === 'failed' && result.failure.domainFailure !== undefined
-                && isAuthoritativeScopedSnapshotRefusalKind(result.failure.domainFailure.kind);
-            if (binding && withdrawn) teamDirectorySourcePages.apply(bindingKey, binding, null);
-            setBoundState((current) => current.bindingKey !== bindingKey || current.binding !== binding
-                ? current
-                : {
-                    bindingKey, binding,
-                    value: settleDirectoryAdministrationRefresh(
-                        withdrawn ? INITIAL_DIRECTORY_ADMINISTRATION_STATE : current.value,
-                        result.kind === 'succeeded'
-                            ? { ok: true, items: result.value.items, nextCursor: result.value.nextCursor }
-                            : { ok: false, failure: result.failure },
-                    ),
-                });
-        });
-        return () => {
-            controller.abort();
-            if (requestControllerRef.current === controller) requestControllerRef.current = null;
-        };
-    }, [binding, bindingKey, enabled, readPage, refreshGeneration, resolving]);
-
-    React.useEffect(() => {
-        if (binding && hasMountedObservation && state.kind === 'ready' && !state.refreshing && !state.loadingMore && !state.stale && !state.failure) {
-            teamDirectorySourcePages.apply(bindingKey, binding, { items: state.items, nextCursor: state.nextCursor });
-        }
-    }, [binding, bindingKey, hasMountedObservation, state]);
-
-    const refresh = React.useCallback(() => {
-        if (!enabled) return;
-        requestEpochRef.current += 1;
-        setBoundState((current) => current.bindingKey !== bindingKey || current.binding !== binding
-            ? current
-            : { bindingKey, binding, value: beginDirectoryAdministrationRefresh(current.value) });
-        setRefreshGeneration((value) => value + 1);
-    }, [binding, bindingKey, enabled]);
+    const { state, refresh, observation } = useDirectorySources(scope, teamId, enabled, onApprovalPending);
     const loadMore = React.useCallback(async () => {
-        if (!enabled
-            || state.kind !== 'ready'
-            || state.refreshing
-            || state.loadingMore
-            || state.stale
-            || state.nextCursor === null) {
-            return;
-        }
-        const cursor = state.nextCursor;
-        const requestEpoch = requestEpochRef.current;
-        const controller = requestControllerRef.current;
-        if (!controller || controller.signal.aborted) return;
-        setBoundState((current) => current.bindingKey !== bindingKey || current.binding !== binding
-            ? current
-            : { bindingKey, binding, value: beginDirectoryAdministrationContinuation(current.value) });
-        const result = await readPage(cursor, controller.signal);
-        if (controller.signal.aborted || requestEpochRef.current !== requestEpoch || (binding && !binding.isCurrent())) return;
-        if (!result.ok && result.failure.domainFailure !== undefined
-            && isAuthoritativeScopedSnapshotRefusalKind(result.failure.domainFailure.kind)) {
-            if (binding) teamDirectorySourcePages.apply(bindingKey, binding, null);
-            setBoundState({ bindingKey, binding, value: { kind: 'unavailable', failure: result.failure } });
-            return;
-        }
-        setBoundState((current) => {
-            if (current.bindingKey !== bindingKey
-                || current.binding !== binding
-                || current.value.kind !== 'ready'
-                || current.value.nextCursor !== cursor) return current;
-            return {
-                bindingKey, binding,
-                value: settleDirectoryAdministrationContinuation(
-                    current.value,
-                    result.ok
-                        ? { ok: true, items: result.value.items, nextCursor: result.value.nextCursor }
-                        : { ok: false, failure: result.failure },
-                ),
-            };
+        const list = observation.current;
+        const page = list?.get();
+        if (!list || page?.kind !== 'ready' || page.refreshing || page.loadingMore || page.stale || page.nextCursor === null) return;
+        const cursor = page.nextCursor;
+        await list.continue(async (signal) => {
+            list.publish(beginDirectoryAdministrationContinuation(page));
+            const result = await readDirectoryPage(list.client, teamId, cursor, signal);
+            if (signal.aborted || !list.current()) return;
+            const key = managedIdentityQueryKey(scope, teamId);
+            if (!result.ok && result.failure.domainFailure !== undefined
+                && isAuthoritativeScopedSnapshotRefusalKind(result.failure.domainFailure.kind)) {
+                if (list.binding) teamDirectorySourcePages.apply(key, list.binding, null);
+                list.publish({ kind: 'unavailable', failure: result.failure });
+                return;
+            }
+            const settled = settleDirectoryAdministrationContinuation(list.get(),
+                result.ok ? { ok: true, ...result.value } : { ok: false, failure: result.failure });
+            if (list.binding && result.ok && settled.kind === 'ready') {
+                teamDirectorySourcePages.apply(key, list.binding, { items: settled.items, nextCursor: settled.nextCursor });
+            }
+            list.publish(settled);
         });
-    }, [binding, bindingKey, enabled, readPage, state]);
-    useManagedIdentityWake(scope.serverId, teamId, refresh, enabled);
+    }, [observation, scope.serverId, scope.accountId, teamId]);
     return React.useMemo(() => ({ state, refresh, loadMore }), [loadMore, refresh, state]);
 }
 

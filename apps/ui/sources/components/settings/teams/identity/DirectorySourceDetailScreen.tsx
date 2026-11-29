@@ -146,15 +146,21 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
         // Directory projection changes are published as the Team change.
         accountChange: { serverId: props.address.serverId, entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
     });
+    const selectedGroup = choosingFor === null
+        ? null
+        : directoryGroups.rows.find((group) => group.id === choosingFor) ?? null;
+    const chooserOpen = selectedGroup !== null;
     const nativeGroups = useTeamGroups({
         scope: props.scope,
         address: props.address,
         archived: 'active',
-        enabled: props.groupMappingsAvailable,
+        enabled: props.groupMappingsAvailable && chooserOpen,
     });
     const groupLabelInputs = React.useMemo(() => {
         const groups = new Map<string, { id: string; name: (typeof nativeGroups.rows)[number]['name'] }>();
-        for (const group of nativeGroups.rows) groups.set(group.id, { id: group.id, name: group.name });
+        if (chooserOpen) {
+            for (const group of nativeGroups.rows) groups.set(group.id, { id: group.id, name: group.name });
+        }
         for (const group of directoryGroups.rows) {
             if (group.mapping.state === 'bound' && group.mapping.teamGroupName !== null) {
                 groups.set(group.mapping.teamGroupId, {
@@ -164,7 +170,7 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
             }
         }
         return [...groups.values()];
-    }, [directoryGroups.rows, nativeGroups.rows]);
+    }, [chooserOpen, directoryGroups.rows, nativeGroups.rows]);
     const openedGroupDisplayNames = useTeamGroupNameProjectionDisplayNames({
         scope: props.scope,
         groups: groupLabelInputs,
@@ -219,10 +225,6 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
             setPendingGroupId(null);
         }
     }, [client, closeChooser, directoryGroups, props.address.teamId, props.sourceId, reportMappingFailure]);
-
-    const selectedGroup = choosingFor === null
-        ? null
-        : directoryGroups.rows.find((group) => group.id === choosingFor) ?? null;
 
     const rows = React.useMemo(() => {
         const result: DirectoryDetailVirtualRow[] = [...props.beforeRows];
