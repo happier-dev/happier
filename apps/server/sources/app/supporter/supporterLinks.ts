@@ -16,7 +16,9 @@ import { markAccountChangedForPlanInTx } from "@/app/plans/accountPlanState";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
-import { createSupporterDiscordClient, readSupporterDiscordConfig, SUPPORTER_DISCORD_CALLBACK_PATH } from "./supporterDiscordClient";
+import { warn } from "@/utils/logging/log";
+
+import { createSupporterDiscordClient, describeSupporterDiscordFailure, readSupporterDiscordConfig, SUPPORTER_DISCORD_CALLBACK_PATH } from "./supporterDiscordClient";
 import { supporterDiscordRecordBindingSchema, supporterProofSchema, type SupporterGitHubAttempt } from "./supporterLinkBindings";
 import { readProvenSupporterRecord, readSupporterProof } from "./supporterPerks";
 
@@ -241,24 +243,34 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
         } },
     }, async (request, reply) => {
         const { state, code, error } = request.query;
-        const token = await auth.verifyOauthStateToken(state);
-        if (token?.purpose !== "supporter_discord" || !token.sid) {
+        // Every refusal is logged by step so a failed link can be diagnosed; never with tokens or codes.
+        const logRefusal = (reason: string) => warn({ module: "supporter-discord" }, `Discord link refused: ${reason}`);
+        const refuse = (reason: string) => {
+            logRefusal(reason);
+            return reply.redirect(resultUrl("none"));
+        };
+        const refuseState = (reason: string) => {
+            logRefusal(reason);
             return reply.code(400).send({ error: "invalid_state" });
-        }
+        };
+        const token = await auth.verifyOauthStateToken(state);
+        if (token?.purpose !== "supporter_discord" || !token.sid) return refuseState("sign-in state invalid");
         const stored = await consumeValidOAuthStateAttempt(token.sid);
-        if (!stored) return reply.code(400).send({ error: "invalid_state" });
+        if (!stored) return refuseState("sign-in attempt expired or already used");
         let attempt: z.infer<typeof discordAttemptSchema>;
         try {
             attempt = discordAttemptSchema.parse(JSON.parse(stored.value));
         } catch {
-            return reply.code(400).send({ error: "invalid_state" });
+            return refuseState("sign-in attempt unreadable");
         }
-        if (error || !code) return reply.redirect(resultUrl("none"));
+        if (error) return refuse(`Discord returned ${error.replace(/[^\w.-]/g, "").slice(0, 60)}`);
+        if (!code) return refuse("no authorization code");
 
+        let failure: unknown;
         const identity = await discord.exchangeCode(code, attempt.pkceCodeVerifier)
             .then(async (accessToken) => ({ accessToken, ...await discord.readIdentity(accessToken) }))
-            .catch(() => null);
-        if (!identity) return reply.redirect(resultUrl("none"));
+            .catch((caught: unknown) => { failure = caught; return null; });
+        if (!identity) return refuse(describeSupporterDiscordFailure(failure));
 
         const { accessToken, discordUserId, githubLogin } = identity;
         const contributor = githubLogin ? await hasMergedHappierPullRequest(env, githubLogin) : false;
@@ -270,7 +282,7 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
         const supporter = isActiveSupporterRecord(record)
             && (binding?.accountId !== null || sha256SecretDigestMatches(binding.codeDigest, record.code));
         if (binding) {
-            if (!supporter) return reply.redirect(resultUrl("none"));
+            if (!supporter) return refuse("supporter record not found, revoked or its code changed");
             // Once the binding is admitted, the menu can retry a failed or ambiguous Discord PUT.
             if (record.discordUserId !== discordUserId) {
                 try {
@@ -282,9 +294,9 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
                         },
                         data: { discordUserId },
                     });
-                    if (updated.count !== 1) return reply.redirect(resultUrl("none"));
+                    if (updated.count !== 1) return refuse("supporter record changed while linking");
                 } catch (error) {
-                    if (isPrismaErrorCode(error, "P2002")) return reply.redirect(resultUrl("none"));
+                    if (isPrismaErrorCode(error, "P2002")) return refuse("Discord account already linked to another supporter record");
                     throw error;
                 }
             }
@@ -293,8 +305,8 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
             await discord.writeRoles(accessToken, {
                 supporter, contributor, platformUsername: supporter ? `Supporter No. ${record.number}` : githubLogin,
             });
-        } catch {
-            return reply.redirect(resultUrl("none"));
+        } catch (failure) {
+            return refuse(describeSupporterDiscordFailure(failure));
         }
         return reply.redirect(resultUrl(supporter ? "supporter" : contributor ? "contributor" : "none"));
     });

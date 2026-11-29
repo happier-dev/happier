@@ -9,6 +9,7 @@ import { pkceChallengeS256 } from "@/app/oauth/pkce";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { logger } from "@/utils/logging/log";
 
 const { http } = vi.hoisted(() => ({ http: vi.fn() }));
 vi.mock("node:dns/promises", async (importOriginal) => {
@@ -207,5 +208,27 @@ describe("Discord Linked Roles on SQLite", () => {
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id } })).discordUserId).toBeNull();
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id: linkedId } })).discordUserId).toBe(discordUserId);
         }, realAuth);
+    });
+    it("logs which Discord step refused a link, without tokens, codes or secrets", async () => {
+        const code = "e".repeat(32);
+        await db.supporterRecord.create({ data: { code, number: 21, kind: "supporter_once", grantedAt: new Date() } });
+        const warn = vi.spyOn(logger, "warn");
+        try {
+            await withAuthenticatedTestApp(registerCloudRoutes, async (app) => {
+                const start = await app.inject({ method: "POST", url: startPath, payload: { code } });
+                const authorizeUrl = new URL(start.json().url);
+                http.mockImplementation(async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+                expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?linked=none");
+            }, realAuth);
+            const logged = JSON.stringify(warn.mock.calls);
+            expect(logged).toContain("token exchange");
+            expect(logged).toContain("400");
+            expect(logged).toContain("invalid_grant");
+            expect(logged).not.toContain("discord-code");
+            expect(logged).not.toContain(cloudEnv.DISCORD_CLIENT_SECRET);
+            expect(logged).not.toContain(code);
+        } finally {
+            warn.mockRestore();
+        }
     });
 });

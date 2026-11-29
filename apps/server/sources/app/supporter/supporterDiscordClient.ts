@@ -34,6 +34,27 @@ export function readSupporterDiscordConfig(env: NodeJS.ProcessEnv) {
 
 type DiscordConfig = NonNullable<ReturnType<typeof readSupporterDiscordConfig>>;
 
+/** A refused Discord call, named by its step. Carries only the status and Discord's error code. */
+export class SupporterDiscordStepError extends Error {}
+
+async function describeDiscordRefusal(step: string, response: Response): Promise<SupporterDiscordStepError> {
+    let detail = "";
+    try {
+        const body = await response.json() as { error?: unknown; code?: unknown; message?: unknown };
+        detail = [body.error, body.code, body.message].filter((value) => typeof value === "string" || typeof value === "number").join(" ");
+    } catch {
+        // A non-JSON body adds nothing a status code does not already say.
+    }
+    return new SupporterDiscordStepError(`${step} failed: HTTP ${response.status}${detail ? ` ${detail.slice(0, 120)}` : ""}`);
+}
+
+/** A loggable reason for a failed Discord step, never including tokens, codes or secrets. */
+export function describeSupporterDiscordFailure(error: unknown): string {
+    if (error instanceof SupporterDiscordStepError) return error.message;
+    if (error instanceof z.core.$ZodError) return `unexpected Discord response at ${error.issues.map((issue) => issue.path.join(".") || "(root)").join(", ")}`;
+    return `unexpected ${error instanceof Error ? error.name : "error"}`;
+}
+
 /** One consent attempt borrows the user's Discord access token for identity and its role write. */
 export function createSupporterDiscordClient(config: DiscordConfig) {
     const scope = "identify connections role_connections.write";
@@ -46,11 +67,11 @@ export function createSupporterDiscordClient(config: DiscordConfig) {
         return url.href;
     };
 
-    async function fetch(path: string, init: RequestInit) {
+    async function fetch(step: string, path: string, init: RequestInit) {
         const outbound = createOutboundFetch({ policy: vendorIdentityEndpointNetworkPolicy(false) });
         try {
             const response = await outbound.fetch(`${discordApi}${path}`, init);
-            if (!response.ok) throw new Error("Discord Linked Roles request failed");
+            if (!response.ok) throw await describeDiscordRefusal(step, response);
             return response;
         } finally {
             await outbound.close();
@@ -62,7 +83,7 @@ export function createSupporterDiscordClient(config: DiscordConfig) {
         resolveScope: () => scope,
         resolveAuthorizeUrl,
         async exchangeCode(code: string, pkceCodeVerifier: string) {
-            const response = await fetch("/oauth2/token", {
+            const response = await fetch("token exchange", "/oauth2/token", {
                 method: "POST",
                 headers: { "content-type": "application/x-www-form-urlencoded" },
                 body: new URLSearchParams({
@@ -79,15 +100,15 @@ export function createSupporterDiscordClient(config: DiscordConfig) {
         async readIdentity(accessToken: string) {
             const headers = bearer(accessToken);
             const [user, connections] = await Promise.all([
-                fetch("/users/@me", { headers }).then(async (response) => discordUserSchema.parse(await response.json())),
-                fetch("/users/@me/connections", { headers }).then(async (response) => discordConnectionsSchema.parse(await response.json())),
+                fetch("profile read", "/users/@me", { headers }).then(async (response) => discordUserSchema.parse(await response.json())),
+                fetch("connections read", "/users/@me/connections", { headers }).then(async (response) => discordConnectionsSchema.parse(await response.json())),
             ]);
             const githubLogin = connections.find(({ type, name, verified }) =>
                 type === "github" && verified && /^[a-z\d-]{1,39}$/i.test(name))?.name;
             return { discordUserId: user.id, githubLogin };
         },
         async writeRoles(accessToken: string, roles: Readonly<{ supporter: boolean; contributor: boolean; platformUsername?: string }>) {
-            await fetch(`/users/@me/applications/${config.clientId}/role-connection`, {
+            await fetch("role update", `/users/@me/applications/${config.clientId}/role-connection`, {
                 method: "PUT",
                 headers: { ...bearer(accessToken), "content-type": "application/json" },
                 body: JSON.stringify({
