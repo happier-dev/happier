@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import nacl from 'tweetnacl';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1, createExternalActionDaemonDispatchResponseV1, ExternalActionDaemonDispatchRequestSchema,
@@ -321,5 +321,64 @@ describe('requester handoff placement and exact signed ingress', () => {
         expect(await callSigned(target.id, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE))
             .toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
         expect(targetEffect).not.toHaveBeenCalled();
+
+        // Negative (BL221b): API-token session.handoff root with effectActionId 'session.handoff.prepare_target'
+        // on a non-bootstrap RPC must refuse effect_family (must not bypass outside 'authentication' in binding).
+        await db.machine.update({ where: { id: target.id }, data: { installationId: target.installationId } });
+        const apiToken = await db.accountApiToken.create({
+            data: {
+                id: randomUUID(),
+                accountId: requester.id,
+                label: 'bl221b-token',
+                displayPrefix: 'hpr_bl221b',
+                secretDigest: randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, ''),
+                accessGrant: API_TOKEN_FULL_GRANT_V1,
+            },
+        });
+        const apiTokenAuth = await auth.mintExternalActionExecutionAuthorization({
+            accountId: requester.id,
+            principalId: requester.id,
+            credentialId: apiToken.id,
+            grant: API_TOKEN_FULL_GRANT_V1,
+            serverIdentityId: await getOrCreateServerIdentityId(),
+            machineId: source.id,
+            actionId: 'session.handoff',
+            requestId: envelope.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            target: envelope.target,
+            handoffAdmission: { ...envelope.handoffAdmission,
+                sourceInstallationId: source.installationId!, targetInstallationId: target.installationId! },
+        }, { input: envelope.input });
+        const nonBootstrapMethod = `${source.id}:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`;
+        const apiReqId = randomUUID();
+        const apiCallback = vi.fn();
+        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+            method: nonBootstrapMethod,
+            params: { v: 1 },
+            requestId: apiReqId,
+            externalActionExecution: {
+                v: 1 as const,
+                authorization: apiTokenAuth,
+                effectActionId: 'session.handoff.prepare_target',
+                target: envelope.target,
+                installationId: source.installationId!,
+                machineSignature: signExternalActionMachineRpcRequestV1({
+                    authorizationToken: apiTokenAuth.token,
+                    effectActionId: 'session.handoff.prepare_target',
+                    target: envelope.target,
+                    installationId: source.installationId!,
+                    event: SOCKET_RPC_EVENTS.CALL,
+                    method: nonBootstrapMethod,
+                    requestId: apiReqId,
+                    params: { v: 1 },
+                    privateKey: sourceKeys.secretKey,
+                }),
+            },
+        }, apiCallback);
+        expect(apiCallback).toHaveBeenCalledWith(expect.objectContaining({
+            ok: false,
+            errorCode: 'RPC_FORBIDDEN',
+            failureCause: expect.objectContaining({ nativeErrorReason: 'effect_family' }),
+        }));
     });
 });

@@ -548,7 +548,12 @@ export type PrivateWorkspaceSyncTargetAdmission = Readonly<{
   /** Signed target phase or an authenticated continuation of the bound job. */
   routing: WorkspaceSyncSourceWriterTargetRoutingV1['target'] | Readonly<{
     phase: 'recover'; accountServerId: string;
-  } & WorkspaceSyncTargetConflictRecoverV1>;
+  } & WorkspaceSyncTargetConflictRecoverV1> | Readonly<{
+    phase: 'prepare' | 'release';
+    operationId: string;
+    accountServerId: string;
+    targetMachineId: string;
+  }>;
   sourceOperationId?: string;
   targetWorkspaceRefId?: string;
 }>;
@@ -2033,6 +2038,21 @@ export async function authorizeMachineRpcRequest(
         || rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
         || rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE;
       const privateTargetRouting = targetRouting ?? writerTargetRouting?.target;
+      const handoffRootTargetBootstrap = !privateTargetRouting
+        && (rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
+          || rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE)
+        && request.callerInputAuthorization !== undefined
+        && request.callerInputAuthorization.binding.accountId === context.actorAccountId
+        && resolveMachineRpcExternalActionEffectV1(rpcMethod, request.callerInputAuthorization.binding,
+          { machineId: machine.machineId, installationId }) === 'session.handoff.prepare_target';
+      const handoffTargetBody = handoffRootTargetBootstrap
+        ? (rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
+          ? WorkspaceSyncTargetBootstrapPrepareV1Schema.safeParse(request.params)
+          : WorkspaceSyncTargetBootstrapReleaseV1Schema.safeParse(request.params))
+        : null;
+      if (handoffRootTargetBootstrap && !handoffTargetBody?.success) {
+        return forbidden('invalid_workspace_sync_target_request');
+      }
       const privateTargetBody = privateTargetRouting?.phase === 'prepare'
         ? WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(request.params)
         : privateTargetRouting?.phase === 'release'
@@ -2043,7 +2063,18 @@ export async function authorizeMachineRpcRequest(
           ...(writerTargetRouting ? { sourceOperationId: writerTargetRouting.source.operationId } : {}),
           ...(privateTargetBody ? { targetWorkspaceRefId: privateTargetBody.targetWorkspaceRefId } : {}),
           request: request.params,
-        }) ?? null : privateRecovery?.success && recoveryHome
+        }) ?? null : handoffRootTargetBootstrap && handoffTargetBody?.success && request.callerInputAuthorization
+          ? machine.resolvePrivateWorkspaceSyncTargetExecution?.({ context,
+            receivingMachine: { machineId: machine.machineId, installationId },
+            routing: {
+              phase: rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE ? 'prepare' : 'release',
+              operationId: handoffTargetBody.data.bootstrapOperationId,
+              accountServerId: request.callerInputAuthorization.binding.serverIdentityId,
+              targetMachineId: machine.machineId,
+            },
+            targetWorkspaceRefId: handoffTargetBody.data.targetWorkspaceRefId,
+            request: request.params,
+          }) ?? null : privateRecovery?.success && recoveryHome
           ? machine.resolvePrivateWorkspaceSyncTargetExecution?.({ context,
             receivingMachine: { machineId: machine.machineId, installationId }, request: privateRecovery.data,
             routing: { phase: 'recover', accountServerId: recoveryHome, ...privateRecovery.data },
@@ -2055,8 +2086,9 @@ export async function authorizeMachineRpcRequest(
         return { ok: false, errorCode: 'agent_isolation_unavailable', error: 'Private workspace Sync execution is unavailable' };
       }
       if (privateSyncExecution) return { ok: true, workspaceSyncPrivateExecution: privateSyncExecution };
-      if (writerTargetRouting && workspaceTargetPhase
+      if ((writerTargetRouting && workspaceTargetPhase
         && !isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTargetRouting.target.phase)
+        || handoffRootTargetBootstrap)
         && requiresRequesterWorkspaceCapture(context)) return requesterWorkspaceCaptureRequired();
       if (
         !nativeManagedBindPhase &&

@@ -6737,6 +6737,10 @@ export async function verifyExternalActionMachineRpcExecution(
             machineId: binding.handoffAdmission!.targetMachineId,
             installationId: binding.handoffAdmission!.targetInstallationId,
         }) === execution.effectActionId;
+    if (binding.actionId === 'session.handoff' && !binding.handoffContinuation && !binding.handoffPreflight
+        && binding.handoffAdmission && execution.effectActionId !== binding.actionId && !handoffTargetBootstrapPurpose) {
+        return refuse('effect_family');
+    }
     if ('authentication' in binding || binding.handoffContinuation || binding.handoffPreflight) {
         const prefix = `${workflowSessionTarget?.sessionId ?? sessionRpcTarget?.sessionId ?? binding.machineId}:`;
         const method = managedGuestActivity && guestMethod ? guestMethod

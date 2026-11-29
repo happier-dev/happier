@@ -1407,7 +1407,7 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
       && binding.installationId === admission.targetInstallationId
       && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId;
     const isAcceptedRoot = method !== RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
-      && selectedTarget && binding?.actionId === 'session.handoff' && !binding.handoffContinuation
+      && selectedTarget && binding?.actionId === 'session.handoff' && !binding.handoffContinuation && !binding.handoffPreflight
       && admission && binding.machineId === admission.sourceMachineId
       && binding.installationId === admission.sourceInstallationId
       && selectedTarget.machineId === admission.targetMachineId

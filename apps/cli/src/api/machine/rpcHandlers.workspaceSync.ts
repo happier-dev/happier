@@ -130,7 +130,7 @@ export type MachineWorkspaceSyncRpcService = Readonly<{
 
 /** Admission is already current. Match only the incumbent host capture. */
 export function resolvePrivateWorkspaceSyncTargetExecution(
-  adapter: Pick<WorkspaceSyncHandoffAdapter, 'resolvePrivateExecution'> &
+  adapter: Pick<WorkspaceSyncHandoffAdapter, 'resolvePrivateExecution' | 'listPrivateExecutions'> &
     Pick<MachineWorkspaceSyncRpcService, 'hasRetainedRecoveryAdmission'>,
   admission: PrivateWorkspaceSyncTargetAdmission,
 ): PrivateWorkspaceSyncTargetExecutionResolution {
@@ -141,7 +141,11 @@ export function resolvePrivateWorkspaceSyncTargetExecution(
       ?? adapter.resolvePrivateExecution?.({ relationshipId: routing.operationId })
       ?? (admission.sourceOperationId !== undefined
         && deriveWorkspaceSyncRelationshipId(admission.sourceOperationId) === routing.operationId
-        ? adapter.resolvePrivateExecution?.({ operationId: admission.sourceOperationId }) : null);
+        ? adapter.resolvePrivateExecution?.({ operationId: admission.sourceOperationId }) : null)
+      ?? ((routing.phase === 'prepare' || routing.phase === 'release')
+        ? adapter.listPrivateExecutions?.().find(entry => entry.input.action.kind !== 'copy_once'
+          && deriveWorkspaceSyncRelationshipId(entry.input.operationId) === routing.operationId) ?? null
+        : null);
   if (!capture) {
     if (routing.phase === 'recover' && adapter.hasRetainedRecoveryAdmission?.({ request: routing,
       accountServerId: routing.accountServerId, actorAccountId: admission.context.actorAccountId,
@@ -164,7 +168,7 @@ export function resolvePrivateWorkspaceSyncTargetExecution(
     && identity.requester.installationId === admission.receivingMachine.installationId
     && input.targetMachineId === admission.receivingMachine.machineId
     && input.targetMachineId === routing.targetMachineId
-    && (routing.phase === 'recover' || input.targetRootPath === routing.targetRootPath)
+    && (routing.phase === 'recover' || !('targetRootPath' in routing) || input.targetRootPath === routing.targetRootPath)
     && (workspaceRefId === undefined || input.targetWorkspaceRefId === workspaceRefId);
   if (!matches) return { kind: 'private_unavailable' };
   // The binding is installed by the canonical signed prepare, before initial

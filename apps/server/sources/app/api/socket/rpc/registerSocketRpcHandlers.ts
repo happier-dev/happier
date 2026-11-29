@@ -2086,6 +2086,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const isHandoffTargetRoot = Boolean(handoffTarget && verifiedExternalAction
                 && verifiedExternalAction.binding.actionId === 'session.handoff'
                 && !verifiedExternalAction.binding.handoffContinuation
+                && !verifiedExternalAction.binding.handoffPreflight
                 && verifiedExternalAction.binding.machineId === signedHandoff.sourceMachineId
                 && verifiedExternalAction.binding.installationId === signedHandoff.sourceInstallationId);
             const isHandoffCurrent = machinePrefix && signedHandoff && verifiedExternalAction

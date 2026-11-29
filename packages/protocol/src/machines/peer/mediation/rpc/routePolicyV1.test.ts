@@ -634,6 +634,10 @@ describe('MachineRpcRoutePolicyV1', () => {
         ...sourceRoot,
         handoffContinuation: { rootRequestId: 'original-request', rootRequestEnvelopeDigest: 'a'.repeat(43), handoffId: 'accepted-handoff' },
       }, selectedTarget)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, {
+        ...sourceRoot,
+        handoffPreflight: { rootRequestId: 'original-request', rootRequestEnvelopeDigest: 'a'.repeat(43) },
+      }, selectedTarget)).toBeNull();
     }
     expect(resolveMachineRpcExternalActionEffectV1(
       RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, sourceRoot, selectedTarget,

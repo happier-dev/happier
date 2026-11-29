@@ -310,7 +310,15 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
       effectActionId: params.externalAction.effectActionId,
       serverHttpBaseUrl: params.serverUrl ?? resolveServerHttpBaseUrl(), method: 'GET', path }) : undefined;
   if (referenceServiceList && !referenceHeaders) throw new MachineRpcTargetNotCurrentError(params.machineId, 'requester_unavailable');
-  const requesterProjection = !referenceServiceList && params.externalAction && externalAuthorization && externalTarget
+  const handoffRootTargetBootstrap = params.externalAction !== undefined
+    && externalAuthorization?.binding.actionId === 'session.handoff'
+    && !externalAuthorization.binding.handoffContinuation
+    && !externalAuthorization.binding.handoffPreflight
+    && externalAuthorization.binding.handoffAdmission?.targetMachineId === params.machineId
+    && params.externalAction.effectActionId === 'session.handoff.prepare_target'
+    && (params.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
+      || params.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE);
+  const requesterProjection = !referenceServiceList && !handoffRootTargetBootstrap && params.externalAction && externalAuthorization && externalTarget
     && !params.deploymentArchiveExecution && !params.deploymentSetupExecution
     ? resolveExternalActionServerRequestHeaders({
         context: params.externalAction.context,
@@ -332,7 +340,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   const headers = {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         ...(referenceHeaders || (requesterHeaders?.ok ? requesterHeaders.headers
-          : params.externalAction && externalAuthorization && externalTarget && (!moveChildRead || params.deploymentArchiveExecution || params.deploymentSetupExecution)
+          : !handoffRootTargetBootstrap && params.externalAction && externalAuthorization && externalTarget && (!moveChildRead || params.deploymentArchiveExecution || params.deploymentSetupExecution)
           ? createExternalActionAuthorizedRequestHeaders({
               authorization: externalAuthorization,
               effectActionId: params.deploymentArchiveExecution || externalAuthorization.binding.actionId === 'projects.service.relocate'

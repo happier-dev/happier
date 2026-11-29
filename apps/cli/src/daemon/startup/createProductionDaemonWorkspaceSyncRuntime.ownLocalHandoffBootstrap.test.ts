@@ -18,6 +18,11 @@ import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperation
 import { createProductionDaemonWorkspaceSyncRuntime } from './createProductionDaemonWorkspaceSyncRuntime';
 import { createWorkspaceSyncTargetAuthority, type WorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { resolvePrivateWorkspaceSyncTargetExecution } from '@/api/machine/rpcHandlers.workspaceSync';
+import { createWorkspaceSyncExecutionRegistry } from '@/workspaces/sync/workspaceSyncExecutionRegistry';
+import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
+import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 
 const SERVER_ID = 'srv_' + 'a'.repeat(32);
 
@@ -58,7 +63,7 @@ function makeHandoffRoot(overrides?: Partial<{
 
 describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', () => {
   it('passes Home-minted session.handoff source root into workspaceSyncContext when ownLocal has no foreign requester', async () => {
-    const root = makeHandoffRoot();
+    const root = makeHandoffRoot({ sourceMachineId: 'target-guest-1', targetMachineId: 'target-guest-1' });
     const server = createServer((req, res) => {
       if (req.method === 'POST') {
         const chunks: Buffer[] = [];
@@ -406,5 +411,172 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       targetBootstrap: 'materialize_from_source_workspace',
     });
     expect(rpcCalls[0]?.externalAction).toBeUndefined();
+  });
+
+  it('admits target bootstrap prepare/release on target daemon via authorizeMachineRpcRequest with member capture and refuses without capture (BL221b)', async () => {
+    const root = makeHandoffRoot();
+    const policy = createDefaultWorkspaceContentPolicyV1();
+    const policyDigest = computeWorkspaceSyncPolicyDigest(policy);
+    const registry = createWorkspaceSyncExecutionRegistry();
+    const handoffOpId = 'handoff-op-p05';
+    const relId = deriveWorkspaceSyncRelationshipId(handoffOpId);
+    const targetRef: WorkspaceRefV1 = { id: 'ws-tgt', serverId: SERVER_ID, machineId: 'target-guest-1', rootPath: '/srv/happier/members/u/tgt', createdAtMs: 1 };
+    const sourceRef: WorkspaceRefV1 = { id: 'ws-src', serverId: SERVER_ID, machineId: 'source-own-local', rootPath: '/src', createdAtMs: 1 };
+
+    const retainCapture = (operationId: string, action: { kind: 'copy_once'; contentPolicy: typeof policy } | { kind: 'create_relationship'; mode: 'keep_synced'; contentPolicy: typeof policy; flushBeforeCommit: true }) => {
+      registry.retain({
+        input: {
+          operationId,
+          accountServerId: SERVER_ID,
+          action,
+          sourceMachineId: 'source-own-local',
+          sourceWorkspaceRefId: sourceRef.id,
+          sourceRootPath: sourceRef.rootPath,
+          targetMachineId: 'target-guest-1',
+          targetWorkspaceRefId: targetRef.id,
+          targetRootPath: targetRef.rootPath,
+        },
+        execution: {
+          credentials: { token: 'requester-token', encryption: null },
+          accountRowsCustody: { serverId: SERVER_ID, accountId: 'requester-1', serverHttpBaseUrl: 'http://127.0.0.1:1', isCurrent: async () => true },
+          executionIdentity: {
+            kind: 'isolated',
+            requester: { accountId: 'requester-1', machineId: 'target-guest-1', installationId: 'target-inst-1', serverId: SERVER_ID },
+            linuxUser: { username: 'hpm-u', uid: 997, gid: 982, homeDir: '/srv/happier/members/u', workspaceRoot: '/srv/happier/members/u' },
+          } as never,
+          nativeSync: {} as never,
+          release: async () => undefined,
+        },
+      });
+    };
+
+    const boundary = {
+      machineId: 'target-guest-1',
+      resolveInstallationId: () => 'target-inst-1',
+      resolveCustodianAccountId: async () => 'custodian-owner',
+      resolveHomeServerIdentityId: async () => SERVER_ID,
+      readAgentIsolation: () => ({ enabled: true, mode: 'linuxUsersV1' } as never),
+      verifyMachineAdmission: async () => true,
+      resolvePrivateWorkspaceSyncTargetExecution: (admission: Parameters<typeof resolvePrivateWorkspaceSyncTargetExecution>[1]) =>
+        resolvePrivateWorkspaceSyncTargetExecution({
+          resolvePrivateExecution: q => registry.resolve(q),
+          listPrivateExecutions: () => registry.list(),
+        }, admission),
+    };
+
+    const machineAdmission = {
+      actorAccountId: 'requester-1',
+      custodianAccountId: 'custodian-owner',
+      machineId: 'target-guest-1',
+      installationId: 'target-inst-1',
+      encryptionMode: 'plain' as const,
+      role: 'use' as const,
+    };
+
+    const copyPrepareParams = {
+      v: 1 as const,
+      bootstrapOperationId: 'handoff-op-p03',
+      owner: {
+        kind: 'copy_once' as const,
+        operation: { v: 1 as const, operationId: 'handoff-op-p03', controllerMachineId: 'source-own-local', alphaWorkspaceRefId: sourceRef.id, betaWorkspaceRefId: targetRef.id, contentPolicy: policy },
+      },
+      targetWorkspaceRefId: targetRef.id,
+      endpointRole: 'beta' as const,
+      policyDigest,
+      createIfMissing: true,
+      targetBootstrap: 'materialize_from_source_workspace' as const,
+    };
+
+    // 1. Negative: without member capture, Can use target MUST fail closed with requesterWorkspaceCaptureRequired()
+    const withoutCapture = await authorizeMachineRpcRequest({
+      method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
+      params: copyPrepareParams,
+      machineAdmission,
+      callerInputAuthorization: root,
+    }, boundary);
+    expect(withoutCapture).toMatchObject({ ok: false, errorCode: 'machine_manage_required' });
+
+    // 2. Positive (P03 copy_once): with member capture, prepare & release both return ok: true + workspaceSyncPrivateExecution
+    retainCapture('handoff-op-p03', { kind: 'copy_once', contentPolicy: policy });
+    const p03Prepare = await authorizeMachineRpcRequest({
+      method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
+      params: copyPrepareParams,
+      machineAdmission,
+      callerInputAuthorization: root,
+    }, boundary);
+    expect(p03Prepare).toMatchObject({ ok: true, workspaceSyncPrivateExecution: expect.objectContaining({ input: expect.objectContaining({ operationId: 'handoff-op-p03' }) }) });
+
+    const p03Release = await authorizeMachineRpcRequest({
+      method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`,
+      params: { v: 1, bootstrapOperationId: 'handoff-op-p03', targetWorkspaceRefId: targetRef.id, reason: 'copy_committed' },
+      machineAdmission,
+      callerInputAuthorization: root,
+    }, boundary);
+    expect(p03Release).toMatchObject({ ok: true, workspaceSyncPrivateExecution: expect.objectContaining({ input: expect.objectContaining({ operationId: 'handoff-op-p03' }) }) });
+
+    // 3. Positive (P05 create_relationship): bootstrapOperationId is derived relationshipId, resolves retained handoff capture
+    retainCapture(handoffOpId, { kind: 'create_relationship', mode: 'keep_synced', contentPolicy: policy, flushBeforeCommit: true });
+    const p05Prepare = await authorizeMachineRpcRequest({
+      method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
+      params: {
+        v: 1,
+        bootstrapOperationId: relId,
+        owner: { kind: 'relationship', relationshipId: relId },
+        transientRelationship: {
+          v: 1, relationshipId: relId, controllerMachineId: 'source-own-local',
+          alphaWorkspaceRefId: sourceRef.id, betaWorkspaceRefId: targetRef.id,
+          mode: 'keep_synced', enabled: true, contentPolicy: policy, createdAtMs: 1, updatedAtMs: 1,
+        },
+        targetWorkspaceRefId: targetRef.id,
+        endpointRole: 'beta',
+        policyDigest,
+        createIfMissing: true,
+        targetBootstrap: 'materialize_from_source_workspace',
+      },
+      machineAdmission,
+      callerInputAuthorization: root,
+    }, boundary);
+    expect(p05Prepare).toMatchObject({ ok: true, workspaceSyncPrivateExecution: expect.objectContaining({ input: expect.objectContaining({ operationId: handoffOpId }) }) });
+  });
+
+  it('uses Bearer token (not external-action headers) for GET /v1/machines/:targetMachineId codec read on session.handoff source root target bootstrap (BL221b)', async () => {
+    const root = makeHandoffRoot();
+    const observedHeaders: Array<Record<string, string | string[] | undefined>> = [];
+    const server = createServer((req, res) => {
+      if (req.url?.includes('/v1/machines/target-guest-1')) {
+        observedHeaders.push({ ...req.headers });
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not_found' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => {
+      server.closeAllConnections();
+      return new Promise<void>(resolve => server.close(() => resolve()));
+    });
+    const homeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const keyPair = nacl.sign.keyPair();
+
+    await callExactMachineRpc({
+      credentials: { token: 'requester-bearer-token', encryption: null },
+      serverUrl: homeUrl,
+      machineId: 'target-guest-1',
+      method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
+      request: { v: 1 },
+      timeoutMs: 2_000,
+      externalAction: {
+        context: { externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target },
+        effectActionId: 'session.handoff.prepare_target',
+        installationId: 'source-inst-1',
+        privateKey: Buffer.from(keyPair.secretKey).toString('base64url'),
+      },
+    }).catch(() => undefined);
+
+    expect(observedHeaders).toHaveLength(1);
+    expect(observedHeaders[0]?.authorization).toBe('Bearer requester-bearer-token');
+    expect(observedHeaders[0]?.['x-happier-external-action-authorization']).toBeUndefined();
   });
 });

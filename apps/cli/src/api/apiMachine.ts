@@ -1829,6 +1829,7 @@ export class ApiMachineClient {
                 const adapter = this.lifecycleDependencies.workspaceSyncHandoffAdapter;
                 return resolvePrivateWorkspaceSyncTargetExecution({
                     resolvePrivateExecution: adapter?.resolvePrivateExecution,
+                    listPrivateExecutions: adapter?.listPrivateExecutions,
                     hasRetainedRecoveryAdmission: this.lifecycleDependencies.workspaceSync?.hasRetainedRecoveryAdmission,
                 }, input);
             },
@@ -4922,17 +4923,11 @@ export class ApiMachineClient {
             || !doesWorkspaceSyncTargetRequestMatchRouting(input.request, workspaceSyncTargetRouting)) {
             throw Object.assign(new Error('Workspace target authority is unavailable'), { code: 'peer_unavailable' });
         }
-        const handoffRootTargetBootstrap = input.context.externalActionExecutionAuthorization?.binding.actionId === 'session.handoff'
-            && !input.context.externalActionExecutionAuthorization.binding.handoffContinuation
-            && Boolean(input.context.externalActionExecutionAuthorization.binding.handoffAdmission)
-            && (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
-                || input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE);
         const result = await this.callWorkspaceSyncPhysicalMachineRpc({ ...input,
             originalMachineId: workspaceSyncTargetRouting.targetMachineId, accountServerId: workspaceSyncTargetRouting.accountServerId,
             requireCurrentAdmission: workspaceSyncTargetRouting.phase !== 'release',
             ...(input.context.externalActionExecutionAuthorization
-                ? { signedEffectActionId: handoffRootTargetBootstrap
-                    ? 'session.handoff.prepare_target' : input.context.externalActionExecutionAuthorization.binding.actionId } : {}),
+                ? { signedEffectActionId: input.context.externalActionExecutionAuthorization.binding.actionId } : {}),
             routing: { workspaceSyncTargetRouting },
         });
         switch (workspaceSyncTargetRouting.phase) {
@@ -5206,13 +5201,7 @@ export class ApiMachineClient {
                 || this.socket !== socket || !socket.connected
                 || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
         } catch { throw unavailable('notSent', { stage: 'source_currentness', reason: 'source_home_or_installation_changed' }); }
-        const matchesSignedEffectActionId = signedBinding?.actionId === input.signedEffectActionId
-            || (signedBinding?.actionId === 'session.handoff' && !signedBinding.handoffContinuation
-                && Boolean(signedBinding.handoffAdmission)
-                && (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
-                    || input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE)
-                && input.signedEffectActionId === 'session.handoff.prepare_target');
-        if (forwardWork && signedBinding && !writerTarget && !seedRouting && (!matchesSignedEffectActionId
+        if (forwardWork && signedBinding && !writerTarget && !seedRouting && (signedBinding.actionId !== input.signedEffectActionId
             || signedBinding.machineId !== admission.machineId || signedBinding.installationId !== installation.installationId
             || signedBinding.accountId !== admission.actorAccountId || signedBinding.custodianAccountId !== custodianAccountId
             || !input.context.externalActionTarget || !externalActionTargetsEqualV1(signedBinding.target, input.context.externalActionTarget))) {

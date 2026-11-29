@@ -1010,6 +1010,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         || request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE;
       const handoffInstallation = isBootstrapMethod && handoffRoot?.binding.actionId === 'session.handoff'
         && !handoffRoot.binding.handoffContinuation
+        && !handoffRoot.binding.handoffPreflight
+        && handoffRoot.binding.serverIdentityId === semanticServerId
+        && handoffRoot.binding.machineId === input.localMachineId
         && handoffRoot.binding.handoffAdmission?.sourceMachineId === input.localMachineId
         && handoffRoot.binding.handoffAdmission?.targetMachineId === request.machineId
         ? readInstallationIdentityIfExistsSync() : null;
@@ -2125,6 +2128,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           if (target.machineId === input.localMachineId) return undefined;
           const handoffRoot = requester.context.localActionContext?.externalActionExecutionAuthorization;
           if (handoffRoot?.binding.actionId === 'session.handoff' && !handoffRoot.binding.handoffContinuation
+            && !handoffRoot.binding.handoffPreflight
+            && handoffRoot.binding.serverIdentityId === semanticServerId
+            && handoffRoot.binding.machineId === input.localMachineId
+            && handoffRoot.binding.handoffAdmission?.sourceMachineId === input.localMachineId
             && handoffRoot.binding.handoffAdmission?.targetMachineId === target.machineId) {
             return { context: requester.context, cleanupContext: requester.context };
           }
