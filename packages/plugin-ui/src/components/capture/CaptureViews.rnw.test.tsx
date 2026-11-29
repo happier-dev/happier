@@ -1,13 +1,33 @@
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseCaptureEndpointV1, DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
-import { CaptureEndpoints, CaptureLogs, CaptureTraces } from '@happier-dev/plugin-ui/components';
+import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureTraces } from '@happier-dev/plugin-ui/components';
 
 import { PluginUiProvider } from '../PluginUiProvider.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 
 describe('the public capture renderers', () => {
+  it('renders PostgreSQL casts in query names without rewriting the stored shape', () => {
+    const query = {
+      id: 'cast', worktree: 'worktree', kind: 'query', source: 'wire', at: 0,
+      shape: 'select ? : : integer as id',
+    } satisfies DatabaseCaptureSummaryV1;
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CaptureQueries items={[query, { ...query, id: 'unnamed', shape: null }]} loading={false} locale="en-GB" />
+      </PluginUiProvider>,
+    );
+    try {
+      expect(view.container.textContent).toContain('select ?::integer as id');
+      expect(query.shape).toBe('select ? : : integer as id');
+      expect(view.container.textContent).toContain('Statement');
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('renders selected endpoint and trace evidence and reads a truncated log body on demand', async () => {
     const endpoint = {
       method: 'GET', route: '/report', serviceName: 'reports', requestCount: 4,

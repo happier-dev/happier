@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import {
+  displayDatabaseStatementShape,
   CapacityBar,
   Collection,
   useHappierCollection,
@@ -18,7 +19,7 @@ import {
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import { WorkbenchProvider, useWorkbenchInstance } from '../../hooks.js';
-import { displayDatabaseStatementShape, formatCount, formatDuration, formatPercent } from './format.js';
+import { formatCount, formatDuration, formatPercent } from './format.js';
 import { StatementDetail } from './StatementDetail.js';
 import { summarizeChanges, type StatementView } from './statements.js';
 

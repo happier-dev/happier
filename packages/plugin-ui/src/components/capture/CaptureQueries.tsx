@@ -8,6 +8,7 @@ import { Collection, type CollectionAnatomy, type CollectionDetailHeader, type C
 import { Stack } from '../Layout.js';
 import { usePluginTranslation } from '../PluginUiProvider.js';
 import { Text } from '../Text.js';
+import { displayDatabaseStatementShape } from './capturePresentation.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;
@@ -205,7 +206,9 @@ export function CaptureQueries(
           .filter((part): part is string => part !== null)
           .join(' · '),
       shape: (item: DatabaseCaptureSummaryV1) =>
-        item.shape ?? text('plugins.telemetry.capture.unnamedQuery', 'Statement'),
+        item.shape == null
+          ? text('plugins.telemetry.capture.unnamedQuery', 'Statement')
+          : displayDatabaseStatementShape(item.shape),
     };
   }, [locale, text]);
   const anatomy = React.useMemo<

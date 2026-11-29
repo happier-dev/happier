@@ -1,3 +1,4 @@
+import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import * as React from 'react';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
@@ -22,7 +23,7 @@ import {
 import { Button, EmptyState, ErrorState, Item, ItemGroup, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
 import { usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
-import { displayDatabaseStatementShape, formatCount } from './format.js';
+import { formatCount } from './format.js';
 import { FindingBrief } from './FindingBrief.js';
 
 function projectSources(snapshot: PluginUiTargetedContributionsV1 | undefined, database: DatabaseDescriptorV1) {

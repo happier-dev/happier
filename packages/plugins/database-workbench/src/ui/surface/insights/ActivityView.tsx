@@ -3,6 +3,7 @@ import type { DatabaseStatsObservationV1, DatabaseStatsReadV1, DatabaseTargetV1 
 import { DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import {
+  displayDatabaseStatementShape,
   Collection,
   useHappierCollection,
   type CollectionAnatomy,
@@ -24,7 +25,7 @@ import {
 import { type useDatabaseActivity, useWorkbenchInstance } from '../../hooks.js';
 import { databaseActionSettlement } from '../../actionSettlement.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
-import { displayDatabaseStatementShape, formatElapsed } from './format.js';
+import { formatElapsed } from './format.js';
 import { InsightsSetup } from './InsightsSetup.js';
 
 type ActivityObservation = Extract<

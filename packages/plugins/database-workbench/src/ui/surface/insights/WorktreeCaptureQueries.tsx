@@ -21,7 +21,7 @@ import {
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { Button, ErrorState, Item, ItemGroup, LoadingState, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
-import { CaptureQueries } from '@happier-dev/plugin-ui/components';
+import { CaptureQueries, displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import { usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
 
 const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
@@ -141,7 +141,7 @@ function CaptureQueryDetail({ selection, query }: Readonly<{
   if (state.kind !== 'ready') return <CaptureReadStatus state={state} retry={retry} />;
   const sql = state.value.detail?.sql;
   return <Stack gap="small">
-    {typeof sql === 'string' ? <Text variant="code" value={sql} /> : <Text tone="secondary">
+    {typeof sql === 'string' ? <Text variant="code" value={displayDatabaseStatementShape(sql)} /> : <Text tone="secondary">
       {t('plugins.database.capture.noStatementDetail', 'No captured statement detail')}
     </Text>}
     {query.traceId ? inspect
@@ -164,6 +164,6 @@ function CaptureRequestDetail({ selection, traceId }: Readonly<{ selection: Sele
   </Text>;
   return <ItemGroup title={t('plugins.database.capture.likelyNPlusOne', 'Likely N+1')}>
     {findings.map(query => <Item key={JSON.stringify([query.requestSpanId, query.shape])}
-      title={`${query.shape} × ${query.repetitionCount}`} identifier subtitle={query.explanation} />)}
+      title={`${displayDatabaseStatementShape(query.shape)} × ${query.repetitionCount}`} identifier subtitle={query.explanation} />)}
   </ItemGroup>;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayDatabaseStatementShape } from './format.js';
+import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 
 describe('Statement shape display', () => {
   it('keeps comparison operators together in a normalized shape', () => {

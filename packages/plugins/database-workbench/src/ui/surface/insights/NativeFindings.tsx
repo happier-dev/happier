@@ -1,3 +1,4 @@
+import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import * as React from 'react';
 import {
   DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
@@ -21,7 +22,7 @@ import { type PluginActionExecution, useExecutePluginAction } from '@happier-dev
 import { useWorkbenchInstance } from '../../hooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
 import { FindingBrief } from './FindingBrief.js';
-import { displayDatabaseStatementShape, formatCount, formatDuration, formatMoment } from './format.js';
+import { formatCount, formatDuration, formatMoment } from './format.js';
 import { STATEMENTS_BY_TOTAL_TIME } from './statements.js';
 import { InsightsSchemaSelection, insightsSchemaStatsSelection } from './TablesView.js';
 

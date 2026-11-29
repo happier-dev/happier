@@ -1,3 +1,4 @@
+import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import * as React from 'react';
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import {
@@ -10,7 +11,6 @@ import {
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
-  displayDatabaseStatementShape,
   formatCount,
   formatDuration,
   formatPercent,
