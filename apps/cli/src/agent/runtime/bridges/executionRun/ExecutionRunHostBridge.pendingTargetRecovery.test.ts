@@ -31,6 +31,7 @@ import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExe
 import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { createNativeSessionBoundary, createVoiceSessionContextLease, createVoiceSessionRuntimeThroughNativeFactory } from './testkit/nativeSessionContext';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { buildReviewEngineInventoryItems } from '@/session/actions/inventory/buildReviewEngineInventoryItems';
 import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
@@ -2311,3 +2312,36 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     harness.runs.clear();
   });
 });
+
+
+it.each([
+  { kind: 'workingTree', spoofImmutableSource: false },
+  { kind: 'revisionRange', spoofImmutableSource: false },
+  { kind: 'workingTree', spoofImmutableSource: true },
+] as const)('fingerprints only mutable captured review evidence ($kind, spoof immutable source: $spoofImmutableSource)', async ({ kind, spoofImmutableSource }) =>
+  runWithScmAccountScope('fingerprint-review-start', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+    git('init'); git('config', 'user.name', 'Review fixture'); git('config', 'user.email', 'review@example.invalid');
+    writeFileSync(join(directory, 'code.ts'), 'before();\n');
+    git('add', 'code.ts'); git('-c', 'commit.gpgsign=false', 'commit', '-m', 'Before');
+    const before = git('rev-parse', 'HEAD');
+    writeFileSync(join(directory, 'code.ts'), 'after();\n');
+    git('add', 'code.ts'); git('-c', 'commit.gpgsign=false', 'commit', '-m', 'After');
+    const captured = await captureScmComparison({ cwd: directory, sessionId: 'session-1', source: kind === 'workingTree'
+      ? { kind } : { kind, baseOid: before, headOid: git('rev-parse', 'HEAD') } });
+    writeFileSync(join(directory, 'code.ts'), 'unrelated pending();\n');
+    const sendAcp = vi.fn<ExecutionRunTranscriptPublisher>(async () => {});
+    const harness = createHarness(false, true, sendAcp);
+    const started = await harness.manager.start({ sessionId: 'session-1', cwd: directory, intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelSelection: null,
+      instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'long_lived', ioMode: 'streaming', localInputId: 'fingerprint-initial',
+      intentInput: { comparisonId: captured.comparison.id, ...(spoofImmutableSource
+        ? { source: { kind: 'revisionRange', baseOid: before, headOid: git('rev-parse', 'HEAD') } } : {}) } });
+    expect(harness.runs.get(started.runId)?.intentInput).toMatchObject({
+      source: { kind }, reviewedFingerprint: kind === 'workingTree' ? expect.stringMatching(/^sha256:/) : null,
+    });
+    const call = sendAcp.mock.calls.find(([, body]) => body.type === 'tool-call')?.[1];
+    expect(call).toMatchObject({ input: { intentInput: { comparisonId: captured.comparison.id, source: { kind } } } });
+    expect(call).not.toHaveProperty('input.intentInput.comparison');
+  }));

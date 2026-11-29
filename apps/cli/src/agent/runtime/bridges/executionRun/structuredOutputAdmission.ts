@@ -1,3 +1,5 @@
+import { getAgentStaticModels } from '@happier-dev/agents';
+import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import type { CliProbeDependencies } from '@/capabilities/probes/agentPreflight';
@@ -154,8 +156,18 @@ export async function assertExecutionRunStructuredOutputModelAllowed(params: Mod
 }
 
 /** Models may receive a schema hint; only transports with a mapping apply it. */
-export async function readExecutionRunSelectedModelStructuredOutputSupport(params: ModelAdmissionParams): Promise<boolean> {
+export async function readExecutionRunSelectedModelStructuredOutputSupport(params: ModelAdmissionParams & Readonly<{
+  profile?: Pick<ExecutionRunIntentProfile, 'buildNativeOutputSchema'>;
+}>): Promise<boolean> {
   params.signal?.throwIfAborted();
+  if (params.profile && !params.profile.buildNativeOutputSchema) return false;
+  const modelId = params.teamCredentialModel?.modelId ?? params.modelSelection?.modelId ?? params.modelId ?? 'default';
+  // An implicit native default has no selected descriptor. Probe only an actual
+  // declared default; compatibility picker modes are not catalog evidence.
+  if (!params.prepared?.providerBinding && !usesExecutionRunProviderModel(params)
+    && modelId === 'default' && params.nativeOfferedModel?.id !== modelId
+    && !getAgentStaticModels(resolveExecutionRunRuntimeBackendId(params.backendTarget), { catalogOnly: true })
+      .some(model => model.id === modelId)) return false;
   const model = params.prepared?.providerBinding?.model ?? await readExecutionRunOfferedModel(params);
   return model?.capabilities?.structuredOutput === 'supported';
 }

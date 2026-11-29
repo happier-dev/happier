@@ -197,8 +197,10 @@ export async function finishExecutionRun(args: Readonly<{
     ...(existing.retentionPolicy === 'resumable' ? { resumeHandle } : {}),
   };
 
-  try { await args.reviewComments?.settleRound(updated, reviewContext.workflowRequester); }
-  catch (error) { terminalizationError ??= error; }
+  if (!reusesPublishedResult || updated.status !== 'succeeded' || updated.summary !== existing.summary) {
+    try { await args.reviewComments?.settleRound(updated, reviewContext.workflowRequester); }
+    catch (error) { terminalizationError ??= error; }
+  }
   // Required comment and Review record writes precede terminal observation.
   args.runs.set(args.runId, updated);
   args.budgetRegistry?.releaseExecutionRun(args.runId);

@@ -1,3 +1,4 @@
+import { createReviewCommentHostActionMaterializer } from '@/agent/executionRuns/profiles/review/hostActionMaterializer';
 import { createHash } from 'node:crypto';
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -299,9 +300,9 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         expect(axiosPostMock).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['individual', 'shared-host'] as const)('keeps valid batch siblings and bounds signing reads for %s principals', async kind => {
+    it.each(['individual', 'shared-host', 'shared-findings'] as const)('keeps valid batch siblings and bounds signing reads for %s principals', async kind => {
         const ids = ['prepare-stale', 'commit-stale', 'valid'];
-        const inputs = Array.from({ length: kind === 'shared-host' ? 15 : 3 }, (_, index) => ({
+        const inputs = Array.from({ length: kind !== 'individual' ? 15 : 3 }, (_, index) => ({
             workspace: { machineId: 'machine-1', path: '/repo' }, runId: 'run-1',
             anchor: { kind: 'run' as const, runId: 'run-1' }, snapshot: { kind: 'none' as const, capturedAt: 1 },
             body: `Body ${ids[index % 3]}`, clientMutationId: `${ids[index % 3]}-${index}`,
@@ -316,6 +317,11 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
                 pluginId: index % 3 === 2 ? 'acme.other' : 'acme.review', agentId: ids[index % 3],
                 projectId: 'project-1', workspaceId: 'workspace-1',
                 sourceCustody: { kind: 'managed', immutableGenerationId: index % 3 === 0 ? 'generation-1' : 'generation-2', installSource: 'archive' },
+            } } : kind === 'shared-findings' ? { currentIntent: {
+                v: 1, kind: 'review_findings_materialization', actionId: 'reviews.comments.create',
+                effectBodySha256Base64Url: createHash('sha256').update(stringifyReviewCommentPrincipalCanonicalJsonV1(input)).digest('base64url'),
+                sessionId: 'session-1', runId: 'run-1', callId: 'call-1', agentId: ids[index % 3],
+                workspace: input.workspace,
             } } : {}),
         }));
         const structures = new Map<string, ReturnType<typeof deriveReviewCommentStructuralMutationV1>['records'][number]['structural']>();
@@ -867,4 +873,53 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         })).rejects.toThrow('review_comment_encryption_material_unavailable');
         expect(axiosPostMock).not.toHaveBeenCalled();
     });
+});
+
+
+it('materializes a proposal wave through the real batch transport in two HTTP requests with partial refusals', async () => {
+    axiosPostMock.mockReset();
+    const posted: string[] = [];
+    const structures = new Map<string, ReturnType<typeof deriveReviewCommentStructuralMutationV1>['records'][number]['structural']>();
+    let id = 0;
+    axiosPostMock.mockImplementation(async (url, body) => {
+        posted.push(String(url));
+        const batch = ReviewCommentMutationBatchRequestV1Schema.parse(body);
+        if (String(url).endsWith('/prepareBatch')) {
+            return { status: 200, data: { items: batch.items.map((item, index) => {
+                if (index === 1) return { ok: false, errorCode: 'review_comment_conflict', error: 'Changed', requestId: 'server-refusal' };
+                const request = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
+                const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item.principalHeader!, 'base64url').toString('utf8')));
+                const result = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'account-1', actor: principal.actor,
+                    current: [], runtime: { now: () => 100, createId: prefix => `${prefix}-${++id}` } });
+                const receipt = request.mutation.input.clientMutationId!;
+                structures.set(receipt, result.records[0]!.structural);
+                return { ok: true, value: { v: 1, receipt, request, ...result, replayed: false } };
+            }) } };
+        }
+        return { status: 200, data: { items: batch.items.map(item => {
+            const request = ReviewCommentCommitMutationRequestV1Schema.parse(item.input);
+            return { ok: true, value: { v: 1, comments: [{ v: 1, structural: structures.get(request.receipt),
+                sensitiveEnvelope: request.records[0]!.sensitiveEnvelope }], replayed: false, failed: [] } };
+        }) } };
+    });
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+    const signingContext = vi.fn(async () => ({ machineId: 'machine-1', installationId: 'installation-1',
+        privateKeyBase64Url: Buffer.from(keys.secretKey).toString('base64url') }));
+    const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token: 'token-1', encryption: null },
+        ...plainEventStorageParams, resolvePrincipalSigningContext: signingContext });
+    const materialize = createReviewCommentHostActionMaterializer({ cwd: process.cwd(), isRunActive: () => true,
+        readCurrentCandidate: () => ({ actionId: 'reviews.comments.create', sessionId: 'session-1', runId: 'run-1', callId: 'call-1',
+            profileId: 'acme.review/review', pluginId: 'acme.review', agentId: 'claude', proposals: [1, 2, 3].map(index => ({
+                findingId: `finding-${index}`, body: `Finding ${index}`, anchor: { kind: 'line', filePath: 'package.json', line: 1 } })) }),
+        readCurrentPluginAuthority: async () => ({ sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } }),
+        resolveWorkspace: async () => ({ projectId: 'project-1', workspaceId: 'workspace-1', serverId: 'server-1' }),
+        requestCurrentIntent: async subject => ({ status: 'approved', fingerprint: subject.subjectFingerprint }),
+        createBatch: execute.createBatch!,
+    });
+    expect(await materialize()).toMatchObject({ ok: true, result: { status: 'partial',
+        comments: [{ findingId: 'finding-1' }, { findingId: 'finding-3' }],
+        failures: [{ findingId: 'finding-2', errorCode: 'review_comment_conflict', requestId: 'server-refusal' }],
+    } });
+    expect(posted.map(url => url.split('/').at(-1))).toEqual(['prepareBatch', 'commitBatch']);
+    expect(signingContext).toHaveBeenCalledTimes(1);
 });

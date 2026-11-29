@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { evaluatePluginFinalPolicy } from '@happier-dev/protocol/plugins/actions/policy';
 import { ReviewCommentProposalsV1Schema } from '@happier-dev/protocol/reviews/comments/proposals';
 import { stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
-import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, PluginSourceCustodyV1, ReviewCommentCreateRequestV1, ReviewCommentProposalV1, ReviewCommentSnapshotV1 } from '@happier-dev/protocol';
+import type { ActionExecuteFailure, ActionExecuteResult, PluginSourceCustodyV1, ReviewCommentCreateRequestV1, ReviewCommentPrincipalHeaderV1, ReviewCommentProposalV1, ReviewCommentSnapshotV1 } from '@happier-dev/protocol';
+import type { ReviewCommentCreateBatchExecutorV1 } from '@happier-dev/protocol/reviews/comments/transport';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
@@ -239,11 +240,7 @@ export function createReviewCommentHostActionMaterializer(deps: Readonly<{
   readCurrentPluginAuthority: (pluginId: string) => Promise<ReviewCommentHostPluginAuthority | null>;
   resolveWorkspace: () => Promise<ReviewCommentHostWorkspace | null>;
   requestCurrentIntent: (subject: ReviewCommentHostActionSubject) => Promise<CurrentIntentResult>;
-  executeHostAction: (
-    actionId: 'reviews.comments.create',
-    input: ReviewCommentCreateRequestV1,
-    context: ActionExecutorContext,
-  ) => Promise<ActionExecuteResult>;
+  createBatch: ReviewCommentCreateBatchExecutorV1;
 }>): () => Promise<ReviewCommentHostActionMaterializationResult> {
   const readBase = async (): Promise<ReviewCommentHostActionBase | null> => {
     const candidate = deps.readCurrentCandidate();
@@ -279,75 +276,69 @@ export function createReviewCommentHostActionMaterializer(deps: Readonly<{
 
     const comments: Array<Readonly<{ findingId?: string; commentId: string; replayed: boolean }>> = [];
     const failures: Array<Readonly<{ findingId?: string; errorCode: string } & Partial<Omit<ActionExecuteFailure, 'ok'>>>> = [];
-    for (const [itemIndex, item] of prepared.entries()) {
-      if (!deps.isRunActive()) {
-        for (const remaining of prepared.slice(itemIndex)) {
-          failures.push({
-            ...(remaining.proposal.findingId ? { findingId: remaining.proposal.findingId } : {}),
-            errorCode: 'execution_run_host_action_stale',
-          });
-        }
-        break;
-      }
-      const context: ActionExecutorContext = {
-        surface: 'rpc',
-        defaultSessionId: approved.sessionId,
-        serverId: approved.serverId,
-        bypassApprovals: true,
-        reviewCommentPrincipal: {
-          actor: { kind: 'agent', agentId: approved.agentId, sessionId: approved.sessionId },
-          currentIntent: {
-            v: 1,
-            kind: 'execution_run_host_action',
-            actionId: approved.actionId,
-            subjectFingerprint: approved.subjectFingerprint,
-            effectBodySha256Base64Url: item.effect.effectBodySha256Base64Url,
-            sessionId: approved.sessionId,
-            runId: approved.runId,
-            callId: approved.callId,
-            profileId: approved.profileId,
-            pluginId: approved.pluginId,
-            agentId: approved.agentId,
-            projectId: approved.projectId,
-            workspaceId: approved.workspaceId,
-            sourceCustody: approved.sourceCustody,
-          },
-        },
-      };
-      let result: ActionExecuteResult;
-      try {
-        result = await deps.executeHostAction('reviews.comments.create', item.request, context);
-      } catch (error) {
-        const failure = normalizeActionExecutorThrownError(error, 'review.comments.create');
-        failures.push({
-          ...(item.proposal.findingId ? { findingId: item.proposal.findingId } : {}),
-          ...failure,
-          error: redactTranscriptSecrets(failure.error),
-        });
-        continue;
-      }
+    const pending: Array<Readonly<{ item: typeof prepared[number]; principal: ReviewCommentPrincipalHeaderV1 }>> = [];
+    const recordResult = (item: typeof prepared[number], result: ActionExecuteResult) => {
       if (!result.ok) {
         const { ok: _ok, ...failure } = result;
         failures.push({
           ...(item.proposal.findingId ? { findingId: item.proposal.findingId } : {}),
-          ...failure,
-          error: redactTranscriptSecrets(failure.error),
+          ...failure, error: redactTranscriptSecrets(failure.error),
         });
-        continue;
+        return;
       }
       const parsed = readCreatedCommentResult(result.result);
       if (!parsed) {
-        failures.push({
-          ...(item.proposal.findingId ? { findingId: item.proposal.findingId } : {}),
-          errorCode: 'review_comment_invalid_response',
-        });
-        continue;
+        failures.push({ ...(item.proposal.findingId ? { findingId: item.proposal.findingId } : {}),
+          errorCode: 'review_comment_invalid_response' });
+        return;
       }
-      comments.push({
-        ...(item.proposal.findingId ? { findingId: item.proposal.findingId } : {}),
-        commentId: parsed.commentId,
-        replayed: parsed.replayed,
-      });
+      comments.push({ ...(item.proposal.findingId ? { findingId: item.proposal.findingId } : {}), ...parsed });
+    };
+    const stale: Array<typeof prepared[number]> = [];
+    for (const [itemIndex, item] of prepared.entries()) {
+      if (!deps.isRunActive()) {
+        stale.push(...prepared.slice(itemIndex));
+        break;
+      }
+      const principal: ReviewCommentPrincipalHeaderV1 = {
+        actor: { kind: 'agent', agentId: approved.agentId, sessionId: approved.sessionId },
+        currentIntent: {
+          v: 1,
+          kind: 'execution_run_host_action',
+          actionId: approved.actionId,
+          subjectFingerprint: approved.subjectFingerprint,
+          effectBodySha256Base64Url: item.effect.effectBodySha256Base64Url,
+          sessionId: approved.sessionId,
+          runId: approved.runId,
+          callId: approved.callId,
+          profileId: approved.profileId,
+          pluginId: approved.pluginId,
+          agentId: approved.agentId,
+          projectId: approved.projectId,
+          workspaceId: approved.workspaceId,
+          sourceCustody: approved.sourceCustody,
+        },
+      };
+      pending.push({ item, principal });
+    }
+    if (pending.length > 0) {
+      try {
+        const results = await deps.createBatch(pending.map(({ item, principal }) => ({
+          input: item.request, principal,
+        })));
+        pending.forEach(({ item }, index) => {
+          const result = results[index];
+          recordResult(item, result?.ok ? { ok: true, result } : result ?? { ok: false,
+            errorCode: 'review_comment_invalid_response', error: 'Review comment batch response is incomplete' });
+        });
+      } catch (error) {
+        const failure = normalizeActionExecutorThrownError(error, 'review.comments.create');
+        pending.forEach(({ item }) => recordResult(item, failure));
+      }
+    }
+    for (const item of stale) {
+      failures.push({ ...(item.proposal.findingId ? { findingId: item.proposal.findingId } : {}),
+        errorCode: 'execution_run_host_action_stale' });
     }
 
     return {

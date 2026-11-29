@@ -88,14 +88,6 @@ function createAutoApprovedCurrentIntent(): ReturnType<typeof createExecutionRun
   });
 }
 
-function readActionErrorCode(error: unknown): string {
-  if (error && typeof error === 'object' && !Array.isArray(error)) {
-    const code = (error as Readonly<{ code?: unknown }>).code;
-    if (typeof code === 'string' && code.trim()) return code.trim();
-  }
-  return 'review_comment_request_failed';
-}
-
 function candidate(params: Readonly<{
   projectId: string;
   sessionId: string;
@@ -180,6 +172,7 @@ describe('authenticated execution-run review host action', () => {
         });
         return createReviewCommentHostActionMaterializer({
           cwd,
+          isRunActive: () => true,
           readCurrentCandidate: () => currentCandidate,
           readCurrentPluginAuthority,
           resolveWorkspace: async () => ({
@@ -188,27 +181,7 @@ describe('authenticated execution-run review host action', () => {
             serverId: 'server-under-test',
           }),
           requestCurrentIntent: createAutoApprovedCurrentIntent(),
-          executeHostAction: async (actionId, input, context) => {
-            const principal = context.reviewCommentPrincipal;
-            if (!principal) {
-              return {
-                ok: false,
-                errorCode: 'review_comment_principal_missing_from_materializer',
-                error: 'review_comment_principal_missing_from_materializer',
-              };
-            }
-            try {
-              return {
-                ok: true,
-                result: await executeReviewComment(actionId, input, {
-                  principal,
-                }),
-              };
-            } catch (error) {
-              const errorCode = readActionErrorCode(error);
-              return { ok: false, errorCode, error: error instanceof Error ? error.message : errorCode };
-            }
-          },
+          createBatch: executeReviewComment.createBatch!,
         });
       };
 

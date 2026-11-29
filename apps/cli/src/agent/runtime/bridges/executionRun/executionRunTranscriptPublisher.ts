@@ -67,3 +67,11 @@ export function isExecutionRunTranscriptCustodyError(error: unknown): boolean {
     && error.code === 'execution_run_transcript_custody_unavailable',
   );
 }
+
+export function projectExecutionRunTranscriptIntentInput(intentInput: unknown): unknown {
+  if (intentInput && typeof intentInput === 'object' && !Array.isArray(intentInput)) {
+    const { comparison: _comparison, ...selector } = intentInput as Record<string, unknown>;
+    return selector;
+  }
+  return intentInput;
+}

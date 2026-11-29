@@ -75,7 +75,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
       files: captured.comparison.inventory.files.filter(file => selectedPaths.has(file.path)) } } : undefined;
     if (requestsWalkthrough(existing) && !captured) throw new Error('Review narration requires a captured comparison');
     const analysis = requestsWalkthrough(existing) && captured ? await ScmDiffSummaryProfile.prepareStartParams!({ cwd, sessionId,
-      contextWindowTokens,
+      contextWindowTokens, capturedScmComparison: captured,
       request: { ...request, intent: 'scm_diff_summary', intentInput: {
         cwd, source: captured.comparison.source, comparisonId: captured.comparison.id, outputs: ['walkthrough'],
       } } }) : null;

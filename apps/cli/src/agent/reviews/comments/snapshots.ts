@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, readFile, readlink, realpath, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
+import { isAbsolute, relative, resolve } from 'node:path';
 
 import type {
     ReviewCommentAnchorV1,
@@ -16,7 +15,6 @@ import {
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import type { ScmComparisonFile } from '@happier-dev/protocol/scm/comparison';
 import { runGitCheckpointCommand } from '@/scm/checkpoints/gitCheckpointCommands';
-import { logger } from '@/ui/logger';
 
 const DEFAULT_CONTEXT_LINE_COUNT = 5;
 
@@ -126,9 +124,27 @@ function isLikelyBinary(buffer: Uint8Array): boolean {
 }
 
 type SnapshotReads = Map<string, Promise<Buffer | null>>;
+type ComparisonFileIndexes = WeakMap<ScmComparison, ReadonlyMap<string, ScmComparisonFile | null>>;
 
-function readOnce(reads: SnapshotReads | undefined, key: string, read: () => Promise<Buffer | null>): Promise<Buffer | null> {
-    if (!reads) return read();
+function comparisonFile(comparison: ScmComparison, filePath: string, indexes: ComparisonFileIndexes): ScmComparisonFile | null {
+    let files = indexes.get(comparison);
+    if (!files) {
+        const index = new Map<string, ScmComparisonFile | null>();
+        for (const file of comparison.inventory.files) {
+            const path = file.path;
+            const previousPath = file.previousPath;
+            index.set(path, index.has(path) ? null : file);
+            if (previousPath !== undefined && previousPath !== path) {
+                index.set(previousPath, index.has(previousPath) ? null : file);
+            }
+        }
+        files = index;
+        indexes.set(comparison, files);
+    }
+    return files.get(filePath) ?? null;
+}
+
+function readOnce(reads: SnapshotReads, key: string, read: () => Promise<Buffer | null>): Promise<Buffer | null> {
     let pending = reads.get(key);
     if (!pending) {
         pending = read();
@@ -137,22 +153,62 @@ function readOnce(reads: SnapshotReads | undefined, key: string, read: () => Pro
     return pending;
 }
 
-async function readComparisonBlob(repository: string, blobId: string): Promise<Buffer | null> {
-    const directory = await mkdtemp(join(tmpdir(), 'happier-review-blob-'));
-    try {
-        // Git writes the complete immutable object through the existing binary-safe
-        // output owner. Never substitute HEAD or the current path on a failed read.
-        const output = join(directory, 'blob');
-        const read = await runGitCheckpointCommand({ cwd: repository,
-            args: ['cat-file', 'blob', blobId], stdoutFilePath: output });
-        return read.success ? await readFile(output) : null;
-    } finally {
-        try {
-            await rm(directory, { recursive: true, force: true });
-        } catch {
-            logger.warnLocalFile('Temporary review snapshot directory could not be removed.');
-        }
+async function readComparisonBlobs(repository: string, blobIds: readonly string[]): Promise<ReadonlyMap<string, Buffer>> {
+    const chunks: Buffer[] = [];
+    const read = await runGitCheckpointCommand({ cwd: repository, args: ['cat-file', '--batch'],
+        stdin: `${blobIds.join('\n')}\n`, stdoutConsumer: chunk => { chunks.push(Buffer.from(chunk)); return 'continue'; } });
+    if (!read.success) return new Map();
+    const output = Buffer.concat(chunks);
+    const blobs = new Map<string, Buffer>();
+    let offset = 0;
+    // Git's batch framing is a header, the declared byte length, and one LF.
+    // Decode only headers: payloads may contain NUL, newlines or invalid UTF-8.
+    for (const blobId of blobIds) {
+        const newline = output.indexOf(10, offset);
+        if (newline < 0) return new Map();
+        const header = output.toString('utf8', offset, newline);
+        offset = newline + 1;
+        if (header === `${blobId} missing`) continue;
+        const fields = /^(\S+) (\S+) ([0-9]+)$/.exec(header);
+        if (!fields || fields[1] !== blobId) return new Map();
+        const size = Number(fields[3]);
+        if (!Number.isSafeInteger(size) || size > output.length - offset - 1 || output[offset + size] !== 10) return new Map();
+        if (fields[2] === 'blob') blobs.set(blobId, output.subarray(offset, offset + size));
+        offset += size + 1;
     }
+    return offset === output.length ? blobs : new Map();
+}
+
+function createComparisonBlobReader(): (repository: string, blobId: string) => Promise<Buffer | null> {
+    type Request = { blobId: string; resolve(buffer: Buffer | null): void; reject(error: unknown): void };
+    const pending = new Map<string, Request[]>();
+    return (repository, blobId) => new Promise((resolve, reject) => {
+        const request = { blobId, resolve, reject };
+        const batch = pending.get(repository);
+        if (batch) { batch.push(request); return; }
+        const requests = [request];
+        pending.set(repository, requests);
+        // Both materializers submit their finding snapshots together. Collect only
+        // requested objects in this turn, without reading unused inventory sides.
+        void Promise.resolve().then(() => {
+            pending.delete(repository);
+            return readComparisonBlobs(repository, requests.map(request => request.blobId));
+        }).then(blobs => {
+            for (const request of requests) request.resolve(blobs.get(request.blobId) ?? null);
+        }, error => {
+            for (const request of requests) request.reject(error);
+        });
+    });
+}
+
+type SnapshotResolverContext = Readonly<{
+    reads: SnapshotReads;
+    files: ComparisonFileIndexes;
+    readBlob: ReturnType<typeof createComparisonBlobReader>;
+}>;
+
+function createSnapshotResolverContext(): SnapshotResolverContext {
+    return { reads: new Map(), files: new WeakMap(), readBlob: createComparisonBlobReader() };
 }
 
 /** A hosted pull request is read on its head, except a file it deletes or renames away from. */
@@ -189,12 +245,11 @@ async function resolveComparisonSnapshot(params: Readonly<{
     anchor: ReviewCommentAnchorV1;
     filePath: string;
     capturedAt: number;
-    reads?: SnapshotReads;
+    context: SnapshotResolverContext;
 }>): Promise<ReviewCommentSnapshotV1 | null> {
     const { comparison, anchor, filePath, capturedAt } = params;
-    const files = comparison.inventory.files.filter(file => file.path === filePath || file.previousPath === filePath);
-    if (files.length !== 1) return null;
-    const file = files[0]!;
+    const file = comparisonFile(comparison, filePath, params.context.files);
+    if (!file) return null;
     const side = 'side' in anchor && anchor.side ? anchor.side
         : file.previousPath === filePath || !file.afterBlobId ? 'before' : 'after';
     const blobId = side === 'before' ? file.beforeBlobId : file.afterBlobId;
@@ -221,8 +276,8 @@ async function resolveComparisonSnapshot(params: Readonly<{
         return null;
     }
     if (!blobId || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(blobId)) return null;
-    const buffer = await readOnce(params.reads, JSON.stringify(['blob', comparison.repository.rootPath, blobId]),
-        () => readComparisonBlob(comparison.repository.rootPath, blobId));
+    const buffer = await readOnce(params.context.reads, JSON.stringify(['blob', comparison.repository.rootPath, blobId]),
+        () => params.context.readBlob(comparison.repository.rootPath, blobId));
     if (!buffer) return null;
     if (isLikelyBinary(buffer)) {
         return anchor.kind === 'file' || anchor.kind === 'binary'
@@ -250,15 +305,15 @@ type SnapshotParams = Readonly<{
 
 /** Read sharing lasts only for this materialization, never across user operations. */
 export function createReviewCommentSnapshotResolver(): typeof resolveReviewCommentSnapshot {
-    const reads: SnapshotReads = new Map();
-    return params => resolveSnapshot(params, reads);
+    const context = createSnapshotResolverContext();
+    return params => resolveSnapshot(params, context);
 }
 
 export async function resolveReviewCommentSnapshot(params: SnapshotParams): Promise<ReviewCommentSnapshotV1 | null> {
     return resolveSnapshot(params);
 }
 
-async function resolveSnapshot(params: SnapshotParams, reads?: SnapshotReads): Promise<ReviewCommentSnapshotV1 | null> {
+async function resolveSnapshot(params: SnapshotParams, context = createSnapshotResolverContext()): Promise<ReviewCommentSnapshotV1 | null> {
     const cwd = String(params.cwd ?? '').trim();
     const filePath = filePathForAnchor(params.anchor);
     if (!cwd || !filePath) return null;
@@ -269,7 +324,7 @@ async function resolveSnapshot(params: SnapshotParams, reads?: SnapshotReads): P
     const capturedAt = Math.max(0, Math.trunc((params.now ?? Date.now)()));
     if (params.comparison !== undefined) {
         return params.comparison ? resolveComparisonSnapshot({ comparison: params.comparison,
-            anchor: params.anchor, filePath, capturedAt, reads }) : null;
+            anchor: params.anchor, filePath, capturedAt, context }) : null;
     }
     let fileStat;
     try {
@@ -296,7 +351,7 @@ async function resolveSnapshot(params: SnapshotParams, reads?: SnapshotReads): P
     }
 
     if (!fileStat.isFile()) return null;
-    const buffer = await readOnce(reads, JSON.stringify(['file', realScopedPath]), () => readFile(realScopedPath).catch(() => null));
+    const buffer = await readOnce(context.reads, JSON.stringify(['file', realScopedPath]), () => readFile(realScopedPath).catch(() => null));
     if (!buffer) return null;
     if (isLikelyBinary(buffer)) {
         return {

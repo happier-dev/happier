@@ -308,7 +308,7 @@ describe('canonical review Run comments', () => {
       reviewedFingerprint: null, findings: [1, 2].map(line => ({ ...findings[0], id: `captured-${line}`,
         filePath: fixture.trackedPath, startLine: line })) });
     expect(result).toMatchObject({ status: 'materialized', commentIds: ['comment-captured-1', 'comment-captured-2'] });
-    expect(vi.mocked(readFile).mock.calls.filter(([path]) => String(path).includes('happier-review-blob-'))).toHaveLength(1);
+    expect(vi.mocked(readFile).mock.calls.filter(([path]) => String(path).includes('happier-review-blob-'))).toHaveLength(0);
     expect(vi.mocked(axios.post).mock.calls.map(([, body]) => (body as { snapshot: unknown }).snapshot))
       .toMatchObject([{ source: 'diffSide', selectedLines: ['captured first'] }, { source: 'diffSide', selectedLines: ['captured second'] }]);
   }));
@@ -559,10 +559,16 @@ describe('canonical review Run comments', () => {
       reviewRound: { reviewId: 'review-without-transport', roundOrdinal: 1 }, reviewRoundSettlement: 'execution',
     } })).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
   });
-  it('settles a retained clean Review before publication while its native conversation stays running', async () => {
+  it.each([
+    { status: 'succeeded', summary: undefined, unchanged: true },
+    { status: 'succeeded', summary: 'Updated terminal summary', unchanged: false },
+    { status: 'failed', summary: undefined, unchanged: false },
+    { status: 'cancelled', summary: undefined, unchanged: false },
+  ] as const)('settles a retained clean Review once on unchanged close, and settles a changed $status outcome ($summary)', async ({ status, summary, unchanged }) => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
     let writes = 0;
-    const records = createReviewRecordPortV1({ read: async () => row,
+    let reads = 0;
+    const records = createReviewRecordPortV1({ read: async () => { reads++; return row; },
       create: async input => { writes++; row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
       update: async input => { writes++; row = { ...input, revision: { headerVersion: 2, bodyVersion: 2 } }; return { ok: true, revision: row.revision }; },
     });
@@ -583,6 +589,14 @@ describe('canonical review Run comments', () => {
       } });
     expect(runs.get(initial.runId)?.status).toBe('running');
     expect(writes).toBe(2);
+    const beforeClose = reads;
+    const published = runs.get(initial.runId)!;
+    await finishExecutionRun({ runId: initial.runId, next: { status, finishedAtMs: 3, ...(summary ? { summary } : {}) },
+      toolResult: { output: published.latestToolResult }, structuredMeta: published.structuredMeta,
+      runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+      enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites, reviewComments: comments });
+    if (unchanged) expect(reads - beforeClose).toBe(0);
+    else expect(reads - beforeClose).toBeGreaterThan(0);
   });
   it.each(['succeeded', 'failed', 'cancelled'] as const)('settles a durable zero-finding Review on the real %s terminal path', async status => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;

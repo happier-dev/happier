@@ -80,7 +80,7 @@ import { executionRunPermissionIntentV1 as permissionMode } from '@happier-dev/p
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
-import { shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
+import { projectExecutionRunTranscriptIntentInput, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { assertExecutionRunStructuredAnalysisModelAllowed, usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
@@ -657,7 +657,7 @@ async function startAdmittedExecutionRunInWorkspace(
   if (args.params.intent === 'review' && args.params.sessionId === null
     && args.params.readNativeOfferedModel && !usesExecutionRunProviderModel(args.params)) {
     try {
-      admittedNativeReviewSupport = await readExecutionRunSelectedModelStructuredOutputSupport(args.params);
+      admittedNativeReviewSupport = await readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile });
     } catch (error) {
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
@@ -904,7 +904,7 @@ async function startAdmittedExecutionRunInWorkspace(
           ...startParams,
           ...(args.params.intent === 'review' ? {
             readSelectedModelStructuredOutputSupport: nativeReviewSupport === undefined
-              ? (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, signal })
+              ? (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, signal })
               : async () => nativeReviewSupport,
           } : {}),
           profileId: profileId ?? undefined,
@@ -1007,7 +1007,7 @@ async function startAdmittedExecutionRunInWorkspace(
             intent: args.params.intent,
             backendTarget: args.params.backendTarget,
             instructions: args.params.instructions ?? '',
-            ...(typeof args.params.intentInput !== 'undefined' ? { intentInput: args.params.intentInput } : {}),
+            ...(typeof args.params.intentInput !== 'undefined' ? { intentInput: projectExecutionRunTranscriptIntentInput(args.params.intentInput) } : {}),
             ...(args.params.display ? { display: args.params.display } : {}),
             ...(args.params.launchOrigin ? { launchOrigin: args.params.launchOrigin } : {}),
             ...(requestedConfiguration ? { requestedConfiguration } : {}),

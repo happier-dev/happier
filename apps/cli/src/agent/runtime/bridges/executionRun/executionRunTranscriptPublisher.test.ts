@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 
 import { prepareAcpTranscriptDispatch } from '@/api/session/outbound/transcriptDispatch';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
-import { createCommittedExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { createCommittedExecutionRunTranscriptPublisher, projectExecutionRunTranscriptIntentInput } from './executionRunTranscriptPublisher';
 import { ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 
 it('stores a captured comparison once when SCM result metadata repeats the result body', async () => {
@@ -68,4 +68,15 @@ it.each(['parent', 'child'] as const)('publishes admitted %s tool provenance thr
     { type: 'tool-call', input: { _happier: { v: 3, ...expectedSource } } },
     { type: 'tool-result', output: { _happier: { v: 3, ...expectedSource } } },
   ]);
+});
+
+
+it('keeps captured comparison evidence out of the Run call while preserving its selector', () => {
+  const intentInput = { comparisonId: 'captured', source: { kind: 'workingTree' },
+    comparison: { inventory: { files: [{ evidence: { unifiedDiff: 'large captured content' } }] } },
+    outputs: ['walkthrough'] };
+  const projected = projectExecutionRunTranscriptIntentInput(intentInput);
+  expect(projected).toEqual({ comparisonId: 'captured', source: intentInput.source, outputs: ['walkthrough'] });
+  expect(JSON.stringify(projected)).not.toContain('unifiedDiff');
+  expect(intentInput.comparison.inventory.files).toHaveLength(1);
 });

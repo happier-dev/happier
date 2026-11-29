@@ -505,11 +505,14 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 const currentness = new Map<string, Promise<void>>();
                 const assertPrincipalCurrent = async (principal: ReviewCommentPrincipalHeaderV1) => {
                     const intent = principal.currentIntent;
-                    if (!intent || intent.kind !== 'execution_run_host_action') {
+                    if (!intent) {
                         await params.assertPrincipalCurrent?.(principal);
                         return;
                     }
-                    const key = stringifyReviewCommentPrincipalCanonicalJsonV1([intent.pluginId, intent.sourceCustody]);
+                    const { effectBodySha256Base64Url: _effect, ...admittedIntent } = intent;
+                    const key = stringifyReviewCommentPrincipalCanonicalJsonV1(intent.kind === 'execution_run_host_action'
+                        ? [intent.kind, intent.pluginId, intent.sourceCustody]
+                        : [principal.actor, principal.workflowScope, admittedIntent]);
                     let pending = currentness.get(key);
                     if (!pending) {
                         pending = Promise.resolve().then(() => params.assertPrincipalCurrent?.(principal));

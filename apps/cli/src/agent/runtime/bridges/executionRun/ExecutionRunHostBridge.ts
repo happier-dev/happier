@@ -2700,15 +2700,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       } catch (error) {
         throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
       }
+      let reviewedFingerprint: Awaited<ReturnType<typeof readWorktreeChangeFingerprint>> | undefined;
       if (params.intent === 'review') {
-        const accountSettings = params.accountSettings ?? await this.resolveAccountSettings?.() ?? undefined;
-        const fingerprint = await readWorktreeChangeFingerprint(params.cwd ?? this.cwd);
         const intentInput = params.intentInput && typeof params.intentInput === 'object' && !Array.isArray(params.intentInput)
           ? params.intentInput as Readonly<Record<string, unknown>> : {};
-        params = {
-          ...params, ...(accountSettings ? { accountSettings } : {}),
-          intentInput: { ...intentInput, reviewedFingerprint: fingerprint.kind === 'available' ? fingerprint.fingerprint : null },
-        };
+        // Comparison selectors need the profile's captured source before deciding
+        // whether pending worktree bytes are relevant. Ordinary mutable starts
+        // can read preferences and their worktree concurrently.
+        const [accountSettings, fingerprint] = await Promise.all([
+          params.accountSettings ?? this.resolveAccountSettings?.(),
+          typeof intentInput.comparisonId === 'string' ? undefined : readWorktreeChangeFingerprint(params.cwd ?? this.cwd),
+        ]);
+        reviewedFingerprint = fingerprint;
+        params = { ...params, ...(accountSettings ? { accountSettings } : {}) };
       }
       let preparedParams = await prepareExecutionRunManagerStartParams(
         params,
@@ -2718,6 +2722,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ).catch((error: unknown) => {
         throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
       });
+      if (params.intent === 'review') {
+        const input = preparedParams.intentInput && typeof preparedParams.intentInput === 'object' && !Array.isArray(preparedParams.intentInput)
+          ? preparedParams.intentInput as Readonly<Record<string, unknown>> : {};
+        const source = input.source && typeof input.source === 'object' && !Array.isArray(input.source)
+          ? input.source as Readonly<Record<string, unknown>> : {};
+        const immutable = typeof input.comparisonId === 'string'
+          && (source.kind === 'commit' || source.kind === 'revisionRange' || source.kind === 'branch' || source.kind === 'pullRequest');
+        const fingerprint = immutable ? undefined : reviewedFingerprint ?? await readWorktreeChangeFingerprint(params.cwd ?? this.cwd);
+        preparedParams = { ...preparedParams, intentInput: { ...input,
+          reviewedFingerprint: fingerprint?.kind === 'available' ? fingerprint.fingerprint : null } };
+      }
       if (params.reviewNarration) {
         const input = preparedParams.intentInput && typeof preparedParams.intentInput === 'object' && !Array.isArray(preparedParams.intentInput)
           ? preparedParams.intentInput as Readonly<Record<string, unknown>> : {};

@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ActionExecutorContext, ReviewCommentCreateRequestV1 } from '@happier-dev/protocol';
+import type { ReviewCommentCreateRequestV1, ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol';
+import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -76,6 +77,15 @@ const currentPluginAuthority: ReviewCommentHostPluginAuthority = Object.freeze({
   },
 });
 
+function createdComment(input: ReviewCommentCreateRequestV1, id: string, replayed = false) {
+  return { ok: true as const, replayed, comment: ReviewCommentV1Schema.parse({
+    v: 1, id, accountId: 'account-1', projectId: input.projectId, workspaceId: input.workspaceId,
+    anchor: input.anchor, snapshot: input.snapshot, body: input.body,
+    bodyVersion: 1, edits: [], author: { kind: 'agent', agentId: 'claude', sessionId: 'session-1' },
+    state: 'open', flags: {}, dispositions: {}, threadId: id, transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1,
+  }) };
+}
+
 describe('createReviewCommentHostActionMaterializer', () => {
   it('reads a shared file once for independent proposals and retains their ordered snapshots', async () => {
     const cwd = await fixture();
@@ -85,10 +95,10 @@ describe('createReviewCommentHostActionMaterializer', () => {
       readCurrentPluginAuthority: async () => currentPluginAuthority,
       resolveWorkspace: async () => ({ projectId: 'project-1', workspaceId: 'workspace-1', serverId: 'server-1' }),
       requestCurrentIntent: async subject => ({ status: 'approved', fingerprint: subject.subjectFingerprint }),
-      executeHostAction: async (_actionId, input) => {
+      createBatch: async items => items.map(({ input }) => {
         snapshots.push(input.snapshot);
-        return { ok: true, result: { comment: { id: `comment-${snapshots.length}` }, replayed: false } };
-      },
+        return createdComment(input, `comment-${snapshots.length}`);
+      }),
     });
     vi.mocked(readFile).mockClear();
     expect(await materialize()).toMatchObject({ ok: true, result: { status: 'created', comments: [
@@ -133,7 +143,7 @@ describe('createReviewCommentHostActionMaterializer', () => {
     const cwd = await fixture();
     let current: ReviewCommentHostActionCandidate | null = candidate();
     let candidateReads = 0;
-    const dispatches: Array<Readonly<{ input: ReviewCommentCreateRequestV1; context: ActionExecutorContext }>> = [];
+    const dispatches: Array<Readonly<{ input: ReviewCommentCreateRequestV1; principal?: ReviewCommentPrincipalHeaderV1 }>> = [];
     const materialize = createReviewCommentHostActionMaterializer({
       cwd,
       isRunActive: () => true,
@@ -141,10 +151,10 @@ describe('createReviewCommentHostActionMaterializer', () => {
       readCurrentPluginAuthority: async () => currentPluginAuthority,
       resolveWorkspace: async () => ({ projectId: 'project-1', workspaceId: 'workspace-1', serverId: 'server-1' }),
       requestCurrentIntent: async (subject) => ({ status: 'approved', fingerprint: subject.subjectFingerprint }),
-      executeHostAction: async (_actionId, input, context) => {
-        dispatches.push({ input, context });
-        return { ok: true, result: { comment: { id: 'comment-1' }, replayed: dispatches.length > 1 } };
-      },
+      createBatch: async items => items.map(({ input, principal }) => {
+        dispatches.push({ input, principal });
+        return createdComment(input, 'comment-1', dispatches.length > 1);
+      }),
     });
 
     const first = await materialize();
@@ -165,11 +175,8 @@ describe('createReviewCommentHostActionMaterializer', () => {
     });
     expect(dispatches[0]?.input.clientMutationId).toMatch(/^review-run:[a-f0-9]{64}$/);
     expect(dispatches[1]?.input.clientMutationId).toBe(dispatches[0]?.input.clientMutationId);
-    expect(dispatches[0]?.context).toMatchObject({
-      surface: 'rpc', defaultSessionId: 'session-1', serverId: 'server-1', bypassApprovals: true,
-      reviewCommentPrincipal: { actor: { kind: 'agent', agentId: 'claude', sessionId: 'session-1' } },
-    });
-    expect(dispatches[0]?.context.reviewCommentPrincipal?.currentIntent).toEqual({
+    expect(dispatches[0]?.principal?.actor).toEqual({ kind: 'agent', agentId: 'claude', sessionId: 'session-1' });
+    expect(dispatches[0]?.principal?.currentIntent).toEqual({
       v: 1,
       kind: 'execution_run_host_action',
       actionId: 'reviews.comments.create',
@@ -211,9 +218,9 @@ describe('createReviewCommentHostActionMaterializer', () => {
         if (mode === 'denied') return { status: 'rejected', code: 'execution_run_host_action_current_intent_rejected' };
         return { status: 'approved', fingerprint: mode === 'fingerprint' ? 'different-fingerprint' : subject.subjectFingerprint };
       },
-      executeHostAction: async () => {
+      createBatch: async () => {
         dispatchCount += 1;
-        return { ok: true, result: {} };
+        return [];
       },
     });
 
@@ -244,10 +251,10 @@ describe('createReviewCommentHostActionMaterializer', () => {
         await writeFile(join(cwd, 'a.ts'), 'Changed after approval.\n', 'utf8');
         return { status: 'approved', fingerprint: subject.subjectFingerprint };
       },
-      executeHostAction: async (_actionId, input) => {
+      createBatch: async items => items.map(({ input }) => {
         dispatched.push(input);
-        return { ok: true, result: { comment: { id: 'comment-1' }, replayed: false } };
-      },
+        return createdComment(input, 'comment-1');
+      }),
     });
 
     await expect(materialize()).resolves.toMatchObject({ ok: true, result: { status: 'created', comments: [{ commentId: 'comment-1' }] } });
@@ -255,7 +262,7 @@ describe('createReviewCommentHostActionMaterializer', () => {
     expect(dispatched[0]).toMatchObject({ body: 'Use the canonical owner.', runId: 'run-1', snapshot: { selectedLines: ['two'] } });
   });
 
-  it.each(['returned', 'thrown'] as const)('retains a %s typed refusal while continuing later proposals', async (mode) => {
+  it.each(['returned', 'thrown'] as const)('retains a %s typed refusal from the batch transport', async (mode) => {
     const cwd = await fixture();
     const secret = 'synthetic-review-publish-secret';
     releaseSecrets.push(registerTranscriptSecret(secret));
@@ -271,13 +278,15 @@ describe('createReviewCommentHostActionMaterializer', () => {
       readCurrentPluginAuthority: async () => currentPluginAuthority,
       resolveWorkspace: async () => ({ projectId: 'project-1', workspaceId: 'workspace-1', serverId: 'server-1' }),
       requestCurrentIntent: async (subject) => ({ status: 'approved', fingerprint: subject.subjectFingerprint }),
-      executeHostAction: async (_actionId, input) => {
-        dispatchedMutationIds.push(input.clientMutationId);
-        if (input.findingId === 'finding-1') {
-          if (mode === 'thrown') throw createActionExecuteFailureError(failure);
-          return failure;
-        }
-        return { ok: true, result: { comment: { id: 'comment-2' }, replayed: false } };
+      createBatch: async items => {
+        if (mode === 'thrown') throw createActionExecuteFailureError(failure);
+        return items.map(({ input }) => {
+          dispatchedMutationIds.push(input.clientMutationId);
+          if (input.findingId === 'finding-1') {
+            return failure;
+          }
+          return createdComment(input, 'comment-2');
+        });
       },
     });
 
@@ -285,31 +294,33 @@ describe('createReviewCommentHostActionMaterializer', () => {
     await expect(materialize()).resolves.toMatchObject({
       ok: true,
       result: {
-        status: 'partial',
-        comments: [{ findingId: 'finding-2', commentId: 'comment-2', replayed: false }],
-        failures: [{ findingId: 'finding-1', ...diagnostic, error: `The reviewer cannot publish with ${TRANSCRIPT_SECRET_REDACTED}.` }],
+        status: mode === 'thrown' ? 'failed' : 'partial',
+        comments: mode === 'thrown' ? [] : [{ findingId: 'finding-2', commentId: 'comment-2', replayed: false }],
+        failures: (mode === 'thrown' ? ['finding-1', 'finding-2'] : ['finding-1'])
+          .map(findingId => ({ findingId, ...diagnostic, error: `The reviewer cannot publish with ${TRANSCRIPT_SECRET_REDACTED}.` })),
       },
     });
-    expect(dispatchedMutationIds).toHaveLength(2);
+    expect(dispatchedMutationIds).toHaveLength(mode === 'thrown' ? 0 : 2);
     expect(dispatchedMutationIds.every((id) => id.length <= 191)).toBe(true);
   });
 
-  it('stops remaining proposal effects when the approved run is cancelled after a partial prefix', async () => {
+  it('stops remaining proposal effects when the approved run is cancelled during per-item admission', async () => {
     const cwd = await fixture();
     let current: ReviewCommentHostActionCandidate | null = twoProposalCandidate();
     let dispatchCount = 0;
+    let activeReads = 0;
     const materialize = createReviewCommentHostActionMaterializer({
       cwd,
-      isRunActive: () => current !== null,
+      isRunActive: () => { activeReads += 1; return current !== null && activeReads === 1; },
       readCurrentCandidate: () => current,
       readCurrentPluginAuthority: async () => currentPluginAuthority,
       resolveWorkspace: async () => ({ projectId: 'project-1', workspaceId: 'workspace-1', serverId: 'server-1' }),
       requestCurrentIntent: async (subject) => ({ status: 'approved', fingerprint: subject.subjectFingerprint }),
-      executeHostAction: async (_actionId, input) => {
+      createBatch: async items => items.map(({ input }) => {
         dispatchCount += 1;
         current = null;
-        return { ok: true, result: { comment: { id: `comment-${input.findingId}` }, replayed: false } };
-      },
+        return createdComment(input, `comment-${input.findingId}`);
+      }),
     });
 
     await expect(materialize()).resolves.toEqual({
@@ -322,4 +333,39 @@ describe('createReviewCommentHostActionMaterializer', () => {
     });
     expect(dispatchCount).toBe(1);
   });
+});
+
+
+it.each([false, true])('batches admitted proposal effects with ordered partial results (cancel next: %s)', async cancelNext => {
+  const cwd = await fixture();
+  let activeReads = 0;
+  const batches: string[][] = [];
+  const materialize = createReviewCommentHostActionMaterializer({
+    cwd, readCurrentCandidate: twoProposalCandidate,
+    isRunActive: () => { activeReads += 1; return !cancelNext || activeReads === 1; },
+    readCurrentPluginAuthority: async () => currentPluginAuthority,
+    resolveWorkspace: async () => ({ projectId: 'project-1', workspaceId: 'workspace-1', serverId: 'server-1' }),
+    requestCurrentIntent: async subject => ({ status: 'approved', fingerprint: subject.subjectFingerprint }),
+    createBatch: async items => {
+      batches.push(items.map(item => item.input.findingId!));
+      expect(items[0]?.principal?.currentIntent).toMatchObject({ kind: 'execution_run_host_action', runId: 'run-1' });
+      return items.map((item, index) => index === 0
+        ? { ok: true as const, comment: ReviewCommentV1Schema.parse({
+            v: 1, id: 'comment-1', accountId: 'account-1', projectId: 'project-1', workspaceId: 'workspace-1',
+            anchor: item.input.anchor, snapshot: item.input.snapshot, body: item.input.body,
+            bodyVersion: 1, edits: [], author: { kind: 'agent', agentId: 'claude', sessionId: 'session-1' },
+            state: 'open', flags: {}, dispositions: {}, threadId: 'comment-1', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1,
+          }), replayed: true }
+        : { ok: false as const, errorCode: 'review_comment_conflict', error: 'Conflict', requestId: 'request-2',
+          effectAttempted: false, failureCause: { phase: 'review.comments.commit', errorCode: 'review_comment_conflict', httpStatus: 409 } });
+    },
+  });
+  expect(await materialize()).toMatchObject({ ok: true, result: { status: 'partial',
+    comments: [{ findingId: 'finding-1', commentId: 'comment-1', replayed: true }],
+    failures: [cancelNext ? { findingId: 'finding-2', errorCode: 'execution_run_host_action_stale' }
+      : { findingId: 'finding-2', errorCode: 'review_comment_conflict', requestId: 'request-2', effectAttempted: false,
+        failureCause: { phase: 'review.comments.commit', errorCode: 'review_comment_conflict', httpStatus: 409 } }],
+  } });
+  expect(activeReads).toBe(2);
+  expect(batches).toEqual([cancelNext ? ['finding-1'] : ['finding-1', 'finding-2']]);
 });

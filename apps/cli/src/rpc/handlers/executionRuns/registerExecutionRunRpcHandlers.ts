@@ -227,6 +227,9 @@ export function registerExecutionRunRpcHandlers(
   const requestCurrentIntent = ctx.actionApprovalDeps?.executionRunHostActionCurrentIntent;
   const materializeReviewHostAction = requestCurrentIntent
     ? async (readCurrentCandidate: Parameters<typeof createReviewCommentHostActionMaterializer>[0]['readCurrentCandidate'], isRunActive: () => boolean) => {
+      if (!reviewCommentAction?.createBatch) {
+        return { ok: false as const, errorCode: 'execution_run_host_action_unavailable', error: 'Review comment batch executor is unavailable' };
+      }
       const materialize = createReviewCommentHostActionMaterializer({
         cwd: ctx.cwd,
         readCurrentCandidate,
@@ -256,12 +259,7 @@ export function registerExecutionRunRpcHandlers(
             : null;
         },
         requestCurrentIntent,
-        executeHostAction: async (actionId, input, context) => {
-          if (!canonicalActionExecutor) {
-            return { ok: false, errorCode: 'execution_run_host_action_unavailable', error: 'Canonical action executor is unavailable' };
-          }
-          return await canonicalActionExecutor.execute(actionId, input, context);
-        },
+        createBatch: items => reviewCommentAction.createBatch!(items, { ...(ctx.serverId ? { serverId: ctx.serverId } : {}) }),
       });
       return await materialize();
     }
@@ -350,7 +348,6 @@ export function registerExecutionRunRpcHandlers(
       return await loadedActionExecutor.execute(actionId, input, context);
     },
   };
-  canonicalActionExecutor = actionExecutor;
 
   if (ctx.sessionId === null) rpc.registerHandler(SESSION_RPC_METHODS.SESSION_DELETE,
     async (request: unknown, rpcContext) => {

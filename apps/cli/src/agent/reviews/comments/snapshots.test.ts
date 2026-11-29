@@ -1,42 +1,125 @@
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import * as childProcess from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildReviewCommentTextSnapshotHashes } from '@happier-dev/protocol';
 
-import { resolveReviewCommentSnapshot } from './snapshots';
+import { createReviewCommentSnapshotResolver, resolveReviewCommentSnapshot } from './snapshots';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 
-// Filesystem disposal is an OS boundary; comparison capture and snapshot reading stay real.
+// Observe real OS process/filesystem work; Git capture and snapshot logic stay real.
+vi.mock('node:child_process', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:child_process')>();
+    return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...actual, rm: vi.fn(actual.rm) };
+    return { ...actual, mkdtemp: vi.fn(actual.mkdtemp), rm: vi.fn(actual.rm) };
 });
 
 describe('resolveReviewCommentSnapshot', () => {
-    it('retains captured evidence when temporary blob disposal fails', async () => runWithScmAccountScope('snapshot-cleanup', async () => {
-        const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-snapshot-cleanup-' });
-        const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-        const leaked: string[] = [];
+    it('reads requested distinct immutable blobs in one Git process without temporary files', async () => runWithScmAccountScope('snapshot-batch', async () => {
+        const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-snapshot-batch-' });
+        const actualProcess = await vi.importActual<typeof import('node:child_process')>('node:child_process');
         try {
             await writeFile(join(fixture.rootPath, fixture.trackedPath), 'captured finding evidence\n');
+            // Cross pipe chunk boundaries, with NUL, newlines and invalid UTF-8 in the payload.
+            const binary = Buffer.concat([Buffer.from([0, 10, 255, 195, 40, 10]), Buffer.alloc(128 * 1024, 0x61)]);
+            await writeFile(join(fixture.rootPath, 'binary.dat'), binary);
+            await writeFile(join(fixture.rootPath, 'invalid.txt'), Buffer.from([195, 40]));
+            await writeFile(join(fixture.rootPath, 'empty.txt'), '');
             const { comparison } = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree', area: 'both' } });
-            const anchor = { kind: 'line' as const, filePath: fixture.trackedPath, line: 1 };
-            const control = await resolveReviewCommentSnapshot({ cwd: fixture.rootPath, anchor, comparison });
-            expect(control).toMatchObject({ kind: 'text', source: 'diffSide' });
-            vi.mocked(rm).mockImplementationOnce(async (path) => {
-                leaked.push(String(path));
-                throw Object.assign(new Error('Temporary directory is busy'), { code: 'EBUSY' });
+            if (!comparison) throw new Error('Comparison capture failed');
+            const tracked = comparison.inventory.files.find(file => file.path === fixture.trackedPath)!;
+            const captured = { ...comparison, inventory: { ...comparison.inventory, files: [
+                ...comparison.inventory.files,
+                { ...tracked, path: 'missing.txt', afterBlobId: 'f'.repeat(40), occurrences: [] },
+                { ...tracked, path: 'not-a-blob.txt', afterBlobId: fixture.headCommit, occurrences: [] },
+                { ...tracked, path: 'renamed.txt', previousPath: 'old.txt', occurrences: [] },
+            ] } };
+            // Prove the source is immutable, rather than re-reading the current path.
+            await writeFile(join(fixture.rootPath, fixture.trackedPath), 'changed after capture\n');
+            const resolveSnapshot = createReviewCommentSnapshotResolver();
+            vi.mocked(childProcess.spawn).mockClear();
+            const requested: Buffer[] = [];
+            vi.mocked(childProcess.spawn).mockImplementation((command, args, options) => {
+                const child = actualProcess.spawn(command, args, options);
+                if (args?.includes('cat-file') && child.stdin) {
+                    const stdin = new PassThrough();
+                    stdin.on('data', (chunk: Buffer) => requested.push(Buffer.from(chunk)));
+                    stdin.pipe(child.stdin);
+                    Object.defineProperty(child, 'stdin', { value: stdin });
+                }
+                return child;
             });
-            await expect(resolveReviewCommentSnapshot({ cwd: fixture.rootPath, anchor, comparison }))
-                .resolves.toMatchObject({ kind: 'text', source: 'diffSide', selectedLines: control?.kind === 'text' ? control.selectedLines : [] });
+            vi.mocked(mkdtemp).mockClear();
+            vi.mocked(rm).mockClear();
+            const snapshots = await Promise.all([
+                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'line', filePath: fixture.trackedPath, line: 1 } }),
+                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'file', filePath: 'missing.txt' } }),
+                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'binary', filePath: 'binary.dat' } }),
+                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'line', filePath: 'binary.dat', line: 1 } }),
+                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'file', filePath: 'invalid.txt' } }),
+                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'file', filePath: 'not-a-blob.txt' } }),
+                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'file', filePath: 'empty.txt' } }),
+                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'line', filePath: 'old.txt', side: 'after', line: 1 } }),
+            ]);
+            expect(snapshots[0]).toMatchObject({ kind: 'text', source: 'diffSide', selectedLines: ['captured finding evidence'] });
+            expect(snapshots[1]).toBeNull();
+            expect(snapshots[2]).toMatchObject({ kind: 'binary', source: 'diffSide', sizeBytes: binary.length,
+                sha256: createHash('sha256').update(binary).digest('hex') });
+            expect(snapshots[3]).toBeNull();
+            expect(snapshots[4]).toBeNull();
+            expect(snapshots[5]).toBeNull();
+            expect(snapshots[6]).toMatchObject({ kind: 'text', selectedLines: [], fileLength: 0 });
+            expect(snapshots[7]).toMatchObject({ kind: 'text', selectedLines: ['captured finding evidence'] });
+            await expect(resolveSnapshot({ cwd: fixture.rootPath, comparison: captured,
+                anchor: { kind: 'line', filePath: fixture.trackedPath, line: 1 } })).resolves.toMatchObject({ selectedLines: ['captured finding evidence'] });
+            const gitReads = vi.mocked(childProcess.spawn).mock.calls.filter(([, args]) => args?.includes('cat-file'));
+            expect(gitReads.map(([, args]) => args?.slice(args.indexOf('cat-file')))).toEqual([['cat-file', '--batch']]);
+            const ids = Buffer.concat(requested).toString('utf8').trim().split('\n');
+            const expectedIds = [fixture.trackedPath, 'binary.dat', 'invalid.txt', 'empty.txt'].map(path =>
+                comparison.inventory.files.find(file => file.path === path)!.afterBlobId);
+            expect(ids).toHaveLength(expectedIds.length + 2);
+            expect(new Set(ids)).toEqual(new Set([...expectedIds, 'f'.repeat(40), fixture.headCommit]));
+            expect(mkdtemp).not.toHaveBeenCalled();
+            expect(rm).not.toHaveBeenCalled();
         } finally {
-            vi.mocked(rm).mockReset().mockImplementation(actual.rm);
-            await Promise.all([...leaked, fixture.rootPath].map(path => actual.rm(path, { recursive: true, force: true })));
+            vi.mocked(childProcess.spawn).mockImplementation(actualProcess.spawn);
+            await rm(fixture.rootPath, { recursive: true, force: true });
+        }
+    }));
+
+    it('indexes current and previous paths once and refuses ambiguous inventory entries', async () => runWithScmAccountScope('snapshot-index', async () => {
+        const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-snapshot-index-' });
+        try {
+            await writeFile(join(fixture.rootPath, fixture.trackedPath), 'indexed evidence\n');
+            const { comparison } = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree', area: 'both' } });
+            if (!comparison) throw new Error('Comparison capture failed');
+            const tracked = comparison.inventory.files.find(file => file.path === fixture.trackedPath)!;
+            let pathReads = 0;
+            const files = Array.from({ length: 128 }, (_, index) => ({ ...tracked,
+                get path() { pathReads++; return `file-${index}.txt`; }, previousPath: `old-${index}.txt`, occurrences: [] }));
+            const captured = { ...comparison, inventory: { ...comparison.inventory, files: [
+                ...files, { ...tracked, path: 'ambiguous.txt', occurrences: [] },
+                { ...tracked, path: 'other.txt', previousPath: 'ambiguous.txt', occurrences: [] },
+            ] } };
+            const resolveSnapshot = createReviewCommentSnapshotResolver();
+            const snapshots = await Promise.all(files.map((_, index) => resolveSnapshot({ cwd: fixture.rootPath, comparison: captured,
+                anchor: { kind: 'line', filePath: index % 2 ? `old-${index}.txt` : `file-${index}.txt`, side: 'after', line: 1 } })));
+            expect(snapshots.every(snapshot => snapshot?.kind === 'text' && snapshot.selectedLines[0] === 'indexed evidence')).toBe(true);
+            await expect(resolveSnapshot({ cwd: fixture.rootPath, comparison: captured,
+                anchor: { kind: 'file', filePath: 'ambiguous.txt' } })).resolves.toBeNull();
+            expect(pathReads).toBe(files.length);
+        } finally {
+            await rm(fixture.rootPath, { recursive: true, force: true });
         }
     }));
 

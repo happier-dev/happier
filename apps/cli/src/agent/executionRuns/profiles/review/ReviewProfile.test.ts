@@ -13,7 +13,7 @@ import { ReviewProfile } from './ReviewProfile';
 import { prepareReviewWalkthroughTurn } from './reviewWalkthroughTurn';
 import { scmDiffSummaryResultStore } from '../../tasks/scmDiffSummary/results/resultStore';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
-import { captureScmComparison, deleteCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { captureScmComparison, deleteCapturedScmComparison, hostScmComparisonShelf, runWithScmComparisonShelf } from '@/scm/comparisons/captureScmComparison';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createGitBackend } from '../../../../../../../packages/plugins/scm-git/src/backend';
@@ -749,3 +749,27 @@ describe('ReviewProfile', () => {
     });
   });
 });
+
+
+it('prepares a review walkthrough with one captured-comparison storage read', async () => runWithScmAccountScope('review-prepare-cost', async () => {
+  const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-prepare-cost-' });
+  let comparisonId: string | undefined;
+  try {
+    const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' } });
+    comparisonId = captured.comparison.id;
+    let reads = 0;
+    const patch = await runWithScmComparisonShelf({ ...hostScmComparisonShelf,
+      withStored: async (scope, consume) => { reads += 1; return await hostScmComparisonShelf.withStored(scope, consume); },
+    }, () => ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath, request: {
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review',
+      permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+      intentInput: { comparisonId, outputs: ['walkthrough'] },
+    } }));
+    expect(patch?.intentInput).toMatchObject({ comparisonId, comparison: captured.comparison,
+      outputs: ['walkthrough'], resultId: expect.any(String) });
+    expect(reads).toBe(1);
+  } finally {
+    if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
+    await rm(fixture.rootPath, { recursive: true, force: true });
+  }
+}));
