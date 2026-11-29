@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -22,13 +22,15 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { openProject } from '@/workspaces/activation/openProject';
+import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import {
   acquireWorkspaceSyncTestScmRuntime,
   createStartedProductionDaemonWorkspaceSyncRuntime as createProductionDaemonWorkspaceSyncRuntime,
   createWorkspaceSyncNativeProcessTestBoundary,
 } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 
-async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 'empty' = 'git') {
+async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 'empty' = 'git',
+  nativeCommands?: Parameters<typeof createWorkspaceSyncNativeProcessTestBoundary>[0]) {
   const directory = await mkdtemp(join(tmpdir(), 'managed-session-seed-'));
   const sourceRootPath = join(directory, 'host-source');
   const targetRootPath = join(directory, 'guest', 'workspace');
@@ -65,7 +67,7 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
   });
   const post = vi.spyOn(axios, 'post').mockImplementation(http);
 
-  const boundary = createWorkspaceSyncNativeProcessTestBoundary();
+  const boundary = createWorkspaceSyncNativeProcessTestBoundary(nativeCommands);
   const channels: Duplex[] = [];
   const workers: Promise<void>[] = [];
   const capturedNetworks: Parameters<typeof startPrivateProjectSyncChannel>[0]['network'][] = [];
@@ -276,6 +278,51 @@ describe('same-Machine managed Session project files with a locally staged Sync 
 });
 
 describe('same-Machine managed Session project files through reviewed session.spawn_new projects.open child (PF10)', () => {
+  it('copies an empty local source to a fresh managed target when all files are selected', async () => {
+    const f = await setupManagedSessionFixture('srv_p03_copy_once_empty', 'empty');
+    const requestId = 'spawn-copy-once-empty';
+    const policy = { ...createDefaultWorkspaceContentPolicyV1(), selection: 'all_files' as const };
+    const seeded = await runWithServerHttpBaseUrl(f.serverUrl, () => f.runtime.prepareManagedProjectFilesSeed({
+      sourceRootPath: f.sourceRootPath,
+      targetRootPath: f.targetRootPath,
+      targetManaged: { managedId: 'sandbox', controller: { machineId: 'host', installationId: 'installation' } },
+      requesterAccountId: 'owner',
+      credentials: f.credentials,
+      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+      actionContext: { actionRequestId: requestId },
+      openProject: f.openThroughProjectOpen(f.buildSessionSpawnContext(requestId)),
+    }));
+
+    expect(seeded.targetWorkspace).toMatchObject({ kind: 'managed', rootPath: f.targetRootPath });
+    expect(await readdir(f.targetRootPath)).toEqual([]);
+  });
+
+  it('preserves the native Git-selection refusal for a managed copy-once from a non-Git folder', async () => {
+    const f = await setupManagedSessionFixture('srv_p03_copy_once_empty_git', 'empty', {
+      onCommand: async command => {
+        if (command.t === 'resume') {
+          throw new BrokerProtocolError('git_selection_unavailable', 'Native Git worktree selection is unavailable');
+        }
+      },
+    });
+    const requestId = 'spawn-copy-once-empty-git';
+    const context = f.buildSessionSpawnContext(requestId);
+    await expect(runWithServerHttpBaseUrl(f.serverUrl, () => f.runtime.prepareManagedProjectFilesSeed({
+      sourceRootPath: f.sourceRootPath,
+      targetRootPath: f.targetRootPath,
+      targetManaged: { managedId: 'sandbox', controller: { machineId: 'host', installationId: 'installation' } },
+      requesterAccountId: 'owner',
+      credentials: f.credentials,
+      actionContext: { actionRequestId: requestId },
+      openProject: f.openThroughProjectOpen(context),
+    }))).rejects.toMatchObject({
+      code: 'git_selection_unavailable',
+      effectAttempted: true,
+      failureCause: { phase: 'workspace_sync.copy_once.finalize', errorCode: 'git_selection_unavailable' },
+    });
+    await expect(readdir(f.targetRootPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it.each([
     { label: 'contentOnly policy', contentOnly: true as const },
     { label: 'default Fresh Devcontainer policy', contentOnly: false as const },
@@ -379,14 +426,14 @@ describe('same-Machine managed Session project files through reviewed session.sp
     expect(f.remoteSourceCalls).toHaveBeenCalledTimes(1);
   });
 
-  it('classifies post-effect local copy_once failures as outcomeUnknown without withdrawing the published target', async () => {
-    const f = await setupManagedSessionFixture('srv_pf10_post_effect');
+  it('settles a lost native copy receipt with its phase and preserves the published target', async () => {
+    const f = await setupManagedSessionFixture('srv_pf10_post_effect', 'git', {
+      onCommand: async command => {
+        if (command.t === 'flush') throw new BrokerProtocolError('indeterminate', 'Native flush receipt was lost');
+      },
+    });
     const requestId = 'spawn-post-effect-req-1';
     const ctx = f.buildSessionSpawnContext(requestId);
-    const observedResults: Awaited<ReturnType<typeof openProject>>[] = [];
-    const commitSpy = vi.spyOn(f.runtime.handoffAdapter, 'commit').mockRejectedValueOnce(new Error('commit interrupted'));
-    onTestFinished(() => { commitSpy.mockRestore(); });
-
     await expect(runWithServerHttpBaseUrl(f.serverUrl, () => f.runtime.prepareManagedProjectFilesSeed({
       sourceRootPath: f.sourceRootPath,
       targetRootPath: f.targetRootPath,
@@ -395,13 +442,18 @@ describe('same-Machine managed Session project files through reviewed session.sp
       credentials: f.credentials,
       actionContext: { actionRequestId: requestId },
       openProject: async req => {
-        const result = await f.openThroughProjectOpenRaw(ctx)(req);
-        observedResults.push(result);
-        return result;
+        try {
+          return await f.openThroughProjectOpen(ctx)(req);
+        } finally {
+          // Retire the injected native operation while its test transport is open.
+          await f.runtime.handoffAdapter.abort({ operationId: requestId });
+        }
       },
-    }))).rejects.toMatchObject({ code: 'indeterminate' });
-
-    expect(observedResults).toEqual([{ kind: 'outcomeUnknown' }]);
+    }))).rejects.toMatchObject({
+      code: 'workspace_copy_finalize_unconfirmed',
+      effectAttempted: true,
+      failureCause: { phase: 'workspace_sync.copy_once.finalize', errorCode: 'workspace_copy_finalize_unconfirmed' },
+    });
     const after = await runWithServerHttpBaseUrl(f.serverUrl, () => readProjectAccountRows({
       credentials: f.credentials,
       serverId: f.serverId,

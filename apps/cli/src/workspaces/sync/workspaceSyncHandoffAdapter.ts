@@ -107,7 +107,7 @@ export type PrepareWorkspaceSyncHandoffInput = Readonly<{
   sourceRootPath: string;
   targetRootPath: string;
   signal?: AbortSignal;
-  onEffectsIssued?: () => void;
+  onEffectsIssued?: (phase: 'prepare' | 'finalize' | 'commit') => void;
   callWorkspaceSourcePhase?: (descriptor: Readonly<{
     machineId: string;
     physicalEndpoint?: MachineInstallationPublicIdentityV1;
@@ -209,8 +209,9 @@ export async function materializeWorkspaceSyncForOpen(adapter: WorkspaceSyncHand
   const prepared = await adapter.prepare(request, authority, context).catch((error: unknown) => {
     throw copyPreparationRefusal(request, error) ?? error;
   });
-  request.onEffectsIssued?.();
+  request.onEffectsIssued?.('finalize');
   await adapter.finalize({ operationId: request.operationId, prepared, signal: request.signal });
+  request.onEffectsIssued?.('commit');
   await adapter.commit({ operationId: request.operationId, prepared, signal: request.signal });
   return {
     ...(prepared.copyOnceBaseline ? { copyOnceBaseline: prepared.copyOnceBaseline } : {}),
@@ -426,7 +427,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
             machineId: input.sourceMachineId, input: sourcePhaseInput(admittedInput),
             ...(execution?.sourcePhysicalEndpoint ? { physicalEndpoint: execution.sourcePhysicalEndpoint } : {}),
           };
-          input.onEffectsIssued?.();
+          input.onEffectsIssued?.('prepare');
           const result = await callSourcePhase({ admittedInput, remoteSource }, { v: 1, phase: 'prepare', input: remoteSource.input }, input.signal);
           if (result.phase !== 'prepared' || result.prepared.operationId !== input.operationId
             || !isDeepStrictEqual(result.prepared.action, input.action)) {
@@ -442,7 +443,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
           if (!relationshipOwner) throw adapterError('workspace_sync_unavailable', 'Workspace relationship owner is unavailable');
           const accountServerId = input.accountServerId?.trim();
           if (!accountServerId) throw adapterError('workspace_ref_not_ready', 'Workspace relationship Account Home is unavailable');
-          input.onEffectsIssued?.();
+          input.onEffectsIssued?.('prepare');
           const relationshipTransaction = await relationshipOwner.prepareCreate({
             operationId: input.operationId, serverId: accountServerId,
             sourceMachineId: input.sourceMachineId, sourceRootPath: input.sourceRootPath,
@@ -484,7 +485,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         if (input.action.kind === 'copy_once' && (!input.sourceWorkspaceRefId || !input.targetWorkspaceRefId)) {
           const accountServerId = input.accountServerId?.trim();
           if (!relationshipOwner || !accountServerId) throw adapterError('workspace_ref_not_ready', 'Workspace copy Account Home is unavailable');
-          input.onEffectsIssued?.();
+          input.onEffectsIssued?.('prepare');
           const endpoints = await relationshipOwner.materializeEndpoints({
             serverId: accountServerId, sourceMachineId: input.sourceMachineId, sourceRootPath: input.sourceRootPath,
             ...(input.managedCopySource ? { sourceAddress: workspaceAddressFromRefV2(input.managedCopySource), purpose: 'project_files' as const } : {}),
@@ -500,7 +501,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         const sameWorkspace = (input.action.kind === 'linked_workspace' || input.action.kind === 'copy_once') && sameExecutionWorkspace(input);
         let fence: PreparedOperation['fence'];
         if (input.action.kind !== 'none' && !sameWorkspace) {
-          input.onEffectsIssued?.();
+          input.onEffectsIssued?.('prepare');
           try {
             fence = await deps.bootstrap(effectiveInput, admittedInput, authority, context, execution?.targetPreflight);
           } catch (error) {

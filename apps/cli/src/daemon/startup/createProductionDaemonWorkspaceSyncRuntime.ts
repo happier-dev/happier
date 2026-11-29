@@ -1,4 +1,4 @@
-import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkspaceSyncRuntimeErrorCode } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { assertWorkspaceSyncSeedExportSucceeded, prepareSignedWorkspaceSyncSeed, type CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
@@ -3222,10 +3222,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     let result: Awaited<ReturnType<NonNullable<typeof input.callWorkspaceProjectSource>>>;
     if (source.machineId === input.localMachineId && context.sessionProjectOpenRows) {
       if (!runtime) return { kind: 'refused', code: 'workspace_sync_unavailable' };
-      let effectsIssued = false;
+      let effectPhase: 'prepare' | 'finalize' | 'commit' | undefined;
+      const copyOperationId = action.kind === 'copy_once' ? retained.input.operationId : operationId;
       try {
         const copyFacts = await materializeWorkspaceSyncForOpen(runtime.handoffAdapter, {
-          operationId: action.kind === 'copy_once' ? retained.input.operationId : operationId,
+          operationId: copyOperationId,
           accountServerId: semanticServerId,
           action,
           sourceMachineId: source.machineId,
@@ -3236,10 +3237,28 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           targetRootPath: materialization.targetPath,
           targetWorkspaceRefId: target.workspace.id,
           signal: context.signal,
-          onEffectsIssued: () => { effectsIssued = true; },
+          onEffectsIssued: phase => { effectPhase = phase; },
         }, context);
         result = { kind: 'materialized', ...copyFacts };
       } catch (error) {
+        const effectsIssued = effectPhase !== undefined;
+        if (action.kind === 'copy_once') {
+          const phase = effectPhase ?? 'prepare';
+          const actionPhase = `workspace_sync.copy_once.${phase}`;
+          const cause = projectActionFailureCauseV1(error, actionPhase, { allowUnknownErrorCode: true });
+          const sourceCode = cause.errorCode;
+          const code = context.signal.aborted ? 'cancelled'
+            : sourceCode && sourceCode !== 'indeterminate' && !isActionOutcomeUnknownErrorCodeV1(sourceCode) ? sourceCode
+            : `workspace_copy_${phase}_unconfirmed`;
+          if (phase === 'finalize' && sourceCode === 'git_selection_unavailable') {
+            // The native engine refused worktree selection. Release its staging
+            // while the reviewed target transport is still held by this child.
+            try { await runtime.handoffAdapter.abort({ operationId: copyOperationId }); }
+            catch (cleanupError) { factories.warn('Failed to release refused managed Project copy', projectActionFailureCauseV1(cleanupError)); }
+          }
+          return { kind: 'refused', code, effectAttempted: effectsIssued, failureCause: code === sourceCode ? cause
+            : { phase: actionPhase, errorClass: cause.errorClass, errorCode: code, httpStatus: cause.httpStatus } };
+        }
         if (error instanceof WorkspaceSyncPreparationRefusal && !context.signal.aborted) {
           const cause = error.cause && typeof error.cause === 'object' && 'failureCause' in error.cause
             ? ActionFailureCauseV1Schema.safeParse(error.cause.failureCause) : null;
