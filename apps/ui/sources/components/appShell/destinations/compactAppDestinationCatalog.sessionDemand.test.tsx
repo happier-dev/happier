@@ -11,6 +11,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 import { resolveCompactAppDestinations, resolveDestinationRefFromHref, useDestinationInstanceTitles } from './compactAppDestinationCatalog';
+import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '../workspace/WorkspaceNavigationContext';
+import { createWorkspaceState, reduceWorkspaceState } from '../workspace/workspaceState';
 
 const scope = { serverId: 'home-a', accountId: 'account-a' };
 const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
@@ -40,5 +42,29 @@ describe('Session tab titles', () => {
         expect(isSessionListRowVisible('undecided', scope.serverId)).toBe(true);
         await hook.unmount();
         expect(isSessionListRowVisible('undecided', scope.serverId)).toBe(false);
+    });
+
+    it('leave the focused Session page to acquire its own Session, so a deep link reads it once', async () => {
+        storage.getState().activateProfileScope(scope);
+        let state = createWorkspaceState({ id: 'focused', target: { kind: 'session', params: { id: 'focused', serverId: 'home-a' } }, pinned: false, preview: false });
+        const groupId = state.focusedGroupId;
+        state = reduceWorkspaceState(state, { type: 'openTab', groupId,
+            tab: { id: 'restored', target: { kind: 'session', params: { id: 'restored', serverId: 'home-a' } }, pinned: false, preview: false } });
+        state = reduceWorkspaceState(state, { type: 'activateTab', groupId, tabId: 'focused' });
+        const value = {
+            active: true, state, canGoBack: false, canGoForward: false,
+            openHref: () => false, activateTab: () => {}, closeTab: () => {}, closeTabs: () => {},
+            dispatch: () => {}, navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+        } satisfies WorkspaceNavigationContextValue;
+        const entries = ['focused', 'restored'].map(key => ({ key, ref: state.tabs[key].target }));
+
+        const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries), {
+            wrapper: ({ children }) => <WorkspaceNavigationProvider value={value}>{children}</WorkspaceNavigationProvider>,
+        });
+
+        expect(state.groups[groupId].activeTabId).toBe('focused');
+        expect(hydrateSessionListRows.mock.calls.flatMap(([addresses]) => addresses.map(address => address.sessionId))).toEqual(['restored']);
+        await hook.unmount();
     });
 });

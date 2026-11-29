@@ -52,7 +52,7 @@ import {
 } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import type { RightSidebarPluginTabDefinition } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
@@ -75,7 +75,7 @@ import { resolveSettingsRouteTitleKey } from '@/components/settings/navigation/s
 import { readSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { readDiscussionTitle, useDiscussionTitleProjections } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { matchWorkspaceDestinationRoute, registeredWorkspaceRoutes, workspacePluginAppPageRouteKey, workspaceRouteHref } from '@/components/appShell/workspace/workspaceRoutes';
-import { useWorkspaceDestinationTitles, type WorkspaceDestinationTitle } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useWorkspaceDestinationTitles, useWorkspaceFocusedRouteSelector, type WorkspaceDestinationTitle, type WorkspaceFocusedRoute } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { presentWorkflowRunTitle, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { getProfileCatalogSnapshot, subscribeProfileCatalogSnapshots } from '@/sync/store/settings/profileCatalogSnapshot';
@@ -1594,6 +1594,11 @@ export function useDestinationInstanceTitles(
     return React.useSyncExternalStore(source.subscribe, source.read, source.read);
 }
 
+function selectFocusedSessionPage(route: WorkspaceFocusedRoute | null): Readonly<{ sessionId: string; serverId: string | null }> | null {
+    return route?.target.kind === 'session' && route.target.params.id
+        ? { sessionId: route.target.params.id, serverId: route.target.params.serverId ?? null } : null;
+}
+
 /** Strips subscribe in the tab leaf; grouped content demand stays at this owner. */
 export function useDestinationInstanceTitleSources(
     catalog: readonly CompactAppDestination[],
@@ -1657,11 +1662,20 @@ export function useDestinationInstanceTitleSources(
         sessionId: entry.ref.params.id!, serverId: entry.ref.params.serverId ?? null,
     })), [sessionEntries]);
     // A restored tab's page is not mounted, so its Session is named from content nobody has demanded yet.
-    const activeServerId = useActiveServerSnapshot(addresses.some(address => !address.serverId)).serverId;
-    const demandedSessions = React.useMemo(() => addresses.flatMap(address => {
-        const demanded = normalizeSessionAddress(address.serverId ?? activeServerId, address.sessionId);
-        return demanded ? [demanded] : [];
-    }), [addresses, activeServerId]);
+    // The focused Session page is mounted: its route owner acquires that Session, so demanding it here
+    // would read it a second time (on a cold deep link, before the route's own read).
+    const focusedSessionPage = useWorkspaceFocusedRouteSelector(selectFocusedSessionPage);
+    const activeServerId = useActiveServerSnapshot(addresses.some(address => !address.serverId)
+        || (focusedSessionPage !== null && !focusedSessionPage.serverId)).serverId;
+    const demandedSessions = React.useMemo(() => {
+        const focused = focusedSessionPage
+            ? normalizeSessionAddress(focusedSessionPage.serverId ?? activeServerId, focusedSessionPage.sessionId) : null;
+        const focusedKey = focused ? sessionAddressKey(focused) : null;
+        return addresses.flatMap(address => {
+            const demanded = normalizeSessionAddress(address.serverId ?? activeServerId, address.sessionId);
+            return demanded && sessionAddressKey(demanded) !== focusedKey ? [demanded] : [];
+        });
+    }, [addresses, activeServerId, focusedSessionPage]);
     useSessionContentDemand(demandedSessions, { tag: 'workspace.hydrateSessionTabs', hydrate: 'unsettled', contentDemand: 'list-display' });
     const discussionEntries = React.useMemo(() => entries.flatMap(entry => {
         if (entry.ref.kind === DISCUSSIONS_DESTINATION_ID && entry.ref.params.discussionId) {
