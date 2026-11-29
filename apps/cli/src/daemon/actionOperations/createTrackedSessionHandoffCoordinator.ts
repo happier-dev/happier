@@ -37,7 +37,7 @@ import type { ActionOperationOwnerUpdate } from './actionOperationTypes';
 import { coordinateTrackedSessionHandoff } from './sessionHandoffCoordinator';
 import { resolveSessionHandoffWorkspaceContext } from './sessionHandoffWorkspaceContext';
 import { buildTrackedSessionHandoffMachineCall } from './trackedSessionHandoffMachineCall';
-import { admitSessionHandoffExistingState, createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
+import { createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import type { WorkspaceSyncHandoffAdapter, PrepareWorkspaceSyncHandoffInput } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 
 type SourceContext =
@@ -415,7 +415,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       }
     }
 
-    // Existing-state admission already reads both capabilities. For transfer, give
+    // Source Start admits existing state. For transfer, give
     // the receiving daemon the same chance to refuse before workspace or source effects.
     if (stateTransfer !== 'existing' && source.sourceMachineId !== targetMachineId) {
       const preflightPath = targetSessionPath ?? source.sourceRootPath;
@@ -599,9 +599,6 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       } : {}),
       start: async () => await hostInput.start(privateStartInput),
       resolveSource: async () => source,
-      checkExistingTarget: async (request, signal) => await admitSessionHandoffExistingState({
-        credentials, request, context: hostInput.context, rpc: preflightMachineRpc, signal,
-      }) ?? { ok: true },
       prepareTarget: async (request, signal) => await rpc(
         targetMachineId,
         RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,

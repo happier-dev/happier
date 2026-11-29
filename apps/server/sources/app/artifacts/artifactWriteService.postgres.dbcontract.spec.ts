@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, encodePlainMachineStoredContent } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
+import tweetnacl from "tweetnacl";
 
-import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
+import { createDbMaintenanceClient, db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
+import { initFilesLocalFromEnv, loadFiles } from "@/storage/blob/files";
+import type { DriverStatement } from "@/storage/prismaDriverAdapters";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import type { Tx } from "@/storage/inTx";
 import { updateArtifactHttpMutation } from "./artifactMutationHttpResponse";
@@ -439,6 +443,71 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         } finally {
             releaseWriter();
             await Promise.allSettled([writer, ...(content ? [content] : [])]);
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("charges a fresh binary Artifact to the paid Team without selecting its absent child rows", async () => {
+        const header = Uint8Array.of(2, 0, 3);
+        const body = Uint8Array.of(2, 0, 4);
+        const blobBytes = Uint8Array.of(1, 2, 3);
+        const documentBytes = header.byteLength + body.byteLength + blobBytes.byteLength;
+        vi.stubEnv("HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES", String(documentBytes));
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({
+            v: 1, graceDays: 90,
+            plans: [{ id: 'plus', name: 'Plus', prices: [], limits: {
+                sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: 90,
+                pinnedSessions: null, artifactStorageBytes: documentBytes,
+            } }],
+            teams: { freeSeats: 0, limitsFromPlanId: 'plus', seatPrices: [] },
+            supporter: null,
+        }));
+        const originalTransaction = db.$transaction;
+        const statements: DriverStatement[] = [];
+        const client = await createDbMaintenanceClient("postgres", undefined, { onDriverStatement: statement => statements.push(statement) });
+        try {
+            initFilesLocalFromEnv();
+            await loadFiles();
+            const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+            const member = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+            const team = await db.team.create({ data: { name: randomUUID(), paidSeats: 2 } });
+            await db.teamMembership.createMany({ data: [
+                { accountId: owner.id, teamId: team.id, role: "owner" },
+                { accountId: member.id, teamId: team.id, role: "member" },
+            ] });
+            const inputFor = (account: typeof member) => ({
+                actorUserId: account.id, artifactId: randomUUID(), header, body,
+                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                    recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes }),
+                blob: { blobId: randomUUID(), content: { t: "encrypted" as const, c: privacyKit.encodeBase64(blobBytes) } },
+            });
+            expect(await createArtifact(inputFor(owner))).toMatchObject({ ok: true, didWrite: true });
+
+            db.$transaction = client.$transaction.bind(client);
+            const input = inputFor(member);
+            const created = await createArtifact(input);
+            expect(created).toMatchObject({ ok: true, didWrite: true });
+            const readsForNewId = statements.filter(({ query, params }) => /^\s*SELECT\b/u.test(query) && params.includes(input.artifactId));
+            const childReads = (table: string) => readsForNewId.filter(({ query }) =>
+                new RegExp(`FROM (?:"public"\\.)?"${table}"`, "u").test(query)).length;
+            expect({
+                revisionReads: childReads("ArtifactRevision"),
+                blobReads: childReads("ArtifactBlob"),
+                teamAggregates: statements.filter(({ query }) => query.includes('AS "usedBytes"') && query.includes('FROM "TeamMembership"')).length,
+            }).toEqual({ revisionReads: 0, blobReads: 0, teamAggregates: 2 });
+
+            expect(await inTx(tx => readArtifactStorageUsageInTx(tx, member.id)))
+                .toMatchObject({ usedBytes: 2 * documentBytes, limitBytes: 2 * documentBytes });
+            const incumbentBlob = await db.artifactBlob.findUniqueOrThrow({ where: { id: input.blob.blobId } });
+            expect(incumbentBlob).toMatchObject({ artifactId: input.artifactId, storedSizeBytes: BigInt(blobBytes.byteLength) });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 3 } });
+            const duplicate = { ...input, artifactId: randomUUID() };
+            expect(await createArtifact(duplicate)).toEqual({ ok: false, error: "invalid-params" });
+            expect(await db.artifact.findUnique({ where: { id: duplicate.artifactId } })).toBeNull();
+            expect(await db.artifactBlob.findUnique({ where: { id: input.blob.blobId } })).toEqual(incumbentBlob);
+        } finally {
+            db.$transaction = originalTransaction;
+            await client.$disconnect();
             vi.unstubAllEnvs();
         }
     });

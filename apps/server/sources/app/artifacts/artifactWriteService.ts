@@ -1087,10 +1087,10 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
 
     // Qualified plugin publication is governed by its own availability budgets.
     if (!params.markChanged) {
-        const quota = await checkArtifactStorageBudgetInTx(tx, { accountId: params.actorUserId,
-            artifactId: params.artifactId, nextKind: kind.kind, nextHeaderBytes: storedHeader.byteLength, nextBodyBytes: storedBody.byteLength,
+        const quota = await checkArtifactStorageBudgetInTx(tx, { accountId: params.actorUserId, freshCreate: true,
+            nextKind: kind.kind, nextHeaderBytes: storedHeader.byteLength, nextBodyBytes: storedBody.byteLength,
             nextProvenanceBytes: storedProvenance?.byteLength ?? 0,
-            nextBlobId: params.blob?.blobId ?? null, candidateBlobBytes: Number(params.preparedBlob?.row.storedSizeBytes ?? 0) });
+            candidateBlobBytes: Number(params.preparedBlob?.row.storedSizeBytes ?? 0) });
         if (quota) return { ok: false, ...quota };
     }
 

@@ -49,7 +49,7 @@ describe('paid Team Artifact storage', () => {
         expect(await inTx(tx => readArtifactStorageUsageInTx(tx, individual!.id)))
             .toMatchObject({ limitBytes: 10, usedBytes: 0 });
         const project = (nextBodyBytes: number) => inTx(tx => checkArtifactStorageBudgetInTx(tx, {
-            accountId: member!.id, artifactId: randomUUID(), nextKind: null, nextHeaderBytes: 0, nextBodyBytes,
+            accountId: member!.id, freshCreate: true, nextKind: null, nextHeaderBytes: 0, nextBodyBytes,
         }));
         expect(await project(8)).toBeNull();
         expect(await project(9)).toMatchObject({ error: 'quota_exceeded', budget: 'account', limitBytes: 20, usedBytes: 21 });

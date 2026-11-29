@@ -270,6 +270,7 @@ export function createSessionHandoffStartActionHandler(
       const refusal = await params.admitExistingSessionState!(request.targetMachineId, context, {
         sessionId: request.sessionId, sourceMachineId: request.sourceMachineId, targetMachineId: request.targetMachineId,
         targetPath, sourceSessionStorageMode: request.sessionStorageMode,
+        ...(request.targetSessionStorageMode ? { targetSessionStorageMode: request.targetSessionStorageMode } : {}),
       });
       if (refusal) return refusal;
       context?.signal?.throwIfAborted();

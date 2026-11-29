@@ -995,16 +995,20 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
 type ArtifactBatchCapture = Awaited<ReturnType<typeof captureArtifactBatchInTx>>;
 type ArtifactCensusAccount = Readonly<{ account: RecipientReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>;
 
-function projectArtifactBatchAccounts(captured: ArtifactBatchCapture): Map<string, ArtifactCensusAccount> {
+type OrderedArtifactCensusAccount = ArtifactCensusAccount & Readonly<{ captureIndex: number }>;
+
+function projectArtifactBatchAccounts(captured: ArtifactBatchCapture): Map<string, OrderedArtifactCensusAccount> {
     // Shared recipients are verified once for this snapshot, not once per document.
-    return new Map(captured.accounts.map(account => [account.id, { account,
+    return new Map(captured.accounts.map((account, captureIndex) => [account.id, { account, captureIndex,
         readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) }]));
 }
 
 function projectArtifactBatchCensus(captured: ArtifactBatchCapture, row: ArtifactBatchCapture['rows'][number],
-    accounts: ReadonlyMap<string, ArtifactCensusAccount>, header: ArtifactHeaderForCaller): AccessResult<ArtifactAccessRecipientCensusResponseV1> {
-    const audience = new Set(captured.audienceByArtifact.get(row.id) ?? []);
-    const recipients = [...accounts.values()].filter(({ account }) => audience.has(account.id));
+    accounts: ReadonlyMap<string, OrderedArtifactCensusAccount>, header: ArtifactHeaderForCaller): AccessResult<ArtifactAccessRecipientCensusResponseV1> {
+    const recipients = (captured.audienceByArtifact.get(row.id) ?? [])
+        .flatMap(accountId => accounts.get(accountId) ?? []);
+    // Each audience is unique. Preserve the database's captured ordering even when its collation differs.
+    recipients.sort((left, right) => left.captureIndex - right.captureIndex);
     return projectArtifactRecipientCensus(row.id, { ownerAccountId: header.ownerAccountId, level: header.access,
         encryptionMode: header.encryptionMode }, row, recipients, row.keyEnvelopes,
         { content: header.dataEncryptionKey, provenance: header.provenanceDataEncryptionKey });

@@ -67,6 +67,9 @@ describe('session handoff schemas', () => {
       stateTransfer: 'existing', workspaceAction: { kind: 'none' },
     };
     expect(mod.SessionHandoffStartRequestSchema.parse(start)).toMatchObject({ stateTransfer: 'existing' });
+    expect(mod.SessionHandoffStartRequestSchema.parse({ ...start, targetSessionStorageMode: 'direct' }))
+      .toMatchObject({ sessionStorageMode: 'persisted', targetSessionStorageMode: 'direct' });
+    expect(mod.SessionHandoffStartRequestSchema.safeParse({ ...start, targetSessionStorageMode: 'unknown' }).success).toBe(false);
     expect(mod.SessionHandoffPrepareTargetRequestSchema.parse(prepare)).toMatchObject({ sessionId: 'session_1', stateTransfer: 'existing' });
     for (const [schema, request] of [[mod.SessionHandoffStartRequestSchema, start], [mod.SessionHandoffPrepareTargetRequestSchema, prepare]] as const) {
       expect(schema.safeParse({ ...request, stateTransfer: 'unknown' }).success).toBe(false);

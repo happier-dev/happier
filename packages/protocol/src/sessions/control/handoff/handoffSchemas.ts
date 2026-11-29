@@ -254,6 +254,7 @@ export const SessionHandoffStartRequestSchema = lazyZodSchema(() => z.looseObjec
     /** Host-derived Account Home scope for daemon-owned relationship creation. */
     accountServerId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH))),
     sessionStorageMode: SessionHandoffStorageModeSchema,
+    targetSessionStorageMode: z.optional(SessionHandoffStorageModeSchema),
     stateTransfer: z.optional(SessionHandoffStateTransferSchema),
     preferredTransportStrategies: z.readonly(z
       .array(SessionHandoffTransportStrategySchema).check(z.minLength(1), z.maxLength(MAX_PREFERRED_TRANSPORT_STRATEGIES))),

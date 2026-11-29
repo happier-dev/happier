@@ -21,7 +21,7 @@ import { DiscussionListInputV1Schema } from '@happier-dev/protocol/discussions/a
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionTitleV1Schema, DiscussionProducerV1StoredSchema } from '@happier-dev/protocol/discussions/content';
-import { DiscussionReplyTargetV1Schema, type DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
+import { DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DocEditProposalDispositionV1Schema } from '@happier-dev/protocol/discussions/models';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -29,7 +29,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { encodeDiscussionListCursorV1 } from './pagination';
 import { listDiscussionParticipants } from './accessService';
 import { loadDiscussionKnownAccountActorFactsInTx } from './projection';
-import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, type DiscussionQuoteSource } from './quoteReadAdmission';
+import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, resolveDiscussionQuoteReadabilityInTx, type DiscussionQuoteSource } from './quoteReadAdmission';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionResult } from './serviceTypes';
@@ -670,6 +670,76 @@ export function discussionReadCostContracts() {
         expect(reads[0].rows).toBe(depth);
     });
 
+    it('resolves shared reply ancestry in linear work while admitting current Doc and Session sources', async () => {
+        const owner = await account();
+        const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
+            header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Doc' })),
+            body: decodeBase64(encodePlainArtifactStoredContent({ body: 'Doc quote' })), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!artifact.ok) throw new Error(artifact.error);
+        const doc: DiscussionDocSource = { ref: { kind: 'doc', serverId: 'home', artifactId: artifact.artifact.id },
+            revision: { headerVersion: artifact.artifact.headerVersion, bodyVersion: artifact.artifact.bodyVersion } };
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const sessionMessage = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, content: { t: 'plain', v: { text: 'Session quote' } } } });
+        const sessionSource = { kind: 'session', sessionId: session.id, messageId: sessionMessage.id } as const;
+        const [docDiscussionId] = await seedDiscussions(owner.id, 1, { anchorV1: { kind: 'doc', doc } });
+        const [sessionDiscussionId] = await seedDiscussions(owner.id, 1, { anchorV1: sessionSource });
+        const chain = Array.from({ length: 1_024 }, () => randomUUID());
+        const independentRoot = randomUUID(), independentReply = randomUUID(), sessionRoot = randomUUID(), sessionReply = randomUUID();
+        const row = (discussionId: string, id: string, seq: number, replyTargetV1?: DiscussionReplyTargetV1) =>
+            ({ discussionId, id, localId: id, seq, requestEqualityEvidenceV1: evidence, content: body, replyTargetV1 });
+        const reply = (messageId: string) => ({ kind: 'message', messageId } as const);
+        await db.discussionMessage.createMany({ data: [
+            ...chain.map((id, index) => row(docDiscussionId, id, index + 1, index ? reply(chain[index - 1]) : { kind: 'doc_passage', doc })),
+            row(docDiscussionId, independentRoot, chain.length + 1),
+            row(docDiscussionId, independentReply, chain.length + 2, reply(independentRoot)),
+            row(sessionDiscussionId, sessionRoot, 1),
+            row(sessionDiscussionId, sessionReply, 2, reply(sessionRoot)),
+        ] });
+        // Leave the common prefix outside the selection so the owner captures it from storage.
+        const capturedPrefixLength = 24;
+        const read = () => inReadSnapshot(async tx => {
+            const selection = [{ discussionId: docDiscussionId, firstSeq: capturedPrefixLength + 1 }, { discussionId: sessionDiscussionId, firstSeq: 2 }];
+            const groups = await Promise.all(selection.map(async ({ discussionId, firstSeq }) => ({
+                discussionId, storedTargets: await tx.discussionMessage.findMany({ where: { discussionId, seq: { gte: firstSeq } },
+                    orderBy: { seq: 'asc' }, select: { id: true, replyTargetV1: true } }),
+            })));
+            return resolveDiscussionQuoteReadabilityInTx(tx, { actorAccountId: owner.id, authentication, groups });
+        });
+        const visits = new Map<string, number>();
+        const parse = DiscussionReplyTargetV1Schema.safeParse.bind(DiscussionReplyTargetV1Schema);
+        // Observe parent-edge reads from real parsed targets, including capture's presence checks.
+        const observation = vi.spyOn(DiscussionReplyTargetV1Schema, 'safeParse').mockImplementation((...args) => {
+            const result = parse(...args);
+            if (result.success && result.data.kind === 'message') {
+                const { messageId } = result.data;
+                Object.defineProperty(result.data, 'messageId', { get() {
+                    visits.set(messageId, (visits.get(messageId) ?? 0) + 1);
+                    return messageId;
+                } });
+            }
+            return result;
+        });
+        const before = await read().finally(() => observation.mockRestore());
+        if (!before.ok) throw new Error(before.error);
+        expect(before.value.sources.get(docDiscussionId)).toEqual(new Map<string, DiscussionQuoteSource | null>([
+            ...chain.slice(capturedPrefixLength).map(id => [id, { kind: 'doc', doc }] as const), [independentRoot, null], [independentReply, null],
+        ]));
+        expect(before.value.sources.get(sessionDiscussionId)).toEqual(new Map([[sessionReply, sessionSource]]));
+        expect(before.value.failures.size).toBe(0);
+        await db.sessionMessage.delete({ where: { id: sessionMessage.id } });
+        const after = await read();
+        expect(after).toEqual({ ok: true, value: { sources: before.value.sources,
+            failures: new Map([[sessionReply, 'discussion_content_unavailable']]) } });
+
+        const total = [...visits.values()].reduce((sum, count) => sum + count, 0);
+        const maxPerEdge = Math.max(...visits.values());
+        console.info('DISCUSSION_ANCESTRY_EDGE_COST', JSON.stringify({ distinct: visits.size, total, maxPerEdge }));
+        expect(visits.size).toBe(chain.length + 1);
+        // Each parent link can be read for the seed check, missing ID collection,
+        // captured graph validation and root resolution. No path may revisit it.
+        expect(maxPerEdge).toBeLessThanOrEqual(4);
+    });
+
     it('B-S3 rejects cycles, missing ancestors and ancestors from another Discussion', async () => {
         const owner = await account();
         const [discussionId, otherId] = await seedDiscussions(owner.id, 2);
@@ -682,6 +752,8 @@ export function discussionReadCostContracts() {
         ] });
         const read = () => inReadSnapshot(tx => resolveDiscussionDocSourcesInTx(tx, { discussionId,
             messages: [{ id: leaf, replyTargetV1: { kind: 'message', messageId: root } }] }));
+        expect(await read()).toEqual({ ok: false, error: 'discussion_invalid_reply_target' });
+        await db.discussionMessage.update({ where: { id: root }, data: { replyTargetV1: { kind: 'message' } } });
         expect(await read()).toEqual({ ok: false, error: 'discussion_invalid_reply_target' });
         await db.discussionMessage.update({ where: { id: root }, data: { discussionId: otherId } });
         expect(await read()).toEqual({ ok: false, error: 'discussion_invalid_reply_target' });

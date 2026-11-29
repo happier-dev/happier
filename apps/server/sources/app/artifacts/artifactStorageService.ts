@@ -377,17 +377,18 @@ export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly 
     return new Map(rows.map(row => [row.artifactId, storageSize(row.storedSizeBytes)]));
 }
 
-/** Project retention before the write, so quota refusal leaves head, history and changes untouched. */
-export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
-    approvalState?: string | null;
-    accountId: string;
-    artifactId: string;
-    currentKind?: string | null;
-    nextKind: string | null;
-}> & (Readonly<{ kindOnly: true }> | Readonly<{
+type ArtifactNextWriteBytes = Readonly<{
     nextHeaderBytes: number;
     nextBodyBytes: number;
     nextProvenanceBytes?: number;
+    candidateBlobBytes?: number;
+}>;
+
+type ExistingArtifactBudgetProjection = Readonly<{
+    approvalState?: string | null;
+    artifactId: string;
+    currentKind?: string | null;
+}> & (Readonly<{ kindOnly: true }> | (ArtifactNextWriteBytes & Readonly<{
     currentHeaderBytes?: number;
     currentBodyBytes?: number;
     currentProvenanceBytes?: number;
@@ -395,22 +396,31 @@ export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
     revisionBytesDelta?: number;
     currentBlobId?: string | null;
     nextBlobId?: string | null;
-    candidateBlobBytes?: number;
     blobBytesDelta?: number;
-}>)): Promise<ArtifactQuotaExceeded | null> {
+}>));
+
+/** Project the write before it changes the head, history or cursor. */
+export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    nextKind: string | null;
+}> & ((ArtifactNextWriteBytes & Readonly<{ freshCreate: true }>) | ExistingArtifactBudgetProjection)): Promise<ArtifactQuotaExceeded | null> {
     const budget = await readArtifactBudgetInTx(tx, input.accountId, await readHomeEffectiveEnv({ tx }));
     const { config, limitBytes } = budget;
     const nextBilled = !isApprovalStoredKind(input.nextKind);
     if (config.documentLimitBytes === null && (!nextBilled || limitBytes === null)) return null;
-    const currentBilled = !isApprovalStoredKind(input.currentKind);
     if ('kindOnly' in input) {
-        if (currentBilled || !nextBilled || limitBytes === null) return null;
+        if (!isApprovalStoredKind(input.currentKind) || !nextBilled || limitBytes === null) return null;
         const sizes = await readArtifactStoredSizesInTx(tx, [input.artifactId]);
         const documentBytes = sizes.get(input.artifactId) ?? 0;
         return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes, documentBytes, nextBilled);
     }
-    const revisionRetentionCount = retainedRevisionCount(config.revisionRetentionCount, input.approvalState);
     const headBytes = storageSize(input.nextHeaderBytes + input.nextBodyBytes + (input.nextProvenanceBytes ?? 0));
+    if ('freshCreate' in input) {
+        // The caller proved the parent absent in this transaction, so neither child table can contribute bytes.
+        const documentBytes = storageSize(headBytes + storageSize(input.candidateBlobBytes ?? 0));
+        return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes, documentBytes, nextBilled);
+    }
+    const revisionRetentionCount = retainedRevisionCount(config.revisionRetentionCount, input.approvalState);
     const { sql, identifier, bytes } = storageSql();
     const rows = await tx.$queryRaw<Array<{ sizeBytes: bigint | number | string; blobId: string | null }>>(sql.sql`
         SELECT ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${identifier("sizeBytes")}, ${identifier("blobId")} FROM ${identifier("ArtifactRevision")}
@@ -434,7 +444,7 @@ export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
     const currentBytes = (input.currentHeaderBytes ?? 0) + (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0)
         + currentRevisionBytes + currentBlobBytes;
     return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes,
-        documentBytes - (currentBilled ? currentBytes : 0), nextBilled);
+        documentBytes - (isApprovalStoredKind(input.currentKind) ? 0 : currentBytes), nextBilled);
 }
 
 async function checkProjectedArtifactLimitsInTx(tx: Tx, accountId: string, budget: ArtifactBudget,
@@ -475,12 +485,12 @@ export async function checkArtifactBlobUploadBudgetInSnapshot(input: Readonly<{
     if ((input.header && nextHeaderBytes === undefined) || nextBodyBytes === undefined || nextProvenanceBytes === undefined) return null;
 
     return inReadSnapshot(async tx => {
-        const next = { accountId, artifactId, nextBodyBytes, nextProvenanceBytes, nextBlobId: null,
-            candidateBlobBytes: input.candidateBlobBytes };
+        const next = { accountId, nextBodyBytes, nextProvenanceBytes, candidateBlobBytes: input.candidateBlobBytes };
         if (!update) {
             // The existing create path owns replay and ID conflicts.
             if (await tx.artifact.findUnique({ where: { id: artifactId }, select: { id: true } })) return null;
-            return checkArtifactStorageBudgetInTx(tx, { ...next, nextKind: input.nextKind ?? null, nextHeaderBytes: nextHeaderBytes ?? 0 });
+            return checkArtifactStorageBudgetInTx(tx, { ...next, freshCreate: true,
+                nextKind: input.nextKind ?? null, nextHeaderBytes: nextHeaderBytes ?? 0 });
         }
         const current = await tx.artifact.findFirst({ where: { id: artifactId, accountId, ...artifactVisibleWhere }, select: {
             headerVersion: true, bodyVersion: true, header: true, body: true, provenance: true, currentBlobId: true, kind: true,
@@ -488,7 +498,7 @@ export async function checkArtifactBlobUploadBudgetInSnapshot(input: Readonly<{
         // A version mismatch goes through the incumbent replay/CAS path.
         if (!current || current.bodyVersion !== update.expectedBodyVersion
             || (update.expectedHeaderVersion !== undefined && current.headerVersion !== update.expectedHeaderVersion)) return null;
-        return checkArtifactStorageBudgetInTx(tx, { ...next, currentKind: current.kind,
+        return checkArtifactStorageBudgetInTx(tx, { ...next, artifactId, nextBlobId: null, currentKind: current.kind,
             nextKind: input.nextKind === undefined ? current.kind : input.nextKind,
             nextHeaderBytes: nextHeaderBytes ?? current.header.byteLength,
             currentHeaderBytes: current.header.byteLength, currentBodyBytes: current.body.byteLength,

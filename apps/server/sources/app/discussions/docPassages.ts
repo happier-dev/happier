@@ -91,20 +91,29 @@ export async function resolveDiscussionDocSourcesInTx(tx: Tx, input: Readonly<{
         break;
     }
     const sources = new Map<string, DiscussionDocSource | null>();
+    // Resolve each captured node once. Null marks a node on the current walk.
+    // Resolved roots always carry an ID, even without a Doc source.
+    const roots = new Map<string, { id: string; doc: DiscussionDocSource | null } | null>();
+    const path: string[] = [];
     for (const row of messages) {
         let id = row.id;
-        const visited = new Set<string>();
-        for (;;) {
-            if (visited.has(id)) return discussionFailure('discussion_invalid_reply_target');
-            visited.add(id);
+        let root = roots.get(id);
+        while (root === undefined) {
+            roots.set(id, null);
+            path.push(id);
             const target = targets.get(id);
             if (target?.kind !== 'message') {
-                input.rootMessageIds?.set(row.id, id);
-                sources.set(row.id, target?.kind === 'doc_passage' ? target.doc : null);
+                root = { id, doc: target?.kind === 'doc_passage' ? target.doc : null };
                 break;
             }
             id = target.messageId;
+            root = roots.get(id);
         }
+        if (root === null) return discussionFailure('discussion_invalid_reply_target');
+        for (const visitedId of path) roots.set(visitedId, root);
+        path.length = 0;
+        input.rootMessageIds?.set(row.id, root.id);
+        sources.set(row.id, root.doc);
     }
     return discussionSuccess(sources);
 }

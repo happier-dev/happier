@@ -1,4 +1,4 @@
-import { SessionHandoffPrepareTargetResponseSchema, SessionHandoffPrepareTargetResultGetSuccessResponseSchema, SessionHandoffAbortResponseSchema, SessionHandoffCommitResponseSchema, SessionHandoffStartResponseSchema, SessionHandoffExistingStateCheckResponseV3Schema, type SessionHandoffExistingStateCheckRequestV3 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { SessionHandoffPrepareTargetResponseSchema, SessionHandoffPrepareTargetResultGetSuccessResponseSchema, SessionHandoffAbortResponseSchema, SessionHandoffCommitResponseSchema, SessionHandoffStartResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { SessionHandoffStatusSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -52,7 +52,6 @@ type CoordinatorInput = Readonly<{
   signal: AbortSignal;
   start: () => Promise<ActionExecuteResult>;
   resolveSource: (sessionId: string, signal: AbortSignal) => Promise<SourceContext>;
-  checkExistingTarget: (request: SessionHandoffExistingStateCheckRequestV3, signal: AbortSignal) => Promise<RpcResult>;
   prepareTarget: (request: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<RpcResult>;
   getPreparedTargetResult: (request: Readonly<{ handoffId: string }>, signal: AbortSignal) => Promise<RpcResult>;
   getTargetStatus: (request: Readonly<{ handoffId: string }>, signal: AbortSignal) => Promise<RpcResult>;
@@ -333,27 +332,9 @@ export async function coordinateTrackedSessionHandoff(
     if (workspaceSyncAction && workspaceSyncAction.kind !== 'none') {
       return { ok: false, errorCode: 'invalid_input', error: 'Existing session state requires no workspace transfer.' };
     }
-    // The source start owner defaults an omitted path to owner metadata's path.
-    // Managed allocation cannot provide an existing target directory before start.
-    const existingTargetPath = input.input.targetDirectory?.kind === 'managed'
-      ? undefined : input.input.targetPath ?? source.sourceRootPath;
-    if (!existingTargetPath) {
+    if (input.input.targetDirectory?.kind === 'managed' || !(input.input.targetPath ?? source.sourceRootPath)) {
       return { ok: false, errorCode: 'existing_session_state_unavailable', error: 'The target session directory is unavailable. Turn session data transfer on.' };
     }
-    input.signal.throwIfAborted();
-    const checked = SessionHandoffExistingStateCheckResponseV3Schema.safeParse(await input.checkExistingTarget({
-      sessionId: input.input.sessionId,
-      sourceMachineId: source.sourceMachineId,
-      targetMachineId: input.input.targetMachineId,
-      targetPath: existingTargetPath,
-      sourceSessionStorageMode: source.sessionStorageMode,
-      ...(input.input.targetSessionStorageMode ? { targetSessionStorageMode: input.input.targetSessionStorageMode } : {}),
-    }, input.signal));
-    input.signal.throwIfAborted();
-    if (!checked.success) {
-      return { ok: false, errorCode: 'session_handoff_existing_state_check_invalid', error: 'The target could not verify existing session state. Turn session data transfer on.' };
-    }
-    if (!checked.data.ok) return { ok: false, errorCode: checked.data.errorCode, error: checked.data.error ?? checked.data.errorCode };
   }
 
   // Workspace preparation is intentionally before source stop (start()). The adapter owns
