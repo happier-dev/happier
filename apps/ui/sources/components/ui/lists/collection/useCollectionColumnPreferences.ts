@@ -16,7 +16,10 @@ export function useCollectionColumnPreferences(collectionId: string) {
 }
 
 /** Host port consumed once by Collection entry; built-in keys retain their declared default. */
-export function useCollectionShownFieldKeys(input: Readonly<{ collectionId: string; fields: readonly Readonly<{ key: string; defaultHidden: boolean }>[] }>): readonly string[] {
+export function useCollectionShownFieldKeys(input: Readonly<{ collectionId: string; fields: readonly Readonly<{ key: string; defaultHidden: boolean }>[] }>) {
     const preferences = useCollectionColumnPreferences(input.collectionId);
-    return React.useMemo(() => resolveCollectionColumns(input.fields.map(field => ({ id: field.key, title: field.key, defaultHidden: field.defaultHidden })), preferences).visibleIds, [input.fields, preferences]);
+    return React.useMemo(() => ({
+        shownKeys: resolveCollectionColumns(input.fields.map(field => ({ id: field.key, title: field.key, defaultHidden: field.defaultHidden })), preferences).visibleIds,
+        pinnedKeys: input.fields.filter(field => preferences.placements[field.key] === 'pinned').map(field => field.key),
+    }), [input.fields, preferences]);
 }

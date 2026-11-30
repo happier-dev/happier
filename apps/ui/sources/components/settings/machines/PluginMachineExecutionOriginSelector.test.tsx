@@ -18,6 +18,7 @@ import type {
 import type { PluginMachineExecutionOriginSelectionV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 
 import { installNewSessionComponentsCommonModuleMocks } from '../../sessions/new/components/newSessionComponentsTestHelpers';
+import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionChipFit } from './pluginMachineExecutionChipFit';
 
 type PresentedOrigin = ServerScopedMachinePresentation & Readonly<{
     candidate: PluginMachineExecutionOriginCandidateV1;
@@ -493,6 +494,41 @@ it('keeps an unavailable chip as the Run-on control while the body owns the fail
     expect(filter).toBeDefined();
     expect(filter?.valueLabel ?? null).toBeNull();
     expect(filter?.label).toBeTruthy();
+    await screen.unmount();
+});
+
+it('puts an attention chip on a rail when Auto has no eligible Machine', async () => {
+    const fixture = selection({ candidates: [], state: { kind: 'unavailable', storedOrigin: null, candidates: [], reasons: ['offline'] } });
+    const publishLeading = vi.fn();
+    const screen = await renderScreen(<PluginMachineExecutionChipFitContext.Provider value={{ rail: true, publishLeading }}>
+        <PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />
+    </PluginMachineExecutionChipFitContext.Provider>);
+    const filter = screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
+    expect(filter?.presence).toBe('attention');
+    expect(filter?.valueLabel).toBeTruthy();
+    await screen.unmount();
+});
+
+it('publishes the selected Auto Machine as a rail menu row and opens the same chooser from it', async () => {
+    const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+    const origin: PluginMachineExecutionOriginV1 = { serverIdentityId: 'srv_one',
+        materializationRef: { machineId: 'machine-a', materializationId: 'mat-a', pluginId: 'acme.plugin' } };
+    const fixture = selection({ candidates: [machine],
+        state: { kind: 'selected', candidate: machine, origin, selectionSource: 'auto' } });
+    const publishLeading = vi.fn<Extract<PluginMachineExecutionChipFit, { rail: true }>['publishLeading']>();
+    const screen = await renderScreen(<PluginMachineExecutionChipFitContext.Provider value={{ rail: true, publishLeading }}>
+        <PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />
+    </PluginMachineExecutionChipFitContext.Provider>);
+    const action = publishLeading.mock.lastCall?.[0];
+    expect(action?.item).toMatchObject({ label: 'settingsPlugins.surfaces.runOnMenu',
+        meta: expect.stringContaining('settingsPlugins.surfaces.runOnAuto') });
+    const filter = () => screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
+    expect(filter()).toBeUndefined();
+    const anchor = React.createRef<unknown>();
+    await act(async () => { action?.onSelect(anchor); });
+    expect(filter()?.open).toBe(true);
+    expect(filter()?.renderPopoverContent).toBeTypeOf('function');
+    expect(screen.root.findAll(node => node.props.externalAnchor === anchor)).not.toHaveLength(0);
     await screen.unmount();
 });
 

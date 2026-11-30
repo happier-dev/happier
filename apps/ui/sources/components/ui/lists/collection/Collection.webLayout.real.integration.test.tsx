@@ -180,13 +180,19 @@ const neighborSection = <ItemGroup title="Neighbor section"><Item title="Neighbo
 function ToolbarCollection({ presentation }: { presentation: 'list' | 'table' }) {
     const model = useHappierCollection({ items, keyOf, window: { kind: 'complete' }, openKey: null, onOpenChange: () => {} });
     return <CoreCollectionScope>
-        <Collection model={model} anatomy={{ ...anatomy, age: () => '6d', testID: keyOf }}
+        <Collection model={model} anatomy={{ ...anatomy, age: () => '6d', peek: () => <PluginText value="Preview" />, testID: keyOf }}
             accessibilityLabel="Entries" presentation={presentation} detail="none"
             minListWidth={300} minDetailWidth={300} preferredListRatio={0.5}
             useRowActions={() => ({ secondaryActions: [{ id: 'pin', label: 'Pin' }],
                 onSecondaryAction: () => {}, secondaryActionAccessibilityLabel: 'Entry actions' })}
             header={(slots) => <CollectionToolbar slots={slots} testID="toolbar"
-                lens={<Button title="Views" testID="rail-leading" onPress={() => {}} />}
+                sectionSwitch={<Button title="Tasks" testID="rail-leading" onPress={() => {}} />}
+                scope={<View testID="rail-scope" style={{ width: 220, height: 30 }} />}
+                views={{ label: 'Arrange', value: 'list', onChange: () => {},
+                    options: [{ value: 'list', label: 'List', icon: 'list' }, { value: 'board', label: 'Board', icon: 'board', testID: 'rail-board' }] }}
+                refresh={{ label: 'Refresh', onPress: () => {} }}
+                freshness={{ label: 'Updated just now', tone: 'muted' }}
+                statusPlacement="footer"
                 primary={{ label: 'New', onPress: () => {} }} />}
             testID="collection" listTestID="collection-list" />
     </CoreCollectionScope>;
@@ -199,14 +205,23 @@ it('uses the standard section gap between a toolbar and its desktop table', asyn
     try {
         await act(async () => root.render(<View style={{ width: 1440, height: 800 }}><ToolbarCollection presentation="table" /></View>));
         const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 900 }, settle: replay => act(replay) });
-        expect(layout.rect('collection-list').top - layout.rect('toolbar').bottom).toBe(HAPPIER_PAGE_METRICS.sectionGapPx);
+        expect(layout.rect('collection-list').top - layout.rect('toolbar').bottom).toBe(HAPPIER_PAGE_METRICS.collectionHeaderGapPx);
+        const table = host.querySelector('[data-testid="collection-list"]')!;
+        const footer = host.querySelector('[data-testid="collection:footer"]');
+        expect(footer?.textContent).toContain('Updated just now');
+        expect(footer?.querySelector('[aria-label="Refresh"]')).not.toBeNull();
+        expect(host.querySelector('[data-testid="toolbar"]')?.textContent).not.toContain('Updated just now');
+        for (let edge: Element | null = table; edge && edge !== host; edge = edge.parentElement) {
+            expect(getComputedStyle(edge).borderTopWidth || '0px').toBe('0px');
+            expect(getComputedStyle(edge).borderTopLeftRadius || '0px').toBe('0px');
+        }
     } finally {
         await act(async () => root.unmount());
         host.remove();
     }
 });
 
-it('aligns the rail age to the toolbar and reveals the overflow at that edge', async () => {
+it.each(['list', 'table'] as const)('aligns the %s age to the toolbar and replaces it with overflow', async (presentation) => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -215,12 +230,16 @@ it('aligns the rail age to the toolbar and reveals the overflow at that edge', a
         addEventListener() {}, removeEventListener() {},
     }));
     try {
-        await act(async () => root.render(<View style={{ width: 680, height: 800 }}><ToolbarCollection presentation="list" /></View>));
-        const options = { viewport: { width: 680, height: 900 }, texts: ['6d'], settle: (replay: () => void) => act(replay) };
+        const width = presentation === 'table' ? 1440 : 680;
+        await act(async () => root.render(<View style={{ width, height: 800 }}><ToolbarCollection presentation={presentation} /></View>));
+        expect(host.querySelector('[data-testid="a:peek"]')).toBeNull();
+        const options = { viewport: { width, height: 900 }, texts: ['6d'], settle: (replay: () => void) => act(replay) };
         const layout = await measureWebLayout(host, options);
         const age = layout.textRects('6d')[0]!;
-        expect(age.right).toBeCloseTo(layout.rect('toolbar').right, 0);
-        expect(layout.rect('mark:a').left).toBeCloseTo(layout.rect('toolbar').left, 0);
+        if (presentation === 'list') {
+            expect(age.right).toBeCloseTo(layout.rect('toolbar').right, 0);
+            expect(layout.rect('mark:a').left).toBeCloseTo(layout.rect('toolbar').left, 0);
+        }
         const trigger = host.querySelector<HTMLElement>('[aria-label="Entry actions"]')!;
         trigger.dataset.testid = 'rail-overflow';
         const row = host.querySelector<HTMLElement>('[data-testid="a"]')!;
@@ -450,6 +469,28 @@ function WideLensList({ lensWidth }: { lensWidth: number }) {
                         { value: 'board', label: 'Board', icon: 'board', testID: 'view:board' }] }} />} />
     </CoreCollectionScope>;
 }
+
+it('keeps the section switch above the scope, which shares the rail row with Board', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<View style={{ width: 680, height: 800 }}><ToolbarCollection presentation="list" /></View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 680, height: 900 }, settle: replay => act(replay) });
+        const section = layout.rect('rail-leading');
+        const scope = layout.rect('rail-scope');
+        const board = layout.rect('rail-board');
+        expect(section.bottom).toBeLessThanOrEqual(scope.top);
+        expect(scope.top).toBeLessThan(board.bottom);
+        expect(scope.bottom).toBeGreaterThan(board.top);
+        expect(scope.left).toBeCloseTo(layout.rect('toolbar').left, 0);
+        expect(board.right).toBeCloseTo(layout.rect('toolbar').right, -1);
+        expect(host.textContent).not.toContain('Updated just now');
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
 
 it.each([308, 390])('keeps the arrangement switch clear of a wide lens in the folded toolbar at %i px', async (width) => {
     const host = document.createElement('div');

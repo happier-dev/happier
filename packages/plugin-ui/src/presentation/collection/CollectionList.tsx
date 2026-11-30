@@ -437,6 +437,9 @@ export function HappierCollectionListRowScope(props: Readonly<{ children: ReactN
  * (`hairline: false`); the fills and edge stay.
  */
 export type HappierCollectionTableRowFacts = Readonly<{
+  /** The row's trailing value and overflow share this edge. */
+  trailingInsetPx?: number;
+  ruleStartPx?: number;
   hairline: boolean;
   /**
    * A catalog row in the list beside a detail (lab m:mcp): no hairline; its hover and selection fill sits
@@ -453,8 +456,7 @@ export type HappierCollectionTableRowFacts = Readonly<{
   /** A list row: its content draws the one list-row rule from its text column, so the frame draws no full-bleed line. */
   listRule?: boolean;
   /**
-   * A table row: its header reserves the row-actions cell after the last column, so the row's ⋯ stands in that cell
-   * on every pointer (out of sight at rest) and never overlays the last column's figures.
+   * A table row uses the table's focus and accessory geometry.
    */
   table?: boolean;
 }>;

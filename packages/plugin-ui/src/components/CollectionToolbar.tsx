@@ -74,19 +74,20 @@ export const CollectionToolbarOverflowContext = createContext<CollectionToolbarF
  *
  * @internal Provided only by `Collection`.
  */
-export type CollectionTitleLineLend = Readonly<{
-  collapsesSearch: boolean;
+type CollectionToolbarOutlet = Readonly<{
   set: (actions: ReactNode) => void;
   subscribe: (listener: () => void) => () => void;
   read: () => ReactNode;
 }>;
+export type CollectionTitleLineLend = CollectionToolbarOutlet & Readonly<{ collapsesSearch: boolean }>;
+export const CollectionToolbarStatusOutletContext = createContext<CollectionToolbarOutlet | null>(null);
+
 export const CollectionTitleLineLendContext = createContext<CollectionTitleLineLend | null>(null);
 
-export function createCollectionTitleLineLend(collapsesSearch: boolean): CollectionTitleLineLend {
+export function createCollectionToolbarOutlet(): CollectionToolbarOutlet {
   let lent: ReactNode = null;
   const listeners = new Set<() => void>();
   return {
-    collapsesSearch,
     set: (actions) => {
       if (actions === lent) return;
       lent = actions;
@@ -101,8 +102,9 @@ export function createCollectionTitleLineLend(collapsesSearch: boolean): Collect
 }
 
 /** The title line's place for what the toolbar lent it. */
-export function CollectionTitleLineLent(props: Readonly<{ lend: CollectionTitleLineLend }>): ReactNode {
-  return useSyncExternalStore(props.lend.subscribe, props.lend.read, props.lend.read);
+export function CollectionToolbarLent(props: Readonly<{ lend: CollectionToolbarOutlet; render?: (content: ReactNode) => ReactNode }>): ReactNode {
+  const content = useSyncExternalStore(props.lend.subscribe, props.lend.read, props.lend.read);
+  return props.render === undefined ? content : props.render(content);
 }
 
 /** The list's freshness, said in words. A `muted` tone is the healthy, quiet state. */
@@ -121,6 +123,8 @@ export type CollectionToolbarFreshness = Readonly<{
 export type CollectionToolbarProps = Readonly<{
   /** The Collection's own pieces from a `header` render; omitted outside a Collection (the page could not be read). */
   slots?: CollectionHeaderSlots;
+  /** The section switch leads the search row at either width. */
+  sectionSwitch?: ReactNode;
   /** Which lens the reader looks through (a saved-view picker). It leads the controls at every width. */
   lens?: ReactNode;
   /**
@@ -172,6 +176,8 @@ export type CollectionToolbarProps = Readonly<{
     | { menu: Readonly<{ items: readonly MenuItem[]; onSelect: (id: string) => void }>; onPress?: undefined }
   )>;
   freshness?: CollectionToolbarFreshness | null;
+  /** Put freshness and Refresh on the Collection status line when wide, and in More when folded. */
+  statusPlacement?: 'footer';
   refresh?: Readonly<{
     label: string;
     busy?: boolean;
@@ -217,6 +223,26 @@ export function CollectionToolbar(props: CollectionToolbarProps): ReactElement {
   const compact = provided ?? chrome?.showsTitle === true;
   const lend = useContext(CollectionTitleLineLendContext);
   const lending = compact && lend !== null;
+  const statusOutlet = useContext(CollectionToolbarStatusOutletContext);
+  const statusInFooter = props.statusPlacement === 'footer' && statusOutlet !== null;
+  const title = props.sectionSwitch ?? props.slots?.title;
+  const toolbarProps = props.sectionSwitch == null ? props : { ...props, slots: {
+    search: null, selection: null, pageActions: null, ...props.slots, title,
+  } };
+  const { refresh: _refresh, ...withoutRefresh } = toolbarProps;
+  const footerStatus = statusInFooter && !compact
+    && (props.freshness != null || props.refresh !== undefined) ? (
+    <Row gap="xsmall" align="center" wrap>
+      {props.freshness == null ? null : <>
+        <Status tone={props.freshness.tone} label={props.freshness.label} pulsing={props.freshness.pulsing}
+          indicator={props.freshness.indicator} presentation="inline" />
+        {props.freshness.action}
+      </>}
+      {props.refresh === undefined ? null : <RefreshControl refresh={props.refresh} />}
+    </Row>
+  ) : null;
+  useLayoutEffect(() => { statusOutlet?.set(footerStatus); });
+  useLayoutEffect(() => () => statusOutlet?.set(null), [statusOutlet]);
   // Folded under a large title, ⋯ and + stand on the title line, drawn there as core's title-line controls are: plain.
   const lent = !lending ? null : (
     <>
@@ -231,8 +257,8 @@ export function CollectionToolbar(props: CollectionToolbarProps): ReactElement {
   // One component and one tree for both widths: the search stays one element at one place (the first row's `search`
   // child), so a person typing keeps focus and caret while the window crosses the breakpoint. Two component types
   // here remounted the field on every fold (QA-COLLECTION r159).
-  const wide = useWideToolbar(props, !compact);
-  const folded = useCompactToolbar(props, compact, lending);
+  const wide = useWideToolbar(statusInFooter ? { ...withoutRefresh, freshness: null } : toolbarProps, !compact);
+  const folded = useCompactToolbar(toolbarProps, compact, lending, statusInFooter);
   const search = props.slots?.search == null ? null
     : <SearchWithFunnel key="search" search={props.slots.search} refine={props.refine} folded={compact} />;
   return compact ? folded(search) : wide(search);
@@ -473,13 +499,7 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
           </View>
         ) : status}
         {refresh === undefined ? null : (
-          <IconButton
-            icon={<Icon name="refresh" />}
-            accessibilityLabel={quiet ? `${refresh.label}, ${freshness!.label}` : refresh.label}
-            busy={refresh.busy}
-            disabled={refresh.disabled}
-            onPress={refresh.onPress}
-          />
+          <RefreshControl refresh={refresh} label={quiet ? `${refresh.label}, ${freshness!.label}` : undefined} />
         )}
         {hostActions ? null : <MoreMenu {...props} folded={false} />}
         {props.views === undefined ? null : (
@@ -503,8 +523,17 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
 }
 
 /** The folded toolbar's state; its render takes the search element so the field keeps its place at every width. */
-function useCompactToolbar(props: CollectionToolbarProps, active: boolean, lending: boolean): (search: ReactNode) => ReactElement {
+function RefreshControl({ refresh, label }: Readonly<{
+  refresh: NonNullable<CollectionToolbarProps['refresh']>;
+  label?: string | undefined;
+}>) {
+  return <IconButton icon={<Icon name="refresh" />} accessibilityLabel={label ?? refresh.label}
+    busy={refresh.busy} disabled={refresh.disabled} onPress={refresh.onPress} />;
+}
+
+function useCompactToolbar(props: CollectionToolbarProps, active: boolean, lending: boolean, statusInFooter: boolean): (search: ReactNode) => ReactElement {
   const { slots, freshness, refine } = props;
+  const chrome = useHappierPageChromeInternal();
   const fit = useContext(CollectionToolbarOverflowContext);
   const { spacing } = usePluginTheme();
   const { textScale } = useHappierUiAccessibility();
@@ -554,24 +583,29 @@ function useCompactToolbar(props: CollectionToolbarProps, active: boolean, lendi
     // MoreMenu draws nothing without items or folded choices; an empty wrapper would add a gap of its own.
     const hasMore = props.refresh !== undefined || (props.more?.items.length ?? 0) > 0 || refine?.foldedChoices !== undefined;
     // Lent to the large title's line, they are drawn there rather than here.
-    const buttons = lending || (filters === null && !hasMore && props.primary === undefined) ? null : (
+    const nav = slots?.pageActions == null ? undefined : chrome?.renderNavigationActions;
+    const foldRoute = !lending && nav !== undefined && props.sectionSwitch != null;
+    const primary = props.primary === undefined ? null : <PrimaryControl primary={props.primary} folded />;
+    const buttons = lending || (filters === null && !hasMore && primary === null && !foldRoute) ? null : (
       <>
         {filters}
-        <MoreMenu {...props} folded />
-        {props.primary === undefined ? null : <PrimaryControl primary={props.primary} folded />}
+        {foldRoute ? nav(primary, undefined, {
+          menu: null, items: [], onSelect: () => {},
+          foldedMenu: (leading) => <MoreMenu {...props} folded {...(leading === undefined ? {} : { leading })} />,
+        }) : <><MoreMenu {...props} folded />{primary}</>}
       </>
     );
     // Healthy is quiet here, and so is a read in flight (the wide row gives it up first too): the words stay one tap
     // away, under Refresh in ⋯, instead of being cut to a letter beside the switch. Only a list that is not current speaks.
     const said =
-      freshness == null || freshness.tone === 'muted' || freshness.pulsing === true ? null : freshness;
+      statusInFooter || freshness == null || freshness.tone === 'muted' || freshness.pulsing === true ? null : freshness;
     const head = slots?.title != null || search !== null;
     // The page's name and the search share the search line while the field keeps a readable width beside it; a list
     // narrowed beside a detail pane would leave it a few letters ("Searc"), so the name takes the line above instead.
     // Judged from the name's own width and the round buttons', never the field's, so it settles and never flips.
     const headItems = [widths.title, widths.buttons, slots?.selection == null ? undefined : widths.selection]
       .filter((width): width is number => width !== undefined);
-    const titleAlone = slots?.title != null && search !== null && stackWidth !== null && widths.title !== undefined
+    const titleAlone = props.sectionSwitch == null && slots?.title != null && search !== null && stackWidth !== null && widths.title !== undefined
       && stackWidth - headItems.reduce((sum, width) => sum + width, 0) - spacing.small * headItems.length
         < HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * textScale;
     const title = measured('title', slots?.title, compactTitleStyle);
@@ -579,8 +613,8 @@ function useCompactToolbar(props: CollectionToolbarProps, active: boolean, lendi
     // from each control's own width, as the title is, so it settles and never flips; unmeasured, it starts under the line.
     const lensItems = [widths.lens, widths.scope, widths.accessory, widths.views, widths.pageActions]
       .filter((width): width is number => width !== undefined && width > 0);
-    const scopeBesideLens = stackWidth !== null && widths.scope !== undefined
-      && lensItems.reduce((sum, width) => sum + width, 0) + spacing.small * lensItems.length <= stackWidth;
+    const scopeBesideLens = props.sectionSwitch != null || (stackWidth !== null && widths.scope !== undefined
+      && lensItems.reduce((sum, width) => sum + width, 0) + spacing.small * lensItems.length <= stackWidth);
     const scope = measured('scope', props.scope, compactScopeStyle);
     // Select is an action on the list, as Filters and ⋯ are: it ends the search row, where the search gives way to it,
     // and never shares the lens row, whose segmented lens and switch leave it no room on a phone (it wrapped mid-word).
@@ -630,7 +664,7 @@ function useCompactToolbar(props: CollectionToolbarProps, active: boolean, lendi
             {measured('views', props.views === undefined ? null : <Views views={props.views} compact />, compactViewsStyle)}
             {head ? null : buttons}
             {/* The host's route controls (Run on) and the column's Hide stay one line, as they end the wide row. */}
-            {measured('pageActions', slots?.pageActions, compactPageActionsStyle)}
+            {foldRoute ? null : measured('pageActions', slots?.pageActions, compactPageActionsStyle)}
           </View>
         </Row>
         {scope === null || scopeBesideLens ? null : <View key="scope" style={compactTitleLineStyle}>{scope}</View>}
@@ -659,7 +693,11 @@ function PrimaryControl(props: Readonly<{ primary: NonNullable<CollectionToolbar
 }
 
 function MoreMenu(
-  props: CollectionToolbarProps & Readonly<{ folded: boolean; plain?: boolean }>,
+  props: CollectionToolbarProps & Readonly<{
+    folded: boolean;
+    plain?: boolean;
+    leading?: import('../presentation/layout/pageChrome.js').HappierPageFoldedAction;
+  }>,
 ): ReactElement | null {
   const [open, setOpen] = useState(false);
   const { more, refresh, freshness, folded } = props;
@@ -676,6 +714,7 @@ function MoreMenu(
             : {}),
         };
   const items = [
+    ...(props.leading === undefined ? [] : [props.leading.item]),
     ...(refreshItem === null ? [] : [refreshItem]),
     ...(more?.items ?? []).map((item) => folded && freshness?.foldedItemId === item.id
       ? { ...item, subtitle: freshness.label }
@@ -684,7 +723,7 @@ function MoreMenu(
   // Folded, the wide row's pickers (Order) end the menu as named radio groups.
   const choices = folded ? props.refine?.foldedChoices : undefined;
   if (items.length === 0 && choices === undefined) return null;
-  const label = more?.label ?? refresh?.label ?? '';
+  const label = more?.label ?? refresh?.label ?? props.leading?.item.label ?? '';
   return (
     <Menu
       open={open}
@@ -697,8 +736,9 @@ function MoreMenu(
       triggerAccessibilityLabel={label}
       items={items}
       {...(choices === undefined ? {} : { groups: choices.groups, radioGroups: choices.radioGroups, showGroupLabels: true })}
-      onSelect={(id) => {
-        if (id === REFRESH_ITEM_ID) refresh?.onPress();
+      onSelect={(id, selection) => {
+        if (id === props.leading?.item.id) props.leading.onSelect(selection?.anchorRef);
+        else if (id === REFRESH_ITEM_ID) refresh?.onPress();
         else if (choices?.groups.some((group) => group.items.some((item) => item.id === id))) choices.onSelect(id);
         else more?.onSelect(id);
       }}

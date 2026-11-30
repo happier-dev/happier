@@ -344,7 +344,7 @@ export type PluginUiPresentationHost = Readonly<{
     useShownFieldKeys(input: Readonly<{
       collectionId: string;
       fields: readonly Readonly<{ key: string; defaultHidden: boolean }>[];
-    }>): readonly string[] | null;
+    }>): Readonly<{ shownKeys: readonly string[]; pinnedKeys: readonly string[] }> | null;
   }>;
   /** The person's needs-you highlight facts for `CollectionRowNeedsYouHighlight`; read only by a row that needs them. */
   collectionRowNeedsYou?: Readonly<{ useFacts(): Readonly<{ preference: import('../presentation/collection/needsYouHighlight.js').HappierNeedsYouHighlightPreference; reducedMotion: boolean; presented: boolean }> }>;

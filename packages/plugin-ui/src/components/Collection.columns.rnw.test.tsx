@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
@@ -89,7 +89,7 @@ function mount(
           collectionColumns: {
             useShownFieldKeys: ({ collectionId }) => {
               reads.push(collectionId);
-              return input.shownKeys ?? null;
+              return input.shownKeys == null ? null : { shownKeys: input.shownKeys, pinnedKeys: input.shownKeys };
             },
           },
         }),
@@ -157,6 +157,87 @@ function mount(
     );
   return { view, query, reads, columns, drawnOrder };
 }
+
+const rowKey = (row: Row) => row.id;
+
+it('decides table columns from loaded rows once and holds the focused column across an update', () => {
+  const context = createSurfaceContext();
+  const first = { ...ROWS[0]!, requests: '' };
+  const offscreen = { ...ROWS[1]!, id: 'offscreen', state: 'Ready', requests: '' };
+  const loaded = [first, ...Array.from({ length: 500 }, (_, i) => ({ ...first, id: `row-${i}`, state: '' })), offscreen];
+  const emptied = loaded.map(row => row.state === '' ? row : { ...row, state: '' });
+  const restored = [...emptied.slice(0, -1), offscreen];
+  let offscreenReads = 0;
+  let setItems!: (items: readonly Row[]) => void;
+  let setFocused!: (focused: boolean) => void;
+  const anatomy = {
+    title: rowKey, testID: rowKey, glyph: () => null, accessibilityLabel: rowKey,
+    fields: [
+      field('deploy', 'Last deploy'),
+      field('requests', 'Requests'),
+      field('state', 'State', { render: row => {
+        if (row.id === offscreen.id) offscreenReads++;
+        return row.id === first.id ? '' : row.state;
+      } }),
+      field('runsOn', 'Runs on'),
+    ],
+    columnTitles: { title: 'Environment' },
+  };
+  const host: PluginUiPresentationHost = {
+    renderMarkdown: () => null, renderCodeBlock: () => null, renderPopover: () => null, renderIcon: () => null,
+    collectionColumns: { useShownFieldKeys: () => ({ shownKeys: ['deploy', 'requests', 'state', 'runsOn'], pinnedKeys: ['requests'] }) },
+  };
+  function Rows({ bound }: { bound: boolean }) {
+    const [items, update] = useState<readonly Row[]>(loaded);
+    const [focused, focus] = useState(false);
+    setItems = update;
+    setFocused = focus;
+    const model = useHappierCollection({ items, keyOf: rowKey, openKey: null, onOpenChange() {} });
+    return <Collection model={model} accessibilityLabel="Apps" presentation="table" detail="none"
+      testID="columns-table" listTestID="columns-list" minListWidth={300} minDetailWidth={300}
+      preferredListRatio={0.5} anatomy={anatomy}
+      {...(bound ? { columns: { collectionId: 'apps' } } : {})}
+      tableCells={{ selected: focused ? { rowKey: first.id, columnKey: 'state' } : null, onSelect() {} }} />;
+  }
+  for (const bound of [false, true]) {
+    offscreenReads = 0;
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <PluginUiPresentationHostProviderInternal host={host}><Rows bound={bound} /></PluginUiPresentationHostProviderInternal>
+      </PluginUiProvider>,
+    );
+    const stage = view.container.querySelector('[data-testid="columns-table:stage"]') as unknown as {
+      __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void;
+    };
+    const layout = (width: number) => act(() => stage.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width, height: 320 } } }));
+    try {
+      layout(1200);
+      expect(view.container.textContent).toContain('State');
+      expect(view.container.textContent?.includes('Requests')).toBe(bound);
+      if (bound) continue;
+      expect(view.container.querySelector('[data-testid="offscreen"]')).toBeNull();
+      expect(offscreenReads).toBe(1);
+      {
+        const viewport = view.container.querySelector<HTMLElement>('[data-testid="columns-list"]')!;
+        act(() => { viewport.scrollTop = 1200; viewport.dispatchEvent(new Event('scroll')); });
+      }
+      layout(1300);
+      expect(offscreenReads).toBe(1);
+      act(() => setFocused(true));
+      act(() => setItems(emptied));
+      expect(view.container.textContent).toContain('State');
+      expect(offscreenReads).toBe(1);
+      act(() => setFocused(false));
+      expect(view.container.textContent).not.toContain('State');
+      expect(offscreenReads).toBe(2);
+      act(() => setItems(restored));
+      expect(view.container.textContent).toMatch(/Last deploy.*State.*Runs on/);
+      expect(offscreenReads).toBe(3);
+    } finally {
+      view.unmount();
+    }
+  }
+});
 
 describe('Collection Columns choice', () => {
   it('keeps the phone identity and shipped byline when every optional column is hidden', () => {

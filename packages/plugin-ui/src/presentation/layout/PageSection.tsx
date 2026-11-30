@@ -38,8 +38,8 @@ export function happierPageSheetShape(): Readonly<{ borderRadius: number; border
 }
 
 /**
- * A page section's sheet as drawn: its shape, its ground and edge in the given colours, and the host's lip. One
- * drawing for a section's sheet and a Collection table's (owner 2026-11-19: every table sits in a rounded sheet).
+ * A page section's sheet as drawn: its shape, ground, edge and host lip. A Collection inside the section
+ * inherits this frame. Standalone page tables lie flat on the page (owner 2026-11-30).
  */
 export function useHappierPageSheetFrameStyle(colors: HappierPageSheetColors | null): HappierPortableStyle | null {
   const plane = useContainingHappierMaterialPlane();

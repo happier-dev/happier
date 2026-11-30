@@ -32,6 +32,7 @@ import { HAPPIER_WORK_STATUS_SEMANTIC_TONE } from '../presentation/work/workStat
 import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { scaleTextStyleMetrics } from '../presentation/text/textStyleScale.js';
 import type { CollectionAnatomy, CollectionGroupAction, CollectionProps } from './Collection.js';
+import { ListItemTrailingValue } from '../presentation/collection/ListItemFrame.js';
 import { List, ListItemSelectionContext, useRowFocusRequest, type ItemProps } from './List.js';
 import { activateListItem, useListMultiSelectionRow, type ListMultiSelectionStore } from './ListMultiSelection.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
@@ -219,7 +220,10 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   const footer = anatomy.card?.footer?.render(item);
   // On a board the reason moves to the facts line, so the top-right slot holds only the item's own control.
   const headerReason = board || previewCard ? undefined : reason;
-  const headerRight = anatomy.card?.headerRight ? anatomy.card.headerRight(item) : (
+  const age = anatomy.card?.facts ? null : anatomy.age?.(item);
+  const swapsAge = board && props.reserveActions && anatomy.card?.headerRight === undefined && !present(action);
+  const headerRight = swapsAge ? <ListItemTrailingValue><Slot value={age} tone="muted" /></ListItemTrailingValue>
+    : anatomy.card?.headerRight ? anatomy.card.headerRight(item) : (
     present(headerReason) || present(action) ? <View pointerEvents="box-none" style={card.lineStyle}>
       <View pointerEvents="none" style={shrinkStyle}><Slot value={headerReason} /></View>
       {present(action) ? <View pointerEvents="auto" style={{ flexShrink: 0 }}>{action}</View> : null}
@@ -236,7 +240,7 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   const facts = anatomy.card?.facts ? [...(boardReason ? [boardReason] : []), <Passive key="facts" grow fill={present(footer)}>{anatomy.card.facts(item)}</Passive>] : [
     ...(placeUnderTitle ? [] : [place]).filter(present).map((value) => <Passive key="place" fill={present(footer)}><Slot value={value} tone="muted" /></Passive>),
     ...(boardReason ? [boardReason] : []),
-    ...[anatomy.signal?.(item), anatomy.agent?.(item), anatomy.age?.(item)]
+    ...[anatomy.signal?.(item), anatomy.agent?.(item), swapsAge ? null : age]
       .filter(present).map((value, index) => <Passive key={index} alignEnd={previewCard && index === 0}><Slot value={value} tone="muted" /></Passive>),
   ];
   const body = anatomy.card?.body;
@@ -260,7 +264,7 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
     source={anatomy.card?.description ? <Passive>{anatomy.card.description(item)}</Passive>
       : hasDescription(description) ? <Passive><HappierText variant="body" tone="secondary" numberOfLines={2} testID={testID === undefined ? undefined : `${testID}:description`}>{description}</HappierText></Passive>
       : placeUnderTitle && present(place) ? <Passive><Slot value={place} tone="muted" /></Passive> : null}
-    accessory={props.reserveActions ? <View style={{ paddingRight: CARD.markSize, minWidth: 0 }}>{headerRight}</View> : headerRight}
+    accessory={props.reserveActions && !swapsAge && present(headerRight) ? <View style={{ paddingRight: CARD.markSize, minWidth: 0 }}>{headerRight}</View> : headerRight}
     facts={Array.isArray(facts) && facts.length === 0 ? null : facts}
     footer={present(footer) ? <View pointerEvents="auto" style={footerControlStyle}>{footer}</View> : undefined}
     bodyStyle={body?.heightAtNormalText === undefined ? undefined : { minHeight: Math.ceil(body.heightAtNormalText * textScale) }}

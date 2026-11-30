@@ -747,7 +747,7 @@ export function HappierListItem({
   const precisePointer = useHappierPrecisePointer();
   const replaceTrailingValue = collectionItem !== null && !navigationRow && precisePointer && !rowActionsAtRest && overflow != null;
   const overlayTouchActions = !rowActionsAtRest && collectionRow && overflow != null && authoredAccessory == null
-    && !precisePointer && collectionItem?.table !== true;
+    && !precisePointer;
   const accessory = replaceTrailingValue || overlayTouchActions || overflow == null ? authoredAccessory
     : authoredAccessory == null ? overflow
       : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{authoredAccessory}{overflow}</View>;
@@ -1243,8 +1243,8 @@ export function HappierListItem({
       pointerEvents="box-none"
       // On the row's trailing inset, where an accessory cell would hold the trigger; a resting list's rows end on
       // the page's edge, and so does the trigger.
-      style={{ position: 'absolute', end: replaceTrailingValue ? (collectionItem?.table === true ? resolvedTheme?.spacing.medium ?? 0 : 0)
-        : collectionItem?.hairline === false ? 0 : resolvedTheme?.spacing.medium ?? 0, top: 0, bottom: 0, justifyContent: 'center' }}>
+      style={{ position: 'absolute', end: collectionItem?.trailingInsetPx ?? (replaceTrailingValue ? 0
+        : collectionItem?.hairline === false ? 0 : resolvedTheme?.spacing.medium ?? 0), top: 0, bottom: 0, justifyContent: 'center' }}>
       {replaceTrailingValue ? (
         <View onFocus={() => setCardActionsShown(state => state.focused ? state : { ...state, focused: true })}
           onBlur={() => setCardActionsShown(state => state.focused ? { ...state, focused: false } : state)}>
@@ -1420,8 +1420,9 @@ export function HappierListItem({
             <View
               pointerEvents="none"
               style={{
-                position: 'absolute', left: 0, right: 0, bottom: 0,
-                height: happierPageRowDividerWidth(),
+                position: 'absolute',
+                ...(collectionItem?.ruleStartPx === undefined ? { left: 0 } : { start: collectionItem.ruleStartPx }),
+                right: 0, bottom: 0, height: happierPageRowDividerWidth(),
                 backgroundColor: collectionPalette(resolvedTheme, navigationPalette).rowDivider,
               }}
             />

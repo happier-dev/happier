@@ -246,6 +246,7 @@ export type PluginMachineExecutionOriginPresentation = Readonly<{
     selected: boolean;
     /** A chosen Machine that cannot run this plugin's operations now (offline, unreachable, rejected). */
     unavailable?: boolean;
+    needsPerson?: boolean;
     presence?: 'offline';
     /** Happier picked this Machine (nothing is pinned on this device); choosing one pins it. */
     automatic?: boolean;
@@ -284,11 +285,13 @@ export function resolvePluginMachineExecutionOriginPresentation(
             unavailable: selection.state.kind === 'unavailable'
                 || !selectedCandidate
                 || !isPluginMachineExecutionOriginCandidateSelectable(selectedCandidate),
+            needsPerson: !selection.loading && (selection.state.kind === 'unavailable' || machine?.availability === 'offline'),
         };
     }
     if (selection.state.kind === 'conflict') {
         return {
             title: t('common.warning'),
+            needsPerson: true,
             detail: selection.state.reasons.map(originReasonDetail).join(' · '),
             selected: false,
             unavailable: false,
@@ -308,6 +311,7 @@ export function resolvePluginMachineExecutionOriginPresentation(
             : t('settingsPlugins.targetSelection.selectionRequired'),
         selected: false,
         unavailable: false,
+        needsPerson: true,
     };
 }
 
@@ -325,12 +329,17 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
      * it was chosen stays in its accessible hint and in the picker (owner 11-10: the picker keeps its label).
      */
     compact?: boolean;
+    rail?: boolean;
     machineCandidates?: readonly MachineAdministrationCandidateV1[];
 }>) {
     const { theme } = useUnistyles();
     const localPickerState = React.useState(false);
     const pagePickerState = React.useContext(PluginOriginPickerStateContext);
     const toolbarFit = React.useContext(PluginMachineExecutionChipFitContext);
+    const railFit = toolbarFit && 'rail' in toolbarFit ? toolbarFit : undefined;
+    const rail = railFit !== undefined;
+    const publishLeading = railFit?.publishLeading;
+    const [menuAnchor, setMenuAnchor] = React.useState<React.RefObject<unknown> | undefined>();
     const pagePicker = pagePickerState?.pluginId === props.pluginId ? pagePickerState : null;
     const [pickerOpen, setPickerOpen] = pagePicker ? pagePicker.state : localPickerState;
     const [settlementError, setSettlementError] = React.useState<string | null>(null);
@@ -408,11 +417,30 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const groupTitle = props.groupTitle ?? t('settingsProviders.detail.targetMachine');
     const clearAccessibilityScope = props.groupTitle ?? t('settingsPlugins.executionOriginTitle');
 
+    const canChoose = hasCandidates || hasChoice;
+    const menuMeta = !rail ? '' : [current.titleParts?.name ?? current.title,
+        current.automatic ? t('settingsPlugins.surfaces.runOnAuto') : null].filter(Boolean).join(' · ');
+    const leading = React.useMemo(() => publishLeading && !current.needsPerson && !props.selection.loading && canChoose
+        ? {
+            item: { id: 'plugin-execution', label: t('settingsPlugins.surfaces.runOnMenu'), icon: 'desktop' as const, meta: menuMeta + '  ›' },
+            onSelect: (anchor?: React.RefObject<unknown>) => { setMenuAnchor(anchor); setPickerOpen(true); },
+        }
+        : undefined, [canChoose, current.needsPerson, menuMeta, props.selection.loading, publishLeading, setPickerOpen]);
+    React.useLayoutEffect(() => {
+        publishLeading?.(leading);
+        return () => publishLeading?.(undefined);
+    }, [leading, publishLeading]);
+
     if (props.presentation === 'chip') {
-        const valueLabel = props.selection.state.kind === 'unavailable' && !hasChoice ? undefined : current.titleParts?.name ?? current.title;
+        const valueLabel = rail && current.needsPerson
+            ? current.presence === 'offline' ? t('settingsPlugins.surfaces.runOnMachineOffline')
+                : storedTarget ? current.title : t('settingsPlugins.surfaces.runOnAutoUnavailable')
+            : props.selection.state.kind === 'unavailable' && !hasChoice ? undefined : current.titleParts?.name ?? current.title;
         // No Machine to name, remembered or to choose: a chip would be a control with nothing to say or do.
-        const showsChip = valueLabel !== undefined || hasCandidates || Boolean(storedTarget);
-        return <>{projectionDemands}{showsChip ? <SelectionListFilterChip compactSuffix={toolbarFit} filter={{
+        const showsChip = rail ? current.needsPerson || pickerOpen
+            : valueLabel !== undefined || hasCandidates || Boolean(storedTarget);
+        return <>{projectionDemands}{showsChip ? <SelectionListFilterChip {...(toolbarFit && 'compact' in toolbarFit ? { compactSuffix: toolbarFit } : {})}
+            {...(rail && !current.needsPerson ? { externalAnchor: menuAnchor } : {})} filter={{
             id: 'plugin-execution',
             open: pickerOpen,
             onOpenChange: setPickerOpen,
@@ -428,10 +456,10 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
             icon: <Icon name="desktop" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
             muted: !current.selected,
             // Plugin availability does not establish Machine presence; an unknown Machine keeps no dot.
-            ...(current.presence ? { presence: current.presence } : {}),
+            ...(rail && current.needsPerson ? { presence: 'attention' as const } : current.presence ? { presence: current.presence } : {}),
             ...(current.unavailable ? { accessibilityHint: current.detail } : {}),
             testID: props.testIDPrefix ? `${props.testIDPrefix}.chip` : undefined,
-            ...(hasCandidates || hasChoice ? {
+            ...(canChoose ? {
                 renderPopoverContent: ({ close, maxHeight }) => (
                     <>
                     <PluginOriginPickerGroups candidates={props.selection.candidates} machineCandidates={machineCandidates}>

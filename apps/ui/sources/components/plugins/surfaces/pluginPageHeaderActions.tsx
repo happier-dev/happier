@@ -18,23 +18,17 @@ import type { PluginAccountHostedArtifactPublicationResult } from '@/sync/domain
 import { PaneMainHideButton } from '@/components/appShell/panes/mainColumn/PaneMainColumnControls';
 import { CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
 import { t } from '@/text';
+import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { splitHappierPagePrimaryOperation } from '@happier-dev/plugin-ui/presentation';
 
 /** The page chrome's placement argument (same-realm binding; the chrome assignment type-checks it). */
 type PageActionsPlacement = 'navigation' | 'page';
 
-type PluginPageLentItem = Readonly<{ id: string; label: string; icon?: string; disabled?: boolean }>;
+type RenderPageActions = NonNullable<NonNullable<PluginUiPresentationHost['pageChrome']>['renderNavigationActions']>;
+type PluginPageLentItem = PluginPageLentMenu['items'][number];
 
 /** A Collection toolbar's `⋯` and primary handed with its actions (plugin-ui `HappierPageLentMenu`). */
-export type PluginPageLentMenu = Readonly<{
-  menu: React.ReactNode;
-  items: readonly PluginPageLentItem[];
-  onSelect: (id: string) => void;
-  primary?: Readonly<{ label: string } & (
-    | { onPress: () => unknown; menu?: undefined }
-    | { menu: Readonly<{ items: readonly PluginPageLentItem[]; onSelect: (id: string) => void }>; onPress?: undefined }
-  )>;
-}>;
+export type PluginPageLentMenu = NonNullable<Parameters<RenderPageActions>[2]>;
 
 /** What a page lends a claiming header is data; the header draws it. */
 const LENT_TO_HEADER = () => null;
@@ -160,12 +154,17 @@ function PluginPageHeaderActions(
 ) {
   const chromeShowsTitle = useNavigationTitleChromeShowsTitle() && props.placement === 'navigation';
   const live = usePluginSurfaceInteractionAvailable();
-  const routeActions = useClaimedStackHeaderActions({ release: !live });
+  const foldRoute = props.more?.foldedMenu !== undefined && !chromeShowsTitle;
+  const routeActions = useClaimedStackHeaderActions({ release: !live && !foldRoute });
   // A header above this page that claims its actions (a Project's header over its plugin tab) draws the page's
   // primary as its + and the page's ⋯ rows in its own ⋯; this row then draws neither (D11). A read-only snapshot
   // and an entity header's row keep theirs here.
   const lendKey = usePageActionsLendKey();
   const more = props.more;
+  const foldedMenu = more?.foldedMenu;
+  const [leading, setLeading] = React.useState<Parameters<NonNullable<PluginPageLentMenu['foldedMenu']>>[0]>();
+  const railFit = React.useMemo(() => ({ rail: true as const, publishLeading: setLeading }), []);
+  const actionFit = foldRoute ? railFit : props.routeActionFit;
   const lends = lendKey !== null && live && props.placement === 'navigation' && !chromeShowsTitle
     && more !== null && (more.primary !== undefined || more.items.length > 0);
   const menuRows = React.useMemo(() => (!lends || more === null || more.items.length === 0 ? null
@@ -197,17 +196,17 @@ function PluginPageHeaderActions(
   }, [chromeShowsTitle, props.actions]);
   return phone !== null ? (
     <>
-      {more?.menu ?? null}
+      {foldedMenu?.() ?? more?.menu ?? null}
       <NavigationHeaderActions primary={phone.primary} actions={phone.rest} />
     </>
   ) : (
     <>
-      {claimed ? null : more?.menu ?? null}
+      {claimed ? null : foldedMenu?.(foldRoute ? leading : undefined) ?? more?.menu ?? null}
       {hosting ? <PluginArtifactHostingChip status={hosting} /> : null}
-      <PluginMachineExecutionChipFitContext.Provider value={props.routeActionFit}>
+      {claimed ? null : props.actions}
+      <PluginMachineExecutionChipFitContext.Provider value={actionFit}>
         {routeActions}
       </PluginMachineExecutionChipFitContext.Provider>
-      {claimed ? null : props.actions}
       {/* A plugin page that is a pane host's main column offers Hide like every page header there (D14); it draws nothing elsewhere. */}
       <PaneMainHideButton />
     </>

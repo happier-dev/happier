@@ -1,4 +1,4 @@
-import { createContext, useContext, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { createContext, useContext, type ComponentRef, type ReactNode, type Ref, type RefObject } from 'react';
 import type { View } from 'react-native';
 
 import type { HappierPageHeaderBackRender } from './PageHeader.js';
@@ -31,8 +31,14 @@ type HappierPageLentItem = Readonly<{ id: string; label: string; icon?: string; 
  * rows, and the primary's label with its press or its menu, so a header above the page that claims the page's
  * actions (a Project's header) draws them as its own `+` and `⋯` instead.
  */
+export type HappierPageFoldedAction = Readonly<{
+  item: import('../../components/Overlay.js').MenuItem;
+  onSelect: (anchor?: RefObject<unknown>) => void;
+}>;
+
 export type HappierPageLentMenu = Readonly<{
   menu: ReactNode;
+  foldedMenu?: (leading?: HappierPageFoldedAction) => ReactNode;
   items: readonly HappierPageLentItem[];
   onSelect: (id: string) => void;
   primary?: Readonly<{ label: string } & (
@@ -42,7 +48,8 @@ export type HappierPageLentMenu = Readonly<{
 }>;
 
 /** The toolbar can give up a route action’s suffix, using its full rendering’s actual width. */
-type HappierPageRouteActionFit = Readonly<{ compact: boolean; suffixRef: Ref<ComponentRef<typeof View>> }>;
+type HappierPageRouteActionFit = Readonly<{ compact: boolean; suffixRef: Ref<ComponentRef<typeof View>> }>
+  | Readonly<{ rail: true; publishLeading: (action: HappierPageFoldedAction | undefined) => void }>;
 
 /** Same-realm host binding only; not part of the public page-chrome contract. */
 export type HappierPageChromeInternal = HappierPageChrome & Readonly<{

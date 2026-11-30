@@ -30,6 +30,8 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     /** Where the chip is drawn: the chip row beneath the field draws `rowValueLabel` when the filter has one. */
     placement?: 'inline' | 'row';
     /** A containing toolbar may measure and give up the qualifier and note as a single suffix. */
+    /** The same chooser opened by a containing menu, using that menu's measurable trigger. */
+    externalAnchor?: React.RefObject<unknown> | undefined;
     compactSuffix?: Readonly<{ compact: boolean; suffixRef: React.Ref<View> }>;
 }>) {
     const { filter, compactSuffix } = props;
@@ -137,7 +139,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
             {commandScope ? <SelectionListCommandHost commands={localCommands} contextKey={commandScope}
                 foregroundOverlay={open && canOpen} invokeRef={commandInvokeRef} /> : null}
             {/* The anchor is a plain view: the popover measures it, the pressable owns interaction. */}
-            <View ref={anchorRef} style={[styles.anchor, stackedInRow ? styles.anchorStacked : null, iconOnly ? styles.anchorIconOnly : null]}>
+            {props.externalAnchor ? null : <View ref={anchorRef} style={[styles.anchor, stackedInRow ? styles.anchorStacked : null, iconOnly ? styles.anchorIconOnly : null]}>
                 <HappierFilterChip
                     gap={theme.space.s6}
                     testID={testID}
@@ -195,11 +197,11 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                     {canOpen && !iconOnly ? <Icon name={open ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : null}
                     {clearable ? <Icon name="x" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : null}
                 </HappierFilterChip>
-            </View>
+            </View>}
             <Popover
                 open={open && canOpen}
                 autoFocusOnOpen
-                anchorRef={anchorRef}
+                anchorRef={(props.externalAnchor as React.RefObject<View> | undefined) ?? anchorRef}
                 placement="bottom"
                 gap={6}
                 maxHeightCap={SELECTION_LIST_LARGE_POPOVER_SIZE.maxHeightCap}

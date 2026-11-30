@@ -698,6 +698,11 @@ function headerTitles(container: HTMLElement): readonly string[] {
       );
 }
 
+function pressRowSpace(view: ReturnType<typeof mount>, key: string) {
+  const row = view.query(`row:${key}`)!;
+  row.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+}
+
 describe('Collection table', () => {
   it('draws an identifier title and its quiet lead alike in the table and the list (one route, one face)', async () => {
     const routes = { ...anatomy, title: (entry: Entry) => `/${entry.id}/:id`, titleLead: () => 'GET', titleIdentifier: true };
@@ -2132,7 +2137,7 @@ describe('Collection table', () => {
 
   // DESIGN-1118-B M1: on touch a table row's actions overlaid its last column (the cells kept the row's full width).
   // A table keeps the ⋯ in the cell its header reserves, out of sight at rest, on every pointer.
-  it("keeps a touch table row's actions in their reserved cell, out of sight at rest, never over the last column", () => {
+  it("keeps a touch table row’s actions out of sight at rest without reserving a column", () => {
     const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
     const viewportWidth = Object.getOwnPropertyDescriptor(document.documentElement, 'clientWidth');
     Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1440 });
@@ -2164,7 +2169,7 @@ describe('Collection table', () => {
         }
         return false;
       };
-      expect(overlaid()).toBe(false);
+      expect(overlaid()).toBe(true);
       expect(along((node) => getComputedStyle(node).opacity, '1')).toBe('0');
     } finally {
       view.unmount();
@@ -2364,9 +2369,7 @@ describe('Collection table', () => {
     view.unmount();
   });
 
-  // TH-VISUAL-ACCEPT-17 N1 (Machines → Presets, live 1440): a row whose owner offers no actions reserved no ⋯ place
-  // in a list that draws columns, so its figures started 40 px right of the header and of the rows that carry a ⋯.
-  it("keeps a row without actions on the ⋯ rows' grid: its reserved place stands in the same trailing cell", () => {
+  it("keeps figures aligned in rows with and without overflow, without reserving a placeholder", () => {
     const { peek: _peek, ...rowWithoutPeek } = anatomy;
     const view = mount({
       presentation: 'list', scroll: 'page', detail: 'none',
@@ -2380,24 +2383,11 @@ describe('Collection table', () => {
     try {
       view.measure(1200);
       const trigger = view.query('row:a:cell')!.querySelector<HTMLElement>('[aria-label="More actions"]')!;
-      const reserved = [...view.query('row:b:cell')!.querySelectorAll<HTMLElement>('[aria-hidden="true"]')]
-        .find((node) => getComputedStyle(node).width === '28px')!;
+      const otherRow = view.query('row:b:cell')!;
       expect(trigger).not.toBeNull();
-      expect(reserved).toBeDefined();
-      // Both trailing places stand beside the row's press target, not inside it.
-      expect(view.query('row:a')!.contains(trigger)).toBe(false);
-      expect(view.query('row:b')!.contains(reserved)).toBe(false);
-      // And both keep the row's trailing inset, so the cells before them end on one edge.
-      const trailingInset = (node: HTMLElement, row: HTMLElement) => {
-        for (let cell: HTMLElement | null = node; cell !== null && !cell.contains(row); cell = cell.parentElement) {
-          const inset = getComputedStyle(cell).paddingInlineEnd || getComputedStyle(cell).paddingRight;
-          if (inset !== '' && inset !== '0px') return inset;
-        }
-        return '0px';
-      };
-      expect(trailingInset(reserved, view.query('row:b')!)).toBe(trailingInset(trigger, view.query('row:a')!));
-      // TH-REPLAY-191 row 6: the cells' own content keeps the same end padding before that cell, or the reserved row's
-      // figures stand 7 px right of the ⋯ rows' (a page row's 15 against the table's 8).
+      expect(otherRow.querySelector('[aria-label="More actions"]')).toBeNull();
+      expect([...otherRow.querySelectorAll<HTMLElement>('[aria-hidden="true"]')]
+        .some((node) => getComputedStyle(node).width === '28px')).toBe(false);
       const contentEnd = (id: string) => getComputedStyle(view.query(`row:${id}:column:age`)!.parentElement!).paddingRight;
       expect(contentEnd('b')).toBe(contentEnd('a'));
     } finally {
@@ -2500,7 +2490,7 @@ describe('Collection table', () => {
         ['a', 'b', 'c'].map((key) => ({
           key,
           row: view.query(`row:${key}`)!.tabIndex,
-          peek: view.query(`row:${key}:peek`)!.tabIndex,
+          overflow: view.query(`row:${key}:cell`)!.querySelector<HTMLElement>('[aria-label="More actions"]')?.tabIndex ?? -1,
           move: view.query(`move:${key}`)!.tabIndex,
         }));
       const sequentialTargets = () =>
@@ -2517,9 +2507,9 @@ describe('Collection table', () => {
           );
       expect(sequentialTargets()).toEqual([view.query('row:a')]);
       expect(stops()).toEqual([
-        { key: 'a', row: 0, peek: -1, move: -1 },
-        { key: 'b', row: -1, peek: -1, move: -1 },
-        { key: 'c', row: -1, peek: -1, move: -1 },
+        { key: 'a', row: 0, overflow: -1, move: -1 },
+        { key: 'b', row: -1, overflow: -1, move: -1 },
+        { key: 'c', row: -1, overflow: -1, move: -1 },
       ]);
       act(() => {
         view.query('row:b')!.focus();
@@ -2529,18 +2519,15 @@ describe('Collection table', () => {
           .filter((row) => row.row === 0)
           .map((row) => row.key),
       ).toEqual(['b']);
-      expect(stops().every((row) => row.peek === -1 && row.move === -1)).toBe(
+      expect(stops().every((row) => row.overflow === -1 && row.move === -1)).toBe(
         true,
       );
       expect(sequentialTargets()).toEqual([view.query('row:b')]);
-      expect(view.query('row:b:peek')!.getAttribute('aria-label')).toContain(
-        entries[1]!.title,
-      );
       expect(view.query('move:b')!.getAttribute('aria-label')).toBe(
         'Move item',
       );
       act(() => {
-        view.query('row:b:peek')!.click();
+        pressRowSpace(view, 'b');
       });
       expect(view.query('peek-content:b')).not.toBeNull();
       expect(view.openChanges).toEqual([]);
@@ -2965,15 +2952,15 @@ describe('Collection table', () => {
     return found;
   };
 
-  it('sits a page table in one bordered sheet, a group title on a filled band inside it', () => {
+  it('lays a page table flat with its group title on the page', () => {
     const view = mount({ scroll: 'page' });
     try {
       view.measure(1440);
       const stage = view.query('collection:stage')!;
       const band = view.container.querySelector<HTMLElement>('[aria-label="Needs you"]')!;
       const around = chromeBetween(band, stage);
-      expect(around.some((entry) => entry.startsWith('border'))).toBe(true);
-      expect(around.filter((entry) => entry.startsWith('fill')).length).toBeGreaterThanOrEqual(2);
+      expect(around.some((entry) => entry.startsWith('border'))).toBe(false);
+      expect(around.filter((entry) => entry.startsWith('fill')).length).toBeLessThanOrEqual(1);
     } finally {
       view.unmount();
     }
@@ -3014,7 +3001,7 @@ describe('Collection table', () => {
     view.unmount();
   });
 
-  it('offers a peek only on rows that have one, keeping the place on the others', () => {
+  it('opens a peek only for a row with content and puts no chevron on either row', () => {
     const view = mount({
       anatomy: {
         ...anatomy,
@@ -3026,22 +3013,27 @@ describe('Collection table', () => {
     });
     view.measure(1440);
     expect(view.query('row:a:peek')).toBeNull();
-    expect(view.query('row:b:peek')).not.toBeNull();
+    expect(view.query('row:b:peek')).toBeNull();
+    act(() => pressRowSpace(view, 'a'));
+    expect(view.query('peek-content:a')).toBeNull();
+    act(() => pressRowSpace(view, 'b'));
+    expect(view.query('peek-content:b')).not.toBeNull();
     view.unmount();
   });
 
-  it('peeks a row in place from its chevron and from space, only while it is the table', async () => {
-    const view = mount();
-    view.measure(1440);
-    const chevron = view.query('row:a:peek')!;
-    expect(chevron.getAttribute('aria-expanded')).toBe('false');
-    act(() => {
-      chevron.click();
+  it('peeks a row in place from More and from Space, only while it is the table', async () => {
+    const view = mount({
+      renderPopover: (input) => input.open ? input.content({ requestClose: input.onRequestClose, maxHeight: 400 }) : null,
     });
+    view.measure(1440);
+    const rowA = view.query('row:a')!;
+    act(() => rowA.focus());
+    act(() => rowA.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true })));
+    const peek = [...view.container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent?.includes('Peek'));
+    expect(peek).toBeDefined();
+    act(() => peek!.click());
     expect(view.query('peek-content:a')).not.toBeNull();
-    expect(view.query('row:a:peek')!.getAttribute('aria-expanded')).toBe(
-      'true',
-    );
 
     const row = view.query('row:b')!;
     act(() => {
@@ -3160,7 +3152,7 @@ describe('detail auto', () => {
     await view.setOpen(null);
     expect(visible(view.query('collection-detail'))).toBe(false);
     expect(view.query('row:a')).toBe(before.a);
-    expect(view.query('row:a:peek')).not.toBeNull();
+    expect(headerTitles(view.container)).toContain(anatomy.columnTitles.title);
     view.unmount();
   });
 
@@ -3484,7 +3476,7 @@ describe('detail auto beside the host details pane', () => {
     expect(view.query('host-pane')).toBeNull();
     // Closed: the table again, with its columns and peeks.
     expect(headerTitles(view.container)).toEqual(wideColumns);
-    expect(view.query('row:a:peek')).not.toBeNull();
+    expect(headerTitles(view.container)).toContain(anatomy.columnTitles.title);
     expect(document.activeElement).toBe(view.query('row:b'));
     view.unmount();
   });
@@ -3677,7 +3669,7 @@ describe('list row lines (title meta, description, status takes the facts line)'
 });
 
 describe('render scope', () => {
-  it.each([['peek-0', 'peek-1'], ['peek-249', 'peek-499']])('renders only the toggled row when table Peeks open and close (%s, %s)', (first, second) => {
+  it.each([['peek-0', 'peek-1'], ['peek-249', 'peek-499']])('opens and closes table Peeks without rerendering loaded rows (%s, %s)', (first, second) => {
     // The existing heavy Workflow Library fixture holds 500 rows.
     const items = Array.from({ length: 500 }, (_, index): Entry => ({
       ...entries[0]!, id: `peek-${index}`, title: `Workflow ${index}`,
@@ -3694,12 +3686,9 @@ describe('render scope', () => {
       const sibling = view.query('row:peek-1');
       for (const [key, expanded] of [[first, true], [second, true], [first, false], [second, false]] as const) {
         renders.clear();
-        act(() => { view.query(`row:${key}:peek`)!.click(); });
-        expect(view.query(`row:${key}:peek`)?.getAttribute('aria-expanded')).toBe(String(expanded));
+        act(() => { pressRowSpace(view, key); });
         expect(view.query(`peek-content:${key}`) !== null).toBe(expanded);
-        expect(renders.get(key)).toBeGreaterThan(0);
-        expect(renders.get(key)).toBeLessThanOrEqual(2);
-        expect([...renders.keys()].filter(id => id !== key)).toEqual([]);
+        expect([...renders.keys()]).toEqual([]);
         expect(view.query('row:peek-1')).toBe(sibling);
       }
     } finally { view.unmount(); }
@@ -3756,7 +3745,7 @@ describe('render scope', () => {
     try {
       view.measure(1440);
       if (presentation === 'table') {
-        await act(async () => { view.query('row:a:peek')!.click(); });
+        await act(async () => { pressRowSpace(view, 'a'); });
         expect(view.query('peek-content:a')?.textContent).toContain(entries[0]!.title);
       }
       renders.clear();
@@ -3857,7 +3846,7 @@ describe('render scope', () => {
       } finally { view.unmount(); }
     };
     expect(shownAt(false)).toEqual(['low', 'mid', 'high']);
-    expect(shownAt(true)).toEqual(['mid', 'high']);
+    expect(shownAt(true)).toEqual(['low', 'mid', 'high']);
   });
   it('names list columns over their figures when each row ends in its ⋯: the bar keeps the rows\' action slot', () => {
     // A Services row: no peek chevron, so the ⋯ is the row's only end control.
@@ -3880,7 +3869,7 @@ describe('render scope', () => {
     };
     // Services → Apps (live 1440): every head stood 40 px right of its figures, the State head over the ⋯. A row's ⋯
     // slot is the action's 28 pt cell plus its 12 pt end inset; the bar keeps the same slot after its last head.
-    expect(barEnd(true) - barEnd(false)).toBe(40);
+    expect(barEnd(true)).toBe(barEnd(false));
   });
   it("keeps a table's column titles over their figures when rows end in a wider control than the ⋯", () => {
     // Database Activity (cut 65, 1440): every row ends in "Cancel activity"; the header reserved only the ⋯'s slot,
@@ -3910,7 +3899,7 @@ describe('render scope', () => {
         : Reflect.get(cell, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void);
       act(() => layout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 124, height: 28 } } }));
       // The header's end slot grows from the ⋯'s 28 pt to the control's measured width.
-      expect(headerEnd() - before).toBe(124 - 28);
+      expect(headerEnd() - before).toBe(124 + 12);
     } finally { view.unmount(); }
   });
   it('draws listColumn fields as aligned end columns on a wide page-section list, named once, and leaves them to the byline on a phone', () => {
@@ -4344,39 +4333,24 @@ describe('resting list rows', () => {
   });
 });
 
-describe('the group band', () => {
+describe('group headings', () => {
   const px = (value: string | undefined) => Number.parseFloat(value || '0');
-  function bandOf(view: ReturnType<typeof mount>, title: string): HTMLElement {
-    const label = [...view.container.querySelectorAll<HTMLElement>('*')]
-      .find((node) => node.children.length === 0 && node.textContent === title)!;
-    let band: HTMLElement | null = label;
-    while (band !== null && (band.style.backgroundColor === '' || band.style.backgroundColor === 'transparent')) band = band.parentElement;
-    expect(band).not.toBeNull();
-    return band!;
-  }
 
-  it("draws a group label as a quiet rounded band in the rows' own box: the same edge left and right, a breath off the rows (owner 2026-11-11)", async () => {
-    // PRs & Issues "Pinned / Needs you": radii derive from one base (DESIGN.md). The band stands where a row's fill
-    // does, so its ends meet the rows' (a one-sided gutter cut its right end off), and a selected row under it
-    // keeps a small gap rather than touching it.
+  it('draws a plain group heading with its count in the table and detail rail', async () => {
     const view = mount({ presentation: 'table' });
-    view.measure(1440);
-    for (const presentation of ['table', 'list'] as const) {
-      if (presentation === 'list') await view.setOpen('c');
-      const band = bandOf(view, 'Needs you');
-      expect(band.style.borderTopLeftRadius).toBe(`${HAPPIER_COLLECTION_LIST_METRICS.rowRadius}px`);
-      expect(px(band.style.marginLeft)).toBe(0);
-      expect(px(band.style.marginRight)).toBe(0);
-      expect(px(band.style.marginTop)).toBeGreaterThan(0);
-      expect(px(band.style.marginBottom)).toBe(px(band.style.marginTop));
-      expect(Number.parseFloat(band.style.borderBottomWidth || '0')).toBe(0);
-      // Its words stand on the rows' leading edge, where each row's glyph starts (the row's content padding plus
-      // its press target's 1 pt ring).
-      const rowContent = [...view.query('row:a:cell')!.querySelectorAll<HTMLElement>('*')]
-        .find((node) => node.children.length === 0 && node.textContent === '•')!.parentElement!.parentElement!;
-      expect(px(band.style.paddingLeft)).toBe(px(rowContent.style.paddingLeft) + 1);
+    try {
+      view.measure(1440);
+      for (const presentation of ['table', 'list'] as const) {
+        if (presentation === 'list') await view.setOpen('c');
+        const label = [...view.container.querySelectorAll<HTMLElement>('*')]
+          .find((node) => node.children.length === 0 && node.textContent === 'Needs you')!;
+        const heading = label.closest('[data-testid*=":group:"]') ?? label.parentElement?.parentElement;
+        expect(heading?.textContent).toContain('2');
+        expect(px((heading as HTMLElement).style.borderTopLeftRadius)).toBe(0);
+      }
+    } finally {
+      view.unmount();
     }
-    view.unmount();
   });
 
   it("stands a row's glyph as far in from the row's edge as down from its top (owner 2026-11-11)", async () => {
@@ -4397,7 +4371,7 @@ describe('row hairlines', () => {
   // The table's full-bleed line, or a list row's inset rule (from its text column).
   const hasHairline = (cell: HTMLElement) => cell.querySelector('[data-testid="happier-list-row-rule"]') !== null
     || [...cell.querySelectorAll<HTMLElement>('*')].some((node) =>
-      node.style.position === 'absolute' && node.style.bottom === '0px' && node.style.left === '0px'
+      node.style.position === 'absolute' && node.style.bottom === '0px' && (node.style.left === '0px' || Boolean(node.style.insetInlineStart))
       && node.style.right === '0px' && Number.parseFloat(node.style.height || '9') <= 1 && node.children.length === 0);
   const ruled = (view: ReturnType<typeof mount>) =>
     Object.fromEntries(entries.map((entry) => [entry.id, hasHairline(view.query(`row:${entry.id}:cell`)!)]));
@@ -4407,7 +4381,7 @@ describe('row hairlines', () => {
     // of the row above it). Rows a, b · band · c. The last row ends the table's sheet, whose edge closes it (owner 11-19).
     const view = mount({ presentation: 'table' });
     view.measure(1440);
-    expect(ruled(view)).toEqual({ a: true, b: false, c: false });
+    expect(ruled(view)).toEqual({ a: true, b: false, c: true });
     await view.setOpen('b');
     view.measure(1440);
     // b is open: its own foot and the row above it both stop drawing the line between them. Beside the detail the rows
@@ -4455,13 +4429,10 @@ describe('row hairlines', () => {
       const cell = view.query('row:a:cell')!;
       const rule = cell.querySelector<HTMLElement>('[data-testid="happier-list-row-rule"]')!;
       const trigger = view.query('row:a')!.closest('[role="row"]')!.querySelector<HTMLElement>('[aria-label="More actions"]')!;
-      let overlaid = false;
-      for (let node: HTMLElement | null = trigger; node !== null && !node.matches('[role="row"]'); node = node.parentElement) {
-        if (getComputedStyle(node).position === 'absolute') overlaid = true;
-      }
+      expect(trigger).not.toBeNull();
       const end = rule.style.right || rule.style.getPropertyValue('inset-inline-end') || '0px';
       // How far the rule reaches past its content cell (`+ 0` reads a negated zero as 0).
-      expect(-Number.parseFloat(end) + 0).toBe(overlaid ? 0 : 40);
+      expect(-Number.parseFloat(end) + 0).toBe(0);
     } finally {
       view.unmount();
       (globalThis as { matchMedia?: unknown }).matchMedia = matchMedia;
@@ -4484,7 +4455,6 @@ describe('the table sheet', () => {
 
   it.each([
     { shape: 'page list (Services, Presets, Workflows)', options: { presentation: 'list', scroll: 'page' } as const },
-    { shape: 'table (Triage)', options: { presentation: 'table' } as const },
   ])('draws a desktop $shape in one rounded sheet, its groups as bands inside it', ({ options }) => {
     const view = mount({ ...options, detail: 'none' });
     try {
@@ -4531,7 +4501,7 @@ describe('the table sheet', () => {
 
   // TABLE-SWEEP-1119: a data grid that scrolls sideways (database rows, query results) frames its viewport, never its
   // wider rows: the sheet stays put while the rows scroll under it.
-  it('frames a sideways-scrolling data grid on its viewport, the rows scrolling inside the sheet', () => {
+  it('keeps the horizontal scroller of a flat data grid', () => {
     const wide = (key: 'repo' | 'age', title: string) => ({ key, title, minWidth: 700, priority: 1, render: (entry: Entry) => entry[key] });
     const view = mount({
       presentation: 'table', detail: 'none', grouped: false,
@@ -4539,16 +4509,9 @@ describe('the table sheet', () => {
     });
     try {
       view.measure(1440);
-      const sheet = sheetAround(view, 'a');
-      expect(sheet).not.toBeNull();
-      // Nothing between the sheet and the page scrolls sideways: the scrolling region is inside it.
+      expect(sheetAround(view, 'a')).toBeNull();
       const scrolls = (node: HTMLElement) => ['auto', 'scroll'].includes(getComputedStyle(node).overflowX);
-      let outerScroller = false;
-      for (let node = sheet!.parentElement; node !== null && node !== view.container; node = node.parentElement) {
-        if (scrolls(node)) outerScroller = true;
-      }
-      expect(outerScroller).toBe(false);
-      expect([sheet!, ...sheet!.querySelectorAll<HTMLElement>('*')].some(scrolls)).toBe(true);
+      expect([...view.container.querySelectorAll<HTMLElement>('*')].some(scrolls)).toBe(true);
     } finally {
       view.unmount();
     }
@@ -4635,7 +4598,6 @@ describe('the table sheet', () => {
   // the page column; bands stand inside the sheet only for two or more groups (the rounded-sheet ruling).
   it.each([
     { shape: 'page list', presentation: 'list' as const },
-    { shape: 'table', presentation: 'table' as const },
   ])('titles a $shape with one group above its sheet, as a page section', ({ presentation }) => {
     const view = mount({ presentation, scroll: 'page', grouped: true, detail: 'none',
       grouping: { ...groups, axis: groups.axis.slice(0, 1) },
@@ -4662,7 +4624,6 @@ describe('the table sheet', () => {
   // many groups still hold rows. A search that leaves one group keeps its band in the sheet, so the header stays put.
   it.each([
     { shape: 'page list', presentation: 'list' as const },
-    { shape: 'table', presentation: 'table' as const },
   ])('keeps a $shape banded when a search leaves one of its groups', async ({ presentation }) => {
     const options = { presentation, scroll: 'page' as const, grouped: true, detail: 'none' as const };
     const view = mount({ ...options, items: entries });
@@ -4725,15 +4686,15 @@ describe('the table sheet', () => {
     }
   });
 
-  it("closes the table's last row on the sheet's edge: no hairline of its own there", () => {
+  it("closes the flat table with the same inset rule as its rows", () => {
     const view = mount({ presentation: 'table', detail: 'none', grouped: false });
     try {
       view.measure(1440);
       const footOf = (key: string) => [...view.query(`row:${key}`)!.closest('[role="row"]')!.querySelectorAll<HTMLElement>('*')]
-        .some((node) => node.style.position === 'absolute' && node.style.bottom === '0px' && node.style.left === '0px'
+        .some((node) => node.style.position === 'absolute' && node.style.bottom === '0px' && Number.parseFloat(node.style.insetInlineStart || node.style.left) > 0
           && node.style.right === '0px' && Number.parseFloat(node.style.height || '9') <= 1 && node.children.length === 0);
       expect(footOf('a')).toBe(true);
-      expect(footOf('c')).toBe(false);
+      expect(footOf('c')).toBe(true);
     } finally {
       view.unmount();
     }
@@ -5368,7 +5329,7 @@ describe('the table ⇄ split transition', () => {
     expect(reverse.durationMs).toBeCloseTo(110);
     motion.finish();
     expect(visible(view.query('collection-detail'))).toBe(false);
-    expect(view.query('row:a:peek')).not.toBeNull();
+    expect(headerTitles(view.container)).toContain(anatomy.columnTitles.title);
     view.unmount();
   });
 
@@ -5402,7 +5363,7 @@ describe('the peek on open', () => {
     const view = mount({ motion: motion.driver });
     view.measure(1440);
     act(() => {
-      view.query('row:a:peek')!.click();
+      pressRowSpace(view, 'a');
     });
     expect(view.query('peek-content:a')).not.toBeNull();
     await view.setOpen('b');
@@ -6650,8 +6611,8 @@ describe('grid', () => {
         nativeEvent: { layout: { x: 0, y: 0, width: 1300, height: 420 } },
       }),
     );
-    expect(getComputedStyle(frame).borderTopWidth).toBe('1px');
-    expect(getComputedStyle(frame).borderTopLeftRadius).toBe(`${HAPPIER_PAGE_METRICS.sheetRadiusPx}px`);
+    expect(getComputedStyle(frame).borderTopWidth).toBe('0px');
+    expect(getComputedStyle(frame).borderTopLeftRadius || '0px').toBe('0px');
     const rows = [
       ...mount.container.querySelectorAll<HTMLElement>(
         '[data-testid="loading:skeleton-row"]',
