@@ -1215,6 +1215,11 @@ target; `buildCliBinaryArtifactCodePayload` calls it in place of the former Bun 
   script (CLI children, Claude hook forwarders, relays), and `happier ...args` runs the CLI
   from `package-dist/` beside the executable. Its `execArgv` already applies the two flags.
 
+The Node package's `bin/happier.mjs` validates bundled dependencies and
+imports the selected runtime in the same process, preserving the invocation
+path and arguments. That launcher uses the invoking Node's warning settings.
+The standalone executable applies its embedded flags at its own entrypoint.
+
 Packaged and source Node CLI invocations that load the command graph enable the
 V8 compile cache by default, including daemon startup and the Session host.
 The default directory is `cache/node-compile-cache` under the active Happier
