@@ -1,5 +1,6 @@
 import { createCliPrivateLabelActionOpener, deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
-import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { isManagedOpaquePresetMachineV1, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -262,6 +263,8 @@ export function createAccountServerActionDeps(input: Readonly<{
     | CliServerFeaturesSnapshot
     | undefined
     | Promise<CliServerFeaturesSnapshot | undefined>;
+  /** The daemon shares History across invocations of its finite Action executor. */
+  usageHistoryPort?: ReturnType<typeof import('@/usage/readCliUsageHistory').createCliUsageHistoryPort>;
   /** Optional process-lifetime endpoint binding for long-lived executors such as MCP. */
 }> & AccountServerActionFixedHome): AccountServerActionDeps {
   if (
@@ -618,6 +621,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     return { read: async () => (await open()).read(), edit: async request => (await open()).edit(request) };
   };
   const standaloneQuotaRead = createQuotaReader();
+  let historyPort = input.usageHistoryPort;
   const openPrivateLabel = createCliPrivateLabelActionOpener(credentials.encryption);
   const deps: AccountServerActionDeps = {
     privateLabelPrepare: async (request, context) => {
@@ -649,6 +653,28 @@ export function createAccountServerActionDeps(input: Readonly<{
     },
     usageActions: {
       coachSuppressions,
+      history: async (request, context) => {
+        const refusal = await admitUsageAccountRead(context);
+        if (refusal) return refusal;
+        const authorization = context.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionTransportContext(authorization);
+        if (authorization && (!requester || readAccountIdFromToken(requester.credentials.token) !== authorization.binding.accountId)) {
+          return externalActionHeaderRefusalFailure(refuseExternalActionHeaders('requester_account_custody_mismatch', authorization.binding.requestId));
+        }
+        if (!authorization && context.externalActionCredential) return externalTransportUnsupported(context);
+        if (!historyPort) {
+          const { createCliUsageHistoryPort } = await import('@/usage/readCliUsageHistory');
+          historyPort ??= createCliUsageHistoryPort();
+        }
+        return await historyPort(request, context, {
+          scope: authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token) ?? '',
+          credentials: requester?.credentials ?? credentials,
+          serverUrl: requester?.serverHttpBaseUrl ?? serverHttpBaseUrl,
+          headers: operation => requireExternalActionHeaders(resolveRequestHeaders({
+            ...operation, context, effectActionId: USAGE_HISTORY_ACTION_IDS.read,
+          })),
+        });
+      },
       readQuota: async (request, context) =>
         await admitUsageAccountRead(context) ?? await standaloneQuotaRead(request, context),
       readPublicProfile: async (context) => {

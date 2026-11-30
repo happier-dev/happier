@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { UsageHistoryEntry, readUsageHistoryFailure } from './usageHistoryReadState';
+import { UsageHistoryEntry } from '@happier-dev/protocol/usage/usageHistoryRead';
+import { readUsageHistoryFailure } from './usageHistoryReadState';
 import { SessionPartsHttpError, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 

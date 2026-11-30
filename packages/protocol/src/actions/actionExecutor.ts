@@ -272,6 +272,7 @@ import { executeWaitActionV1 } from './executor/waitAction.js';
 import { projectDeploymentTelemetryReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { USAGE_HISTORY_ACTION_IDS } from '../usage/usageActionIdsV1.js';
 import { executeUsageAction, type UsageActionReadChild } from './executor/usageActions.js';
 import { isUsageActionIdV1, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS } from '../usage/usageActionIdsV1.js';
 import { isPublicProfilePreparationActionIdV1 } from '../account/publicProfileActionIds.js';
@@ -5109,6 +5110,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             grant && hasApiTokenUsageAppCallsScopeV1(grant) ? executeUsageReadChild : undefined);
         }
         if (!delivered.ok && delivered.errorCode === 'unavailable' && delivered.error === 'noClient') {
+          if (actionId === USAGE_HISTORY_ACTION_IDS.read && deps.usageActions?.history) {
+            return await executeUsageAction(actionId, admittedInput, deps.usageActions, ctx);
+          }
           if (actionId === 'template.open') return { ok: false, errorCode: 'surface_unavailable', error: 'surface_unavailable' };
           if (actionId === 'usage.coach.apply' || actionId === 'usage.coach.undo'
             || actionId === 'usage.coach.dismiss' || actionId === 'usage.coach.snooze') {

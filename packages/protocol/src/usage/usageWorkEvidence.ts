@@ -82,6 +82,14 @@ const UsageSessionWorkDetailSchema = lazyZodSchema(() => z.strictObject({
     activityAtMs: z.optional(z.array(EvidenceTime)),
 })) satisfies z.ZodMiniType<UsageHowYouWorkDetailInput>;
 
+const UsageWorkFactOwnerMetadataProjection = lazyZodSchema(() => z.object({
+    machineId: SessionOwnerCompatibilityViewV1Schema.shape.machineId,
+    path: z.optional(SessionOwnerCompatibilityViewV1Schema.shape.path),
+    modelSelectionIntentV1: SessionOwnerCompatibilityViewV1Schema.shape.modelSelectionIntentV1,
+    modelSelectionIntentV2: SessionOwnerCompatibilityViewV1Schema.shape.modelSelectionIntentV2,
+    mcpSelectionV1: SessionOwnerCompatibilityViewV1Schema.shape.mcpSelectionV1,
+}));
+
 /** Exact private context consumed by Usage and Coach; bodies and execution state are excluded. */
 const UsageSessionWorkContextSchema = lazyZodSchema(() => z.strictObject({
     metadata: z.nullable(z.strictObject({
@@ -95,13 +103,7 @@ const UsageSessionWorkContextSchema = lazyZodSchema(() => z.strictObject({
     })),
     origin: z.optional(SessionAwarenessOriginV1Schema),
     manager: z.optional(z.nullable(z.strictObject({ sessionId: EvidenceId }))),
-    ownerMetadata: z.optional(z.nullable(z.strictObject({
-        machineId: SessionOwnerCompatibilityViewV1Schema.shape.machineId,
-        path: z.optional(SessionOwnerCompatibilityViewV1Schema.shape.path),
-        modelSelectionIntentV1: SessionOwnerCompatibilityViewV1Schema.shape.modelSelectionIntentV1,
-        modelSelectionIntentV2: SessionOwnerCompatibilityViewV1Schema.shape.modelSelectionIntentV2,
-        mcpSelectionV1: SessionOwnerCompatibilityViewV1Schema.shape.mcpSelectionV1,
-    }))),
+    ownerMetadata: z.optional(z.nullable(z.strictObject(UsageWorkFactOwnerMetadataProjection.shape))),
     agentTarget: z.optional(z.nullable(AgentExecutionTargetV1Schema)),
 }));
 export type UsageSessionWorkContextV1 = z.infer<typeof UsageSessionWorkContextSchema>;
@@ -315,7 +317,9 @@ export function createUsageSessionWorkFactsV1(
         session: { metadata: projected.metadata,
             ...(projected.origin === undefined ? {} : { origin: projected.origin }),
             ...(projected.manager === undefined ? {} : { manager: projected.manager }),
-            ...(session.ownerMetadata === undefined ? {} : { ownerMetadata: session.ownerMetadata }),
+            ...(session.ownerMetadata === undefined ? {} : {
+                ownerMetadata: session.ownerMetadata === null ? null : UsageWorkFactOwnerMetadataProjection.parse(session.ownerMetadata),
+            }),
             ...(session.agentTarget === undefined ? {} : { agentTarget: session.agentTarget }),
         } };
 }

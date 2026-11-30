@@ -234,6 +234,9 @@ import { isExternalActionDeploymentPendingCancelPurpose } from './externalAction
 import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
 import { SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board/mutations';
 import { SessionSystemRecordAddressSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordAddress';
+import { SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { isUsageSessionFactRecordAddress } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionDeploymentNativeEnvelopeAdmissionV1, projectExternalActionDeploymentReadEnvelopeAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isEnvironmentDatabaseAdmissionV1, isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -241,7 +244,7 @@ import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { accountUsageRoutePaths } from '@/app/api/routes/account/accountUsageRoutePaths';
-import { USAGE_PRICE_ACTION_IDS, isUsageAppCallsReadParentActionIdV1, isUsagePriceActionIdV1, isUsagePublicRecapActionIdV1, isUsagePrivateRecapActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_HISTORY_ACTION_IDS, USAGE_PRICE_ACTION_IDS, isUsageAppCallsReadParentActionIdV1, isUsagePriceActionIdV1, isUsagePublicRecapActionIdV1, isUsagePrivateRecapActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { buildUsageSourceDismissalsKvKey, isUsageSourceDismissalsKvKey,
     USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSources';
 import { KvMutationRequestSchema } from '@/app/kv/kvMutate';
@@ -4120,10 +4123,35 @@ function isCollectionSharingHttpPurpose(actionId: string, proof: ExternalActionE
     return schema?.safeParse(proof.body).success === true;
 }
 
+/** The signed History root opens only its evidence and its actor-scoped derived records. */
+function isUsageHistoryHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean {
+    const { binding, effectActionId } = verified;
+    if (effectActionId !== binding.actionId || !('authentication' in binding) || !verified.boundMachineSigned) return false;
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    const method = proof.method.toUpperCase();
+    if (method === 'POST') {
+        const schema = proof.path === USAGE_SESSION_EVIDENCE_PATH ? UsageSessionEvidenceRequestSchema
+            : proof.path === accountUsageRoutePaths.analyticsQuery ? UsageAnalyticsQueryRequestSchema : undefined;
+        return schema?.safeParse(proof.body).success === true
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, proof.body));
+    }
+    const sessionId = proof.sessionRouteTarget?.sessionId;
+    if (!sessionId) return false;
+    if (method === 'PUT' && proof.path === `/v2/sessions/${encodeURIComponent(sessionId)}/system-records`) {
+        const record = SessionSystemRecordStoredUpsertRequestSchema.safeParse(proof.body);
+        return record.success && isUsageSessionFactRecordAddress(record.data.address);
+    }
+    if (method !== 'GET' || proof.body !== undefined) return false;
+    const beforeSeq = new URLSearchParams(proof.path.split('?')[1]).get('beforeSeq');
+    if (!beforeSeq || !/^\d+$/.test(beforeSeq) || !Number.isSafeInteger(Number(beforeSeq))) return false;
+    return proof.path === buildSessionMessagesPath({ sessionId, scope: 'all', roles: ['user', 'agent', 'event'], beforeSeq: Number(beforeSeq) });
+}
+
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): Promise<boolean | null> {
     const root = verified.binding.actionId;
     if (verified.binding.discussionTask !== undefined) return isTaskDiscussionActionHttpPurpose(verified, proof);
+    if (root === USAGE_HISTORY_ACTION_IDS.read) return isUsageHistoryHttpPurpose(verified, proof);
     // The admitted spawn already bound the Team operand. The catalog route owns
     // requester membership, sign-in qualification and disclosure.
     if (verified.signedChildPurpose.sibling.spawnTeamCredentialCatalog) return true;

@@ -4497,7 +4497,10 @@ unconverted. Usage opens converted facts for every How-you-work range and Coach
 without reading their transcripts. Missing facts remain a typed Not read count.
 Today, 7D and 30D reads automatically acquire only missing Sessions; 90D and
 All conversion uses the explicit `usage.history.read` Action, with Account-owned
-progress and local cancellation. The query's transcript-output flag does not
+progress and local cancellation. A headless invocation uses the same conversion
+and carries the admitted requester’s Account custody to the existing Session
+record route. The signed History purpose permits only Usage evidence reads and
+upserts of the two derived Usage fact addresses. The query's transcript-output flag does not
 suppress this conversion policy or an explicit read; the original query identity
 is preserved. Its read-once boundary seals the same projector output through the
 Session owner, writing Coach before work. Both records use the same content-version

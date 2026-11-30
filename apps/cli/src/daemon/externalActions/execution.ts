@@ -201,6 +201,15 @@ resolveServerFeaturesSnapshot?: () =>
     request: Readonly<{ sessionId: string; signal?: AbortSignal }>,
   ) => Promise<import('@/session/agentTransition/sessionAgentTransitionCoordinator').SessionAgentTransitionParams['connectedServiceAdmission']>;
 }>): DaemonExternalActionExecutorFactory {
+  let usageHistory: ReturnType<typeof import('@/usage/readCliUsageHistory').createCliUsageHistoryPort> | undefined;
+  const usageHistoryPort: NonNullable<Parameters<typeof createCliActionExecutorFromCredentials>[0]['usageHistoryPort']> =
+    async (...request) => {
+      if (!usageHistory) {
+        const { createCliUsageHistoryPort } = await import('@/usage/readCliUsageHistory');
+        usageHistory ??= createCliUsageHistoryPort();
+      }
+      return await usageHistory(...request);
+    };
   const createExternalActionExecutor: DaemonExternalActionExecutorFactory = (
     credentials: typeof params.credentials,
     getCurrentTurnWorkDepth?: Parameters<
@@ -1124,6 +1133,7 @@ resolveServerFeaturesSnapshot?: () =>
       const executor: ReturnType<
         typeof createCliActionExecutorFromCredentials
       > = await trace('daemon.cli_factory', () => createCliActionExecutorFromCredentials({
+        usageHistoryPort,
         ...(decisionApprovalStore ? { decisionApprovalStore } : {}),
         readRequesterWorkspaceScope: async () => {
           const ingress = resolveRequesterIngress(executionContext);

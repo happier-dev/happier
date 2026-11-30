@@ -1,0 +1,170 @@
+import { randomBytes } from 'node:crypto';
+import fastify, { type FastifyRequest } from 'fastify';
+import tweetnacl from 'tweetnacl';
+import {
+    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+    ExternalActionExecutionAuthorizationV1Schema,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import {
+    decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
+    verifyExternalActionMachineRequestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createRequesterEncryptionResolver, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { describe, expect, it } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createUsageHistoryConversionFixture } from '@happier-dev/protocol/testing/usageHistoryConversionFixture';
+import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { UsageSessionEvidenceRequestSchema, USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { UsageSessionFactRecordV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { openSessionStoredContent, resolveCredentialSessionContentCrypto } from '@/session/transport/encryption/sessionEncryptionContext';
+import { encodeBase64, encryptLegacy } from '@/api/encryption';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createAccountServerActionDeps } from './accountServerActionDeps';
+
+describe('headless Usage History Account transport', () => {
+    it.each([
+        { placement: 'direct', accountMode: 'plain', sessionMode: 'plain', includeComparison: false },
+        { placement: 'session-signed', accountMode: 'plain', sessionMode: 'plain', includeComparison: true },
+        { placement: 'session-signed', accountMode: 'e2ee', sessionMode: 'plain', includeComparison: false },
+        { placement: 'session-signed', accountMode: 'e2ee', sessionMode: 'e2ee', includeComparison: false },
+    ] as const)('uses $placement requester custody with a $accountMode Account and $sessionMode Session', async ({ placement, accountMode, sessionMode, includeComparison }) => {
+        const app = fastify();
+        const origin = 'http://usage-history-home.test';
+        const fixture = createUsageHistoryConversionFixture();
+        const requestErrors: Error[] = [];
+        app.setErrorHandler((error, _request, reply) => {
+            requestErrors.push(error);
+            return reply.code(500).send({ error: 'fixture_request_failed' });
+        });
+        const token = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
+        const privateMaterial = accountMode === 'e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null;
+        const requester = { token: token('requester'), encryption: privateMaterial };
+        const ownerMetadata = SessionOwnerMetadataEnvelopeV1Schema.parse(fixture.session.ownerMetadata);
+        if (ownerMetadata.t !== 'plain') throw new Error('Expected plain owner metadata in the shared fixture');
+        const session = {
+            ...fixture.session,
+            encryptionMode: sessionMode,
+            ...(privateMaterial ? {
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                    material: privateMaterial,
+                    ownerMetadata: ownerMetadata.v,
+                    randomBytes,
+                }),
+                ...(sessionMode === 'e2ee' ? {
+                    metadata: encodeBase64(encryptLegacy(JSON.parse(fixture.session.metadata), privateMaterial.secret)),
+                } : {}),
+            } : {}),
+        };
+        const contentKeyFingerprint = privateMaterial
+            ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(createAccountScopedCryptoMaterialSnapshotV1({
+                accountEncryptionMode: 'e2ee', material: privateMaterial,
+            }).contentPublicKeyFingerprint) : null;
+        const installed = { token: token('machine-custodian'), encryption: null };
+        const signed = placement === 'session-signed';
+        const keys = tweetnacl.sign.keyPair();
+        const target = { kind: 'machine' as const, machineId: 'machine' };
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-history', binding: {
+            accountId: 'requester', custodianAccountId: 'machine-custodian',
+            authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: accountMode,
+            serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation',
+            actionId: USAGE_HISTORY_ACTION_IDS.read, requestId: 'history-request',
+            requestEnvelopeDigest: 'a'.repeat(43), target,
+        } });
+        const isCurrent = async () => true;
+        const projection = { accountId: 'requester', serverId: 'home', accountEncryptionMode: accountMode, isCurrent };
+        Object.defineProperty(projection, requesterActionContext, { value: {
+            authorization: root, credentials: requester, serverHttpBaseUrl: origin, isCurrent,
+            resolveEncryption: createRequesterEncryptionResolver(requester, 'home', isCurrent),
+        } });
+        const authority = { ...root, requesterAccountProjection: projection };
+        const checkRequester = (request: FastifyRequest) => {
+            if (!signed) {
+                expect(request.headers.authorization).toBe(`Bearer ${requester.token}`);
+                return request.body;
+            }
+            expect(request.headers.authorization).toBeUndefined();
+            const frame = decodeExternalActionHttpBodyV1(request.body);
+            if (!frame) throw new Error('Expected the credential transport to frame the proof');
+            const method = request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1
+                ? 'GET' : request.method;
+            expect(frame.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(root.token);
+            expect(verifyExternalActionMachineRequestV1({
+                authorizationToken: root.token, effectActionId: USAGE_HISTORY_ACTION_IDS.read,
+                target, installationId: root.binding.installationId, requestId: root.binding.requestId,
+                method, path: request.url, body: frame.body,
+                signature: String(frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: keys.publicKey,
+            })).toBe(true);
+            return frame.body;
+        };
+        const writes: string[] = [];
+        app.route({ method: ['GET', 'POST'], url: '/v1/account/encryption/currentness', handler: async request => {
+            checkRequester(request);
+            return createAccountEncryptionCurrentnessFixture({ mode: accountMode, contentKeyFingerprint });
+        } });
+        app.post('/v2/usage/query', async request => {
+            checkRequester(request);
+            return fixture.accounting;
+        });
+        app.post(USAGE_SESSION_EVIDENCE_PATH, async request => {
+            const response = fixture.evidence(UsageSessionEvidenceRequestSchema.parse(checkRequester(request)));
+            return { ...response, results: response.results.map(row => row.detail?.status === 200 ? {
+                ...row,
+                detail: { status: 200, body: { session } },
+                ...(sessionMode === 'e2ee' && row.messagesComplete === true ? {
+                    messages: { status: 200, body: { messages: [], hasMore: false } },
+                } : {}),
+            } : row) };
+        });
+        app.put('/v2/sessions/:sessionId/system-records', async request => {
+            expect(request.params).toEqual({ sessionId: session.id });
+            const value = SessionSystemRecordStoredUpsertRequestSchema.parse(checkRequester(request));
+            expect(value.content.t).toBe(sessionMode === 'e2ee' ? 'encrypted' : 'plain');
+            if (sessionMode === 'e2ee') {
+                expect(value.content).toEqual({ t: 'encrypted', c: expect.any(String) });
+                expect(resolveCredentialSessionContentCrypto(installed, session).crypto).toBeNull();
+                const { crypto } = resolveCredentialSessionContentCrypto(requester, session);
+                if (!crypto) throw new Error('Requester Session crypto unavailable');
+                const opened = openSessionStoredContent({ ...crypto, content: value.content });
+                const fact = UsageSessionFactRecordV1Schema.parse(opened);
+                expect(fact).toMatchObject({ kind: value.address.localId, seq: session.seq });
+            }
+            writes.push(value.address.localId);
+            return { record: { id: 'r', revision: 'ssr1.AAAAAXIAAAAB',
+                address: value.address, content: value.content, createdAt: new Date(180).toISOString(),
+                updatedAt: new Date(180).toISOString() } };
+        });
+        const release = installAxiosFastifyAdapter({ app, origin });
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            actionAutomations: { select: async () => ({ status: 'ready', subjects: [], before: [], after: [] }), settle: async () => {} },
+            ...createAccountServerActionDeps({
+            token: (signed ? installed : requester).token, credentials: signed ? installed : requester,
+            serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin,
+            externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation',
+        }), clientActionExecute: async () => ({ ok: false, errorCode: 'unavailable', error: 'noClient' }) });
+        const execute = (sessionId: string) => executor.execute(USAGE_HISTORY_ACTION_IDS.read, {
+            query: { ...fixture.query(sessionId), includeComparison },
+        }, { surface: 'agent', serverId: 'home', authority: 'account_automation', bypassApprovals: true,
+            ...(signed ? { externalActionExecutionAuthorization: authority, externalActionTarget: target } : {}) });
+        try {
+            const result = await execute(session.id);
+            expect(requestErrors).toEqual([]);
+            expect(result).toEqual({ ok: true, result: fixture.complete });
+            expect(writes).toEqual(fixture.writes);
+            expect(await execute('another-person-session')).toMatchObject({
+                ok: true, result: { status: 'partial', errorCode: 'session_access_denied' },
+            });
+            expect(requestErrors).toEqual([]);
+            expect(writes).toEqual(fixture.writes);
+        } finally {
+            release();
+            await app.close();
+        }
+    });
+});

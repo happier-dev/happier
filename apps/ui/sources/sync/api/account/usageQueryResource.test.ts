@@ -13422,6 +13422,28 @@ describe('Usage projected batch settlement', () => {
       expect(transcriptReads).toBeGreaterThan(before.transcriptReads);
     });
 
+  it('converts the shared headless History fixture through the UI', async () => {
+    const { createUsageHistoryConversionFixture } = await import('@happier-dev/protocol/testing/usageHistoryConversionFixture');
+    const fixture = createUsageHistoryConversionFixture();
+    const writes: string[] = [];
+    const captured = await context(request => {
+      if (request.path === '/v2/usage/query') return Response.json(fixture.accounting);
+      if (request.path === USAGE_SESSION_EVIDENCE_PATH) {
+        return Response.json(fixture.evidence(UsageSessionEvidenceRequestSchema.parse(request.body)));
+      }
+      if (request.method === 'PUT' && request.path === `/v2/sessions/${fixture.session.id}/system-records`) {
+        const write = SessionSystemRecordStoredUpsertRequestSchema.parse(request.body);
+        expect(write.content.t).toBe('plain');
+        writes.push(write.address.localId);
+        return successfulUsageFactWrite(request.body);
+      }
+      return undefined;
+    });
+    const { readUiUsageHistory } = await import('./usageQueryResource');
+    expect(await readUiUsageHistory(captured, { query: fixture.query() })).toMatchObject(fixture.complete);
+    expect(writes).toEqual(fixture.writes);
+  });
+
   it('keeps a failed history selection partial without inventing failed Sessions', async () => {
     const captured = await context(request => {
       if (request.path === '/v2/usage/query') return Response.json(value);

@@ -56,8 +56,7 @@ import { observeConnectedMetadataCatalog } from '@/sync/engine/settings/connecte
 import { readConnectedSubscriptionMonthlyPriceV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { isConnectedPresentationCatalogUsableV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationSchemasV1';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
-import { projectUsageAccountingSessionMembership, readUsageAccountingSessionMembership, usageQueryNeedsSessionCandidates, projectSessionUsageWorkEvidence, hasUsageActivitySessionPopulation,
-    createSessionUsageWorkEvidenceProjector,
+import { projectUsageAccountingSessionMembership, readUsageAccountingSessionMembership, projectSessionUsageWorkEvidence, hasUsageActivitySessionPopulation,
     type UsageSessionMessageEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
     createUsageSessionEvidenceStreamDecoder,
@@ -94,7 +93,10 @@ import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/op
 import { UsageCoachSuppressionInvalidResponse } from '@happier-dev/protocol/usage/coach/coachActions';
 import { createUiCoachSuppressionPort } from './usageCoachSuppressions';
 import type { UsageHistoryReadState } from '@happier-dev/protocol/usage/usageSessionEvidence';
-import { UsageHistoryEntry, readUsageHistoryFailure } from './usageHistoryReadState';
+import { canReadUnconvertedSessionHistory, createUsageHistoryEvidenceAdmission, discoverUsageHistorySelection,
+    readsUnconvertedTranscriptsOnOpen,
+    openUsageHistorySummaries, projectUsageHistoryTranscript, readUsageHistoryTranscript, UsageHistoryEntry } from '@happier-dev/protocol/usage/usageHistoryRead';
+import { readUsageHistoryFailure } from './usageHistoryReadState';
 import { canRetryUsageCoverageFailure, usagePageReadFamily } from './usageReadFailure';
 import type { UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { openUsageCompactInput, persistUsageCompactInput } from './usageCompactInput';
@@ -768,19 +770,6 @@ function sessionEvidenceBatchReadError(error: unknown): unknown {
 type SelectionInputs = Readonly<{ inputs: ReadonlyMap<string, { value: SessionInputEvidence } | { error: unknown }>;
     demand: ReturnType<typeof getUsageQuerySessionInputDemand>; isInputCurrent(sessionId: string): boolean }>;
 
-/** One window rule for How-you-work and Coach (owner ruling 2026-11-06 12:52Z). */
-function readsUnconvertedTranscriptsOnOpen(query: UsageQuery): boolean {
-    const relative = query.period.relative;
-    return relative !== '90days' && relative !== 'all';
-}
-
-/** Explicit history reads convert finalized, readable Sessions; live gaps stay unchecked. */
-function canReadUnconvertedSessionHistory(value: SessionInputEvidence): boolean {
-    return value.session.active !== true
-        && readUsageSessionInputAvailability(value.session) === 'ready'
-        && (!value.completeMessageCoverage || value.workFactsPersisted === false);
-}
-
 type UsageActivityAdmission = Readonly<{ subjects: readonly string[]; opened: OpenedUsageSessionSelection; asOfMs: number | undefined }>;
 type OpenedHowYouWorkSnapshot = HowYouWorkReadSnapshot & Readonly<{ opened?: OpenedUsageSessionSelection }>;
 
@@ -823,23 +812,13 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                         reason: 'usage_session_evidence_unsupported' } : undefined);
             }
             let body: UsageSessionEvidenceResponse = { requests: [], results: [] };
-            let expected: Set<string> | undefined;
+            const admission = createUsageHistoryEvidenceAdmission(input, () => new SessionPartsInvalidResponseError());
             const admitSelection = (requests: UsageSessionEvidenceResponse['requests']) => {
-                const selection = requests[0];
-                const ids = new Set(selection?.sessionIds);
-                if (requests.length !== 1 || !selection || getUsageQueryKey(selection.query) !== getUsageQueryKey(input.requests[0]!.query)
-                    || ids.size !== selection.sessionIds.length
-                    || sessionIds && (sessionIds.length !== selection.sessionIds.length || sessionIds.some(id => !ids.has(id)))) {
-                    throw new SessionPartsInvalidResponseError();
-                }
+                admission.selection(requests);
                 body.requests = requests;
-                expected = ids;
             };
             const admitRow = (row: UsageSessionEvidenceResponse['results'][number]) => {
-                if (!expected?.delete(row.sessionId) || !row.detail && !row.workFacts
-                    || row.workFacts && row.workFacts.session.id !== row.sessionId
-                    || row.detail?.status === 200 && (row.detail.body.session.id !== row.sessionId || !row.turns)
-                    || row.turns?.status === 200 && row.turns.body.sessionId !== row.sessionId) throw new SessionPartsInvalidResponseError();
+                admission.row(row);
                 if (row.detail?.status === 403 || row.detail?.status === 404) {
                     observeAdmission(row.sessionId, new SessionPartsHttpError(row.detail.status, row.detail.body));
                 } else if (row.detail?.status === 200 || row.workFacts) observeAdmission(row.sessionId, true);
@@ -909,7 +888,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                     else body.results.push(row);
                 }
             }
-            if (!expected || expected.size) throw new SessionPartsInvalidResponseError();
+            admission.finish();
             requireCurrent(context, phaseSignal);
             currentness.assertCurrent();
             return body;
@@ -927,70 +906,50 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority'),
             import('@/sync/api/session/sessionDetailAccessProjection'), readAccountCurrentnessSource(),
         ]);
-        const inputs = new Map<string, { value: SessionInputEvidence } | { error: unknown }>();
-        const summaryIds: string[] = [];
         let authority: Awaited<ReturnType<typeof captureServerRequestAuthorityForServerAccountScope>> | undefined;
+        const openAuthority = async () => authority ??= await captureServerRequestAuthorityForServerAccountScope({
+            scope: context.accountLifetime.scope, activeRequest: context.request, signal: ownerSignal,
+        });
         try {
-            const openRow = async (row: UsageSessionEvidenceResponse['results'][number]) => {
-                // An empty discovered cohort has no Session content to open.
-                // Capture the finite opening authority once, only for actual rows.
-                authority ??= await captureServerRequestAuthorityForServerAccountScope({ scope: context.accountLifetime.scope,
-                    activeRequest: context.request, signal: ownerSignal });
-                if (row.workFacts) {
-                    try {
-                        const value = await openUsageCompactInput({ context, opening: authority.context, row,
-                            recordKinds: getUsageSessionFactKinds(query),
-                            isCurrent: () => context.accountLifetime.isCurrent() && accountCurrentnessSource.isCurrent(),
-                            readAccountCurrentness: accountCurrentnessSource.read });
-                        if (value) inputs.set(row.sessionId, { value });
-                        else summaryIds.push(row.sessionId);
-                    } catch (error) { inputs.set(row.sessionId, { error }); }
-                    return;
-                }
-                const snapshots = await readSessionSnapshotsForAuthority({ authority, sessionIds: [row.sessionId],
-                    prefetched: new Map([[row.sessionId, { detail: row.detail!, turns: row.turns,
-                        accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId) }]]),
-                    requireTurns: true, includeMetadataTupleMutationSnapshot: false,
-                    accountCurrentnessSource, isCurrent: context.accountLifetime.isCurrent, signal: ownerSignal });
-                const result = snapshots.get(row.sessionId)!;
-                if (!result.ok) { inputs.set(row.sessionId, { error: result.error }); return; }
-                try {
+            return await openUsageHistorySummaries<SessionInputEvidence>({
+                read: (open, fallbackIds) => readProjected(query, fallbackIds ?? sessionIds, ownerSignal, open,
+                    fallbackIds ? undefined : candidateSessionIds, !fallbackIds),
+                prepareRow: async () => { await openAuthority(); },
+                openCompact: async row => openUsageCompactInput({ context, opening: (await openAuthority()).context, row,
+                    recordKinds: getUsageSessionFactKinds(query),
+                    isCurrent: () => context.accountLifetime.isCurrent() && accountCurrentnessSource.isCurrent(),
+                    readAccountCurrentness: accountCurrentnessSource.read }),
+                openDetail: async row => {
+                    const authority = await openAuthority();
+                    const snapshots = await readSessionSnapshotsForAuthority({ authority, sessionIds: [row.sessionId],
+                        prefetched: new Map([[row.sessionId, { detail: row.detail!, turns: row.turns,
+                            accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId) }]]),
+                        requireTurns: true, includeMetadataTupleMutationSnapshot: false,
+                        accountCurrentnessSource, isCurrent: context.accountLifetime.isCurrent, signal: ownerSignal });
+                    const result = snapshots.get(row.sessionId)!;
+                    if (!result.ok) throw result.error;
                     const session = projectUsageSessionInput(result.snapshot.session.encryptionMode === 'plain'
                         ? { ...result.snapshot.session, stateEvidence: row.stateEvidence } : result.snapshot.session);
-                    inputs.set(row.sessionId, { value: { session, callerDataKeyEnvelope: result.snapshot.callerDataKeyEnvelope,
-                        detail: projectSessionUsageWorkEvidence(session), completeMessageCoverage: false } });
-                } catch (error) { inputs.set(row.sessionId, { error }); }
-            };
-            const body = await readProjected(query, sessionIds, ownerSignal, openRow, candidateSessionIds, true);
-            // Only the client can establish encrypted fact currentness. Reuse the
-            // ordinary summary projection for stale or malformed saved records.
-            if (summaryIds.length) await readProjected(query, summaryIds, ownerSignal, openRow);
-            return { body, inputs };
+                    return { session, callerDataKeyEnvelope: result.snapshot.callerDataKeyEnvelope,
+                        detail: projectSessionUsageWorkEvidence(session), completeMessageCoverage: false };
+                },
+            });
         } finally { await authority?.release(); }
     };
     const discovered = new Map<string, SelectionInputs>();
     for (const query of queries) {
         const key = getUsageQueryKey(query);
         try {
-            // Session discovery has its own admission. Historical membership
-            // needs the accounting answer only when joining the two populations.
-            const selectionTask = usageQueryNeedsSessionCandidates(query) ? (() => {
-                const summaryQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: false });
+            const selection = await discoverUsageHistorySelection({ query, accounting, discover: summaryQuery => {
                 const demand = getUsageQuerySessionInputDemand(summaryQuery, nowMs);
                 return readSelection(demand.key, async (isInputCurrent, ownerSignal, candidates) => {
                     const summary = await readSummary(summaryQuery, undefined, ownerSignal, candidates);
                     return { ids: summary.body.requests[0]!.sessionIds, rows: { inputs: summary.inputs, demand, isInputCurrent } satisfies SelectionInputs };
                 }, signal);
-            })() : undefined;
-            const [selection, admitted] = await Promise.all([selectionTask, accounting]);
-            if (!admitted) return [];
-            // Every borrower of one selection read shares the rows it opened.
-            if (selection?.rows) discovered.set(key, selection.rows as SelectionInputs);
-            const selectedIds = selectUsageQueryWorkEvidenceSessionIds({ query,
-                sessions: selection?.ids.map(id => ({ id })) ?? [],
-                contributions: admitted.value?.contributions,
-                sessionMembership: readUsageAccountingSessionMembership(admitted.value) });
-            idsByQuery.set(key, selectedIds);
+            } });
+            if (!selection) return [];
+            if (selection.discovered?.rows) discovered.set(key, selection.discovered.rows as SelectionInputs);
+            idsByQuery.set(key, selection.ids);
         } catch (error) {
             if (!await accounting) return [];
             if (!(error instanceof SessionPartsHttpError)) throw error;
@@ -1097,88 +1056,74 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                     completeMessageCoverage = retained!.completeMessageCoverage;
                     detail = projectSessionUsageWorkEvidence(session, undefined, { messagesComplete: completeMessageCoverage, messageEvidence });
                   } else {
-                    if (session.encryptionMode === 'plain' && projected?.messageEvidence !== undefined) {
-                        messageEvidence = projected.messageEvidence;
-                        completeMessageCoverage = projected.messagesComplete === true;
-                        detail = projectSessionUsageWorkEvidence(session, undefined, { messageEvidence, messagesComplete: completeMessageCoverage });
-                    } else if (projected?.messages && (session.encryptionMode === 'e2ee' || projected.messages.status !== 200)) {
-                    let page: Awaited<ReturnType<typeof fetchSessionMessagesPage>> | null = null;
-                    try {
-                        page = await fetchSessionMessagesPage({ sessionId, scope: 'all', roles: ['user', 'agent', 'event'], signal,
-                            requestJson: async (_path, pageSignal) => {
-                                requireCurrent(context, pageSignal);
-                                const response = projected?.messages;
-                                if (!response || response.status !== 200) {
-                                    if (response && 'kind' in response.body && response.body.kind === 'update_required') {
-                                        throw new SessionPartsHttpError(response.status, response.body, response.body);
-                                    }
-                                    if (response) throw new SessionPartsHttpError(response.status, response.body);
-                                    throw new Error('Session input evidence unavailable');
-                                }
-                                requireCurrent(context, pageSignal);
-                                return response.body;
-                            } });
-                    } catch (error) {
-                        requireCurrent(context, signal);
-                        // Only an ordinary transport failure can retain the
-                        // freshly admitted Session facts. Access/format failures
-                        // quarantine them; no previously loaded content is revived.
-                        const unavailablePart = error instanceof SessionPartsHttpError
-                            && error.httpStatus >= 500 && !error.updateRequired;
-                        if (!unavailablePart && !isTransientConnectivityError(error)) throw error;
-                        recordReadFailure(sessionId, error);
-                    }
-                    if (page !== null && session.encryptionMode === 'e2ee') {
-                        // Summary admission and transcript demand can use different
-                        // scoped Account owners. Hydrate this operation's reader
-                        // from the admitted envelope, without reacquiring the Session.
-                        const encryption = await (await import('@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey'))
-                            .resolveScopedSessionEncryption({ context: authority.context, sessionId, admittedSession: {
-                                id: session.id, encryptionMode: 'e2ee', dataEncryptionKey: callerDataKeyEnvelope,
-                                viewerRole: session.access?.role ?? 'recipient',
-                                isCurrent: () => { assertCurrent(); return accountCurrentnessSource.isCurrent(); },
-                            }, readAccountCurrentness: accountCurrentnessSource.read });
-                        let allPagesOpened = true;
-                        let beforeSeq: number | undefined;
-                        let projector: ReturnType<typeof createSessionUsageWorkEvidenceProjector> | undefined;
-                        while (true) {
-                            const decryptedMessages = encryption ? await encryption.decryptMessages(page.messages, { signal }) : null;
-                            const messages = await Promise.all(page.messages.map((message, index) => readStoredSessionMessage({ message,
-                                sessionEncryptionMode: 'e2ee',
-                                ...(encryption ? { decryptMessage: async () => decryptedMessages?.[index] ?? null } : {}),
-                            })));
-                            const readableMessages = messages.filter((message): message is NonNullable<typeof message> => message !== null && message.content !== null);
-                            allPagesOpened &&= readableMessages.length === page.messages.length;
-                            completeMessageCoverage = page.hasMore === false && allPagesOpened;
-                            // Fold only small witnesses across pages. Decrypted
-                            // prose/tool bodies do not become the accumulated input.
-                            if (page.messages.length === 0 || readableMessages.length > 0) {
-                                projector ??= createSessionUsageWorkEvidenceProjector(session);
-                                projector.appendPage(readableMessages);
+                    const transcript = await projectUsageHistoryTranscript({ session, mode: session.encryptionMode,
+                        row: projected, readSealed: async () => {
+                            if (!projected?.messages || session.encryptionMode === 'plain' && projected.messages.status === 200) {
+                                return { complete: false, detail: undefined };
                             }
-                            if (page.hasMore !== true) break;
-                            const nextBeforeSeq = page.nextBeforeSeq;
-                            if (nextBeforeSeq == null || page.messages.length === 0
-                                || beforeSeq !== undefined && nextBeforeSeq >= beforeSeq) throw new SessionPartsInvalidResponseError();
-                            beforeSeq = nextBeforeSeq;
-                            page = await fetchSessionMessagesPage({ sessionId, scope: 'all', roles: ['user', 'agent', 'event'], beforeSeq, signal,
-                                requestJson: async (path, pageSignal) => {
-                                    requireCurrent(context, pageSignal);
-                                    const response = await authority.request(path, { signal: pageSignal });
-                                    const body: unknown = await response.json();
-                                    if (!response.ok) {
-                                        const requirement = OperationUpdateRequiredV1Schema.safeParse(body);
-                                        throw new SessionPartsHttpError(response.status, body, requirement.success ? requirement.data : undefined);
-                                    }
-                                    return body;
-                                } });
-                        }
-                        if (projector) {
-                            detail = projector.finish(completeMessageCoverage);
-                            messageEvidence = { acceptedInputs: detail.acceptedInputs, phaseEvents: detail.phaseEvents, coach: detail.coach,
-                                collaboration: detail.collaboration };
-                        }
-                    }
+                            let page: Awaited<ReturnType<typeof fetchSessionMessagesPage>> | null = null;
+                            try {
+                                page = await fetchSessionMessagesPage({ sessionId, scope: 'all', roles: ['user', 'agent', 'event'], signal,
+                                    requestJson: async (_path, pageSignal) => {
+                                        requireCurrent(context, pageSignal);
+                                        const response = projected?.messages;
+                                        if (!response || response.status !== 200) {
+                                            if (response && 'kind' in response.body && response.body.kind === 'update_required') {
+                                                throw new SessionPartsHttpError(response.status, response.body, response.body);
+                                            }
+                                            if (response) throw new SessionPartsHttpError(response.status, response.body);
+                                            throw new Error('Session input evidence unavailable');
+                                        }
+                                        requireCurrent(context, pageSignal);
+                                        return response.body;
+                                    } });
+                            } catch (error) {
+                                requireCurrent(context, signal);
+                                // Only an ordinary transport failure can retain the
+                                // freshly admitted Session facts. Access/format failures
+                                // quarantine them; no previously loaded content is revived.
+                                const unavailablePart = error instanceof SessionPartsHttpError
+                                    && error.httpStatus >= 500 && !error.updateRequired;
+                                if (!unavailablePart && !isTransientConnectivityError(error)) throw error;
+                                recordReadFailure(sessionId, error);
+                            }
+                            if (page === null || session.encryptionMode !== 'e2ee') return { complete: false, detail: undefined };
+                            // Summary admission and transcript demand can use different
+                            // scoped Account owners. Hydrate this operation's reader
+                            // from the admitted envelope, without reacquiring the Session.
+                            const encryption = await (await import('@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey'))
+                                .resolveScopedSessionEncryption({ context: authority.context, sessionId, admittedSession: {
+                                    id: session.id, encryptionMode: 'e2ee', dataEncryptionKey: callerDataKeyEnvelope,
+                                    viewerRole: session.access?.role ?? 'recipient',
+                                    isCurrent: () => { assertCurrent(); return accountCurrentnessSource.isCurrent(); },
+                                }, readAccountCurrentness: accountCurrentnessSource.read });
+                            return readUsageHistoryTranscript({
+                                session, firstPage: page, signal, invalidPage: () => new SessionPartsInvalidResponseError(),
+                                open: async page => {
+                                    const decryptedMessages = encryption ? await encryption.decryptMessages(page.messages, { signal }) : null;
+                                    const messages = await Promise.all(page.messages.map((message, index) => readStoredSessionMessage({
+                                        message, sessionEncryptionMode: 'e2ee',
+                                        ...(encryption ? { decryptMessage: async () => decryptedMessages?.[index] ?? null } : {}),
+                                    })));
+                                    return messages.filter((message): message is NonNullable<typeof message> => message !== null && message.content !== null);
+                                },
+                                next: beforeSeq => fetchSessionMessagesPage({ sessionId, scope: 'all', roles: ['user', 'agent', 'event'], beforeSeq, signal,
+                                    requestJson: async (path, pageSignal) => {
+                                        requireCurrent(context, pageSignal);
+                                        const response = await authority.request(path, { signal: pageSignal });
+                                        const body: unknown = await response.json();
+                                        if (!response.ok) {
+                                            const requirement = OperationUpdateRequiredV1Schema.safeParse(body);
+                                            throw new SessionPartsHttpError(response.status, body, requirement.success ? requirement.data : undefined);
+                                        }
+                                        return body;
+                                    } }),
+                            });
+                        } });
+                    completeMessageCoverage = transcript.complete;
+                    if (transcript.detail) {
+                        detail = transcript.detail;
+                        messageEvidence = transcript.messageEvidence;
                     }
                   }
                 }
@@ -1229,7 +1174,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         const coverage = populationObserved
             ? projectSelectedUsageSessionCoverage(query, selectedIds.length, sessions, selected) : undefined;
         history?.coverage(selectedIdSet,
-            [...selected.values()].filter(value => value && canReadUnconvertedSessionHistory(value)).length);
+            [...selected.values()].filter(value => value && canReadUnconvertedSessionHistory(value, readUsageSessionInputAvailability(value.session) === 'ready')).length);
         return { query, asOfMs: Date.now(), sessions, detail, opened, ...coverage,
             ...(updateRequired ? { errorCode: 'update_required', updateRequired }
                 : projectedReadFailure ? { errorCode: readUsageHistoryFailure(projectedReadFailure).errorCode } : {}) };
@@ -1271,7 +1216,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         if (changed || evidencePhase.complete) publish();
     };
     const needsTranscript = (value: SessionInputEvidence | null | undefined) => readTranscript && value && !value.completeMessageCoverage
-        && (history?.readUnconverted !== true || canReadUnconvertedSessionHistory(value));
+        && (history?.readUnconverted !== true || canReadUnconvertedSessionHistory(value, readUsageSessionInputAvailability(value.session) === 'ready'));
     const summaries = await readSessionInputPhase(selectedIds, false, readSession, (id, error) => {
         recordPhaseReadFailure(id, error);
         return null;
@@ -2405,55 +2350,29 @@ export function subscribeUiUsageHistory(context: UsageQueryAccountContext, query
 }
 export function cancelUiUsageHistory(context: UsageQueryAccountContext, query: UsageQuery): void {
     requireCurrent(context);
-    readUsageHistoryEntry(usageHistoryOwner(context), query).controller?.abort();
+    readUsageHistoryEntry(usageHistoryOwner(context), query).cancel();
 }
 export async function readUiUsageHistory(context: UsageQueryAccountContext, input: Readonly<{ query: UsageQuery }>,
     options?: Readonly<{ signal?: AbortSignal; onProgress?: (state: UsageHistoryReadState) => void }>): Promise<UsageHistoryReadState> {
     requireCurrent(context);
     const owner = usageHistoryOwner(context);
     const entry = readUsageHistoryEntry(owner, input.query);
-    const notify = () => options?.onProgress?.(entry.state);
-    entry.listeners.add(notify);
-    let removeCancellation: (() => void) | undefined;
-    try {
-        if (!entry.pending) {
+    return entry.read({
+        ...options,
+        onRetire: abort => {
+            const retirement = context.accountLifetime.onRetire(abort);
+            return () => retirement.dispose();
+        },
+        read: async signal => {
             owner.retrySessionInputFailures(new Set([getUsageQueryKey(input.query)]));
-            const controller = new AbortController();
-            entry.controller = controller;
-            const retirement = context.accountLifetime.onRetire(() => controller.abort());
-            if (options?.signal?.aborted) controller.abort();
-            entry.publish({ status: 'reading', progress: {
-                ...entry.state.progress, completed: 0 } });
-            entry.pending = (async () => {
-                try {
-                    await readUiUsageQueryBatch(context, { queries: [input.query] }, controller.signal, undefined,
-                        { readUnconvertedHistory: true, retainAllowance: true });
-                    entry.publish({ ...entry.state,
-                        status: controller.signal.aborted ? 'cancelled'
-                            : entry.state.errorCode || entry.state.progress.notRead || entry.state.progress.failed ? 'partial' : 'complete' });
-                    invalidateUsageQueryResources(resolveUsageOwnerLifetime(context));
-                } catch (error) {
-                    if (!controller.signal.aborted) entry.failed(readUsageHistoryFailure(error).errorCode);
-                    entry.publish({ ...entry.state, status: controller.signal.aborted ? 'cancelled' : 'partial' });
-                } finally {
-                    retirement.dispose();
-                    entry.controller = undefined;
-                    entry.pending = undefined;
-                }
-                return entry.state;
-            })();
-        } else notify();
-        // Every joined caller reaches the same admitted operation's local cancel signal.
-        const controller = entry.controller;
-        const abort = () => controller?.abort();
-        if (options?.signal?.aborted) abort();
-        else if (options?.signal) {
-            options.signal.addEventListener('abort', abort, { once: true });
-            removeCancellation = () => options.signal?.removeEventListener('abort', abort);
-        }
-        return await entry.pending;
-    } finally { removeCancellation?.(); entry.listeners.delete(notify); }
+            await readUiUsageQueryBatch(context, { queries: [input.query] }, signal, undefined,
+                { readUnconvertedHistory: true, retainAllowance: true });
+        },
+        onReadSettled: () => invalidateUsageQueryResources(resolveUsageOwnerLifetime(context)),
+        errorCode: error => readUsageHistoryFailure(error).errorCode,
+    });
 }
+
 const INVALIDATION_DIGEST = computePluginUiArtifactSha256DigestV1(new TextEncoder().encode('usage-owner-invalidation'));
 
 function resolveUsageOwnerLifetime(context: UsageQueryAccountContext): ServerAccountScopeLifetime {

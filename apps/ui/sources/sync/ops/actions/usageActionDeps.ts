@@ -1,3 +1,4 @@
+import { publishUsageHistoryOperationProgress } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import type { UsageActionPorts } from '@happier-dev/protocol/actions/executor/usageActions';
@@ -64,12 +65,7 @@ export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pic
         const release = context.operationCancellation?.onRequest(() => cancelUiUsageHistory(account, input.query));
         try {
           const result = await readUiUsageHistory(account, { query: input.query }, { signal: context.signal,
-            onProgress: state => {
-              const progress = { phase: state.status, current: state.progress.completed };
-              context.operationProgress?.update(progress);
-              context.operationOwnerUpdate?.update({ ...(state.status === 'reading'
-                ? { state: 'running' as const, cancellation: 'supported' as const } : {}), progress });
-            } });
+            onProgress: state => publishUsageHistoryOperationProgress(state, context) });
           account.assertCurrent();
           return result;
         } finally { release?.(); }

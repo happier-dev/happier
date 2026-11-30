@@ -909,6 +909,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   workflowRequesterCustody?: Parameters<typeof createCliActionDeps>[0]['workflowRequesterCustody'];
   scmFilesystemAccessPolicy?: FilesystemAccessPolicy;
   readScmAgentIsolation?: import('./cliActionDeps/types').CliActionDepsParams['readScmAgentIsolation'];
+  usageHistoryPort?: Parameters<typeof createAccountServerActionDeps>[0]['usageHistoryPort'];
   /** Receives the exact dispatch boundary for Home-owned HTTP Actions. */
   onAccountServerRequestIssued?: () => void;
   onApprovalRequested?: Parameters<typeof CreateCliActionExecutor>[0]['onApprovalRequested'];
@@ -1231,6 +1232,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       },
     });
     const accountServerActionDeps = createAccountServerActionDeps({
+      ...(params.usageHistoryPort ? { usageHistoryPort: params.usageHistoryPort } : {}),
       token: credentials.token,
       ...(params.machineId ? { machineId: params.machineId } : {}),
       ...(params.onAccountServerRequestIssued ? { onRequestIssued: params.onAccountServerRequestIssued } : {}),

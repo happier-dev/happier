@@ -1,3 +1,18 @@
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
+import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import {
+  SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
+  SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE,
+  SessionSystemRecordStoredUpsertResponseSchema,
+} from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { getUsageSessionFactRecordAddress } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+import { createUsageSessionWorkFactsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { registerSessionSystemRecordRoutes } from '@/app/api/routes/session/registerSessionSystemRecordRoutes';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -74,6 +89,118 @@ afterAll(async () => {
 });
 
 describe('signed Account Action transport purpose', () => {
+  it('admits only signed History root requests and keeps Session record access requester-scoped', async () => {
+    const requester = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'e2ee' } });
+    const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: custodian.id,
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+    } });
+    const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+      principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
+    expect(grant).toMatchObject({ kind: 'saved' });
+    const createPlainSession = (accountId: string) => db.session.create({
+      data: { accountId, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' },
+    });
+    const session = await createPlainSession(requester.id);
+    const foreign = await createPlainSession(custodian.id);
+    await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id, sessionId: session.id, data: 'source' } });
+    const resolveCurrentSessionMachine = async () => machine.id;
+    const actionId = USAGE_HISTORY_ACTION_IDS.read;
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const requestId = crypto.randomUUID();
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: requester.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId,
+      machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+      sessionActionSource: { machineId: machine.id, installationId },
+    }, { resolveCurrentSessionMachine });
+
+    type Request = { method: 'GET' | 'POST' | 'PUT'; path: string; body?: object; sessionId?: string; effectActionId?: string; signed?: boolean };
+    const signature = ({ method, path, body, effectActionId = actionId }: Request) =>
+      signExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId,
+        target, installationId, requestId, method, path, body: body === undefined ? undefined : projectNativeJsonValueForTransport(body), privateKey: keys.secretKey });
+    const verify = (request: Request) => verifyExternalActionDomainExecutionRequest({
+      authorizationToken: root.token, effectActionId: request.effectActionId ?? actionId,
+      encodedTarget: encodeExternalActionResolvedTargetV1(target), method: request.method, path: request.path,
+      body: request.body === undefined ? undefined : projectNativeJsonValueForTransport(request.body), resolveCurrentSessionMachine,
+      ...(request.sessionId ? { sessionRouteTarget: { kind: 'session', sessionId: request.sessionId } } : {}),
+      machineSignature: request.signed === false ? '' : signature(request),
+    });
+    const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: [session.id] });
+    const evidence = { nowMs: 200, requests: [{ query, sessionIds: [session.id] }] };
+    const pageScope = { sessionId: session.id, scope: 'all', roles: ['user', 'agent', 'event'] } as const;
+    const page = buildSessionMessagesPath({ ...pageScope, beforeSeq: 42 });
+    const address = getUsageSessionFactRecordAddress('work');
+    const write = (subject = session) => ({
+      method: 'PUT' as const, path: `/v2/sessions/${subject.id}/system-records`, sessionId: subject.id,
+      body: { address, content: { t: 'plain' as const, v: createUsageSessionWorkFactsV1({
+        id: subject.id, seq: subject.seq, metadata: null, agentState: null,
+      }, { status: 'available' }) } },
+    });
+    const currentness = { method: 'GET', path: '/v1/account/encryption/currentness' } as const;
+    for (const request of [
+      currentness,
+      { method: 'POST', path: USAGE_SESSION_EVIDENCE_PATH, body: evidence },
+      { method: 'POST', path: '/v2/usage/query', body: usageQueryToAnalyticsRequest(query, 200) },
+      { method: 'GET', path: page, sessionId: session.id },
+      write(),
+    ] satisfies Request[]) {
+      expect(await verify(request), request.path).not.toBeNull();
+    }
+    for (const [label, request] of [
+      ['non-Usage address', { ...write(), body: { ...write().body, address: { owner: 'host', namespace: 'memory',
+        kind: 'synopsis.v1', localId: 'synopsis' } } }],
+      ['different effect', { ...currentness, effectActionId: 'session.transcript.get' }],
+      ['unsigned', { ...currentness, signed: false }],
+      ['missing beforeSeq', { method: 'GET', path: buildSessionMessagesPath(pageScope), sessionId: session.id }],
+      ['non-numeric beforeSeq', { method: 'GET', path: page.replace('beforeSeq=42', 'beforeSeq=invalid'), sessionId: session.id }],
+      ['different route', { method: 'GET', path: `/v1/sessions/${session.id}`, sessionId: session.id }],
+    ] satisfies [string, Request][]) {
+      expect(await verify(request), label).toBeNull();
+    }
+
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
+    enableAuthentication(app);
+    registerSessionSystemRecordRoutes(app);
+    try {
+      expect(await initializeSessionSystemRecordsProtocolV1Activation(db)).toBe(true);
+      const put = (request: ReturnType<typeof write>) => app.inject({
+        method: request.method, url: request.path, payload: request.body,
+        headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE,
+          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signature(request),
+        },
+      });
+      const accepted = await put(write());
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      expect(SessionSystemRecordStoredUpsertResponseSchema.parse(accepted.json()).record).toMatchObject({
+        address, content: write().body.content,
+      });
+      const refused = await put(write(foreign));
+      expect(refused.statusCode, refused.body).toBe(404);
+      expect(refused.json()).toMatchObject({ code: 'plugin_session_not_found' });
+      expect(await db.sessionSystemRecord.count({ where: { sessionId: foreign.id } })).toBe(0);
+    } finally {
+      resetSessionSystemRecordsProtocolV1ActivationForTests();
+      await app.close();
+    }
+  });
+
   it('applies signed security mutations to the Session requester on a foreign Machine', async () => {
     const createAccount = () => db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const owner = await createAccount();

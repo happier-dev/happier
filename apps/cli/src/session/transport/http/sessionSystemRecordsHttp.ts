@@ -259,12 +259,18 @@ export async function upsertSessionSystemRecordV1(params: Readonly<{
   pluginId?: string;
   request: SessionSystemRecordStoredUpsertRequest;
   signal?: AbortSignal;
+  serverUrl?: string;
+  resolveAuthorizationHeaders?: (request: Readonly<{
+    method: 'PUT'; path: string; body: SessionSystemRecordStoredUpsertRequest;
+  }>) => Readonly<Record<string, string>> | null;
 }>): Promise<SessionSystemRecordStored> {
   const route = v1SystemRecordRoute(params.sessionId);
+  const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'PUT', path: route, body: params.request });
+  if (params.resolveAuthorizationHeaders && !authorizationHeaders) throw createExternalActionHeaderRefusalError();
   const response = await retryLostMutationAcknowledgement({
     signal: params.signal,
-    send: async () => await axios.put(`${resolveServerHttpBaseUrl()}${route}`, params.request, {
-      headers: buildV1RecordHeaders(params.token, params.request.address.owner, params.pluginId),
+    send: async () => await axios.put(`${params.serverUrl ?? resolveServerHttpBaseUrl()}${route}`, params.request, {
+      headers: buildV1RecordHeaders(params.token, params.request.address.owner, params.pluginId, authorizationHeaders ?? undefined),
       timeout: configuration.sessionControlHttpTimeoutMs,
       validateStatus: () => true,
       ...(params.signal ? { signal: params.signal } : {}),
