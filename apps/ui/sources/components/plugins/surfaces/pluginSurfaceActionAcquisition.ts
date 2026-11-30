@@ -1,3 +1,4 @@
+import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -47,13 +48,11 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
         }
     }
     if (!machine) return null;
-    // An answer held at the current projection revision is the current Action
-    // projection: the revision advances on every registry change, daemon
-    // replacement and stale-dispatch refusal, and the daemon still fences each
-    // execute by its expected occurrence. Re-describing per operation only
-    // repeated an equal answer (one round trip before every operation).
+    // Reuse this plugin's Actions at the current revision. The daemon still
+    // checks the expected occurrence before execution.
     const loaded = await loadDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId: machine.serverId,
-        accountLifetime, signal: input.signal, sections: ['actionsById'], reuseFreshReady: true });
+        accountLifetime, signal: input.signal,
+        sections: [daemonProjectionPluginSectionId('actionsById', identity.pluginId)], reuseFreshReady: true });
     const unavailable = () => failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
     if (loaded?.kind === 'unsupported' || (loaded?.kind === 'error' && loaded.retryAtMs === null)) return unavailable();
     if (loaded?.kind !== 'ready') return null;

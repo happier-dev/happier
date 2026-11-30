@@ -1001,6 +1001,126 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'un
     },
 );
 
+it('reuses the verified Workbench Action page during a signed invoke', async () => {
+    const { DATABASE_ROWS_READ_ACTION_ID_V1 } = await import('@happier-dev/database-protocol');
+    const { buildDeferredDaemonProjectionSections, daemonProjectionPluginSectionId,
+        DaemonContributionRegistryProjectionDescribeRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { DatabaseRowsReadInputV1Schema } = await import('@happier-dev/plugin-sdk/database');
+    const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+    const { socketRpcCodec } = await import('@happier-dev/sync-client');
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { MachineEncryption } = await import('@/sync/encryption/machineEncryption');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+
+    const secret = new Uint8Array(32).fill(18);
+    const encryption = await Encryption.create(secret);
+    const accountId = 'test-account';
+    const serverIdentityId = 'srv_workbench_signed';
+    const home = await network.addHome('https://workbench-signed.test', accountId, {
+        serverIdentityId, encryptionMode: 'e2ee',
+        credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: Buffer.from(secret).toString('base64url') },
+    });
+    await setActiveServer({ serverId: home.id });
+    const machineId = 'workbench-signed-machine';
+    const installationId = 'workbench-signed-installation';
+    await encryption.initializeMachines(new Map([[machineId, null]]));
+    const daemonCipher = encryption.getMachineEncryption(machineId);
+    if (!daemonCipher) throw new Error('Missing the daemon cipher');
+    const content = { mode: 'e2ee' as const, cipher: daemonCipher };
+    const decrypt = vi.spyOn(MachineEncryption.prototype, 'decryptRaw');
+    onTestFinished(() => decrypt.mockRestore());
+
+    const action = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1) };
+    const occurrenceId = 'database:current';
+    const unrelated = { pluginId: 'acme.unrelated', localId: 'read' };
+    const projection = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'e'.repeat(64),
+        projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, actionsById: {
+            [buildQualifiedPluginContributionKey(action)]: { ...resolveDaemonTargetAction(action), occurrenceId,
+                scopes: ['global'], readOnly: true, executionOrigin: { serverIdentityId,
+                    materializationRef: { pluginId: action.pluginId, machineId, materializationId: 'workbench-materialization' } } },
+            [buildQualifiedPluginContributionKey(unrelated)]: resolveDaemonTargetAction(unrelated),
+        } }),
+    });
+    const effects: unknown[] = [];
+    const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
+        serverIdentityId, machineId, installationId, accountId, actionId: 'action.invoke', tokenEpoch: 0, encryption,
+        execute(input, context) {
+            expect(context.invocation.caller).toEqual({ kind: 'host' });
+            effects.push(ActionInvokeInputSchema.parse(input));
+            return { rows: [] };
+        },
+    });
+    accountBrowserRelay.enabled = true;
+    onTestFinished(() => { accountBrowserRelay.enabled = false; });
+    network.setHttpResponder(async (url, init) => {
+        const request = new URL(String(url));
+        return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
+    });
+    await publishMachineInventoryForTest({ serverId: home.id, accountId }, [createMachineFixture({
+        id: machineId, storageMode: 'e2ee', dataEncryptionKey: boundary.machine.dataEncryptionKey,
+        access: boundary.machine.access, installationId,
+        metadata: createMachineMetadataFixture({ installationPublicKey: Buffer.from(boundary.machine.installationPublicKey!, 'base64').toString('base64url') }),
+        installationPublicKey: boundary.machine.installationPublicKey,
+    })]);
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(home.id);
+    onTestFinished(account.dispose);
+    const lifetime = account.accountLifetime;
+    network.setRpcAckResponder(async request => {
+        if (typeof request.payload !== 'string') throw new Error('Expected encrypted Machine request');
+        const decoded = await socketRpcCodec.decodeRequestParams(content, request.payload, machineId + ':' + request.method);
+        let reply: unknown;
+        switch (request.method) {
+            case RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE: {
+                const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(decoded.params);
+                reply = sectionRead ? projection.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests) : projection.manifest;
+                break;
+            }
+            case RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ:
+                reply = { ok: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } };
+                break;
+            default: throw new Error('Unexpected Machine RPC ' + request.method);
+        }
+        return { ok: true, result: await socketRpcCodec.encodeResponse(content, reply, decoded.callId) };
+    });
+    const section = daemonProjectionPluginSectionId('actionsById', action.pluginId);
+    const demand = { machineId, serverId: home.id, accountLifetime: lifetime };
+    expect(await loadDaemonMergedProjectionCacheEntry({ ...demand, sections: [section] })).toMatchObject({ kind: 'ready' });
+    expect(readObservedDaemonMergedProjectionCacheEntry({ ...demand, sections: ['actionsById'] })).toBeNull();
+
+    const execute = createFrontDoorActionExecute(createDefaultActionExecutor({
+        presentUserActionConfirmation: async () => true,
+    }));
+    const input = DatabaseRowsReadInputV1Schema.parse({
+        operation: 'rows.read',
+        target: { kind: 'manual', accountId, installationId, projectKey: 'orders', savedSecretId: 'orders-reader',
+            workspace: { serverId: serverIdentityId, machineId, workspaceId: 'orders', rootPath: '/project' } },
+        subscriptionId: 'workbench-live', relation: { schema: 'public', name: 'orders' },
+        columns: ['id', 'customer_id', 'status', 'total_cents', 'notes'],
+        order: [{ column: 'id', direction: 'asc' }], page: { rows: 50 },
+    });
+    const packetStart = network.requests.length;
+    const httpStart = network.httpRequests.length;
+    decrypt.mockClear();
+    const result = await execute.confirmed('action.invoke', { action, input }, { surface: 'ui', authority: 'present_user',
+        actionCaller: { kind: 'host' }, serverId: home.id, expectedAccountId: accountId, serverIdentityId,
+        externalActionTarget: { kind: 'machine', machineId }, actionRequestId: 'workbench-signed-rows' });
+    expect(result, JSON.stringify(network.httpRequests.slice(httpStart).map(request => [request.method, new URL(request.url).pathname])))
+        .toEqual({ ok: true, result: { rows: [] } });
+    expect(effects).toEqual([expect.objectContaining({ action, input, expectedContributorOccurrenceId: occurrenceId })]);
+    const requests = network.requests.slice(packetStart);
+    const describes = requests.filter(request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+    // Schemas have separate admission. Each encrypted request and reply opens once.
+    const schemaReads = requests.filter(request => request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ);
+    expect({ describes: describes.length, projectionDecrypts: decrypt.mock.calls.length - 2 * schemaReads.length })
+        .toEqual({ describes: 0, projectionDecrypts: 0 });
+});
+
 it('opens the Workbench read-login review through signed Preview on the selected installation', async () => {
     const [
         { ReadAccessSetup }, { PLUGIN_MANIFEST }, { WORKBENCH_PAGE_VIEW_ID },
