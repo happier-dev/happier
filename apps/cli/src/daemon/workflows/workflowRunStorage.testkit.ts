@@ -452,10 +452,46 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           checkpointEnvelope = frontier.checkpointEnvelope;
           revision += 1;
         }
+        const rootProgress = operation.rootProgress as {
+          invocationId: string;
+          invocationAttempt: string;
+          expectedContentRevision: string;
+          expectedLifecycle: WorkflowInvocationLifecycleV1;
+          contentEnvelope: string;
+          destinationWrites?: WorkflowRunDestinationWriteV1[];
+        } | undefined;
+        let rootProgressCommitted: WorkflowRunInvocationIndexV1 | undefined;
+        if (rootProgress && index.parentRecordId !== null && operation.expectedRevision === undefined) {
+          const rootRow = rows.get(rootProgress.invocationId);
+          if (rootRow && rootRow.index.parentRecordId === null
+            && !isTerminalWorkflowInvocationLifecycleV1(rootRow.index.lifecycle)
+            && rootRow.index.attempt === rootProgress.invocationAttempt
+            && rootRow.index.lifecycle === rootProgress.expectedLifecycle
+            && rootRow.index.contentRevision === rootProgress.expectedContentRevision) {
+            const nextRootIndex = WorkflowRunInvocationIndexV1Schema.parse({
+              ...rootRow.index,
+              contentRevision: (BigInt(rootRow.index.contentRevision) + 1n).toString(),
+            });
+            const rootWrites = rootProgress.destinationWrites;
+            const rootDestEnvelopes = rootWrites?.length ? [...rootRow.destinationEnvelopes ?? []] : rootRow.destinationEnvelopes;
+            if (rootDestEnvelopes) for (const write of rootWrites ?? []) rootDestEnvelopes[write.ordinal] = write.contentEnvelope;
+            rows.set(nextRootIndex.id, {
+              index: nextRootIndex,
+              contentEnvelope: rootProgress.contentEnvelope,
+              ...(rootDestEnvelopes ? { destinationEnvelopes: rootDestEnvelopes } : {}),
+            });
+            rootProgressCommitted = nextRootIndex;
+          }
+        }
         if (attentionBefore !== requiresAttention()) revision += 1;
-        return { ...index, parentRevision: revision, ...(frontierCommitted ? { frontierCommitted: {
-          originSessionId: params.origin.originSessionId ?? null, attentionRequired: requiresAttention(),
-        } } : {}) };
+        return {
+          ...index,
+          parentRevision: revision,
+          ...(frontierCommitted ? { frontierCommitted: {
+            originSessionId: params.origin.originSessionId ?? null, attentionRequired: requiresAttention(),
+          } } : {}),
+          ...(rootProgressCommitted ? { rootProgressCommitted } : {}),
+        };
       }
       case 'invocations.complete_review': {
         const row = rows.get(String(operation.invocationId));

@@ -111,9 +111,9 @@ export class WorkflowStepProgress {
       this.updateStage(stage);
     }
     // A destination carries slot identity and lifecycle. Preparation facts on a
-    // new pending row and newer detail on the same lifecycle stay on that row.
-    // Keep the source revision above even when there is no destination change.
-    if ((!previous && observation.lifecycle === 'pending')
+    // new pending/admitting row and newer detail on the same lifecycle stay on
+    // that row. Keep the source revision above even when there is no destination change.
+    if (observation.lifecycle === 'pending' || observation.lifecycle === 'admitting'
       || (previous?.recordId === observation.recordId && previous.lifecycle === observation.lifecycle
         && previous.blockKind === observation.blockKind)) return;
     const indices = this.destinationIndices.get(key);
@@ -164,6 +164,91 @@ export class WorkflowStepProgress {
 
   currentLoops(): readonly WorkflowCoordinatorInvocation[] {
     return [...this.loops.entries()].sort(([left], [right]) => left - right).map(([, record]) => record);
+  }
+
+  /** Non-mutating preview of the next root stepProgress if this single child fact commits. */
+  preview(
+    index: WorkflowRunInvocationIndexV1,
+    progress: WorkflowProgressEnvelopeV1,
+    record: WorkflowCoordinatorInvocation,
+    topLevel: boolean,
+    currentLoop?: WorkflowRunStepProgressV1['currentLoop'],
+  ): Readonly<{ changed: false } | { changed: true; stepProgress: WorkflowRunStepProgressV1 }> {
+    if (progress.blockKind === 'root') return { changed: false };
+    const sourceKey = this.resolveSourceKey(progress.invocationPath.scope);
+    if (!sourceKey) return { changed: false };
+    const observation: Observation = {
+      recordId: index.id, sequence: index.sequence, attempt: index.attempt, contentRevision: index.contentRevision,
+      lifecycle: index.lifecycle, blockKind: progress.blockKind,
+    };
+    const key = JSON.stringify([sourceKey, record.blockId]);
+    const previous = this.observations.get(key);
+    if (previous && (BigInt(observation.sequence) < BigInt(previous.sequence)
+      || (observation.recordId === previous.recordId && BigInt(observation.contentRevision) <= BigInt(previous.contentRevision)))) {
+      return { changed: false };
+    }
+    let nextCompleted = this.completed;
+    let nextSkipped = this.skipped;
+    let changed = false;
+    const leafStage = sourceKey === '$root' ? this.leafStages.get(record.blockId) : undefined;
+    const topStage = topLevel ? this.stages.get(record.blockId) : undefined;
+    const stage = leafStage ?? topStage;
+    if (stage) {
+      const completedLeaves = leafStage
+        ? stage.completedLeaves + Number(observation.lifecycle === 'completed') - Number(previous?.lifecycle === 'completed')
+        : stage.completedLeaves;
+      const skippedLeaves = leafStage
+        ? stage.skippedLeaves + Number(observation.lifecycle === 'skipped') - Number(!previous || previous.lifecycle === 'skipped')
+        : stage.skippedLeaves;
+      const lifecycle = topStage === stage ? record.lifecycle : stage.lifecycle;
+      const stageCompleted = lifecycle === 'completed' ? completedLeaves : 0;
+      const stageSkipped = lifecycle === 'skipped' ? stage.total : lifecycle === 'completed' ? skippedLeaves : 0;
+      if (stageCompleted !== stage.completed || stageSkipped !== stage.skipped) {
+        nextCompleted += stageCompleted - stage.completed;
+        nextSkipped += stageSkipped - stage.skipped;
+        changed = true;
+      }
+    }
+    let nextDestinations = this.destinations;
+    if (observation.lifecycle !== 'pending' && observation.lifecycle !== 'admitting'
+      && !(previous?.recordId === observation.recordId && previous.lifecycle === observation.lifecycle
+        && previous.blockKind === observation.blockKind)) {
+      const indices = this.destinationIndices.get(key);
+      if (indices && this.destinations) {
+        const updated = [...this.destinations];
+        for (const idx of indices) updated[idx] = { ...updated[idx], observation };
+        nextDestinations = updated;
+        changed = true;
+      }
+    }
+    if (topLevel) {
+      const ordinal = Number(record.memberOrdinal);
+      const previousLoop = this.loops.get(ordinal);
+      if (record.container?.kind === 'loop' && record.lifecycle !== 'completed') {
+        const prevContainer = previousLoop?.container?.kind === 'loop' ? previousLoop.container : undefined;
+        const nextTotal = record.container.mode === 'items' ? record.container.itemCount
+          : record.container.mode === 'count' ? record.container.count : undefined;
+        const prevTotal = prevContainer?.mode === 'items' ? prevContainer.itemCount
+          : prevContainer?.mode === 'count' ? prevContainer.count : undefined;
+        if (!previousLoop || previousLoop.recordId !== record.recordId || previousLoop.key !== record.key
+          || !prevContainer || prevContainer.mode !== record.container.mode || prevTotal !== nextTotal) {
+          changed = true;
+        }
+      } else if (previousLoop !== undefined) {
+        changed = true;
+      }
+    }
+    if (!changed && currentLoop === undefined) return { changed: false };
+    return {
+      changed: true,
+      stepProgress: {
+        completed: nextCompleted,
+        skipped: nextSkipped,
+        total: this.total,
+        ...(currentLoop ? { currentLoop } : {}),
+        ...(nextDestinations ? { destinations: nextDestinations } : {}),
+      },
+    };
   }
 
   project(currentLoop?: WorkflowRunStepProgressV1['currentLoop']): WorkflowRunStepProgressV1 {

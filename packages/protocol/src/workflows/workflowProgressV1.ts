@@ -325,6 +325,7 @@ export const WorkflowInvocationFactResultV1Schema = lazyZodSchema(() => (<T exte
     originSessionId: z.nullable(z.string()),
     attentionRequired: z.boolean(),
   })),
+  rootProgressCommitted: z.optional(WorkflowRunInvocationIndexV1Schema),
 })));
 
 export const WorkflowInvocationPathV1Schema = lazyZodSchema(() => z.strictObject({

@@ -987,7 +987,7 @@ export async function admitWorkflowInvocations(params: Readonly<{
     accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; checkpointEnvelope: string;
     invocations: readonly Readonly<{
         id: string; sequence: bigint; parentRecordId: string; memberOrdinal: bigint;
-        lifecycle?: "pending" | "waiting_for_capacity" | "running"; contentEnvelope: string;
+        lifecycle?: "pending" | "waiting_for_capacity" | "running" | "admitting" | "skipped"; contentEnvelope: string;
         replaces?: Readonly<{ id: string; attempt: bigint; contentRevision: bigint }>;
     }>[];
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
@@ -1004,7 +1004,8 @@ export async function admitWorkflowInvocations(params: Readonly<{
                 throw new WorkflowRunServiceError("invalid_input");
             }
             if (invocation.replaces && (!WorkflowInvocationRecordIdSchema.safeParse(invocation.replaces.id).success
-                || invocation.lifecycle === "running" || invocation.replaces.id === invocation.id || invocation.replaces.attempt < 0n
+                || invocation.lifecycle === "running" || invocation.lifecycle === "admitting" || invocation.lifecycle === "skipped"
+                || invocation.replaces.id === invocation.id || invocation.replaces.attempt < 0n
                 || invocation.replaces.attempt >= MAX_DATABASE_BIGINT || invocation.replaces.contentRevision < 0n
                 || invocation.replaces.contentRevision >= MAX_DATABASE_BIGINT)) throw new WorkflowRunServiceError("invalid_input");
         }
@@ -1128,12 +1129,16 @@ export async function admitWorkflowInvocations(params: Readonly<{
         }));
         await tx.workflowRunInvocation.createMany({ data: created });
         // Pending allocation is recovery state. A running structure or a
-        // capacity/review change is immediately visible.
+        // capacity/review change is immediately visible. Direct `admitting`
+        // keeps the exact input-deliverable Session hint and wake.
+        const inputDeliverable = params.invocations.some(invocation => invocation.lifecycle === "admitting");
         if (params.invocations.some(invocation => invocation.replaces
             || invocation.lifecycle === "waiting_for_capacity" || invocation.lifecycle === "running")) {
-            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
+            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, undefined, {
                 prefetchedRun: { ...current, revision: params.expectedRevision + 1 },
             });
+        } else if (inputDeliverable) {
+            await reconcileWorkflowRunAttentionAndHintTx(tx, params.accountId, params.runId, deliveryBefore, true);
         }
         return { invocations: created.map(projectInvocation), parentRevision: params.expectedRevision + 1, disposition: "created" as const };
     }, {
@@ -2836,6 +2841,14 @@ type WorkflowInvocationFactParams = Readonly<{
     destinationWrites?: readonly WorkflowRunDestinationWriteV1[];
     discussionRound?: WorkflowDiscussionRoundProgressV1;
     frontier?: Readonly<{ expectedParentRevision: number; checkpointEnvelope: string }>;
+    rootProgress?: Readonly<{
+        invocationId: string;
+        invocationAttempt: bigint;
+        expectedContentRevision: bigint;
+        expectedLifecycle: WorkflowInvocationLifecycleV1;
+        contentEnvelope: string;
+        destinationWrites?: readonly WorkflowRunDestinationWriteV1[];
+    }>;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
 } & (
     | { parentAttempt: number; expectedRevision?: never; resolution?: "observed_terminal_execution" }
@@ -2864,9 +2877,15 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             throw new WorkflowRunServiceError("invalid_input");
         }
         const frontier = params.frontier;
-        if (frontier && (params.parentAttempt === undefined || params.lifecycle !== "completed"
-            || params.expectedLifecycle === "completed" || params.resolution !== undefined || params.discussionRound !== undefined
+        if (frontier && (params.parentAttempt === undefined || (params.lifecycle !== "completed" && params.lifecycle !== "skipped")
+            || params.expectedLifecycle === params.lifecycle || params.resolution !== undefined || params.discussionRound !== undefined
             || !Number.isSafeInteger(frontier.expectedParentRevision) || frontier.expectedParentRevision < 0)) {
+            throw new WorkflowRunServiceError("invalid_input");
+        }
+        const rootProgress = params.rootProgress;
+        if (rootProgress && (params.parentAttempt === undefined || params.resolution !== undefined || params.discussionRound !== undefined
+            || rootProgress.invocationAttempt < 0n || rootProgress.invocationAttempt > MAX_DATABASE_BIGINT
+            || rootProgress.expectedContentRevision < 0n || rootProgress.expectedContentRevision > MAX_DATABASE_BIGINT)) {
             throw new WorkflowRunServiceError("invalid_input");
         }
         const parentWhere = observation ? workflowInvocationObservationRunWhere({ accountId: params.accountId,
@@ -3015,11 +3034,59 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
                 onDeliveryReconciled: (signal) => { finalDelivery = signal; },
             });
         }
+        let rootProgressCommitted: ReturnType<typeof projectInvocation> | undefined;
+        if (rootProgress && params.parentAttempt !== undefined && current.parentRecordId !== null) {
+            const rootRow = await tx.workflowRunInvocation.findFirst({
+                where: { id: rootProgress.invocationId, runId: params.runId, parentRecordId: null, attempt: rootProgress.invocationAttempt },
+                select: invocationSelect,
+            }) as InvocationRow | null;
+            if (rootRow && !isTerminalWorkflowInvocationLifecycleV1(rootRow.lifecycle)
+                && rootRow.lifecycle === rootProgress.expectedLifecycle
+                && rootRow.contentRevision === rootProgress.expectedContentRevision) {
+                const rootDestWrites = rootProgress.destinationWrites ?? [];
+                assertWorkflowStoredEnvelopeOuterForMode({
+                    raw: rootProgress.contentEnvelope,
+                    mode,
+                    binding: {
+                        v: 1, purpose: "invocation_progress", accountId: params.accountId, runId: params.runId,
+                        recordId: rootRow.id, sequence: rootRow.sequence.toString(), parentRecordId: null,
+                        memberOrdinal: rootRow.memberOrdinal.toString(), attempt: rootRow.attempt.toString(),
+                    },
+                });
+                validateWorkflowDestinationWrites({ accountId: params.accountId, runId: params.runId, mode, writes: rootDestWrites });
+                const rootChanged = await tx.workflowRunInvocation.updateMany({
+                    where: {
+                        id: rootRow.id, attempt: rootRow.attempt,
+                        lifecycle: rootProgress.expectedLifecycle, contentRevision: rootProgress.expectedContentRevision,
+                    },
+                    data: { contentEnvelope: rootProgress.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now },
+                });
+                if (rootChanged.count === 1) {
+                    for (const write of rootDestWrites) {
+                        await tx.workflowRunDestination.upsert({
+                            where: { rootRecordId_ordinal: { rootRecordId: rootRow.id, ordinal: write.ordinal } },
+                            create: { rootRecordId: rootRow.id, ...write },
+                            update: { contentEnvelope: write.contentEnvelope },
+                        });
+                    }
+                    rootProgressCommitted = projectInvocation({
+                        ...rootRow,
+                        contentEnvelope: rootProgress.contentEnvelope,
+                        contentRevision: rootRow.contentRevision + 1n,
+                        updatedAt: now,
+                    });
+                }
+            }
+        }
         const finalRevision = finalDelivery?.revision ?? postUpdateRun.revision;
         const signal = frontierCommitted ? finalDelivery : null;
-        return { ...await acknowledge(updated, finalRevision), ...(signal ? { frontierCommitted: {
-            originSessionId: signal.originSessionId, attentionRequired: signal.attention,
-        } } : {}) };
+        return {
+            ...await acknowledge(updated, finalRevision),
+            ...(signal ? { frontierCommitted: {
+                originSessionId: signal.originSessionId, attentionRequired: signal.attention,
+            } } : {}),
+            ...(rootProgressCommitted ? { rootProgressCommitted } : {}),
+        };
     }, {
         // Ordered publication locks fence the audience before the mode/parent
         // locks and row CAS. ReadCommitted observes cursor writes that finish

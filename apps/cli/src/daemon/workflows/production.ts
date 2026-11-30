@@ -738,7 +738,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       await this.loadParentSlot(parentRecordId, invocation.memberOrdinal ?? '0');
       const existing = this.records.get(invocation.key);
       if (existing) return existing;
-      const pending = (await this.admitNewIntents([invocation])).get(invocation.key)!;
+      const pending = (await this.admitNewIntents([invocation]).catch((error) => {
+        this.loadedParentSlots.delete(`${parentRecordId}:${invocation.memberOrdinal ?? '0'}`);
+        this.locallyCreatedParents.delete(parentRecordId);
+        throw error;
+      })).get(invocation.key)!;
       if (invocation.lifecycle === pending.lifecycle) return pending;
       return await this.commitFact({ key: pending.key, lifecycle: invocation.lifecycle });
     });
@@ -766,6 +770,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         kind: 'happier.workflow-progress.v1', invocationPath: invocation.path,
         blockKind: invocation.blockKind, attempt: '0',
         logicalInvocationRecordId: invocation.logicalInvocationRecordId ?? invocation.recordId,
+        ...(invocation.reason ? { reason: { code: invocation.reason } } : {}),
         ...(invocation.execution ? { execution: invocation.execution } : {}),
         ...(invocation.observationDeadline ? { observationDeadline: invocation.observationDeadline } : {}),
         ...(invocation.input ? { input: StrictJsonValueSchema.parse(invocation.input) } : {}),
@@ -779,11 +784,22 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         v: 1 as const, purpose: 'invocation_progress' as const, accountId: this.params.accountId, runId: this.params.runId,
         recordId: invocation.recordId, sequence, parentRecordId, memberOrdinal, attempt: '0',
       };
-      // A fresh structural frame already has capacity. Native input still
-      // needs its separate, exact admitting fact before it can be released.
+      // A fresh structural frame already has capacity, a skipped block settles
+      // in one write, and an Action leaf fences `admitting` atomically before dispatch.
       const lifecycle = invocation.lifecycle === 'waiting_for_capacity'
+        || invocation.lifecycle === 'admitting'
+        || invocation.lifecycle === 'skipped'
         || (invocation.lifecycle === 'running' && invocation.container && !invocation.execution)
         ? invocation.lifecycle : undefined;
+      if (lifecycle === 'admitting' && progress.execution?.kind === 'action'
+        && getWorkflowActionOutputKindV1(progress.execution.actionId) === 'command') {
+        const minimalReply = { exitCode: -0x80000000, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false };
+        const minimalTerminal = { ...progress, reason: progress.reason ?? { code: 'command_cancelled' }, result: minimalReply,
+          execution: { ...progress.execution, output: minimalReply } };
+        if (this.trySerializeProgress(binding, minimalTerminal) === undefined) {
+          throw new WorkflowInputResolutionError('workflow_input_too_large');
+        }
+      }
       const initialLoopProgress = lifecycle === 'running' && invocation.container?.kind === 'loop'
         ? invocation.container.mode === 'items'
           ? { completed: 0, total: Number(invocation.container.itemCount) }
@@ -798,9 +814,18 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         ...(lifecycle ? { lifecycle } : {}), contentEnvelope: this.serializeProgress(binding, rowProgress) };
       return { invocation, row, progress: rowProgress };
     });
+    const singleSkipped = fresh.length === 1 && fresh[0]!.lifecycle === 'skipped'
+      && fresh[0]!.advanceFrontierTo !== undefined
+      && prepared[0]!.row.parentRecordId === this.params.rootRecordId
+      && this.params.checkpoint.frontier.nextBlockOrdinal === fresh[0]!.advanceFrontierTo - 1
+      && !this.params.checkpoint.frontier.paused
+      ? fresh[0]!.advanceFrontierTo : undefined;
     const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
       ...this.params.checkpoint,
       nextSequence: (firstSequence + BigInt(fresh.length)).toString(),
+      ...(singleSkipped !== undefined
+        ? { frontier: { ...this.params.checkpoint.frontier, nextBlockOrdinal: singleSkipped } }
+        : {}),
     });
     const admission = {
       operation: 'invocations.admit', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
@@ -838,6 +863,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }
     if (!Array.isArray(response.invocations) || response.invocations.length !== prepared.length
       || typeof response.parentRevision !== 'number') throw new Error('workflow_storage_response_invalid');
+    if (response.disposition === 'existing' && prepared.some(item => item.row.lifecycle === 'admitting')) {
+      // Never authorize side-effect dispatch on an idempotent replay of an admitting row.
+      throw new Error('workflow_admission_ack_uncertain');
+    }
     const rows = response.invocations.map((value, index) => {
       const admitted = WorkflowRunInvocationIndexV1Schema.parse(value);
       const { row } = prepared[index]!;
@@ -849,7 +878,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     });
     this.params.revision = Math.max(this.params.revision, response.parentRevision);
     this.params.checkpoint = checkpoint;
-    const running: WorkflowCoordinatorInvocation[] = [];
+    const refreshTargets: WorkflowCoordinatorInvocation[] = [];
     rows.forEach((admitted, index) => {
       const { invocation, progress } = prepared[index]!;
       if (response.disposition === 'created') {
@@ -860,10 +889,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       }
       const record = this.remember(admitted, progress, true);
       records.set(invocation.key, record);
-      if (admitted.lifecycle === 'running') running.push(record);
+      if (admitted.lifecycle === 'running' || admitted.lifecycle === 'skipped') refreshTargets.push(record);
       this.loadedParentSlots.add(`${admitted.parentRecordId}:${admitted.memberOrdinal}`);
     });
-    if (running.length > 0) await this.refreshInvocationProgress(running);
+    if (refreshTargets.length > 0) await this.refreshInvocationProgress(refreshTargets);
     return records;
   }
 
@@ -996,14 +1025,94 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(fact.result === undefined ? {} : { result: progress.result }),
       ...(fact.execution === undefined ? {} : { execution: progress.execution }) };
     let updatedIndex: WorkflowRunInvocationIndexV1;
+    let committedRootProgress: WorkflowRunInvocationIndexV1 | undefined;
+    let foldedRoot: Readonly<{
+      key: string;
+      record: WorkflowCoordinatorInvocation;
+      progress: WorkflowProgressEnvelopeV1;
+      versionBeforeRequest: number;
+    }> | undefined;
     try {
-      const frontierCheckpoint = advanceFrontierTo !== undefined && fact.lifecycle === 'completed'
+      const frontierCheckpoint = advanceFrontierTo !== undefined
+        && (fact.lifecycle === 'completed' || fact.lifecycle === 'skipped')
         && index.parentRecordId === this.params.rootRecordId
         && this.params.checkpoint.frontier.nextBlockOrdinal === advanceFrontierTo - 1 && !this.params.checkpoint.frontier.paused
         ? WorkflowCheckpointEnvelopeV1Schema.parse({ ...this.params.checkpoint,
           frontier: { ...this.params.checkpoint.frontier, nextBlockOrdinal: advanceFrontierTo } })
         : undefined;
-      const { parentRevision, frontierCommitted, ...updated } = WorkflowInvocationFactResultV1Schema.parse(await this.params.storage.execute({
+      let rootProgressPayload: Readonly<{
+        invocationId: string;
+        invocationAttempt: string;
+        expectedContentRevision: string;
+        expectedLifecycle: WorkflowRunInvocationIndexV1['lifecycle'];
+        contentEnvelope: string;
+        destinationWrites?: ReturnType<typeof prepareWorkflowDestinationPublicationV1>['destinationWrites'];
+      }> | undefined;
+      if (current.recordId !== this.params.rootRecordId
+        && this.params.authoredDefinition
+        && this.stepProgressReconstructed
+        && !this.stepProgressRefresh
+        && !this.params.discussionRound
+        && this.params.projectionExpectedRevision === undefined) {
+        const rootRecord = this.recordsById.get(this.params.rootRecordId);
+        const rootPersisted = rootRecord ? this.persisted.get(rootRecord.key) : undefined;
+        const activeLoops = this.stepProgress.currentLoops();
+        const canFoldLoop = activeLoops.length === 0
+          || (loopProgress !== undefined && index.parentRecordId === this.params.rootRecordId
+            && activeLoops.length === 1 && activeLoops[0]?.key === fact.key);
+        if (rootRecord && rootPersisted && !isTerminalWorkflowInvocationLifecycleV1(rootPersisted.index.lifecycle) && canFoldLoop) {
+          const nextIndex: WorkflowRunInvocationIndexV1 = {
+            ...index,
+            lifecycle: fact.lifecycle,
+            contentRevision: (BigInt(index.contentRevision) + 1n).toString(),
+          };
+          const nextRecord: WorkflowCoordinatorInvocation = {
+            ...current,
+            lifecycle: fact.lifecycle,
+            contentRevision: nextIndex.contentRevision,
+            ...(progress.container ? { container: progress.container } : {}),
+          };
+          const slot = `${index.parentRecordId}:${index.memberOrdinal}`;
+          const topLevel = index.parentRecordId === this.params.rootRecordId
+            && (this.currentSlots.get(slot)?.recordId ?? current.recordId) === current.recordId;
+          const preview = this.stepProgress.preview(nextIndex, progress, nextRecord, topLevel, loopProgress);
+          if (preview.changed && !sameStrictJsonValue(rootPersisted.progress.stepProgress, preview.stepProgress)) {
+            const nextRootProgress = WorkflowProgressEnvelopeV1Schema.parse({
+              ...rootPersisted.progress,
+              stepProgress: preview.stepProgress,
+            });
+            const rootPub = prepareWorkflowDestinationPublicationV1({
+              accountId: this.params.accountId, runId: this.params.runId,
+              ...sealMode(this.params.encryption), progress: nextRootProgress, previous: rootPersisted.progress,
+            });
+            const rootBinding = {
+              v: 1 as const, purpose: 'invocation_progress' as const, accountId: this.params.accountId, runId: this.params.runId,
+              recordId: rootPersisted.index.id, sequence: rootPersisted.index.sequence, parentRecordId: null,
+              memberOrdinal: rootPersisted.index.memberOrdinal, attempt: rootPersisted.index.attempt,
+            };
+            const rootEnvelope = this.trySerializeProgress(rootBinding, rootPub.progress);
+            if (rootEnvelope !== undefined) {
+              foldedRoot = {
+                key: rootRecord.key,
+                record: rootRecord,
+                progress: nextRootProgress.stepProgress?.destinations
+                  ? { ...rootPub.progress, stepProgress: nextRootProgress.stepProgress }
+                  : rootPub.progress,
+                versionBeforeRequest: this.stepProgress.version,
+              };
+              rootProgressPayload = {
+                invocationId: rootPersisted.index.id,
+                invocationAttempt: rootPersisted.index.attempt,
+                expectedContentRevision: rootPersisted.index.contentRevision,
+                expectedLifecycle: rootPersisted.index.lifecycle,
+                contentEnvelope: rootEnvelope,
+                ...(rootPub.destinationWrites.length ? { destinationWrites: rootPub.destinationWrites } : {}),
+              };
+            }
+          }
+        }
+      }
+      const { parentRevision, frontierCommitted, rootProgressCommitted, ...updated } = WorkflowInvocationFactResultV1Schema.parse(await this.params.storage.execute({
         operation: 'invocations.fact', runId: this.params.runId,
         ...(stepProgress && this.params.projectionExpectedRevision !== undefined
           ? { expectedRevision: this.params.projectionExpectedRevision, resolution: 'root_list_progress' }
@@ -1015,9 +1124,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         ...(discussionRound ? { discussionRound } : {}),
         ...(frontierCheckpoint ? { frontier: { expectedParentRevision: this.params.revision,
           checkpointEnvelope: this.serializeCheckpoint(frontierCheckpoint) } } : {}),
+        ...(rootProgressPayload ? { rootProgress: rootProgressPayload } : {}),
       }));
       this.params.revision = Math.max(this.params.revision, parentRevision);
       if (frontierCommitted && frontierCheckpoint) this.params.checkpoint = frontierCheckpoint;
+      committedRootProgress = rootProgressCommitted;
       updatedIndex = updated;
     } catch (error) {
       // Cancellation changes the exact row lifecycle at the server. Reload the
@@ -1137,7 +1248,20 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       throw error;
     }
     if (discussionRound) this.lastDiscussionRoundProgress = discussionRound;
-    return this.remember(updatedIndex, progress, true);
+    const versionBeforeRemember = this.stepProgress.version;
+    const remembered = this.remember(updatedIndex, progress, true);
+    if (committedRootProgress && foldedRoot) {
+      if (!this.rootIndex || BigInt(committedRootProgress.contentRevision) > BigInt(this.rootIndex.contentRevision)) {
+        this.persisted.set(foldedRoot.key, { index: committedRootProgress, progress: foldedRoot.progress });
+        const updatedRoot = { ...foldedRoot.record, contentRevision: committedRootProgress.contentRevision, lifecycle: committedRootProgress.lifecycle };
+        this.records.set(foldedRoot.key, updatedRoot);
+        this.recordsById.set(committedRootProgress.id, updatedRoot);
+      }
+      if (versionBeforeRemember === foldedRoot.versionBeforeRequest) {
+        this.pendingStepProgressSync = false;
+      }
+    }
+    return remembered;
   }
 
   commitFact = async (
@@ -1387,9 +1511,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return result;
   };
 
-  commitContainerResult = async ({ key, container }: Readonly<{
+  commitContainerResult = async ({ key, container, advanceFrontierTo }: Readonly<{
     key: string;
     container?: Parameters<WorkflowCoordinatorStore['commitFact']>[0]['container'];
+    advanceFrontierTo?: number;
   }>) => {
     const current = this.records.get(key);
     if (!current) throw new Error('workflow_invocation_intent_missing');
@@ -1397,6 +1522,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       key,
       lifecycle: 'completed',
       ...(container ? { container } : {}),
+      ...(advanceFrontierTo === undefined ? {} : { advanceFrontierTo }),
       containerResult: { kind: 'container', containerRecordId: current.recordId },
     });
   };
@@ -2399,7 +2525,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       revision = run.revision;
       const root = initialized.initialization === 'created' && initialized.rootInvocation !== undefined
         ? asRecord(initialized.rootInvocation) : undefined;
-      if (root) createdRoot = { index: root.index, progress: rootProgress, parentRevision: revision };
+      if (root) createdRoot = {
+        index: root.index,
+        progress: rootProgress.stepProgress?.destinations
+          ? { ...publication.progress, stepProgress: rootProgress.stepProgress }
+          : publication.progress,
+        parentRevision: revision,
+      };
     } else {
       const envelope = parseWorkflowStoredContentEnvelopeV1(initial.checkpointEnvelope);
       const opened = openWorkflowCheckpointStoredEnvelopeV1({

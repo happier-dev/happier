@@ -150,7 +150,11 @@ export type WorkflowCoordinatorStore = Readonly<{
     runId: string;
     lifecycles: readonly WorkflowInvocationLifecycleV1[];
   }>) => readonly WorkflowCoordinatorInvocation[] | Promise<readonly WorkflowCoordinatorInvocation[]>;
-  ensureIntent: (invocation: WorkflowCoordinatorInvocation & Readonly<{ blockKind: WorkflowProgressEnvelopeV1['blockKind'] }>) => Promise<WorkflowCoordinatorInvocation>;
+  ensureIntent: (invocation: WorkflowCoordinatorInvocation & Readonly<{
+    blockKind: WorkflowProgressEnvelopeV1['blockKind'];
+    /** The top-level sequence can finish with this exact skipped admission. */
+    advanceFrontierTo?: number;
+  }>) => Promise<WorkflowCoordinatorInvocation>;
   commitFact: (params: Readonly<{
     key: string;
     lifecycle: WorkflowInvocationLifecycleV1;
@@ -183,7 +187,7 @@ export type WorkflowCoordinatorStore = Readonly<{
   readContainerResult: (record: WorkflowCoordinatorInvocation,
     resolveWorkflowOutput?: (record: WorkflowCoordinatorInvocation) => Promise<WorkflowJsonValue>,
   ) => WorkflowJsonValue | undefined | Promise<WorkflowJsonValue | undefined>;
-  commitContainerResult: (params: Readonly<{ key: string; container?: WorkflowContainerProgressV1 }>) => Promise<WorkflowCoordinatorInvocation>;
+  commitContainerResult: (params: Readonly<{ key: string; container?: WorkflowContainerProgressV1; advanceFrontierTo?: number }>) => Promise<WorkflowCoordinatorInvocation>;
   commitSharedConversation: (params: Readonly<{
     scopeOwnerKey: string;
     targetClass: WorkflowConversationTargetClass;
@@ -1424,7 +1428,12 @@ async function ensureAndCommitContainer(
   }
   try {
     const finalContainer = await body(key);
-    await context.deps.store.commitContainerResult({ key, ...(finalContainer ? { container: finalContainer } : {}) });
+    const advances = canAdvanceCompletedFrontier(block, scope, context, parentKey);
+    await context.deps.store.commitContainerResult({
+      key,
+      ...(finalContainer ? { container: finalContainer } : {}),
+      ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
+    });
   } catch (error) {
     if (error instanceof WorkflowLeafFailure || error instanceof WorkflowInvocationSettlementFailure && error.terminal || (error instanceof WorkflowControlBoundary && error.state === 'cancelled'
       && classifyWorkflowAbort(context.signal) !== 'fail_stop')) {
@@ -1459,9 +1468,19 @@ async function skipWorkflowBlock(
 ): Promise<void> {
   assertWorkflowAbortSignal(context);
   const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
-  await context.deps.store.ensureIntent({ key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId,
-    blockId: block.id, blockKind: block.kind, memberOrdinal, ...(parentKey ? { parentKey } : {}), path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'pending' });
-  await context.deps.store.commitFact({ key, lifecycle: 'skipped', reason });
+  const advances = canAdvanceCompletedFrontier(block, scope, context, parentKey);
+  const admitted = await context.deps.store.ensureIntent({
+    key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId,
+    blockId: block.id, blockKind: block.kind, memberOrdinal, ...(parentKey ? { parentKey } : {}),
+    path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'skipped', reason,
+    ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
+  });
+  if (admitted.lifecycle !== 'skipped') {
+    await context.deps.store.commitFact({
+      key, lifecycle: 'skipped', reason,
+      ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
+    });
+  }
 }
 
 function needsWorkflowConditionEvaluation(current: WorkflowCoordinatorInvocation | undefined): boolean {
@@ -1582,13 +1601,7 @@ async function executeBlock(
       ? existing.container.selected
       : await evaluateWorkflowCondition(block.when, runtime) ? 'then' : 'otherwise';
     if (selected === 'otherwise' && block.otherwise.length === 0) {
-      const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
-      await context.deps.store.ensureIntent({
-        key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId, blockId: block.id, memberOrdinal, ...(parentKey ? { parentKey } : {}),
-        blockKind: block.kind,
-        path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'pending',
-      });
-      await context.deps.store.commitFact({ key, lifecycle: 'skipped', reason: 'condition_false' });
+      await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'condition_false');
       return;
     }
     await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (key) => {
@@ -1854,9 +1867,13 @@ async function resolveLeafWorkspace(
   frame: Frame,
   context: ExecutionContext,
   publishProjectWorkspaceWithAdmission?: true,
+  ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>,
 ): Promise<{ workspace: WorkflowWorkspaceDescriptorV1; publishWithAdmission?: true }> {
   const frozen = context.materializedLeaves.find((candidate) => candidate.sourceKey === context.sourceKey && candidate.blockId === leaf.id);
   if (!frozen) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
+  if (ensurePersisted && frozen.authoredWorkspace.kind === 'worktree') {
+    row = await ensurePersisted();
+  }
   const selected = { ...leaf, execution: { ...leaf.execution, workspace: frozen.authoredWorkspace } };
   const resolution = await context.deps.resolveWorkspace({ runId: context.runId, definition: context.definition,
     step: selected, invocation: row, scope,
@@ -1864,6 +1881,7 @@ async function resolveLeafWorkspace(
     ...(publishProjectWorkspaceWithAdmission ? { publishProjectWorkspaceWithAdmission } : {}),
     defaultWorkspaceOwner: await context.deps.store.readByLogicalInvocation(context.rootOwnerKey),
     ...(context.projectWorkspace ? { projectWorkspace: context.projectWorkspace } : {}) });
+  if (!resolution.ok && ensurePersisted) row = await ensurePersisted();
   const workspace = await requireWorkflowWorkspace(resolution, row, context);
   if (row.blockKind === 'workflow') {
     const current = await context.deps.store.read(row.key);
@@ -1873,6 +1891,7 @@ async function resolveLeafWorkspace(
         ...current.container.frameProjectWorkspace, descriptor: workspace,
       } } });
   } else if (!resolution.publishWithAdmission) {
+    if (ensurePersisted) row = await ensurePersisted();
     await context.deps.store.commitFact({ key: row.key, lifecycle: row.lifecycle, workspace: { descriptor: workspace } });
   }
   return { workspace, ...(resolution.publishWithAdmission ? { publishWithAdmission: true } : {}) };
@@ -1930,23 +1949,42 @@ async function executeActionBlock(
     || (!builtinActionId.success && !contributedAction) || !context.deps.action) {
     throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
   }
+  let persisted = Boolean(row);
+  const actionIntent = row ?? {
+    key: workflowInvocationKey({ runId: context.runId, blockId: leaf.id, scope, attempt: 0 }),
+    recordId: context.deps.allocateInvocationRecordId(),
+    acceptedAtMs: Date.now(),
+    runId: context.runId,
+    blockId: leaf.id,
+    blockKind: 'action' as const,
+    path: { blockId: leaf.id, scope },
+    attempt: 0,
+    lifecycle: 'pending' as const,
+    memberOrdinal,
+    ...(parentKey ? { parentKey } : {}),
+  };
   if (!row) {
     assertWorkflowAbortSignal(context);
+    row = actionIntent;
+  }
+  const ensurePersisted = async (): Promise<WorkflowCoordinatorInvocation> => {
+    if (persisted) return row!;
+    assertWorkflowAbortSignal(context);
     try {
-      row = await context.deps.store.ensureIntent({ key: workflowInvocationKey({ runId: context.runId, blockId: leaf.id, scope, attempt: 0 }),
-        recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId, blockId: leaf.id,
-        blockKind: 'action', path: { blockId: leaf.id, scope }, attempt: 0, lifecycle: 'pending', memberOrdinal,
-        ...(parentKey ? { parentKey } : {}) });
+      row = await context.deps.store.ensureIntent({ ...actionIntent, blockKind: 'action', lifecycle: 'pending' });
+      persisted = true;
+      return row;
     } catch (error) {
       // S29 refuses new slots after Pause/Stop; surface that control state.
       await reconcileAdmissionRefusal(context);
       throw error;
     }
-  }
+  };
   let workspace = row.workspace?.descriptor;
   let workspaceForAdmission: { descriptor: WorkflowWorkspaceDescriptorV1 } | undefined;
   const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false,
     result?: WorkflowJsonValue, failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string) => {
+    if (!persisted) await ensurePersisted();
     row = await context.deps.store.commitFact({ key: row!.key, lifecycle: state, reason: code,
       ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
       ...(result === undefined ? {} : { result }), ...(failureCause === undefined ? {} : { failureCause }),
@@ -2026,8 +2064,12 @@ async function executeActionBlock(
     const selected = projectsAgentSelection
       ? resolveWorkflowAcceptedStepSelectionV1(frozen, frame.item?.value, context.inputs) : frozen;
     if (projectsAgentSelection) {
-      const baseline = workspace ?? (await resolveLeafWorkspace(leaf, row, scope, frame, context)).workspace;
+      const resolvedBaseline = workspace
+        ? { workspace, publishWithAdmission: undefined }
+        : await resolveLeafWorkspace(leaf, row, scope, frame, context, !setupConsentHold ? true : undefined, ensurePersisted);
+      const baseline = resolvedBaseline.workspace;
       workspace = baseline;
+      if (resolvedBaseline.publishWithAdmission) workspaceForAdmission = { descriptor: baseline };
       let authored: WorkflowActionLeafV1 | undefined;
       for (const block of walkWorkflowBlocks(context.authoredDefinition.blocks)) {
         if (block.kind === 'action' && block.id === leaf.id) { authored = block; break; }
@@ -2046,6 +2088,7 @@ async function executeActionBlock(
     if (!isWorkflowJsonObject(schema)) return await fail('invalid_input', 'failed', true);
     const validation = validateExecutionRunProfileResult(input, { kind: 'json', schema });
     if (!validation.ok) {
+      await ensurePersisted();
       await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', reason: 'invalid_input',
         ...('issues' in validation && validation.issues
           ? { validationIssues: validation.issues.map(({ pointer, message }) => ({ pointer, message })) } : {}) });
@@ -2053,7 +2096,7 @@ async function executeActionBlock(
     }
     const resolvedWorkspace = workspace ? { workspace, publishWithAdmission: undefined }
       : await resolveLeafWorkspace(leaf, row, scope, frame, context,
-        !setupConsentHold ? true : undefined);
+        !setupConsentHold ? true : undefined, ensurePersisted);
     const actionWorkspace = resolvedWorkspace.workspace;
     workspace = actionWorkspace;
     if (resolvedWorkspace.publishWithAdmission) workspaceForAdmission = { descriptor: actionWorkspace };
@@ -2148,8 +2191,21 @@ async function executeActionBlock(
     const execution = { kind: 'action' as const, actionId, actionRequestId, localInputId, input: presentedInput };
     // This CAS is the last asynchronous boundary before the one-shot effect.
     // Failure/lost acknowledgement never authorizes dispatch or replay.
-    try { row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'admitting', execution,
-      ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}) }); }
+    try {
+      if (!persisted) {
+        row = await context.deps.store.ensureIntent({
+          ...actionIntent,
+          blockKind: 'action',
+          lifecycle: 'admitting',
+          execution,
+          ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
+        });
+        persisted = true;
+      } else {
+        row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'admitting', execution,
+          ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}) });
+      }
+    }
     catch (error) {
       if (error instanceof WorkflowInputResolutionError && error.code === 'workflow_input_too_large') {
         // The durable owner rejects this exact typed capacity error before the
@@ -2159,6 +2215,17 @@ async function executeActionBlock(
       // S29 refuses `admitting` after Pause/Stop. Nothing was dispatched, so
       // park on that control state; otherwise a lost ACK stays uncertain.
       await reconcileAdmissionRefusal(context);
+      if (!persisted) {
+        const loaded = await context.deps.store.readCurrent({
+          runId: context.runId, blockId: leaf.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}),
+        });
+        if (loaded) {
+          row = loaded;
+          persisted = true;
+          return await fail('outcome_uncertain', 'outcome_uncertain');
+        }
+        throw error;
+      }
       return await fail('outcome_uncertain', 'outcome_uncertain');
     }
     await context.deps.waitForNewWorkAdmission?.(context.signal);

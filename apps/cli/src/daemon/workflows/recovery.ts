@@ -316,7 +316,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       }, params.signal ? { signal: params.signal } : {});
       const parsed = WorkflowInvocationFactResultV1Schema.safeParse(result);
       if (parsed.success) {
-        const { parentRevision: _parentRevision, frontierCommitted: _frontierCommitted, ...updated } = parsed.data;
+        const { parentRevision: _parentRevision, frontierCommitted: _frontierCommitted, rootProgressCommitted: _rootProgressCommitted, ...updated } = parsed.data;
         return updated;
       }
       return { ...index, lifecycle, contentRevision: (BigInt(index.contentRevision) + 1n).toString() };

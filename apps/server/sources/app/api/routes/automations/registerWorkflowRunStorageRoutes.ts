@@ -81,6 +81,14 @@ const InvocationFactOperationSchema = z.strictObject({
     destinationWrites: z.optional(z.array(WorkflowRunDestinationWriteV1Schema).check(z.minLength(1))),
     frontier: z.optional(z.strictObject({ expectedParentRevision: z.number().check(z.int(), z.nonnegative()),
         checkpointEnvelope: z.string().check(z.minLength(1)) })),
+    rootProgress: z.optional(z.strictObject({
+        invocationId: WorkflowInvocationRecordIdSchema,
+        invocationAttempt: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)),
+        expectedContentRevision: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)),
+        expectedLifecycle: WorkflowInvocationLifecycleV1Schema,
+        contentEnvelope: z.string().check(z.minLength(1)),
+        destinationWrites: z.optional(z.array(WorkflowRunDestinationWriteV1Schema).check(z.minLength(1))),
+    })),
 }).check(z.superRefine((value, context) => {
     const observation = value.expectedRevision !== undefined;
     if (observation
@@ -90,6 +98,9 @@ const InvocationFactOperationSchema = z.strictObject({
     }
     if (value.frontier && observation) {
         context.addIssue({ code: "custom", message: "Only the current worker may commit a checkpoint with an invocation fact" });
+    }
+    if (value.rootProgress && observation) {
+        context.addIssue({ code: "custom", message: "Only the current worker may commit root progress with an invocation fact" });
     }
 }));
 const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
@@ -124,7 +135,7 @@ const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
             context.addIssue({ code: "custom", path: ["parentRecordIds"], message: "A parent set selects histories, not one newest-member window" });
         }
     })),
-    z.strictObject({ operation: z.literal("invocations.admit"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative(), z.int()), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, checkpointEnvelope: z.string().check(z.minLength(1)), invocations: z.array(z.strictObject({ id: WorkflowInvocationRecordIdSchema, sequence: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), parentRecordId: z.string().check(z.minLength(1)), memberOrdinal: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), lifecycle: z.optional(z.enum(["pending", "waiting_for_capacity", "running"])), contentEnvelope: z.string().check(z.minLength(1)), replaces: z.optional(z.strictObject({ id: WorkflowInvocationRecordIdSchema, attempt: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), contentRevision: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)) })) })).check(z.minLength(1)) }),
+    z.strictObject({ operation: z.literal("invocations.admit"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative(), z.int()), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, checkpointEnvelope: z.string().check(z.minLength(1)), invocations: z.array(z.strictObject({ id: WorkflowInvocationRecordIdSchema, sequence: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), parentRecordId: z.string().check(z.minLength(1)), memberOrdinal: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), lifecycle: z.optional(z.enum(["pending", "waiting_for_capacity", "running", "admitting", "skipped"])), contentEnvelope: z.string().check(z.minLength(1)), replaces: z.optional(z.strictObject({ id: WorkflowInvocationRecordIdSchema, attempt: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), contentRevision: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)) })) })).check(z.minLength(1)) }),
     z.strictObject({ operation: z.literal("invocations.get"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), invocationId: z.string().check(z.minLength(1)) }),
     z.strictObject({ operation: z.literal("invocations.current"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), parentRecordId: z.string().check(z.minLength(1)), memberOrdinal: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)) }),
     InvocationFactOperationSchema,
@@ -252,7 +263,15 @@ export function registerWorkflowRunStorageRoutes(
                     if (body.parentAttempt === undefined || body.resolution === "root_list_progress") throw new WorkflowRunServiceError("invalid_input");
                     return await commitWorkflowInvocationFact({ ...fact, parentAttempt: body.parentAttempt,
                         ...(body.resolution ? { resolution: body.resolution } : {}),
-                        ...(body.frontier ? { frontier: body.frontier } : {}) });
+                        ...(body.frontier ? { frontier: body.frontier } : {}),
+                        ...(body.rootProgress ? { rootProgress: {
+                            invocationId: body.rootProgress.invocationId,
+                            invocationAttempt: BigInt(body.rootProgress.invocationAttempt),
+                            expectedContentRevision: BigInt(body.rootProgress.expectedContentRevision),
+                            expectedLifecycle: body.rootProgress.expectedLifecycle,
+                            contentEnvelope: body.rootProgress.contentEnvelope,
+                            ...(body.rootProgress.destinationWrites ? { destinationWrites: body.rootProgress.destinationWrites } : {}),
+                        } } : {}) });
                 }
                 case "invocations.publish_draft": return await publishWorkflowInvocationDraft({ ...body, accountId: request.userId, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision) });
                 case "invocations.complete_review": return await completeWorkflowInvocationReview({ ...body, accountId: request.userId, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision) });

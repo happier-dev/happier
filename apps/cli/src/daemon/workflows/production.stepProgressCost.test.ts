@@ -1,16 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ActionIdSchema,
   WorkflowDefinitionV1Schema,
   WorkflowProgressEnvelopeV1Schema,
+  createActionExecutor,
   materializeWorkflowAcceptedSnapshotV1,
+  openWorkflowProgressSnapshotV1,
+  parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
   type WorkflowRunStorageOperation,
 } from '@happier-dev/protocol';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { workflowInvocationKey } from './coordinator';
-import { DurableWorkflowCoordinatorStore } from './production';
+import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from './production';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const accountId = 'account-w3b02a';
@@ -522,5 +528,449 @@ describe('W3B-02a: DurableWorkflowCoordinatorStore invocations.fact & cold proje
     const completeFacts = storage.calls.slice(beforeItemComplete)
       .filter((op): op is Extract<WorkflowRunStorageOperation, { operation: 'invocations.fact' }> => op.operation === 'invocations.fact');
     expect(completeFacts.map(op => op.invocationId)).toEqual([itemId, loopId, rootId]);
+  });
+});
+
+describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim double-effect fence', () => {
+  async function materializeActionWorkflow(params: Readonly<{
+    runId: string;
+    blocks: readonly Record<string, unknown>[];
+  }>) {
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: {},
+      blocks: params.blocks,
+    });
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+      definition,
+      context: {
+        source: { kind: 'inline' },
+        inputs: {},
+        machineId,
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' },
+        authorization: { principal: { kind: 'host' } },
+      },
+      admission: { kind: 'user' },
+      effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async (id) =>
+          freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      },
+    });
+    if (!materialized.ok) throw new Error(materialized.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: params.runId },
+      acceptedSnapshot: materialized.snapshot,
+    }));
+    return { definition, snapshot: materialized.snapshot, acceptedEnvelope };
+  }
+
+  function makeActionExecution(executor: ReturnType<typeof createActionExecutor>) {
+    return {
+      session: {
+        prepare: async () => { throw new Error('unexpected session prepare'); },
+        materialize: async () => { throw new Error('unexpected session materialize'); },
+        enqueue: async () => { throw new Error('unexpected session enqueue'); },
+        observe: async () => { throw new Error('unexpected session observe'); },
+        cancel: async () => { throw new Error('unexpected session cancel'); },
+      },
+      detachedRun: {
+        start: async () => { throw new Error('unexpected detached start'); },
+        send: async () => { throw new Error('unexpected detached send'); },
+        observe: async () => { throw new Error('unexpected detached observe'); },
+        cancel: async () => { throw new Error('unexpected detached cancel'); },
+      },
+      action: {
+        executor,
+        buildContext: async () => ({ surface: 'cli' as const, authority: 'account_automation' as const, callerPermissionMode: 'yolo' as const }),
+        observeRun: async () => { throw new Error('unexpected run observation'); },
+      },
+    };
+  }
+
+  it('executes a 10-step sequential Action workflow in <= 2 storage RTTs/step (0 separate $root facts, 0 commitFrontier transitions)', async () => {
+    const runId = '00000000-0000-4000-8000-00000000a601';
+    const stepCount = 10;
+    const { acceptedEnvelope } = await materializeActionWorkflow({
+      runId,
+      blocks: Array.from({ length: stepCount }, (_, idx) => ({
+        kind: 'action',
+        id: `act-${idx}`,
+        actionId: 'machines.list',
+        input: {},
+      })),
+    });
+    const boundary = createWorkflowRunStorageTestkit({
+      accountId,
+      runId,
+      machineId,
+      origin: { kind: 'direct' },
+      acceptedEnvelope,
+    });
+    let executed = 0;
+    const executor = createActionExecutor({
+      machinesList: async () => {
+        executed += 1;
+        return { items: [] };
+      },
+    });
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: 'token',
+      accountId,
+      machineId,
+      storage: boundary,
+      execution: makeActionExecution(executor),
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: {
+        realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+        inspectLocation: async () => ({
+          inspection: { rootPath: '/repo', isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' },
+          canonicalPath: '/repo',
+        }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+    });
+
+    const outcome = await coordinate({
+      runId,
+      attempt: 0,
+      expectedRevision: 0,
+      acceptedEnvelope,
+      accountCurrentness: encryption.witness,
+    });
+
+    expect(outcome).toMatchObject({ state: 'succeeded' });
+    expect(executed).toBe(stepCount);
+
+    const rootRow = boundary.rows().find(row => row.index.parentRecordId === null)!;
+    const stepOps = boundary.calls.filter(op =>
+      op.operation === 'invocations.admit'
+      || op.operation === 'invocations.fact'
+      || (op.operation === 'transition' && op.state === 'running'),
+    );
+    const rootFactOps = boundary.calls.filter(
+      op => op.operation === 'invocations.fact' && op.invocationId === rootRow.index.id,
+    );
+    const frontierTransitionOps = boundary.calls.filter(
+      op => op.operation === 'transition' && op.state === 'running',
+    );
+
+    // 10 steps * 2 RTTs/step (admit(admitting) + fact(completed, frontier, rootProgress)) = 20 RTTs
+    expect(stepOps.length).toBeLessThanOrEqual(stepCount * 2);
+    expect(rootFactOps).toHaveLength(0);
+    expect(frontierTransitionOps).toHaveLength(0);
+
+    // Verify $root stepProgress + all 10 destinations are faithfully updated and sealed.
+    const openedRoot = openWorkflowProgressSnapshotV1({
+      mode: 'plain',
+      envelope: parseWorkflowStoredContentEnvelopeV1(rootRow.contentEnvelope),
+      binding: {
+        v: 1, purpose: 'invocation_progress', accountId, runId,
+        recordId: rootRow.index.id, sequence: rootRow.index.sequence,
+        parentRecordId: null, memberOrdinal: '0', attempt: rootRow.index.attempt,
+      },
+      destinationEnvelopes: rootRow.destinationEnvelopes,
+    });
+    expect(openedRoot).toMatchObject({
+      kind: 'available',
+      content: {
+        stepProgress: {
+          completed: stepCount,
+          skipped: 0,
+          total: stepCount,
+        },
+      },
+    });
+    if (openedRoot.kind === 'available') {
+      expect(openedRoot.content.stepProgress?.destinations).toHaveLength(stepCount);
+      expect(openedRoot.content.stepProgress?.destinations?.every(d => d.observation?.lifecycle === 'completed')).toBe(true);
+    }
+  });
+
+  it('coalesces top-level skipped blocks and if-container frontier without commitFrontier transitions', async () => {
+    const runId = '00000000-0000-4000-8000-00000000a602';
+    const { acceptedEnvelope } = await materializeActionWorkflow({
+      runId,
+      blocks: [
+        {
+          kind: 'action',
+          id: 'skipped-act',
+          actionId: 'machines.list',
+          input: {},
+          onlyWhen: {
+            kind: 'compare',
+            left: { kind: 'literal', value: 'a' },
+            operator: 'eq',
+            right: { kind: 'literal', value: 'b' },
+          },
+        },
+        {
+          kind: 'if',
+          id: 'branch-if',
+          when: {
+            kind: 'compare',
+            left: { kind: 'literal', value: 1 },
+            operator: 'eq',
+            right: { kind: 'literal', value: 1 },
+          },
+          then: [
+            { kind: 'action', id: 'inner-1', actionId: 'machines.list', input: {} },
+            { kind: 'action', id: 'inner-2', actionId: 'machines.list', input: {} },
+          ],
+          otherwise: [],
+        },
+      ],
+    });
+    const boundary = createWorkflowRunStorageTestkit({
+      accountId,
+      runId,
+      machineId,
+      origin: { kind: 'direct' },
+      acceptedEnvelope,
+    });
+    const executor = createActionExecutor({
+      machinesList: async () => ({ items: [] }),
+    });
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: 'token',
+      accountId,
+      machineId,
+      storage: boundary,
+      execution: makeActionExecution(executor),
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: {
+        realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+        inspectLocation: async () => ({
+          inspection: { rootPath: '/repo', isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' },
+          canonicalPath: '/repo',
+        }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+    });
+
+    const outcome = await coordinate({
+      runId,
+      attempt: 0,
+      expectedRevision: 0,
+      acceptedEnvelope,
+      accountCurrentness: encryption.witness,
+    });
+
+    expect(outcome).toMatchObject({ state: 'succeeded' });
+    const frontierTransitions = boundary.calls.filter(op => op.operation === 'transition' && op.state === 'running');
+    expect(frontierTransitions).toHaveLength(0);
+
+    // Skipped top-level action is admitted directly as 'skipped' (no separate fact(skipped)).
+    const skippedAdmit = boundary.calls.find(
+      op => op.operation === 'invocations.admit'
+        && Array.isArray(op.invocations)
+        && op.invocations.some((inv: { lifecycle?: string }) => inv.lifecycle === 'skipped'),
+    );
+    expect(skippedAdmit).toBeDefined();
+
+    const rootRow = boundary.rows().find(row => row.index.parentRecordId === null)!;
+    const openedRoot = openWorkflowProgressSnapshotV1({
+      mode: 'plain',
+      envelope: parseWorkflowStoredContentEnvelopeV1(rootRow.contentEnvelope),
+      binding: {
+        v: 1, purpose: 'invocation_progress', accountId, runId,
+        recordId: rootRow.index.id, sequence: rootRow.index.sequence,
+        parentRecordId: null, memberOrdinal: '0', attempt: rootRow.index.attempt,
+      },
+      destinationEnvelopes: rootRow.destinationEnvelopes,
+    });
+    expect(openedRoot).toMatchObject({
+      kind: 'available',
+      content: {
+        stepProgress: {
+          completed: 2,
+          skipped: 1,
+          total: 3,
+        },
+      },
+    });
+  });
+
+  it('preserves crash/reclaim double-effect fence: reclaimed admitting mutating Action never double-executes and settles outcome_uncertain', async () => {
+    const runId = '00000000-0000-4000-8000-00000000a603';
+    const { acceptedEnvelope } = await materializeActionWorkflow({
+      runId,
+      blocks: [
+        {
+          kind: 'action',
+          id: 'mutating-notify',
+          actionId: 'notifications.notify_me',
+          input: { message: { kind: 'literal', value: 'Deploy complete' } },
+        },
+      ],
+    });
+    const boundary = createWorkflowRunStorageTestkit({
+      accountId,
+      runId,
+      machineId,
+      origin: { kind: 'direct' },
+      acceptedEnvelope,
+    });
+
+    let effectCount = 0;
+    let crashAfterEffect = true;
+    const executor = createActionExecutor({
+      notificationsNotifyMe: async () => {
+        effectCount += 1;
+        return { attemptedChannels: 1, deliveredChannels: 1 };
+      },
+    });
+
+    // Worker A: admits lifecycle='admitting', runs the mutating side effect, then crashes before committing 'completed'.
+    const workerAStorage = {
+      execute: async (op: WorkflowRunStorageOperation, options?: Parameters<typeof boundary.execute>[1]) => {
+        if (crashAfterEffect && op.operation === 'invocations.fact' && op.lifecycle === 'completed') {
+          throw new Error('simulated_worker_crash_before_completion_commit');
+        }
+        return await boundary.execute(op, options);
+      },
+    };
+    const workerA = createProductionWorkflowRunCoordinator({
+      token: 'token',
+      accountId,
+      machineId,
+      storage: workerAStorage,
+      execution: makeActionExecution(executor),
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: {
+        realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+        inspectLocation: async () => ({
+          inspection: { rootPath: '/repo', isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' },
+          canonicalPath: '/repo',
+        }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+    });
+
+    await expect(workerA({
+      runId,
+      attempt: 0,
+      expectedRevision: 0,
+      acceptedEnvelope,
+      accountCurrentness: encryption.witness,
+    })).rejects.toThrow('simulated_worker_crash_before_completion_commit');
+
+    // Side effect ran exactly once; the durable row MUST be fenced at 'admitting'.
+    expect(effectCount).toBe(1);
+    const leafAfterCrash = boundary.rows().find(row => row.index.parentRecordId !== null);
+    expect(leafAfterCrash?.index.lifecycle).toBe('admitting');
+
+    // Worker B reclaims the Run on the real durable boundary.
+    crashAfterEffect = false;
+    const workerB = createProductionWorkflowRunCoordinator({
+      token: 'token',
+      accountId,
+      machineId,
+      storage: boundary,
+      execution: makeActionExecution(executor),
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: {
+        realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+        inspectLocation: async () => ({
+          inspection: { rootPath: '/repo', isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' },
+          canonicalPath: '/repo',
+        }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+    });
+
+    const reclaimed = await workerB({
+      runId,
+      attempt: 0,
+      expectedRevision: boundary.run().revision,
+      acceptedEnvelope,
+      accountCurrentness: encryption.witness,
+    });
+
+    // CRITICAL FENCE INVARIANT: side effect was NEVER executed a second time!
+    expect(effectCount).toBe(1);
+    expect(reclaimed).toMatchObject({ state: 'outcome_uncertain' });
+    const leafAfterReclaim = boundary.rows().find(row => row.index.parentRecordId !== null);
+    expect(leafAfterReclaim?.index.lifecycle).toBe('outcome_uncertain');
+  });
+
+  it('lost ACK on coalesced invocations.admit(admitting) never dispatches the mutating side effect', async () => {
+    const runId = '00000000-0000-4000-8000-00000000a604';
+    const { acceptedEnvelope } = await materializeActionWorkflow({
+      runId,
+      blocks: [
+        {
+          kind: 'action',
+          id: 'mutating-lost-ack',
+          actionId: 'notifications.notify_me',
+          input: { message: { kind: 'literal', value: 'Must not fire on lost ACK' } },
+        },
+      ],
+    });
+    const boundary = createWorkflowRunStorageTestkit({
+      accountId,
+      runId,
+      machineId,
+      origin: { kind: 'direct' },
+      acceptedEnvelope,
+    });
+    let effectCount = 0;
+    const executor = createActionExecutor({
+      notificationsNotifyMe: async () => {
+        effectCount += 1;
+        return { attemptedChannels: 1, deliveredChannels: 1 };
+      },
+    });
+    const lostAckStorage = {
+      execute: async (op: WorkflowRunStorageOperation, options?: Parameters<typeof boundary.execute>[1]) => {
+        const res = await boundary.execute(op, options);
+        if (op.operation === 'invocations.admit') {
+          // Server committed the admitting row, but the HTTP ACK was lost in transit.
+          throw new Error('simulated_network_drop_after_admit');
+        }
+        return res;
+      },
+    };
+    const worker = createProductionWorkflowRunCoordinator({
+      token: 'token',
+      accountId,
+      machineId,
+      storage: lostAckStorage,
+      execution: makeActionExecution(executor),
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: {
+        realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+        inspectLocation: async () => ({
+          inspection: { rootPath: '/repo', isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' },
+          canonicalPath: '/repo',
+        }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+    });
+
+    const outcome = await worker({
+      runId,
+      attempt: 0,
+      expectedRevision: 0,
+      acceptedEnvelope,
+      accountCurrentness: encryption.witness,
+    });
+
+    expect(effectCount).toBe(0);
+    expect(outcome).toMatchObject({ state: 'outcome_uncertain' });
   });
 });
