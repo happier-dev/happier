@@ -14,6 +14,8 @@ import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { HelpTextSideContext } from '@/components/ui/overlays/helpTextSide';
+import { POPOVER_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
+import { requireReactDOM } from '@/utils/web/reactDomCjs';
 
 export type KeyHintProps = Readonly<{
     label: string;
@@ -201,17 +203,43 @@ export function HeldKeyboardCommandHint(props: Readonly<{ commandId: KeyboardCom
 /** Mounted only while shown, so a resting control holds no theme subscription for it. */
 function HeldHintBadge(props: Readonly<{ label: string; testID?: string }>): React.ReactElement {
     const badgeRef = React.useRef<View | null>(null);
+    const edgeRef = React.useRef<View | null>(null);
     const side = React.use(HelpTextSideContext);
+    const portalWeb = Platform.OS === 'web' && typeof document !== 'undefined';
     React.useLayoutEffect(() => {
-        if (Platform.OS === 'web') clearEarlierHeldHints(badgeRef.current as unknown as HTMLElement | null);
+        if (!portalWeb) return;
+        const node = badgeRef.current as unknown as HTMLElement | null;
+        const edge = edgeRef.current as unknown as HTMLElement | null;
+        if (!node || !edge) return;
+        const anchor = edge.getBoundingClientRect();
+        // Retained destinations and responsive chrome can keep a hidden control mounted.
+        if (anchor.width === 0) {
+            node.style.display = 'none';
+            return;
+        }
+        // A rail or floating tab capsule clips its contents. Like tooltips, hints paint at body level.
+        node.style.position = 'fixed';
+        node.style.width = 'max-content';
+        node.style.pointerEvents = 'none';
+        node.style.zIndex = String(POPOVER_Z_INDEX);
+        const badge = node.getBoundingClientRect();
+        node.style.left = `${anchor.left + anchor.width / 2 - badge.width / 2}px`;
+        node.style.top = `${anchor.top - badge.height / 2}px`;
+        clearEarlierHeldHints(node, edge.parentElement?.getBoundingClientRect());
     }, []);
+    const badge = <View ref={badgeRef} testID={props.testID} style={heldStyles.badge} {...{ dataSet: { heldKeyHint: 'true' } }}>
+        <Text style={heldStyles.label} numberOfLines={1}>{formatKeybindingInline(props.label)}</Text>
+        <SurfaceRim role="floating" radius={KEYCAP_RADIUS_PX} border={null} />
+    </View>;
     return (
-        <View style={[heldStyles.edge, side === 'above' ? heldStyles.edgeAbove : heldStyles.edgeBelow]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            <View ref={badgeRef} testID={props.testID} style={heldStyles.badge} {...{ dataSet: { heldKeyHint: 'true' } }}>
-                <Text style={heldStyles.label} numberOfLines={1}>{formatKeybindingInline(props.label)}</Text>
-                <SurfaceRim role="floating" radius={KEYCAP_RADIUS_PX} border={null} />
+        <>
+            <View ref={edgeRef} style={[heldStyles.edge, side === 'above' ? heldStyles.edgeAbove : heldStyles.edgeBelow]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                {portalWeb ? null : badge}
             </View>
-        </View>
+            {portalWeb ? (requireReactDOM() as Pick<typeof import('react-dom'), 'createPortal'>).createPortal(
+                <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{badge}</View>, document.body,
+            ) : null}
+        </>
     );
 }
 
@@ -222,7 +250,7 @@ function HeldHintBadge(props: Readonly<{ label: string; testID?: string }>): Rea
  * keeping the controls' order. Runs once per badge as the hints appear, in document order, against the badges placed
  * before it; nothing is measured while hints are hidden.
  */
-function clearEarlierHeldHints(node: HTMLElement | null): void {
+function clearEarlierHeldHints(node: HTMLElement | null, control?: DOMRect): void {
     if (!node || typeof document === 'undefined') return;
     const placed = Array.from(document.querySelectorAll<HTMLElement>('[data-held-key-hint="placed"]')).map(other => other.getBoundingClientRect());
     const hits = (rect: DOMRect) => placed.find(other => other.left < rect.right
@@ -234,7 +262,6 @@ function clearEarlierHeldHints(node: HTMLElement | null): void {
     const place = (x: number, y = 0) => { node.style.transform = `translateX(${x}px) translateY(${y}px)`; };
     place(horizontalShift);
     let hit = hits(node.getBoundingClientRect());
-    const control = node.parentElement?.parentElement?.getBoundingClientRect();
     if (hit && control) {
         // The control's upper edge, kept inside the window.
         const rect = node.getBoundingClientRect();
