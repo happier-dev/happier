@@ -23,7 +23,7 @@ const inputSchema: PluginJsonSchema = { type: 'object', additionalProperties: fa
 type Input = Readonly<{ product?: 'workers' | 'pages'; providerIdentity?: { providerAccountId?: string; providerResourceId?: string };
   providerAccountId?: string; resourceName?: string; scriptName?: string; workerTag?: string; gitBranch?: string;
   fieldPath: string; query?: string; cursor?: string }>;
-type Option = { value: JsonValue; label: string };
+type Option = { value: JsonValue; label: string; description?: string };
 function invalid(): never { throw new PluginError({ code: 'provider_response_invalid' }); }
 function missingDependency(requiredDraftPath: string): never {
   throw new PluginError({ code: 'missing_option_dependency', details: { requiredDraftPath } });
@@ -115,7 +115,11 @@ async function read(input: Input, context: DeploymentContext) {
     }
     if (input.product === 'pages') {
       if (!name(row.id) || !name(row.name)) return invalid();
-      return { value: input.fieldPath === 'preparedNative.projectName' ? row.name : row.id, label: row.name };
+      const deployedAt = isObject(row.latest_deployment) ? row.latest_deployment.created_on : undefined;
+      const description = [row.subdomain, row.framework, name(deployedAt) ? `Last deploy ${deployedAt}` : undefined]
+        .filter(name).join(' · ');
+      return { value: input.fieldPath === 'preparedNative.projectName' ? row.name : row.id, label: row.name,
+        ...(description ? { description } : {}) };
     }
     return invalid();
   });

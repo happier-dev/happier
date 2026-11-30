@@ -78,8 +78,10 @@ it.each([
   { targetKind: 'cloudflare-workers', row: { id: 'selected-worker', tag: 'worker-tag' },
     expected: { value: { kind: 'native', selection: { kind: 'script', scriptName: 'selected-worker', workerTag: 'worker-tag' } }, label: 'selected-worker' }, endpoint: '/workers/scripts',
     projectPath: 'providerEnvironment', account: { providerAccountId: 'account' } },
-  { targetKind: 'cloudflare-pages', row: { id: 'pages-id', name: 'selected-pages' },
-    expected: { value: 'selected-pages', label: 'selected-pages' }, endpoint: '/pages/projects',
+  { targetKind: 'cloudflare-pages', row: { id: 'pages-id', name: 'selected-pages', subdomain: 'selected-pages.pages.dev',
+      framework: 'astro', latest_deployment: { created_on: '2026-11-29T23:00:00.000Z' } },
+    expected: { value: 'selected-pages', label: 'selected-pages',
+      description: 'selected-pages.pages.dev · astro · Last deploy 2026-11-29T23:00:00.000Z' }, endpoint: '/pages/projects',
     projectPath: 'preparedNative.projectName', account: { providerAccountId: 'account' } },
 ])('a per-product $targetKind target exposes no product choice and discovers its own projects from an empty draft', async ({ targetKind, row, expected, endpoint, projectPath, account }) => {
   const target = entry.manifest.contributes.deploymentTargets?.find(value => value.targetKind === targetKind);
@@ -116,6 +118,7 @@ it.each([
       query: { draftInput: selectionDraft, fieldPath: project.path },
       readAction: async (ref, input) => ({ ok: true, result: await kit.invokeAction(ref.localId, input) }) }));
     const picked = JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes));
+    expect(requests).toHaveLength(1);
     if (targetKind === 'cloudflare-workers') {
       await expect(kit.invokeAction(target.actions.inspect, {
         ...selectionDraft, v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1, sourceMethod: 'upload',
