@@ -4308,4 +4308,62 @@ describe('the Sentence view (round 1116c)', () => {
         expect(measurement.resultEditor).toBe(0);
         await screen.unmount();
     });
+
+    it('W4-06: does not re-fire onValidationChange when keystrokes keep validation state and issues identical, and fires when validity transitions', async () => {
+        const harness = await loadHarness();
+        const emptyDraft = harness.setWorkflowDefaultField(
+            harness.createWorkflowEditorDraft({
+                draftId: 'validation-pub',
+                name: 'Check',
+                blocks: [{
+                    kind: 'step', id: 'analyze',
+                    document: { text: '', references: [], attachments: [] },
+                    input: [], result: { kind: 'text' },
+                }] as never,
+            }),
+            'agentTarget',
+            AGENT_TARGET,
+        );
+        const onValidationChange = vi.fn();
+        function ControlledValidation(props: Readonly<{ draft: WorkflowEditorDraft }>) {
+            return React.createElement(harness.WorkflowEditorBody, {
+                draft: props.draft,
+                onChange: () => {},
+                machineName: 'Mac Studio',
+                composerScope: MACHINE_COMPOSER_SCOPE,
+                selectedBlockId: 'analyze',
+                onSelectBlock: () => {},
+                onCustomizeBlock: () => {},
+                view: 'steps',
+                onChangeView: () => {},
+                onValidationChange: (validation) => onValidationChange(validation),
+                saveStatus: { kind: 'unsaved' },
+                projectTarget: { machineId: 'machine-1', directory: '/Users/me/project' },
+            });
+        }
+        const screen = await renderScreen(<ControlledValidation draft={emptyDraft} />);
+        await flushHookEffects();
+        expect(onValidationChange).toHaveBeenCalledTimes(1);
+        expect(onValidationChange.mock.lastCall?.[0]).toMatchObject({ valid: false });
+
+        const withText = (text: string): WorkflowEditorDraft => {
+            const first = emptyDraft.blocks[0]!;
+            if (first.kind !== 'step') throw new Error('Expected step');
+            return { ...emptyDraft, blocks: [{ ...first, document: { ...first.document, text } }] };
+        };
+
+        // Transitioning invalid -> valid fires onValidationChange once.
+        await screen.update(<ControlledValidation draft={withText('a')} />);
+        await flushHookEffects();
+        expect(onValidationChange).toHaveBeenCalledTimes(2);
+        expect(onValidationChange.mock.lastCall?.[0]).toMatchObject({ valid: true, issues: [] });
+
+        // Subsequent keystrokes keeping valid: true & issues: [] do NOT re-fire onValidationChange.
+        for (const text of ['ab', 'abc', 'abcd', 'abcde', 'abcdef']) {
+            await screen.update(<ControlledValidation draft={withText(text)} />);
+            await flushHookEffects();
+        }
+        expect(onValidationChange).toHaveBeenCalledTimes(2);
+        await screen.unmount();
+    });
 });

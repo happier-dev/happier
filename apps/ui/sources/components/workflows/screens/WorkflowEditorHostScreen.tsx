@@ -238,6 +238,40 @@ const identityDraft = <T,>(value: T): T => value;
 const readHasDraft = (value: WorkflowEditorDraft | null) => value !== null;
 const readTriggerInputs = (value: WorkflowEditorDraft | null) => value?.inputs ?? NO_WORKFLOW_INPUTS;
 
+function sameOwnPropsExcept(
+    left: Readonly<Record<string, unknown>>,
+    right: Readonly<Record<string, unknown>>,
+    excludedKey: string,
+): boolean {
+    let leftCount = 0;
+    for (const key in left) {
+        if (!Object.hasOwn(left, key) || key === excludedKey) continue;
+        leftCount += 1;
+        if (!Object.hasOwn(right, key) || !Object.is(left[key], right[key])) return false;
+    }
+    let rightCount = 0;
+    for (const key in right) {
+        if (Object.hasOwn(right, key) && key !== excludedKey) rightCount += 1;
+    }
+    return leftCount === rightCount;
+}
+
+function stepMatchesBaselineByFastShallow(
+    candidate: WorkflowEditorDraft['blocks'][number],
+    baseline: WorkflowEditorDraft['blocks'][number],
+): boolean {
+    if (candidate === baseline) return true;
+    if (candidate.kind !== 'step' || baseline.kind !== 'step') return false;
+    return candidate.document.text === baseline.document.text
+        && candidate.document.references === baseline.document.references
+        && candidate.document.attachments === baseline.document.attachments
+        && sameOwnPropsExcept(
+            candidate as Readonly<Record<string, unknown>>,
+            baseline as Readonly<Record<string, unknown>>,
+            'document',
+        );
+}
+
 /** Only the set's Roles controls subscribe to step edits; the trigger menu keeps its inputs. */
 const WorkflowEditorTriggerSection = React.memo(function WorkflowEditorTriggerSection(props: React.ComponentProps<typeof WorkflowTriggerSection> & Readonly<{
     draftStore: WorkflowEditorDraftStore;
@@ -1151,8 +1185,53 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
 
     // Draft updates are immutable. The exact accepted snapshot is clean even
     // when an optional editor field is explicitly undefined (not strict JSON).
-    const definitionHasChangesAgainst = (candidate: WorkflowEditorDraft | null, baseline: WorkflowEditorDraft | null) =>
-        candidate !== null && candidate !== baseline && !workflowEditorSnapshotsEqual(candidate, baseline);
+    const dirtyEvalCacheRef = React.useRef<Readonly<{
+        candidate: WorkflowEditorDraft;
+        baseline: WorkflowEditorDraft;
+        dirty: boolean;
+    }> | null>(null);
+    const definitionHasChangesAgainst = (candidate: WorkflowEditorDraft | null, baseline: WorkflowEditorDraft | null): boolean => {
+        if (candidate === null) return false;
+        if (baseline === null) return true;
+        if (candidate === baseline) return false;
+        const cached = dirtyEvalCacheRef.current;
+        if (cached !== null && cached.candidate === candidate && cached.baseline === baseline) return cached.dirty;
+        if (candidate.draftId !== baseline.draftId
+            || candidate.name !== baseline.name
+            || candidate.blocks.length !== baseline.blocks.length
+            || candidate.inputs.length !== baseline.inputs.length
+            || (candidate.captureProvenance !== undefined) !== (baseline.captureProvenance !== undefined)
+            || (candidate.roles !== undefined) !== (baseline.roles !== undefined)
+            || (candidate.finalOutput !== undefined) !== (baseline.finalOutput !== undefined)) {
+            dirtyEvalCacheRef.current = { candidate, baseline, dirty: true };
+            return true;
+        }
+        let fastMatch = candidate.defaults === baseline.defaults
+            && candidate.inputs === baseline.inputs
+            && candidate.roles === baseline.roles
+            && candidate.finalOutput === baseline.finalOutput
+            && candidate.captureProvenance === baseline.captureProvenance;
+        for (let i = 0; i < candidate.blocks.length; i += 1) {
+            const candBlock = candidate.blocks[i]!;
+            const baseBlock = baseline.blocks[i]!;
+            if (candBlock === baseBlock) continue;
+            if (candBlock.kind !== baseBlock.kind || candBlock.id !== baseBlock.id || candBlock.name !== baseBlock.name) {
+                dirtyEvalCacheRef.current = { candidate, baseline, dirty: true };
+                return true;
+            }
+            if (candBlock.kind === 'step' && baseBlock.kind === 'step'
+                && candBlock.document.text !== baseBlock.document.text) {
+                dirtyEvalCacheRef.current = { candidate, baseline, dirty: true };
+                return true;
+            }
+            if (fastMatch && !stepMatchesBaselineByFastShallow(candBlock, baseBlock)) {
+                fastMatch = false;
+            }
+        }
+        const dirty = fastMatch ? false : !workflowEditorSnapshotsEqual(candidate, baseline);
+        dirtyEvalCacheRef.current = { candidate, baseline, dirty };
+        return dirty;
+    };
     const definitionHasChanges = React.useCallback(
         (candidate: WorkflowEditorDraft | null) => definitionHasChangesAgainst(candidate, savedDraftRef.current ?? initialDraftBaselineRef.current),
         [],
@@ -1163,6 +1242,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         [definitionBaseline],
     );
     const definitionDraftDirty = useWorkflowEditorSelector(draftStore, selectDefinitionDraftDirty);
+    const [stepsUnsavedStore] = React.useState(() => createWorkflowEditorReadable(false));
+    stepsUnsavedStore.stage(definitionDraftDirty);
+    React.useLayoutEffect(() => { stepsUnsavedStore.publish(); });
     const descriptionDraftDirty = description !== savedDescriptionRef.current;
     const projectTargetDirty = saved !== null && !pluginJsonValuesEqual(projectTarget, savedProjectTargetRef.current);
 
@@ -1774,6 +1856,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         draftId: string;
         defaults: WorkflowEditorDraft['defaults'];
         draft: WorkflowEditorDraft;
+        block0?: WorkflowEditorDraft['blocks'][number];
+        finalOutput?: WorkflowEditorDraft['finalOutput'];
+        roles?: WorkflowEditorDraft['roles'];
+        empty?: boolean;
     }> | null>(null);
     const hasDescription = description.trim().length > 0;
     const isSaved = saved !== null;
@@ -1801,7 +1887,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             };
             emptyDraftRef.current = cached;
         }
-        return workflowEditorSnapshotsEqual(value, cached.draft);
+        if (cached.block0 === first && cached.finalOutput === value.finalOutput && cached.roles === value.roles
+            && cached.empty !== undefined) {
+            return cached.empty;
+        }
+        const empty = workflowEditorSnapshotsEqual(value, cached.draft);
+        emptyDraftRef.current = { ...cached, block0: first, finalOutput: value.finalOutput, roles: value.roles, empty };
+        return empty;
     }, [hasDescription, isSaved]);
     const draftIsEmpty = useWorkflowEditorSelector(draftStore, selectDraftIsEmpty);
     const saveStatus = React.useMemo((): WorkflowSaveStatusState => {
@@ -2263,7 +2355,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             whereTarget: projectTarget,
             whereSummary: formatWorkflowWhereSummary({ target: projectTarget, machineName, machineHomeDir }),
             inputs: triggerInputs,
-            stepsUnsaved: definitionDraftDirty,
+            stepsUnsavedSource: stepsUnsavedStore,
             incomplete: triggerIncomplete,
         } satisfies React.ComponentProps<typeof WorkflowTriggerSection>;
         const triggerRows = projectWorkflowTriggerRows(triggers.set, triggers.draft);
@@ -2295,7 +2387,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         canManagePersonalTriggers,
         canUndoAddedTrigger,
         contentScopeKey,
-        definitionDraftDirty,
         draftId,
         machineHomeDir,
         machineName,
@@ -2309,6 +2400,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         saveFromUi,
         savedDefinitionId,
         startContext,
+        stepsUnsavedStore,
         triggerIncomplete,
         triggerInputs,
         triggers.draft,

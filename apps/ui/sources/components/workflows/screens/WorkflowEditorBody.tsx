@@ -832,13 +832,31 @@ function WorkflowEditorSaveStatus(props: Omit<React.ComponentProps<typeof Workfl
 }
 
 /** The Step companion's header names the selected step, reading only that step's label. */
+function sameWorkflowValidation(left: WorkflowDraftValidation, right: WorkflowDraftValidation): boolean {
+    if (left === right) return true;
+    if (left.valid !== right.valid || left.targetValidation !== right.targetValidation
+        || left.issues.length !== right.issues.length) return false;
+    for (let i = 0; i < left.issues.length; i += 1) {
+        const a = left.issues[i]!;
+        const b = right.issues[i]!;
+        if (a.code !== b.code || a.path !== b.path || a.blockId !== b.blockId
+            || a.severity !== b.severity || a.message !== b.message) return false;
+    }
+    return true;
+}
+
 /** A host that gates on validation hears each change before paint. */
 function WorkflowEditorValidationPublisher(props: Readonly<{
     draftStore: WorkflowEditorDraftStore; readValidation: ReadWorkflowEditorValidation; onValidationChange: (validation: WorkflowDraftValidation) => void;
 }>) {
-    const validation = useWorkflowEditorSelector(props.draftStore, props.readValidation);
+    const validation = useWorkflowEditorSelector(props.draftStore, props.readValidation, sameWorkflowValidation);
     const { onValidationChange } = props;
-    React.useLayoutEffect(() => { onValidationChange(validation); }, [onValidationChange, validation]);
+    const lastPublishedRef = React.useRef<WorkflowDraftValidation | null>(null);
+    React.useLayoutEffect(() => {
+        if (lastPublishedRef.current !== null && sameWorkflowValidation(lastPublishedRef.current, validation)) return;
+        lastPublishedRef.current = validation;
+        onValidationChange(validation);
+    }, [onValidationChange, validation]);
     return null;
 }
 
@@ -1335,7 +1353,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
             testIDPrefix={testIDPrefix} />
     ), [documentEditable, draftStore, onChange, props.resultDecides, testIDPrefix]);
-    const blockListProps = {
+    const revealIssues = !hasPageCommands || issuesRevealed;
+    const blockListProps = React.useMemo(() => ({
             draftStore,
             readValidation,
             highlightedBlockIds: props.highlightedBlockIds,
@@ -1356,14 +1375,37 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             ...(props.documentPresentation === undefined ? {} : { presentation: props.documentPresentation }),
             // The page's commands own when issues speak; a composition without
             // them (the Automation wrapper) keeps its incumbent always-on text.
-            revealIssues: !hasPageCommands || issuesRevealed,
+            revealIssues,
             ...(props.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: props.resolveActionFieldOptions }),
             ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
             ...(sessionDrop === undefined ? {} : { sessionDrop }),
             ...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef }),
             stepPlace,
             testIDPrefix,
-    } satisfies React.ComponentProps<typeof WorkflowEditorBlockList>;
+    }) satisfies React.ComponentProps<typeof WorkflowEditorBlockList>, [
+        composerCustody,
+        draftStore,
+        editingBlockId,
+        onChange,
+        openInspector,
+        props.authoringFacts,
+        props.composerScope,
+        props.currentWorkflowRef,
+        props.documentPresentation,
+        props.highlightedBlockIds,
+        props.onCommitChange,
+        props.onSelectBlock,
+        props.resolveActionFieldOptions,
+        props.selectedBlockId,
+        readValidation,
+        registerPromptRef,
+        requestPromptFocus,
+        revealIssues,
+        sessionDrop,
+        stepPlace,
+        testIDPrefix,
+        useExample,
+    ]);
     const blockList = <WorkflowEditorBlockList {...blockListProps} rootFoot={resultFoot} rootAddRow />;
 
     // The Sentence view (round 1116c): the same draft, triggers, Where, step cards and Result owners.

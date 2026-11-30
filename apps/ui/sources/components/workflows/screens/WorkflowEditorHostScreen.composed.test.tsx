@@ -5982,6 +5982,49 @@ describe('WorkflowEditorHostScreen composition', () => {
             snapSpy.mockRestore();
         }
     });
+
+    it('W4-06: skips O(AST) workflowEditorSnapshotsEqual on step prompt keystrokes, stabilizes triggerBodyProps across dirty flips, and restores clean on backspace', async () => {
+        const historyMod = await import('../editor/useWorkflowEditorHistory');
+        const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
+        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+        await act(async () => {});
+
+        const before = readBodyProps()!;
+        expect(before.saveStatus.kind).toBe('notSaved');
+        const beforeTriggersSection = before.triggersSection;
+        const beforeTriggersSentence = before.triggersSentence;
+        const snapSpy = vi.spyOn(historyMod, 'workflowEditorSnapshotsEqual');
+        try {
+            const typeChar = async (text: string) => {
+                const current = readBodyProps()!.draftStore.get();
+                const first = current.blocks[0]!;
+                if (first.kind !== 'step') throw new Error('Expected first block to be step');
+                const next: WorkflowEditorDraft = {
+                    ...current,
+                    blocks: [{ ...first, document: { ...first.document, text } }, ...current.blocks.slice(1)],
+                };
+                await act(async () => { readBodyProps()!.onChange(next, 'Edit prompt', false); });
+            };
+
+            snapSpy.mockClear();
+            await typeChar('h');
+            expect(readBodyProps()!.saveStatus.kind).toBe('unsaved');
+            // Dirty flip must NOT recreate trigger section or sentence JSX elements.
+            expect(readBodyProps()!.triggersSection).toBe(beforeTriggersSection);
+            expect(readBodyProps()!.triggersSentence).toBe(beforeTriggersSentence);
+
+            for (const text of ['he', 'hel', 'hell', 'hello', 'hellow', 'hellowo', 'hellowor', 'helloworl', 'helloworld']) {
+                await typeChar(text);
+            }
+            expect(snapSpy).toHaveBeenCalledTimes(0);
+
+            // Backspacing all the way back to baseline text accurately clears dirty back to clean.
+            await typeChar('');
+            expect(readBodyProps()!.saveStatus.kind).toBe('notSaved');
+        } finally {
+            snapSpy.mockRestore();
+        }
+    });
 });
 
 /** Dismisses the Run now composer the way a person does: through its presenter (outside press, Escape). */

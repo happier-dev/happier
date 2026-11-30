@@ -53,6 +53,7 @@ import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
 import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
+import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { formatWorkflowMachineEventTitle } from '../events/workflowEventFacts';
 import { describeLegacyTriggerSet } from './sessionTriggerGroups';
 import { WorkflowRunRoles, workflowUsedRoleIds } from '../run/WorkflowRunRoles';
@@ -99,6 +100,32 @@ const styles = StyleSheet.create((theme) => ({
 
 type WorkflowTriggerRoleDefinition = React.ComponentProps<typeof WorkflowRunRoles>['definition'];
 const subscribeToNoDefinition = () => () => {};
+const TRUE_STEPS_UNSAVED = createWorkflowEditorReadable(true);
+const FALSE_STEPS_UNSAVED = createWorkflowEditorReadable(false);
+const identityBoolean = (value: boolean) => value;
+
+function WorkflowTriggerBeforeGroup(props: Readonly<{
+    testIDPrefix: string;
+    readState: React.ReactNode;
+    hasRows: boolean;
+    stepsUnsaved?: boolean;
+    stepsUnsavedSource?: WorkflowEditorReadable<boolean>;
+}>) {
+    const subscribedUnsaved = useWorkflowEditorSelector(
+        props.stepsUnsavedSource ?? (props.stepsUnsaved ? TRUE_STEPS_UNSAVED : FALSE_STEPS_UNSAVED),
+        identityBoolean,
+    );
+    const stepsUnsaved = props.stepsUnsavedSource ? subscribedUnsaved : Boolean(props.stepsUnsaved);
+    const showSaveToInclude = stepsUnsaved && props.hasRows;
+    if (props.readState === null && !showSaveToInclude) return null;
+    return (
+        <ItemGroup header="none" surface="none">
+            {props.readState}
+            {showSaveToInclude ? <Item testID={`${props.testIDPrefix}-triggers-save-to-include`}
+                title={t('workflows.triggers.editor.saveToInclude')} titleLines={0} mode="info" /> : null}
+        </ItemGroup>
+    );
+}
 
 export type WorkflowTriggerSectionProps = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
@@ -112,7 +139,9 @@ export type WorkflowTriggerSectionProps = Readonly<{
     status: 'loading' | 'ready' | 'failed';
     onRetry: () => void;
     /** The steps have unsaved changes, so the description adds "Save to include your changes." */
-    stepsUnsaved: boolean;
+    stepsUnsaved?: boolean;
+    /** Observable source for unsaved step status so typing does not recreate the trigger section JSX. */
+    stepsUnsavedSource?: WorkflowEditorReadable<boolean>;
     /** The editor's Where: it seeds the set's Runs on, and a different Runs on says Run now uses it. */
     whereTarget: WorkflowProjectTargetV1 | null;
     whereSummary: string | null;
@@ -481,19 +510,13 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 )} editable />
         );
     }
-    const before = readState !== null || (props.stepsUnsaved && rows.length > 0);
     const after = sharedTriggers.length > 0 || shared.status === 'failed' || rows.length > 0;
     return (
         // Rows only: the editor's "When it runs" card owns the title and the one-sentence summary. The
         // triggers and Add a trigger sit on the card's text edge and label track; list rows keep their group.
         <View>
-            {before ? (
-                <ItemGroup header="none" surface="none">
-                    {readState}
-                    {props.stepsUnsaved && rows.length > 0 ? <Item testID={`${props.testIDPrefix}-triggers-save-to-include`}
-                        title={t('workflows.triggers.editor.saveToInclude')} titleLines={0} mode="info" /> : null}
-                </ItemGroup>
-            ) : null}
+            <WorkflowTriggerBeforeGroup testIDPrefix={props.testIDPrefix} readState={readState}
+                hasRows={rows.length > 0} stepsUnsaved={props.stepsUnsaved} stepsUnsavedSource={props.stepsUnsavedSource} />
             {nothingYet ? (
                 <Text testID={`${props.testIDPrefix}-triggers-empty`} style={styles.empty}>{t('workflows.triggers.card.empty')}</Text>
             ) : null}
