@@ -552,3 +552,381 @@ index 5b90f35d65640957ee0100354c4f6d0556a385cf..104438d11e81a791b05ee40756dfd4a7
 +        this.recreate()
      }
  }
+diff --git a/lib/commonjs/components/native/Pressable.js b/lib/commonjs/components/native/Pressable.js
+index d9982bd7948..9acc4aa267f 100644
+--- a/lib/commonjs/components/native/Pressable.js
++++ b/lib/commonjs/components/native/Pressable.js
+@@ -13,43 +13,82 @@ var _jsxRuntime = require("react/jsx-runtime");
+ function _interopRequireWildcard(e, t) { if ("function" == typeof WeakMap) var r = new WeakMap(), n = new WeakMap(); return (_interopRequireWildcard = function (e, t) { if (!t && e && e.__esModule) return e; var o, i, f = { __proto__: null, default: e }; if (null === e || "object" != typeof e && "function" != typeof e) return f; if (o = t ? n : r) { if (o.has(e)) return o.get(e); o.set(e, f); } for (const t in e) "default" !== t && {}.hasOwnProperty.call(e, t) && ((i = (o = Object.defineProperty) && Object.getOwnPropertyDescriptor(e, t)) && (i.get || i.set) ? o(f, t, i) : f[t] = e[t]); return f; })(e, t); }
+ // instance type of View for both legacy and Strict TypeScript API (RN 0.87+)
+ 
++function CommitPressableStyle({
++  registration,
++  hash,
++  children
++}) {
++  (0, _react.useLayoutEffect)(() => {
++    const current = registration.current;
++    if (current.hash === hash) {
++      return;
++    }
++    if (current.node && current.hash) {
++      // @ts-expect-error hidden from TS
++      _specs.UnistylesShadowRegistry.remove(current.node, current.hash);
++    }
++    current.hash = hash;
++    if (current.node && hash) {
++      // @ts-expect-error hidden from TS
++      _specs.UnistylesShadowRegistry.add(current.node, hash);
++    }
++  }, [registration, hash]);
++  return children;
++}
+ const Pressable = exports.Pressable = /*#__PURE__*/(0, _react.forwardRef)(({
+   style,
++  children,
+   ...props
+ }, forwardedRef) => {
+   const scopedTheme = _specs.UnistylesShadowRegistry.getScopedTheme();
+-  let storedRef = null;
+-  let classNames = undefined;
+-  return /*#__PURE__*/(0, _jsxRuntime.jsx)(_reactNative.Pressable, {
+-    ...props,
+-    ref: (0, _utils.isServer)() ? undefined : ref => {
+-      if (!ref) {
++  const registration = (0, _react.useRef)({
++    node: null
++  });
++  const setRef = (0, _react.useCallback)(ref => {
++    const current = registration.current;
++    if (current.node !== ref) {
++      if (current.node && current.hash) {
+         // @ts-expect-error hidden from TS
+-        _specs.UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
+-      }
+-      storedRef = ref;
+-      // @ts-expect-error hidden from TS
+-      _specs.UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
+-      if (typeof forwardedRef === 'function') {
+-        return forwardedRef(ref);
++        _specs.UnistylesShadowRegistry.remove(current.node, current.hash);
+       }
+-      if (forwardedRef) {
+-        forwardedRef.current = ref;
++      current.node = ref;
++      if (ref && current.hash) {
++        // @ts-expect-error hidden from TS
++        _specs.UnistylesShadowRegistry.add(ref, current.hash);
+       }
+-    },
++    }
++    if (typeof forwardedRef === 'function') {
++      return forwardedRef(ref);
++    }
++    if (forwardedRef) {
++      forwardedRef.current = ref;
++    }
++  }, [forwardedRef]);
++  let hash;
++  return /*#__PURE__*/(0, _jsxRuntime.jsx)(_reactNative.Pressable, {
++    ...props,
++    ref: (0, _utils.isServer)() ? undefined : setRef,
+     style: state => {
+       const styleResult = typeof style === 'function' ? style(state) : style;
+       const previousScopedTheme = _specs.UnistylesShadowRegistry.getScopedTheme();
+       _specs.UnistylesShadowRegistry.setScopedTheme(scopedTheme);
+-
+-      // @ts-expect-error hidden from TS
+-      _specs.UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
+-      classNames = (0, _core.getClassName)(styleResult);
+-      // @ts-expect-error hidden from TS
+-      _specs.UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
+-      _specs.UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
+-      return classNames;
+-    }
++      try {
++        const classNames = (0, _core.getClassName)(styleResult);
++        hash = classNames?.[0].hash;
++        return classNames;
++      } finally {
++        _specs.UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
++      }
++    },
++    children: state =>
++    /*#__PURE__*/
++    // RNW evaluates style before children with the same interaction state.
++    // Commit the rendered hash even when RNW updates without rerendering this wrapper.
++    (0, _jsxRuntime.jsx)(CommitPressableStyle, {
++      registration: registration,
++      hash: hash,
++      children: typeof children === 'function' ? children(state) : children
++    })
+   });
+ });
+ //# sourceMappingURL=Pressable.js.map
+\ No newline at end of file
+diff --git a/lib/module/components/native/Pressable.js b/lib/module/components/native/Pressable.js
+index 4e9cb369750..ed42b6967f1 100644
+--- a/lib/module/components/native/Pressable.js
++++ b/lib/module/components/native/Pressable.js
+@@ -1,6 +1,6 @@
+ "use strict";
+ 
+-import React, { forwardRef } from 'react';
++import React, { forwardRef, useCallback, useLayoutEffect, useRef } from 'react';
+ import { Pressable as NativePressableReactNative } from 'react-native';
+ import { getClassName } from '../../core';
+ import { UnistylesShadowRegistry } from '../../specs';
+@@ -8,43 +8,82 @@ import { isServer } from '../../web/utils';
+ 
+ // instance type of View for both legacy and Strict TypeScript API (RN 0.87+)
+ import { jsx as _jsx } from "react/jsx-runtime";
++function CommitPressableStyle({
++  registration,
++  hash,
++  children
++}) {
++  useLayoutEffect(() => {
++    const current = registration.current;
++    if (current.hash === hash) {
++      return;
++    }
++    if (current.node && current.hash) {
++      // @ts-expect-error hidden from TS
++      UnistylesShadowRegistry.remove(current.node, current.hash);
++    }
++    current.hash = hash;
++    if (current.node && hash) {
++      // @ts-expect-error hidden from TS
++      UnistylesShadowRegistry.add(current.node, hash);
++    }
++  }, [registration, hash]);
++  return children;
++}
+ export const Pressable = /*#__PURE__*/forwardRef(({
+   style,
++  children,
+   ...props
+ }, forwardedRef) => {
+   const scopedTheme = UnistylesShadowRegistry.getScopedTheme();
+-  let storedRef = null;
+-  let classNames = undefined;
+-  return /*#__PURE__*/_jsx(NativePressableReactNative, {
+-    ...props,
+-    ref: isServer() ? undefined : ref => {
+-      if (!ref) {
++  const registration = useRef({
++    node: null
++  });
++  const setRef = useCallback(ref => {
++    const current = registration.current;
++    if (current.node !== ref) {
++      if (current.node && current.hash) {
+         // @ts-expect-error hidden from TS
+-        UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
+-      }
+-      storedRef = ref;
+-      // @ts-expect-error hidden from TS
+-      UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
+-      if (typeof forwardedRef === 'function') {
+-        return forwardedRef(ref);
++        UnistylesShadowRegistry.remove(current.node, current.hash);
+       }
+-      if (forwardedRef) {
+-        forwardedRef.current = ref;
++      current.node = ref;
++      if (ref && current.hash) {
++        // @ts-expect-error hidden from TS
++        UnistylesShadowRegistry.add(ref, current.hash);
+       }
+-    },
++    }
++    if (typeof forwardedRef === 'function') {
++      return forwardedRef(ref);
++    }
++    if (forwardedRef) {
++      forwardedRef.current = ref;
++    }
++  }, [forwardedRef]);
++  let hash;
++  return /*#__PURE__*/_jsx(NativePressableReactNative, {
++    ...props,
++    ref: isServer() ? undefined : setRef,
+     style: state => {
+       const styleResult = typeof style === 'function' ? style(state) : style;
+       const previousScopedTheme = UnistylesShadowRegistry.getScopedTheme();
+       UnistylesShadowRegistry.setScopedTheme(scopedTheme);
+-
+-      // @ts-expect-error hidden from TS
+-      UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash);
+-      classNames = getClassName(styleResult);
+-      // @ts-expect-error hidden from TS
+-      UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash);
+-      UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
+-      return classNames;
+-    }
++      try {
++        const classNames = getClassName(styleResult);
++        hash = classNames?.[0].hash;
++        return classNames;
++      } finally {
++        UnistylesShadowRegistry.setScopedTheme(previousScopedTheme);
++      }
++    },
++    children: state =>
++    /*#__PURE__*/
++    // RNW evaluates style before children with the same interaction state.
++    // Commit the rendered hash even when RNW updates without rerendering this wrapper.
++    _jsx(CommitPressableStyle, {
++      registration: registration,
++      hash: hash,
++      children: typeof children === 'function' ? children(state) : children
++    })
+   });
+ });
+ //# sourceMappingURL=Pressable.js.map
+\ No newline at end of file
+diff --git a/src/components/native/Pressable.tsx b/src/components/native/Pressable.tsx
+index e58e1306e96..64cbd17ce29 100644
+--- a/src/components/native/Pressable.tsx
++++ b/src/components/native/Pressable.tsx
+@@ -1,6 +1,6 @@
+-import type { PressableProps as Props, View } from 'react-native'
++import type { PressableProps as Props, StyleProp, View, ViewStyle } from 'react-native'
+ 
+-import React, { forwardRef } from 'react'
++import React, { forwardRef, useCallback, useLayoutEffect, useRef } from 'react'
+ import { Pressable as NativePressableReactNative } from 'react-native'
+ 
+ import type { UnistylesValues } from '../../types'
+@@ -26,55 +26,94 @@ type PressableProps = Props & {
+     style?: WebPressableStyle
+ }
+ 
++type StyleRegistration = {
++    node: ViewRef | null
++    hash?: string
++}
++
++function CommitPressableStyle({
++    registration,
++    hash,
++    children,
++}: {
++    registration: React.RefObject<StyleRegistration>
++    hash?: string
++    children: React.ReactNode
++}) {
++    useLayoutEffect(() => {
++        const current = registration.current
++        if (current.hash === hash) {
++            return
++        }
++
++        if (current.node && current.hash) {
++            // @ts-expect-error hidden from TS
++            UnistylesShadowRegistry.remove(current.node, current.hash)
++        }
++        current.hash = hash
++        if (current.node && hash) {
++            // @ts-expect-error hidden from TS
++            UnistylesShadowRegistry.add(current.node, hash)
++        }
++    }, [registration, hash])
++
++    return children
++}
++
+ export const Pressable: React.ForwardRefExoticComponent<PressableProps & React.RefAttributes<ViewRef>> = forwardRef<
+     ViewRef,
+     PressableProps
+->(({ style, ...props }, forwardedRef) => {
++>(({ style, children, ...props }, forwardedRef) => {
+     const scopedTheme = UnistylesShadowRegistry.getScopedTheme()
+-    let storedRef: HTMLElement | null = null
+-    let classNames: ReturnType<typeof getClassName> | undefined = undefined
++    const registration = useRef<StyleRegistration>({ node: null })
++    const setRef = useCallback((ref: ViewRef | null) => {
++        const current = registration.current
++        if (current.node !== ref) {
++            if (current.node && current.hash) {
++                // @ts-expect-error hidden from TS
++                UnistylesShadowRegistry.remove(current.node, current.hash)
++            }
++            current.node = ref
++            if (ref && current.hash) {
++                // @ts-expect-error hidden from TS
++                UnistylesShadowRegistry.add(ref, current.hash)
++            }
++        }
++
++        if (typeof forwardedRef === 'function') {
++            return forwardedRef(ref)
++        }
++        if (forwardedRef) {
++            forwardedRef.current = ref
++        }
++    }, [forwardedRef])
++    let hash: string | undefined
+ 
+     return (
+         <NativePressableReactNative
+             {...props}
+-            ref={
+-                isServer()
+-                    ? undefined
+-                    : (ref) => {
+-                          if (!ref) {
+-                              // @ts-expect-error hidden from TS
+-                              UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash)
+-                          }
+-
+-                          storedRef = ref as unknown as HTMLElement
+-                          // @ts-expect-error hidden from TS
+-                          UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash)
+-
+-                          if (typeof forwardedRef === 'function') {
+-                              return forwardedRef(ref)
+-                          }
+-
+-                          if (forwardedRef) {
+-                              forwardedRef.current = ref
+-                          }
+-                      }
+-            }
++            ref={isServer() ? undefined : setRef}
+             style={(state) => {
+                 const styleResult = typeof style === 'function' ? style(state as WebPressableState) : style
+                 const previousScopedTheme = UnistylesShadowRegistry.getScopedTheme()
+-
+                 UnistylesShadowRegistry.setScopedTheme(scopedTheme)
+ 
+-                // @ts-expect-error hidden from TS
+-                UnistylesShadowRegistry.remove(storedRef, classNames?.[0].hash)
+-                classNames = getClassName(styleResult as UnistylesValues)
+-                // @ts-expect-error hidden from TS
+-                UnistylesShadowRegistry.add(storedRef, classNames?.[0].hash)
+-
+-                UnistylesShadowRegistry.setScopedTheme(previousScopedTheme)
+-
+-                return classNames as any
++                try {
++                    const classNames = getClassName(styleResult as UnistylesValues)
++                    hash = classNames?.[0].hash
++                    return classNames as unknown as StyleProp<ViewStyle>
++                } finally {
++                    UnistylesShadowRegistry.setScopedTheme(previousScopedTheme)
++                }
+             }}
+-        />
++        >
++            {(state) => (
++                // RNW evaluates style before children with the same interaction state.
++                // Commit the rendered hash even when RNW updates without rerendering this wrapper.
++                <CommitPressableStyle registration={registration} hash={hash}>
++                    {typeof children === 'function' ? children(state) : children}
++                </CommitPressableStyle>
++            )}
++        </NativePressableReactNative>
+     )
+ })
