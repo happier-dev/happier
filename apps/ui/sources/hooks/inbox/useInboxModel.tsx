@@ -82,6 +82,7 @@ import { WorkflowAttentionSourceBoundary, type WorkflowAttentionSource } from '.
 import { useAccountSignIns } from '@/components/settings/account/useAccountSignIns';
 import { describeAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 
 /** Public summary only. ORC renders the item and opens the exact existing Run route. */
 export type AutomationInboxItem = Readonly<{
@@ -558,11 +559,6 @@ function useCreateInboxModel(
         automationAttention,
         automationAttentionItems,
     ]);
-    React.useLayoutEffect(() => {
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!profileScope || !lifetime || !areServerAccountScopesEqual(profileScope, lifetime.scope)) return;
-        return registerMountedInboxReadOwner({ scope: profileScope, isCurrent: lifetime.isCurrent, read: () => model });
-    }, [model, profileScope]);
     return model;
 }
 
@@ -600,6 +596,15 @@ function InboxModelContextProvider(props: Readonly<{ children: React.ReactNode; 
         });
     }, []);
     const model = useCreateInboxModel(props.projection, eventProjections);
+    const readModel = useEventCallback(() => model);
+    const admitsRead = lifetime !== null && props.projection.profileScope !== null
+        && areServerAccountScopesEqual(props.projection.profileScope, lifetime.scope);
+    // Keep the address registered while the Account lifetime stands. Reads still
+    // see the latest committed Inbox as its sources settle.
+    React.useLayoutEffect(() => {
+        if (!admitsRead || !lifetime?.isCurrent()) return;
+        return registerMountedInboxReadOwner({ scope: lifetime.scope, isCurrent: lifetime.isCurrent, read: readModel });
+    }, [admitsRead, lifetime, readModel]);
     return (
         <InboxModelContext.Provider value={model}>
             {lifetime?.isCurrent() && automationAttention.serverId

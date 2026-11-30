@@ -194,6 +194,11 @@ const heldStyles = StyleSheet.create((theme) => ({
  * owners that already know their command (Tooltip, IconButton), never by a list of its own.
  */
 export function HeldKeyboardCommandHint(props: Readonly<{ commandId: KeyboardCommandId; testID?: string }>): React.ReactElement | null {
+    // The modifier-hold producer attaches to DOM keyup/keydown only.
+    return Platform.OS === 'web' ? <WebHeldKeyboardCommandHint {...props} /> : null;
+}
+
+function WebHeldKeyboardCommandHint(props: Readonly<{ commandId: KeyboardCommandId; testID?: string }>): React.ReactElement | null {
     const shown = useKeyboardShortcutHintsShown();
     const shortcut = useKeyboardShortcutLabel(props.commandId);
     return shown && shortcut && splitKeybindingLabel(shortcut).length > 1

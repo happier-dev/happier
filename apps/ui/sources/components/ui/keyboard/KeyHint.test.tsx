@@ -2,6 +2,7 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { Platform } from 'react-native';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -9,6 +10,21 @@ vi.mock('react-native', async () => {
 });
 
 describe('KeyHint', () => {
+    it('does not subscribe to held-modifier hints on native', async () => {
+        const { HeldKeyboardCommandHint } = await import('./KeyHint');
+        const { KeyboardShortcutHintsShownContext } = await import('@/keyboard/shortcutLabels');
+        const subscribe = vi.fn(() => () => {});
+        const os = Platform.OS;
+        Platform.OS = 'android';
+        try {
+            const screen = await renderScreen(<KeyboardShortcutHintsShownContext.Provider value={{ subscribe, getState: () => false }}>
+                <HeldKeyboardCommandHint commandId="commandPalette.open" />
+            </KeyboardShortcutHintsShownContext.Provider>);
+            await screen.unmount();
+            expect(subscribe).not.toHaveBeenCalled();
+        } finally { Platform.OS = os; }
+    });
+
     it('renders a decorative keyboard hint without press handlers', async () => {
         const { KeyHint } = await import('./KeyHint');
 

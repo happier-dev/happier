@@ -36,7 +36,7 @@ import { deriveArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/arti
 import { clearPluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
-import { invokeMountedWorkRead } from '@/sync/ops/actions/mountedWorkReadAction';
+import { getMountedWorkReadAddresses, invokeMountedWorkRead, subscribeMountedWorkReadOwners } from '@/sync/ops/actions/mountedWorkReadAction';
 import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -199,13 +199,21 @@ function enableDiscussionReads() {
 describe('useInboxModel work groups (ORC R-10)', () => {
     it('serves the real Voice agent Inbox Action from the mounted canonical owner', async () => {
         listRuns.mockResolvedValue(page([]));
-        await renderModel();
-        const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
-        const serverId = appliedSnapshot().serverId;
-        const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId });
-        const result = JSON.parse(await handlers.inbox_get!({}, { serverId, turnOrigin: 'person' }));
-
-        expect(result).toMatchObject({ ok: true, status: 'ready' });
+        const advertised: boolean[] = [];
+        const unsubscribe = subscribeMountedWorkReadOwners(() => {
+            advertised.push(getMountedWorkReadAddresses().some(address => address.actionId === 'inbox.get'));
+        });
+        try {
+            const screen = await renderModel();
+            try {
+                const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+                const serverId = appliedSnapshot().serverId;
+                const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId });
+                const result = JSON.parse(await handlers.inbox_get!({}, { serverId, turnOrigin: 'person' }));
+                expect(result).toMatchObject({ ok: true, status: 'ready' });
+            } finally { await screen.unmount(); }
+            expect(advertised).toEqual([true, false]);
+        } finally { unsubscribe(); }
     });
 
     it('keeps Home summary and open Inbox hook order and commit and read cost stable across unrelated Home updates', async () => {
@@ -1593,12 +1601,16 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const stableBadge = badge;
         await act(async () => { storage.setState({ friends: {} }); });
         expect(badge).toBe(stableBadge);
+        const attentionGets = () => discussionBoundary.request.mock.calls.filter(([path]) => path === '/v1/discussions/attention').length;
+        const settledBadgeGets = attentionGets();
+        expect(settledBadgeGets).toBe(1);
         const screen = await renderModel();
         const scope = storage.getState().profileScope!;
         await vi.waitFor(() => expect(model!.discussionAttention.source?.entries).toHaveLength(1));
         const repository = readRegisteredDiscussionRepository(scope, { serverId: scope.serverId });
         expect(repository).not.toBeNull();
         await vi.waitFor(() => expect(model!.items.some(item => item.source.kind === 'discussion')).toBe(true));
+        expect(attentionGets() - settledBadgeGets).toBe(0);
         expect(repository!.getSnapshot().threads).toEqual({});
         expect(discussionBoundary.request.mock.calls.filter(([path]) => path.includes('/messages'))).toEqual([]);
         const row = model!.items.find(item => item.source.kind === 'discussion');
@@ -2459,7 +2471,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         let membershipRenders = 0;
         function MembershipProbe() { useInboxWorkMembershipWhen(true); membershipRenders += 1; return null; }
         // FIN's reported selected workflow read contained 66 ids. Keep that real scale here.
-        let runs = Array.from({ length: 66 }, (_, index) => createWorkflowRunSummaryFixture({ id: `ready-work-${index}`, state: 'interrupted' }));
+        // The HTTP list is newest-first; a row-only refresh must not correct an invalid fixture order.
+        let runs = Array.from({ length: 66 }, (_, index) => createWorkflowRunSummaryFixture({
+            id: `ready-work-${index}`, state: 'interrupted',
+            createdAt: new Date(Date.parse('2026-09-08T10:00:00.000Z') - index * 1_000).toISOString(),
+        }));
         listRuns.mockImplementation(async () => page(runs));
         const screen = await renderScreen(<BoardsInboxBoundary boards={[board]}><BoardProbe /><MembershipProbe /></BoardsInboxBoundary>);
         try {
