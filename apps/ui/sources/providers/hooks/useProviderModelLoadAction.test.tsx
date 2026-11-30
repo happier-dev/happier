@@ -225,10 +225,13 @@ describe('useProviderModelLoadAction', () => {
         await act(async () => { result = await value.current?.load('pc_a', 'model-a'); });
         expect(result).toEqual({
             status: 'error',
-            error: createProviderErrorV1('provider_rpc_mutation_outcome_unknown', {
-                connectionId: 'pc_a',
-                machineId: 'machine-a',
-            }),
+            error: {
+                ...createProviderErrorV1('provider_rpc_mutation_outcome_unknown', {
+                    connectionId: 'pc_a',
+                    machineId: 'machine-a',
+                }),
+                requestId: expect.any(String),
+            },
         });
         expect(machineRpcWithServerScope).toHaveBeenCalledOnce();
         expect(refresh).toHaveBeenCalledOnce();

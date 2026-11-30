@@ -183,6 +183,16 @@ export function createProviderErrorV1(
   });
 }
 
+function readProviderRecoveryCode(code: string | undefined): ProviderErrorCodeV1 | undefined {
+  switch (code) {
+    case 'provider_catalog_outcome_unknown': return 'provider_rpc_mutation_outcome_unknown';
+    case 'provider_catalog_conflict': return 'provider_connection_changed';
+    case 'machine_manage_required': return 'provider_machine_grant_stale';
+  }
+  const typed = ProviderErrorCodeV1Schema.safeParse(code);
+  return typed.success ? typed.data : undefined;
+}
+
 /** Classify Provider transport/Account mutation failures without disclosing raw failure prose. */
 export function providerErrorFromRpcFailure(
   caught: unknown,
@@ -191,29 +201,24 @@ export function providerErrorFromRpcFailure(
   const failure = parseActionExecuteFailure(caught);
   const requestId = failure?.requestId ?? (caught && typeof caught === 'object' && 'requestId' in caught
     && typeof caught.requestId === 'string' && caught.requestId.length > 0 ? caught.requestId : undefined);
-  const failureCause = failure?.failureCause ?? projectActionFailureCauseV1(caught);
+  const outcomeCode = failure?.errorCode ?? (caught && typeof caught === 'object' && 'code' in caught
+    && typeof caught.code === 'string' ? caught.code : undefined);
+  const outcomeRecovery = readProviderRecoveryCode(outcomeCode);
+  const failureCause = failure?.failureCause ?? projectActionFailureCauseV1(caught, undefined, {
+    allowUnknownErrorCode: outcomeRecovery !== undefined,
+  });
   const errorContext = { ...context, ...(requestId ? { requestId } : {}), failureCause };
   const typed = ProviderErrorV1Schema.safeParse(failure?.details ?? caught);
   if (typed.success) return ProviderErrorV1Schema.parse({ ...context, ...typed.data, ...(requestId ? { requestId } : {}),
     ...(!typed.data.failureCause && failure?.failureCause ? { failureCause: failure.failureCause } : {}) });
 
-  const transportCode = failure?.failureCause?.errorCode ?? failure?.errorCode ?? (caught && typeof caught === 'object' && 'code' in caught
-    ? (typeof caught.code === 'string' ? caught.code : undefined)
-    : undefined);
-  const providerCode = ProviderErrorCodeV1Schema.safeParse(transportCode);
-  if (providerCode.success) return createProviderErrorV1(providerCode.data, errorContext);
+  // An authored Provider outcome owns recovery. Nested diagnostics explain it
+  // and supply a fallback only for an unclassified Action outcome.
+  const transportCode = failure?.failureCause?.errorCode ?? outcomeCode;
+  const recovery = outcomeRecovery ?? (transportCode === outcomeCode ? undefined : readProviderRecoveryCode(transportCode));
+  if (recovery) return createProviderErrorV1(recovery, errorContext);
   const rpcErrorCode = readRpcErrorCode(failure ? { code: transportCode } : caught);
   const message = caught instanceof Error ? caught.message : undefined;
-
-  if (transportCode === 'provider_catalog_outcome_unknown') {
-    return createProviderErrorV1('provider_rpc_mutation_outcome_unknown', errorContext);
-  }
-  if (transportCode === 'provider_catalog_conflict') {
-    return createProviderErrorV1('provider_connection_changed', errorContext);
-  }
-  if (transportCode === 'machine_manage_required') {
-    return createProviderErrorV1('provider_machine_grant_stale', errorContext);
-  }
 
   if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND) {
     return createProviderErrorV1('agent_unavailable', errorContext);

@@ -33,7 +33,8 @@ const { module: capturedLegendList, state: legendListState } = createCapturingLe
     renderItemLimit: 12,
 });
 
-vi.mock('@legendapp/list/react-native', () => ({
+vi.mock('@legendapp/list/react-native', async importOriginal => ({
+    ...await importOriginal<typeof import('@legendapp/list/react-native')>(),
     LegendList: capturedLegendList.LegendList,
 }));
 

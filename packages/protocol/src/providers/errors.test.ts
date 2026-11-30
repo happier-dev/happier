@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ProviderBindingCompatibilityV1Schema } from './compatibility/v1.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
 import { RPC_ERROR_CODES, RpcError } from '../rpc/errors.js';
 
@@ -89,6 +90,22 @@ describe('provider stable errors and compatibility envelopes', () => {
       code: 'provider_catalog_unavailable', connectionId: 'pc_a', retryable: true, action: 'retry',
     });
   });
+  it.each([
+    ['provider_catalog_unavailable', 'database_transaction_timeout', 'provider_catalog_unavailable', 'retry', true],
+    ['provider_catalog_outcome_unknown', 'ECONNRESET', 'provider_rpc_mutation_outcome_unknown', 'review_current_state', false],
+    ['provider_rpc_mutation_outcome_unknown', 'agent_timeout', 'provider_rpc_mutation_outcome_unknown', 'review_current_state', false],
+  ])('preserves %s recovery with %s in the Action diagnostic', (errorCode, causeCode, code, action, retryable) => {
+    const failureCause = { phase: 'providers.connections.save', errorClass: 'Error', errorCode: causeCode, httpStatus: 503 };
+    const error = createActionExecuteFailureError({
+      ok: false, errorCode, error: 'private upstream prose', requestId: 'provider-request', failureCause,
+    });
+    const presented = providerErrorFromRpcFailure(error, { connectionId: 'pc_actual' });
+    expect(presented).toMatchObject({
+      code, action, retryable, connectionId: 'pc_actual', requestId: 'provider-request', failureCause,
+    });
+    expect(JSON.stringify(presented)).not.toContain(error.message);
+  });
+
   it('classifies unwrapped machine transport failures without hiding unknown causes', () => {
     for (const failure of [new Error('offline'), new Error('machine_offline')]) {
       expect(providerErrorFromRpcFailure(failure)).toMatchObject({ code: 'machine_offline', retryable: true, action: 'retry' });
