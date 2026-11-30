@@ -4,22 +4,24 @@ import { View } from 'react-native';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HappierRowActionRevealSlot } from './RowActionRevealSlot.js';
 
-const RowInteractionContext = createContext<Readonly<{ hovered: boolean; actionsRevealed: boolean | null }>>({
-  hovered: false, actionsRevealed: null,
+const RowInteractionContext = createContext<Readonly<{ hovered: boolean; actionsRevealed: boolean | null; trailingValueHidden: boolean }>>({
+  hovered: false, actionsRevealed: null, trailingValueHidden: false,
 });
 
 /** Owns the existing row frame's pointer state; its content does not depend on pointer movement. */
-export function ListItemFrame({ hoverEnabled, hoverFill, restingFill, actionsRevealed, overrideStyle, ...props }:
+export function ListItemFrame({ hoverEnabled, hoverFill, restingFill, actionsRevealed, replaceTrailingValue, overrideStyle, ...props }:
   ComponentProps<typeof View> & Readonly<{
     hoverEnabled: boolean;
     hoverFill?: string;
     restingFill?: string;
     actionsRevealed: boolean | null;
+    replaceTrailingValue: boolean;
     overrideStyle?: HappierStyleProp;
   }>): ReactElement {
   const [hovered, setHovered] = useState(false);
   return <RowInteractionContext.Provider value={{
     hovered,
+    trailingValueHidden: replaceTrailingValue && (actionsRevealed === true || hovered),
     actionsRevealed: actionsRevealed === null ? null : actionsRevealed || hovered,
   }}>
     <View {...props} {...(hoverEnabled ? {
@@ -36,6 +38,12 @@ export function ListItemFrame({ hoverEnabled, hoverFill, restingFill, actionsRev
 /** Whether the pointer is over the row whose frame holds this content (a list row's rule steps aside for its fill). */
 export function useHappierListRowHovered(): boolean {
   return useContext(RowInteractionContext).hovered;
+}
+
+/** Hide the value visually while the overflow occupies the same edge, retaining its layout. */
+export function ListItemTrailingValue(props: Readonly<{ children: ReactNode }>): ReactElement {
+  const { trailingValueHidden } = useContext(RowInteractionContext);
+  return <View style={trailingValueHidden ? { opacity: 0 } : undefined}>{props.children}</View>;
 }
 
 /** A precise pointer reveals the row's overflow without rebuilding its content. */

@@ -177,6 +177,82 @@ const groups = {
 const keyOf = (item: Entry) => item.key;
 const neighborSection = <ItemGroup title="Neighbor section"><Item title="Neighbor item"
     icon={<View testID="neighbor-mark" style={{ width: 18, height: 18 }} />} /></ItemGroup>;
+function ToolbarCollection({ presentation }: { presentation: 'list' | 'table' }) {
+    const model = useHappierCollection({ items, keyOf, window: { kind: 'complete' }, openKey: null, onOpenChange: () => {} });
+    return <CoreCollectionScope>
+        <Collection model={model} anatomy={{ ...anatomy, age: () => '6d', testID: keyOf }}
+            accessibilityLabel="Entries" presentation={presentation} detail="none"
+            minListWidth={300} minDetailWidth={300} preferredListRatio={0.5}
+            useRowActions={() => ({ secondaryActions: [{ id: 'pin', label: 'Pin' }],
+                onSecondaryAction: () => {}, secondaryActionAccessibilityLabel: 'Entry actions' })}
+            header={(slots) => <CollectionToolbar slots={slots} testID="toolbar"
+                lens={<Button title="Views" testID="rail-leading" onPress={() => {}} />}
+                primary={{ label: 'New', onPress: () => {} }} />}
+            testID="collection" listTestID="collection-list" />
+    </CoreCollectionScope>;
+}
+
+it('uses the standard section gap between a toolbar and its desktop table', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<View style={{ width: 1440, height: 800 }}><ToolbarCollection presentation="table" /></View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 900 }, settle: replay => act(replay) });
+        expect(layout.rect('collection-list').top - layout.rect('toolbar').bottom).toBe(HAPPIER_PAGE_METRICS.sectionGapPx);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it('aligns the rail age to the toolbar and reveals the overflow at that edge', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const matchMedia = vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query === '(pointer: fine)' || query === '(hover: hover)',
+        addEventListener() {}, removeEventListener() {},
+    }));
+    try {
+        await act(async () => root.render(<View style={{ width: 680, height: 800 }}><ToolbarCollection presentation="list" /></View>));
+        const options = { viewport: { width: 680, height: 900 }, texts: ['6d'], settle: (replay: () => void) => act(replay) };
+        const layout = await measureWebLayout(host, options);
+        const age = layout.textRects('6d')[0]!;
+        expect(age.right).toBeCloseTo(layout.rect('toolbar').right, 0);
+        expect(layout.rect('mark:a').left).toBeCloseTo(layout.rect('toolbar').left, 0);
+        const trigger = host.querySelector<HTMLElement>('[aria-label="Entry actions"]')!;
+        trigger.dataset.testid = 'rail-overflow';
+        const row = host.querySelector<HTMLElement>('[data-testid="a"]')!;
+        const value = Array.from(row.querySelectorAll<HTMLElement>('*')).find(node => node.childElementCount === 0 && node.textContent === '6d')!;
+        const hidden = (node: HTMLElement) => {
+            for (let current: HTMLElement | null = node; current && current !== host; current = current.parentElement) {
+                if (getComputedStyle(current).opacity === '0') return true;
+            }
+            return false;
+        };
+        expect(hidden(trigger)).toBe(true);
+        expect(hidden(value)).toBe(false);
+        await act(async () => row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+        expect(hidden(trigger)).toBe(false);
+        expect(hidden(value)).toBe(true);
+        const hovered = await measureWebLayout(host, options);
+        expect(hovered.rect('rail-overflow').right).toBeCloseTo(age.right, 0);
+        expect(hovered.textRects('6d')[0]?.right).toBeCloseTo(age.right, 0);
+        await act(async () => {
+            row.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+            row.focus();
+        });
+        expect(document.activeElement).toBe(row);
+        expect(hidden(trigger)).toBe(false);
+        expect(hidden(value)).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        matchMedia.unstubAllGlobals();
+    }
+});
+
 function PageContents({ children }: { children: React.ReactNode }) {
     const maxWidth = useLayoutMaxWidth();
     return <View style={{ width: '100%', maxWidth, alignSelf: 'center' }}>

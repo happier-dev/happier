@@ -252,7 +252,7 @@ export type HappierListItemProps = Readonly<{
   /** @internal The accessory's menu is open: hover-revealed row actions stay shown while it is. */
   accessoryHeld?: boolean;
   /** @internal The accessory is only the row's actions trigger (no other control beside it). */
-  accessoryIsRowActions?: boolean;
+  overflow?: ReactNode;
   tone?: HappierTone;
   /**
    * Colour for the trailing detail when it is the row's one loud fact (an
@@ -667,7 +667,7 @@ export function HappierListItem({
   detailNumberOfLines,
   titleEllipsizeMode,
   icon,
-  accessory,
+  accessory: authoredAccessory,
   accessoryWraps,
   accessoryBelow,
   fieldAccessory,
@@ -675,7 +675,7 @@ export function HappierListItem({
   accessoryOutsidePressable,
   contentBesidePressable,
   accessoryHeld,
-  accessoryIsRowActions,
+  overflow,
   tone = 'neutral',
   detailTone,
   onPress,
@@ -744,6 +744,13 @@ export function HappierListItem({
   const rowActionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && collectionItem !== null;
   const treeRow = useContext(HappierCollectionTreeRowContext);
   const collectionRow = collectionItem !== null && pageSection === null && !navigationRow;
+  const precisePointer = useHappierPrecisePointer();
+  const replaceTrailingValue = collectionItem !== null && !navigationRow && precisePointer && !rowActionsAtRest && overflow != null;
+  const overlayTouchActions = !rowActionsAtRest && collectionRow && overflow != null && authoredAccessory == null
+    && !precisePointer && collectionItem?.table !== true;
+  const accessory = replaceTrailingValue || overlayTouchActions || overflow == null ? authoredAccessory
+    : authoredAccessory == null ? overflow
+      : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{authoredAccessory}{overflow}</View>;
   // The open row (its detail is showing) carries the edge; a row in the bulk set is filled without one.
   const openRow = useContext(HappierListRowOpenContext);
   const precedesSelected = useContext(HappierListRowPrecedesSelectedContext);
@@ -1128,26 +1135,10 @@ export function HappierListItem({
   // A grid card's actions sit at its title line's end; a precise pointer reveals them, touch always shows them.
   const cardCornerAccessory = isGridRow && cardCorner !== null && behavior.accessoryPlacement === 'outside' && accessory
     ? cardCorner : null;
-  const precisePointer = useHappierPrecisePointer();
   const cardActionsVisible = cardCornerAccessory === null || !precisePointer
     || cardActionsShown.hovered || cardActionsShown.focused || accessoryHeld === true;
-  // A touch row, and every row of a resting list (a phone, a narrow page), keeps its actions out of the
-  // row's flow: rows run to the page's margin and the age keeps the trailing edge (lab phone list). A `•••`
-  // on every row of a long list is noise, so touch reaches them by long press (the platform's context
-  // menu) and a precise pointer sees them over the row's end while the row is the pointer's. The trigger
-  // stays mounted and announced, so the menu anchors to the row's end, focus reveals it and assistive
-  // technology reaches it; it shows while its menu is open.
-  const overlayRowActions = !rowActionsAtRest && collectionRow && hasSecondaryActions && accessoryIsRowActions === true && cardCornerAccessory === null
-    && behavior.accessoryPlacement === 'outside' && collectionItem?.table !== true
-    && (!precisePointer || collectionItem?.hairline === false);
-  // A mouse or trackpad shows a collection row's actions when the row is the pointer's, has focus inside, is
-  // selected or is open: a `•••` on every row is noise (the lab's rows carry only the chevron). The cell stays
-  // laid out and announced, so the age keeps its place and assistive technology and Tab still reach it. The
-  // overflow itself reads this through `HappierRowActionsReveal`, whatever else shares the row's accessory.
-  // That holds for a collection's rows on a page sheet and in a navigation column too (U8 A3: a "…" at rest on
-  // every Reviews row); they keep their own anatomy and fills, only the overflow waits for the pointer.
   const hoverRevealRowActions = !rowActionsAtRest && (collectionItem !== null || navigationRow) && hasSecondaryActions && cardCornerAccessory === null
-    && behavior.accessoryPlacement === 'outside' && !overlayRowActions && (precisePointer || collectionItem?.table === true);
+    && behavior.accessoryPlacement === 'outside' && !replaceTrailingValue && !overlayTouchActions && (precisePointer || collectionItem?.table === true);
   const rowActionsRevealed = cardActionsShown.focused || selected === true || openRow || accessoryHeld === true;
   const layered = contentBesidePressable === true && isInteractive && resolvedTheme !== undefined && resolvedTheme !== null;
   const fillCell = cardFillsCell && Platform.OS === 'web';
@@ -1172,7 +1163,7 @@ export function HappierListItem({
       onKeyDown={roving?.onKeyDown}
       onFocusChange={focused => {
         if (focused) roving?.onFocus?.();
-        if (hoverRevealRowActions) setCardActionsShown(state => state.focused === focused ? state : { ...state, focused });
+        if (hoverRevealRowActions || replaceTrailingValue) setCardActionsShown(state => state.focused === focused ? state : { ...state, focused });
       }}
       onContextMenu={onContextMenu}
       onLongPress={Platform.OS === 'web' ? undefined : onContextMenu}
@@ -1245,24 +1236,32 @@ export function HappierListItem({
   ) : pressTarget;
 
   // Out of the row's flow, so the age keeps the row's trailing edge (lab A1p); it overlays that edge while shown.
-  const overlaidRowActions = overlayRowActions && accessory ? (
+  const overlaidRowActions = replaceTrailingValue || overlayTouchActions ? (
     <View
       // @ts-expect-error React Native's role union omits RNW's standard gridcell role (a grid row's cell).
-      role={isGridRow ? 'gridcell' : undefined}
+      role={isGridRow && !replaceTrailingValue ? 'gridcell' : undefined}
       pointerEvents="box-none"
       // On the row's trailing inset, where an accessory cell would hold the trigger; a resting list's rows end on
       // the page's edge, and so does the trigger.
-      style={{ position: 'absolute', end: collectionItem?.hairline === false ? 0 : resolvedTheme?.spacing.medium ?? 0, top: 0, bottom: 0, justifyContent: 'center' }}>
-      <ListItemOverlayActions held={accessoryHeld === true} precisePointer={precisePointer}>
-        {accessory}
-      </ListItemOverlayActions>
+      style={{ position: 'absolute', end: replaceTrailingValue ? (collectionItem?.table === true ? resolvedTheme?.spacing.medium ?? 0 : 0)
+        : collectionItem?.hairline === false ? 0 : resolvedTheme?.spacing.medium ?? 0, top: 0, bottom: 0, justifyContent: 'center' }}>
+      {replaceTrailingValue ? (
+        <View onFocus={() => setCardActionsShown(state => state.focused ? state : { ...state, focused: true })}
+          onBlur={() => setCardActionsShown(state => state.focused ? { ...state, focused: false } : state)}>
+          {overflow}
+        </View>
+      ) : (
+        <ListItemOverlayActions held={accessoryHeld === true} precisePointer={precisePointer}>
+          {overflow}
+        </ListItemOverlayActions>
+      )}
     </View>
   ) : null;
-  const rowAccessory = overlaidRowActions ?? accessory;
+  const rowAccessory = accessory;
   const outsideAccessory = behavior.accessoryPlacement === 'outside';
   // A grid row's trailing cell laid out beside its content (not overlaid, wrapped, stacked or in a card corner): a page
   // sheet's row as well as a resting list's.
-  const trailingCellBeside = isGridRow && Boolean(accessory) && outsideAccessory && overlaidRowActions === null
+  const trailingCellBeside = isGridRow && Boolean(accessory) && outsideAccessory
     && cardCornerAccessory === null && !stackPageAccessory && !accessoryWraps;
   const rowContent = isGridRow ? (
     <ListGridRow
@@ -1275,13 +1274,14 @@ export function HappierListItem({
           position: 'absolute', top: cardCornerAccessory.top, end: cardCornerAccessory.end, height: cardCornerAccessory.height,
           justifyContent: 'center', opacity: cardActionsVisible ? 1 : 0,
         }, reducedMotion ? null : CARD_ACTIONS_REVEAL_TRANSITION]}>{accessory}</View>
-      ) : outsideAccessory ? overlaidRowActions ?? (accessory ? (
+      ) : outsideAccessory ? (accessory ? (
         // The control keeps the row's trailing inset, as its text keeps the leading one.
         // @ts-expect-error React Native's role union omits RNW's standard gridcell role.
         <View role="gridcell" style={stackPageAccessory ? null : { paddingEnd: resolvedTheme?.spacing.medium ?? 0 }}>{accessory}</View>
       ) : null) : null}
     >
       {row}
+      {replaceTrailingValue ? overlaidRowActions : null}
     </ListGridRow>
   ) : behavior.accessoryPlacement === 'outside' && pageSection ? (
     // A page row keeps its control on the row's inset: beside the label with
@@ -1319,10 +1319,13 @@ export function HappierListItem({
       flexWrap: accessoryWraps ? 'wrap' : 'nowrap',
       minWidth: 0,
       // The control keeps the row's trailing inset, as its text keeps the leading one.
-      ...(accessory && !overlayRowActions && !stackPageAccessory ? { paddingEnd: resolvedTheme?.spacing.medium ?? 0 } : {}),
+      ...(accessory && !stackPageAccessory ? { paddingEnd: resolvedTheme?.spacing.medium ?? 0 } : {}),
     }}>
-      <View style={includeAccessory || stackPageAccessory ? null : { flex: 1, minWidth: accessoryWraps ? '50%' : 0 }}>{row}</View>
-      {includeAccessory ? null : accessoryWraps && accessory && overlaidRowActions === null ? (
+      <View style={includeAccessory || stackPageAccessory ? null : { flex: 1, minWidth: accessoryWraps ? '50%' : 0 }}>
+        {row}
+        {replaceTrailingValue ? overlaidRowActions : null}
+      </View>
+      {includeAccessory ? null : accessoryWraps && accessory ? (
         // A wrapped control starts on the text's leading inset, under the title rather than left of it.
         <View style={{ paddingStart: resolvedTheme?.spacing.medium ?? 0 }}>{rowAccessory}</View>
       ) : rowAccessory}
@@ -1331,7 +1334,7 @@ export function HappierListItem({
 
   return (
     <ListItemFrame
-      hoverEnabled={Boolean((collectionRow || navigationRow || hoverRevealRowActions) && isInteractive && !(cardCornerAccessory !== null && precisePointer))}
+      hoverEnabled={Boolean((collectionRow || navigationRow || hoverRevealRowActions || replaceTrailingValue) && isInteractive && !(cardCornerAccessory !== null && precisePointer))}
       hoverFill={collectionRow && resolvedTheme && isInteractive && disabled !== true && selected !== true && !openRow
         ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationHover) : undefined}
       restingFill={collectionRow && resolvedTheme
@@ -1339,7 +1342,9 @@ export function HappierListItem({
           ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationSelected)
           : 'transparent'
         : undefined}
-      actionsRevealed={hoverRevealRowActions ? rowActionsRevealed : null}
+      actionsRevealed={replaceTrailingValue ? cardActionsShown.focused || accessoryHeld === true
+        : hoverRevealRowActions ? rowActionsRevealed : null}
+      replaceTrailingValue={replaceTrailingValue}
       overrideStyle={style}
       {...(suppressListItemRole ? (isGridRow ? {
         role: 'row',
@@ -1404,6 +1409,7 @@ export function HappierListItem({
       } : undefined]}
     >
       <HappierListRowTrailingCellContext.Provider value={trailingCellBeside}>{rowContent}</HappierListRowTrailingCellContext.Provider>
+      {!replaceTrailingValue || (!isGridRow && pageSection !== null) ? overlaidRowActions : null}
       {collectionRow && resolvedTheme ? (
         <>
           {/* Overlays, never layout: the row keeps the exact height its Collection planned. A selected row's fill

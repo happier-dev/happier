@@ -2477,25 +2477,14 @@ function renderListItem(
     />
     </HappierRowActionsReveal>
   ) : null;
-  const composedAccessory =
-    accessory === undefined || accessory === null ? (
-      overflow
-    ) : overflow === null ? (
-      accessory
-    ) : (
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        {accessory}
-        {overflow}
-      </View>
-    );
   return (
     <HappierListItem
       {...item}
       {...identifierContent}
       onContextMenu={secondaryActionsControl?.onContextMenu}
-      accessory={composedAccessory}
+      accessory={accessory}
+      overflow={overflow}
       accessoryHeld={secondaryActionsControl?.open === true}
-      accessoryIsRowActions={hasSecondaryActions && (accessory === undefined || accessory === null)}
       hasSecondaryActions={hasSecondaryActions}
       accessoryOutsidePressable={
         hasSecondaryActions || accessoryOutsidePressable === true
