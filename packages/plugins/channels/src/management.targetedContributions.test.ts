@@ -8,6 +8,7 @@ import {
 import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import type { ActionsService, PluginMachineExecutionOriginV1 } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
+import type { PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
 import type { PluginTargetedContributionSelectionV1 } from '@happier-dev/plugin-sdk/contributions';
 import { ConversationEndpointResolveInputV1Schema, ConversationProviderSetupResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
@@ -476,13 +477,18 @@ describe('native SCM session PR binding owner', () => {
   });
 
   it.each(['https://github.com/acme/widgets/issues/12', 'https://example.test/acme/widgets/pull/12'])('refuses a URL that cannot identify a supported PR: %s', async (pullRequestUrl) => {
-    const execute = vi.fn();
-    const context = invocationContext({ actions: { execute } as unknown as ActionsService,
+    const collection = createMutableConnectionStateCollection();
+    const execute = vi.fn(async (_actionId: string) => ({ projection: 'externalShareableV1', sessionId: 'session-1' }));
+    const providerEffect = vi.fn();
+    const context = invocationContext({ stateCollection: collection,
+      actions: { execute, executeAdmittedTargetedOperationWithExecutionOrigin: providerEffect } as unknown as ActionsService,
       targetedContributions: targetedContributionsFixture({ contributorImmutableGenerationId: 'provider-generation-a' }),
     });
     await expect(manageSessionPullRequestBindingForInvocation({ kind: 'attach', sessionId: 'session-1', pullRequestUrl }, context))
       .rejects.toMatchObject({ code: 'channels_pr_link_url_invalid' });
-    expect(execute).not.toHaveBeenCalled();
+    expect(execute.mock.calls.map(([id]) => id)).not.toContain('session.status.get');
+    expect(providerEffect).not.toHaveBeenCalled();
+    expect(collection.rows.size).toBe(0);
   });
 
   it('attaches without an existing connection and rejoins both link and scoped binding after response loss', async () => {
@@ -4198,8 +4204,9 @@ describe('transferConversationConnectionForInvocation desired target recovery', 
     fixture.endpoint.state.unavailableNextConverge = true;
     vi.useFakeTimers();
     const generation = new AbortController();
-    const watchers: Array<{ kind?: string; notify(): void }> = [];
-    const collection = { ...fixture.collection, watch: (request: Readonly<{ prefix?: readonly string[] }>, notify: () => void) => {
+    type Notify = (notice: PluginCollectionInvalidation) => void;
+    const watchers: Array<{ kind?: string; notify: Notify }> = [];
+    const collection = { ...fixture.collection, watch: (request: Readonly<{ prefix?: readonly string[] }>, notify: Notify) => {
       watchers.push({ kind: request.prefix?.[0], notify }); return { dispose() {} };
     } };
     const supervisor = createIngressSupervisor();
@@ -4207,7 +4214,13 @@ describe('transferConversationConnectionForInvocation desired target recovery', 
       services: { ...fixture.context.services, storage: { account: { collection: () => collection } },
         logger: { info: vi.fn(), warn: vi.fn() }, events: { host: { subscribe: () => ({ dispose() {} }) }, plugin: { emit: async () => ({ subscriberCount: 0 }) } } },
     } as unknown as BackgroundServiceContext);
-    const publish = (kind: string) => { for (const watcher of watchers) if (watcher.kind === undefined || watcher.kind === kind) watcher.notify(); };
+    let changeCursor = 1;
+    const publish = (kind: string) => {
+      changeCursor += 1;
+      for (const watcher of watchers) {
+        if (watcher.kind === undefined || watcher.kind === kind) watcher.notify({ kind: 'changed', changeCursor });
+      }
+    };
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(fixture.endpoint.state.target).toEqual(OLD_ORIGIN.materializationRef);

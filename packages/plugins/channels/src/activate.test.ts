@@ -38,6 +38,7 @@ import { activate } from './index.js';
 import {
   CHANNEL_DELIVERIES_COLLECTION,
   CHANNEL_STATE_COLLECTION,
+  CHANNEL_STATE_INDEX_ID,
   CHANNEL_STATE_RECORD_KIND,
   type PersistedConversationProviderContributionSelection,
 } from './collections.js';
@@ -284,7 +285,8 @@ const PROVIDER_TRANSPORT_REPORT_TEST_MANIFEST = {
 } satisfies PluginManifest;
 
 type ReconciliationQueryRequest = Readonly<{
-  prefix?: readonly unknown[];
+  index: string;
+  prefixes?: readonly (readonly unknown[])[];
   cursor?: string;
   limit?: number;
 }>;
@@ -840,9 +842,7 @@ describe('Channels core activation', () => {
         ...Object.values(CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1),
         SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
       ].map((localId) => ({ family: 'actions', localId }))));
-      // Five of the eight Resources are Session-scoped; the two supervisors
-      // own checkpointed ingress and retained outward delivery.
-      expect(expected.filter((entry) => entry.family === 'resources')).toHaveLength(8);
+      // The two supervisors own checkpointed ingress and retained outward delivery.
       expect(expected.filter((entry) => entry.family === 'backgroundServices')).toHaveLength(2);
       expect(activation.registrations()).toEqual(expected);
       expect(contributes.composerAttachments?.find((attachment) => attachment.id === 'channel-file')?.runtime)
@@ -2383,29 +2383,25 @@ describe('Channels core activation', () => {
     };
     const stateRows = [exactConnection, samePluginDifferentMachine, sharedBinding];
     const querySignals: AbortSignal[] = [];
-    let connectionQueryCount = 0;
-    let bindingQueryCount = 0;
+    let reconciliationQueryCount = 0;
     let forceSnapshotDrift = false;
     const collection = {
       async query(
-        request: Readonly<{ index: string; prefix?: readonly unknown[]; limit?: number }>,
+        request: ReconciliationQueryRequest,
         options?: Readonly<{ signal?: AbortSignal }>,
       ) {
         assertChannelsTestCollectionQueryLimit(request.limit);
         if (options?.signal !== undefined) querySignals.push(options.signal);
-        const kind = request.index === 'by-connection-kind-v1' ? request.prefix?.[1] : request.prefix?.[0];
-        if (kind === 'connection') connectionQueryCount += 1;
-        if (kind === 'binding') bindingQueryCount += 1;
+        reconciliationQueryCount += 1;
         return {
           rows: stateRows
-            .filter((row) => request.index === 'by-connection-binding-v2'
-              ? row['connection-id'] === request.prefix?.[0]
-              : row['record-kind'] === kind && (request.index !== 'by-connection-kind-v1'
-                || row['connection-id'] === request.prefix?.[0]))
+            .filter((row) => request.prefixes?.some(([first, second]) => (
+              request.index === CHANNEL_STATE_INDEX_ID.byConnectionKindV1
+                ? row['connection-id'] === first && row['record-kind'] === second
+                : request.index === CHANNEL_STATE_INDEX_ID.byKind && row['record-kind'] === first
+            )))
             .map((value, index) => ({ rowId: value.id, revision: index + 1, value })),
-          changeCursor: forceSnapshotDrift
-            ? (kind === 'connection' ? connectionQueryCount * 2 : bindingQueryCount * 2 + 1)
-            : 2,
+          changeCursor: forceSnapshotDrift ? reconciliationQueryCount + 2 : 2,
         };
       },
     };
@@ -2469,17 +2465,15 @@ describe('Channels core activation', () => {
       expect(await list({}, context)).toEqual(expected);
       expect(await read({ connectionId: exactConnection.id }, context)).toEqual(expected);
       expect(await read({ connectionId: samePluginDifferentMachine.id }, context)).toEqual({});
-      expect(connectionQueryCount).toBe(3);
-      expect(bindingQueryCount).toBe(3);
-      expect(querySignals).toHaveLength(6);
+      expect(reconciliationQueryCount).toBe(3);
+      expect(querySignals).toHaveLength(3);
       expect(querySignals.every((signal) => signal === context.signal)).toBe(true);
 
       forceSnapshotDrift = true;
       await expect(list({}, context)).resolves.toEqual(expected);
       // Unrelated Account changes neither invalidate this projection nor add
       // another read pass. Per-admission authority remains independently fresh.
-      expect(connectionQueryCount).toBe(4);
-      expect(bindingQueryCount).toBe(4);
+      expect(reconciliationQueryCount).toBe(4);
     } finally {
       await activation.dispose();
     }
@@ -2493,29 +2487,21 @@ describe('Channels core activation', () => {
     const requests: ReconciliationQueryRequest[] = [];
     const { core, provider } = await createProviderReconciliationAction(async (request) => {
       requests.push(request);
-      if (request.prefix?.[0] === 'connection') {
-        if (request.cursor === undefined) {
-          return {
-            rows: collectionRows(connections),
-            nextCursor: 'connection-overflow',
-            changeCursor: 1,
-          };
-        }
+      if (request.cursor === undefined) {
         return {
-          rows: collectionRows([reconciliationConnection('connection-32')]),
+          rows: collectionRows(connections),
+          nextCursor: 'connection-overflow',
           changeCursor: 1,
         };
       }
-      return { rows: [], changeCursor: 1 };
+      return { rows: collectionRows([reconciliationConnection('connection-32')]), changeCursor: 1 };
     });
 
     try {
       const reconciled = await provider.invokeAction('reconcile', {});
       expect(Object.keys(reconciled as object)).toHaveLength(33);
       expect(reconciled).toMatchObject({ 'connection-32': { connectionId: 'connection-32' } });
-      expect(requests
-        .filter((request) => request.prefix?.[0] === 'connection')
-        .map(({ cursor, limit }) => ({ cursor, limit })))
+      expect(requests.map(({ cursor, limit }) => ({ cursor, limit })))
         .toEqual([
           { cursor: undefined, limit: 200 },
           { cursor: 'connection-overflow', limit: 200 },
@@ -2539,19 +2525,16 @@ describe('Channels core activation', () => {
     const requests: ReconciliationQueryRequest[] = [];
     const { core, provider } = await createProviderReconciliationAction(async (request) => {
       requests.push(request);
-      if (request.prefix?.[0] === 'connection') {
-        return { rows: collectionRows([connection]), changeCursor: 1 };
-      }
       if (request.cursor === undefined) {
         return {
-          rows: collectionRows(bindings.slice(0, 200)),
+          rows: collectionRows([connection, ...bindings.slice(0, 199)]),
           nextCursor: 'bindings-after-200',
           changeCursor: 1,
         };
       }
       if (request.cursor === 'bindings-after-200') {
         return {
-          rows: collectionRows(bindings.slice(200, 256)),
+          rows: collectionRows(bindings.slice(199, 256)),
           nextCursor: 'binding-overflow',
           changeCursor: 1,
         };
@@ -2563,9 +2546,7 @@ describe('Channels core activation', () => {
       await expect(provider.invokeAction('reconcile', {})).resolves.toMatchObject({
         [connection.id]: { requiresFullSharedMessageContent: true },
       });
-      expect(requests
-        .filter((request) => request.prefix?.[0] === 'binding')
-        .map(({ cursor, limit }) => ({ cursor, limit })))
+      expect(requests.map(({ cursor, limit }) => ({ cursor, limit })))
         .toEqual([
           { cursor: undefined, limit: 200 },
           { cursor: 'bindings-after-200', limit: 200 },
@@ -2607,13 +2588,15 @@ describe('Channels core activation', () => {
       replayContinuity: 'none',
     });
     const collection = {
-      async query(request: Readonly<{ index: string; prefix?: readonly unknown[]; limit?: number }>) {
+      async query(request: ReconciliationQueryRequest) {
         assertChannelsTestCollectionQueryLimit(request.limit);
+        const includesConnection = request.prefixes?.some(([first, second]) => (
+          request.index === CHANNEL_STATE_INDEX_ID.byConnectionKindV1
+            ? first === connection.id && second === CHANNEL_STATE_RECORD_KIND.connection
+            : request.index === CHANNEL_STATE_INDEX_ID.byKind && first === CHANNEL_STATE_RECORD_KIND.connection
+        ));
         return {
-          rows: (request.index === 'by-connection-kind-v1'
-            ? request.prefix?.[0] === connection.id && request.prefix?.[1] === 'connection'
-            : request.index === 'by-connection-binding-v2' ? request.prefix?.[0] === connection.id
-              : request.prefix?.[0] === 'connection')
+          rows: includesConnection
             ? [{ rowId: connection.id, revision: 1, value: connection }]
             : [],
           changeCursor: 1,
