@@ -223,9 +223,10 @@ export function useSessionListSpaceChrome(
     setSource: controller.setSource,
     resetFilters: controller.resetFilters,
     onOpenArchived,
-    // Tokens say what narrows the list beyond its space; removing one returns that field to the space's.
-    baseFilters: controller.defaultFilters,
-    baseIncludeInactive: controller.defaultFilters.includeInactive ?? true,
+    // The context's own defaults (a Team's, a Project's) are where its filter starts, as the editor and the
+    // token line measured before the shared menu: removing a token returns that field to them.
+    baseFilters: controller.contextDefaultFilters,
+    baseIncludeInactive: controller.contextDefaultFilters.includeInactive ?? true,
     ...(titleMode ? { onSaveAsSpace: openSaveAs } : {}),
   }), [audienceOptions, controller, homeOptions, input.conditionValueCounts, input.filterResult,
     input.onConditionValueCountRequest, labels, onOpenArchived, openSaveAs, tagOptions, titleMode, viewContext]);
