@@ -186,6 +186,7 @@ Before choosing an outcome, check the closing questions and answer each in the h
 - each new producer, timer or poll satisfies [happier-performance's landing checks](../happier-performance/SKILL.md#3-landing-checks-for-a-perf-relevant-change);
 - any plugin SDK or `@happier-dev/plugin-ui` seam that grew has its plugin-author example and published-docs update;
 - user-visible pages were compared whole against their lab or reference in light, dark and phone, and the program's journey step was exercised on the loaded runtime;
+- for each gate, the verdict SHA or "no verdict" (typecheck per touched package, owner tests, live recipe); "no verdict" is never reported as green;
 - every mechanism this change added passes the deletion test, the handoff states the net mechanism delta (`+added / −removed`), and it says how far the work is from complete.
 
 Use these outcomes:
