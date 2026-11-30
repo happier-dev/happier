@@ -19,11 +19,18 @@ enum ActivityInk {
   /// state.danger, dark text and mark (apps/ui/sources/theme): rose means failed.
   static let dangerText = Color(red: 0xF5 / 255, green: 0x8B / 255, blue: 0x89 / 255)
   static let dangerMark = Color(red: 0xEE / 255, green: 0x6E / 255, blue: 0x6C / 255)
-  /// overlay.stageImmersive, the desktop notch's ink plane.
+  /// overlay.stageImmersive, the desktop notch's ink plane, opaque in both appearances (a translucent plane read
+  /// charcoal over a light Lock Screen).
   static let planeSolid = Color(red: 0x0C / 255, green: 0x0B / 255, blue: 0x0B / 255)
-  static let plane = planeSolid.opacity(0.88)
   static let island = Color.black
   static let onPrimary = planeSolid
+  /// The primary pill in the default soft finish, as the desktop notch's primary RoundButton draws it (sampled
+  /// #EDEDED over #E3E3E3), so Allow once reads as the same button on the notch and the island.
+  static let primaryFill = LinearGradient(
+    colors: [Color(red: 0xED / 255, green: 0xED / 255, blue: 0xED / 255), Color(red: 0xE3 / 255, green: 0xE3 / 255, blue: 0xE3 / 255)],
+    startPoint: .top,
+    endPoint: .bottom
+  )
   static let secondaryFill = Color.white.opacity(0.10)
   static let secondaryStroke = Color.white.opacity(0.18)
   /// PLANET_LIGHT_RAMP (packages/brand/planet.mjs), the planet mark's atmosphere.
@@ -96,6 +103,8 @@ enum ActivityType {
   static let smallTitle = Font.system(.footnote, design: .rounded).weight(.semibold)
   static let smallLine = Font.system(.caption).weight(.medium)
   static let standByTimer = Font.system(size: 34, weight: .semibold, design: .rounded)
+  /// Inline code in an ask: SF Mono reads larger than SF Pro at one size, so it sits one step under `reading`.
+  static let code = Font.system(.footnote, design: .monospaced)
   static let glyph = Font.system(size: 14, weight: .semibold)
   /// A list row's Session name in a widget: one step under the hero title.
   static let rowTitle = Font.system(.subheadline, design: .rounded).weight(.semibold)
@@ -124,7 +133,11 @@ struct ActivityReadingText: View {
   /// Inline code in an ask ("Run `pnpm test`") reads as code; nothing else is interpreted.
   static func attributed(_ text: String) -> AttributedString {
     let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    guard var attributed = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
+    for run in attributed.runs where run.inlinePresentationIntent?.contains(.code) == true {
+      attributed[run.range].font = ActivityType.code
+    }
+    return attributed
   }
 }
 
@@ -171,18 +184,31 @@ enum ActivityItemGlyph: String {
     self = glyph
   }
 
-  /// The glyphs the desktop notch draws for each kind (Workflow's tree, Review's eye, Triage's pull request), so an
-  /// item reads the same on every surface.
-  var symbol: String {
-    switch self {
-    case .workflow: return "flowchart"
-    case .review: return "eye"
-    case .triage: return "arrow.triangle.pull"
-    }
-  }
+  /// The template asset of the glyph the desktop notch draws for each kind (Phosphor's tree structure, eye and pull
+  /// request; `activityItemGlyphIcon.ts` owns the choice), so an item reads the same on every surface.
+  var assetName: String { "item-glyph-\(rawValue)" }
 
   /// The kind's name, for a status-only surface that has no title to show.
   var name: String { liveActivityString("liveActivity.item.\(rawValue)") }
+}
+
+/// A run's completed share in the compact island's one sign: a small determinate ring, ink on ink.
+struct ActivityProgressRing: View {
+  let completed: Int
+  let total: Int
+
+  var body: some View {
+    let fraction = total > 0 ? min(max(Double(completed) / Double(total), 0), 1) : 0
+    ZStack {
+      Circle().stroke(ActivityInk.tertiary.opacity(0.6), lineWidth: 2.5)
+      Circle()
+        .trim(from: 0, to: fraction)
+        .stroke(ActivityInk.secondary, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+        .rotationEffect(.degrees(-90))
+    }
+    .frame(width: 15, height: 15)
+    .accessibilityLabel(String.localizedStringWithFormat(liveActivityString("liveActivity.progress"), Int64(completed), Int64(total)))
+  }
 }
 
 /// A run's completed share of its known total: a thin determinate bar under its words, ink on ink.
@@ -218,6 +244,9 @@ struct ActivityMark: View {
   var fullColor: Bool = true
   /// A Workflow, Review or Triage item: its kind's glyph stands in the slot in place of an agent mark.
   var itemGlyph: ActivityItemGlyph? = nil
+  /// Where text starts on the mark's own edge (the banner, the expanded island, a widget's lead and rows), the
+  /// mark shifts optically so its ink, not its slot, sits on that edge; the text beside it stays put.
+  var inkOnLeadingEdge: Bool = false
 
   private var assetName: String? {
     guard identity?.kind == "agent", let key = identity?.assetKey, !key.isEmpty else { return nil }
@@ -225,26 +254,30 @@ struct ActivityMark: View {
     return UIImage(named: name) == nil ? nil : name
   }
 
+  /// The share of the slot the drawing fills: marks and item glyphs share one box, the planet a touch less.
+  private var inkScale: CGFloat { itemGlyph == nil && assetName == nil ? 0.68 : 0.72 }
+
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
       Group {
         if let itemGlyph {
-          // Bold and a little larger than an agent mark's box: the kinds' outline symbols are sparse, so this
-          // gives them the same ink as the solid marks in the same column.
-          Image(systemName: itemGlyph.symbol)
-            .font(.system(size: slot * 0.56, weight: .bold))
-            .symbolRenderingMode(.monochrome)
+          // The notch's own Phosphor drawing, in the agent marks' box and ink, so the column reads as one set.
+          Image(itemGlyph.assetName)
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
             .foregroundStyle(fullColor ? ActivityInk.primary : Color.primary)
+            .frame(width: slot * inkScale, height: slot * inkScale)
         } else if let assetName {
           Image(assetName)
             .renderingMode(.template)
             .resizable()
             .scaledToFit()
             .foregroundStyle(fullColor ? ActivityInk.primary : Color.primary)
-            .frame(width: slot * 0.72, height: slot * 0.72)
+            .frame(width: slot * inkScale, height: slot * inkScale)
         } else {
           ActivityPlanetMark(fullColor: fullColor)
-            .frame(width: slot * 0.68, height: slot * 0.68)
+            .frame(width: slot * inkScale, height: slot * inkScale)
         }
       }
       .frame(width: slot, height: slot)
@@ -261,6 +294,7 @@ struct ActivityMark: View {
       }
     }
     .frame(width: slot, height: slot)
+    .offset(x: inkOnLeadingEdge ? -slot * (1 - inkScale) / 2 : 0)
   }
 }
 

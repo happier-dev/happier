@@ -754,6 +754,12 @@ describe('app.config.js', () => {
                         './widgets/native/HappierFocusLiveActivityView.swift',
                         './widgets/native/HappierActivityWidgets.swift',
                     ],
+                    svgAssets: expect.objectContaining({
+                        'agent-mark-claude': '../../packages/plugins/claude/assets/agent-mark.svg',
+                        'item-glyph-workflow': 'widgets/native/assets/item-glyph-workflow.svg',
+                        'item-glyph-review': 'widgets/native/assets/item-glyph-review.svg',
+                        'item-glyph-triage': 'widgets/native/assets/item-glyph-triage.svg',
+                    }),
                 }),
             }),
         ]);

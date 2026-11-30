@@ -49,6 +49,10 @@ struct LiveActivityItem: Decodable, Hashable {
   let glyph: String?
   let template: String?
   let openTarget: String?
+  /// When the Run or notice began (epoch ms); a non-content fact, so it rides the status-only surface too.
+  let sinceMs: Double?
+  /// The Run's completed share when its owner knows the total.
+  let progress: WidgetItemProgress?
 }
 
 struct LiveActivitySnapshot: Decodable, Hashable {
@@ -58,6 +62,8 @@ struct LiveActivitySnapshot: Decodable, Hashable {
   let subtitle: String?
   let previewText: String?
   let statusText: String?
+  /// The work-status owner's word as a LiveActivity.xcstrings key, so the island says what the notch and widgets say.
+  let statusLabelKey: String?
   let attentionState: String?
   let staleAt: Double?
   let sessionTarget: String?
@@ -84,6 +90,7 @@ enum LiveActivityTrailing: Hashable {
   case timer(start: Date, end: Date, color: Color)
   case count(Int)
   case glyph(symbol: String, color: Color, label: String)
+  case progress(completed: Int, total: Int)
   case none
 }
 
@@ -101,7 +108,7 @@ struct LiveActivityModel {
   var title: String {
     // An item carries no title (status only): its kind names it, the state line says where it stands.
     if let itemGlyph, (snapshot.title ?? "").isEmpty { return itemGlyph.name }
-    return snapshot.titleKey == "liveActivity.state" ? liveActivityString(workLabelKey) : snapshot.title ?? ""
+    return snapshot.titleKey == "liveActivity.state" ? ownerWord : snapshot.title ?? ""
   }
 
   var itemGlyph: ActivityItemGlyph? { ActivityItemGlyph(snapshot.item?.glyph) }
@@ -112,30 +119,51 @@ struct LiveActivityModel {
   var phase: ActivityPhase { snapshot.work?.phase ?? .idle }
 
   var severalNeedYou: Bool { phase == .needsYou && snapshot.totalAttentionCount.map { $0 > 1 } == true }
-  var showsDot: Bool { phase == .needsYou && snapshot.pendingAction?.phase != "done" }
+  /// A frozen activity no longer knows whether the Session still waits, so it drops every amber sign.
+  var showsDot: Bool { phase == .needsYou && snapshot.pendingAction?.phase != "done" && !isStale }
 
   var pendingPhase: String? { snapshot.pendingAction?.phase }
 
+  /// The choice the person pressed, from the choice owner's set the snapshot still carries.
+  private var pendingChoice: LiveActivityChoice? {
+    guard let id = snapshot.pendingAction?.choiceId else { return nil }
+    return snapshot.ask?.choices?.first { $0.id == id }
+  }
+
+  /// What the press is doing, then what it did, in the words of the choice: "Allowing…", then "Allowed once",
+  /// "Always allowed here" or "Denied". Only the action row says it; the state line keeps "where".
   var pendingLabel: String? {
+    let denies = pendingChoice?.kind == "deny"
+    let lasting = pendingChoice?.kind == "approve" && pendingChoice?.primary != true
     switch pendingPhase {
-    case "sending": return liveActivityString("liveActivity.sending")
-    case "done": return liveActivityString("liveActivity.done")
-    case "failed": return liveActivityString("liveActivity.failed")
+    case "sending": return liveActivityString(denies ? "liveActivity.denying" : "liveActivity.allowing")
+    case "done":
+      return liveActivityString(denies ? "liveActivity.denied" : lasting ? "liveActivity.alwaysAllowed" : "liveActivity.allowedOnce")
+    case "failed": return liveActivityString(denies ? "liveActivity.couldNotDeny" : "liveActivity.couldNotAllow")
     default: return nil
     }
   }
 
-  var stateWord: String {
-    if isStale { return liveActivityString("liveActivity.stale") }
-    if let pending = pendingLabel {
-      return pending.trimmingCharacters(in: CharacterSet(charactersIn: "…. "))
-    }
+  /// A refusal settles with a cross, a grant with a check, so the glyph never says the opposite of the words.
+  var resolvedSymbol: String { pendingChoice?.kind == "deny" ? "xmark" : "checkmark" }
+
+  /// The work-status owner's word for this moment (the same word the notch and the widgets show).
+  private var ownerWord: String {
+    if let key = snapshot.statusLabelKey, !key.isEmpty { return liveActivityString(key) }
     if let statusText = snapshot.statusText { return statusText }
-    // Under status_only the title already is the state word; say it once.
-    if snapshot.titleKey == "liveActivity.state" { return "" }
     return liveActivityString(workLabelKey)
   }
 
+  var stateWord: String {
+    if isStale { return liveActivityString("liveActivity.stale") }
+    // While a press is pending the action row carries the outcome; the line keeps only where.
+    if pendingPhase != nil { return "" }
+    // Under status_only the title already is the state word; say it once.
+    if snapshot.titleKey == "liveActivity.state" { return "" }
+    return ownerWord
+  }
+
+  /// Older snapshots carry no owner word; this keeps them readable until every producer sends one.
   private var workLabelKey: String {
     switch phase {
     case .needsYou:
@@ -156,7 +184,14 @@ struct LiveActivityModel {
   }
 
   var accessibilitySummary: String {
-    [title, stateWord].filter { !$0.isEmpty }.joined(separator: ", ")
+    [title, pendingLabel ?? stateWord, showsOverflowMarks ? overflowLabel ?? "" : ""]
+      .filter { !$0.isEmpty }.joined(separator: ", ")
+  }
+
+  /// With a decision on screen the "more need you" row has no room under the 160 pt cap, so who else waits
+  /// rides behind the leading mark instead.
+  var showsOverflowMarks: Bool {
+    overflowLabel != nil && !(snapshot.overflowIdentities ?? []).isEmpty && LiveActivityActions.hasContent(self)
   }
 
   /// Times are bounded by staleAt, so a frozen activity stops counting on its own.
@@ -180,16 +215,27 @@ struct LiveActivityModel {
     // Compact has room for one sign, so sending shows the ellipsis; larger presentations keep
     // the time and say "Allowing…" in their own row.
     if compact, pendingPhase == "sending" {
-      return .glyph(symbol: "ellipsis", color: ActivityInk.secondary, label: stateWord)
+      return .glyph(symbol: "ellipsis", color: ActivityInk.secondary, label: pendingLabel ?? "")
+    }
+    // A frozen activity's time stops at staleAt; it reads as past, never as waiting on the person.
+    let liveColor = isStale ? ActivityInk.tertiary : ActivityInk.secondary
+    if let item = snapshot.item, phase != .finished, phase != .failed, phase != .offline {
+      // An item's wait on the person is timed in amber; otherwise compact shows how far the Run is (the
+      // larger presentations draw that as a bar under the words) and falls back to its age.
+      if phase == .needsYou { return timer(sinceMs: item.sinceMs, color: isStale ? liveColor : ActivityInk.attention) }
+      if compact, let progress = item.progress, progress.total > 0 {
+        return .progress(completed: progress.completed, total: progress.total)
+      }
+      return timer(sinceMs: item.sinceMs, color: liveColor)
     }
     switch phase {
     case .needsYou:
-      if compact, severalNeedYou, let count = snapshot.totalAttentionCount { return .count(count) }
+      if compact, severalNeedYou, !isStale, let count = snapshot.totalAttentionCount { return .count(count) }
       // Once answered, the wait is no longer waiting on the person: it leaves amber.
-      let color = pendingPhase == nil ? ActivityInk.attention : ActivityInk.secondary
+      let color = pendingPhase == nil && !isStale ? ActivityInk.attention : liveColor
       return timer(sinceMs: snapshot.ask?.sinceMs ?? snapshot.turnStartedAtMs, color: color)
     case .working, .idle:
-      return timer(sinceMs: snapshot.turnStartedAtMs, color: ActivityInk.secondary)
+      return timer(sinceMs: snapshot.turnStartedAtMs, color: liveColor)
     case .finished, .failed, .offline:
       guard let glyph = ActivityPalette.ink.glyph(for: phase) else { return .none }
       return .glyph(symbol: glyph.symbol, color: glyph.color, label: stateWord)
@@ -204,6 +250,12 @@ struct LiveActivityModel {
   var readingText: String? { askText ?? snapshot.previewText }
 
   var readingIsAsk: Bool { askText != nil }
+
+  /// A Run's completed share, drawn as a bar under the words in the larger presentations.
+  var itemProgress: WidgetItemProgress? {
+    guard let progress = snapshot.item?.progress, progress.total > 0 else { return nil }
+    return progress
+  }
 
   var canAct: Bool { snapshot.allowActionButtons == true }
 
@@ -230,17 +282,19 @@ struct HappierFocusLiveActivityWidget: Widget {
         // Mark and time ride the sensor line; title, state, the ask and the decision run the full
         // width below, within the 160 pt expanded cap.
         DynamicIslandExpandedRegion(.leading) {
-          ActivityMark(identity: model.snapshot.identity, slot: 28, showsDot: model.showsDot, ring: ActivityInk.island, dimmed: model.isStale, itemGlyph: model.itemGlyph)
-            .accessibilityLabel(model.accessibilitySummary)
+          LiveActivityLeadingMark(model: model, slot: 28, ring: ActivityInk.island)
             .padding(.leading, 6)
             .opensItem(model)
         }
         DynamicIslandExpandedRegion(.trailing) {
-          LiveActivityTrailingView(trailing: model.expandedTrailing, font: ActivityType.timer, maxWidth: 56)
+          // The same 28 pt line as the mark, so the time centres on it rather than hanging from the top.
+          LiveActivityTrailingView(trailing: model.expandedTrailing, font: ActivityType.timer, maxWidth: LiveActivityTrailingView.timerSlot)
+            .frame(height: 28, alignment: .trailing)
             .padding(.trailing, 6)
+            .dynamicTypeSize(...LiveActivityExpandedBody.largestType)
         }
         DynamicIslandExpandedRegion(.bottom) {
-          LiveActivityExpandedBody(model: model, buttonHeight: 30)
+          LiveActivityExpandedBody(model: model, buttonHeight: 28)
             .padding(.horizontal, 6)
             .opensItem(model)
         }
@@ -248,7 +302,7 @@ struct HappierFocusLiveActivityWidget: Widget {
         ActivityMark(identity: model.snapshot.identity, slot: 24, showsDot: model.showsDot, ring: ActivityInk.island, dimmed: model.isStale, itemGlyph: model.itemGlyph)
           .accessibilityLabel(model.accessibilitySummary)
       } compactTrailing: {
-        LiveActivityTrailingView(trailing: model.trailing, font: ActivityType.compactNumber, maxWidth: 44)
+        LiveActivityTrailingView(trailing: model.trailing, font: ActivityType.compactNumber, maxWidth: 44, minimumScale: 0.7)
       } minimal: {
         // Who only. With several Sessions waiting the island does not claim one of them.
         ActivityMark(
@@ -284,8 +338,28 @@ struct LiveActivityTrailingView: View {
   let trailing: LiveActivityTrailing
   let font: Font
   let maxWidth: CGFloat
+  /// How far the time may shrink to fit its slot. The compact island's 44 pt slot cannot hold H:MM:SS, so it shrinks
+  /// at the hour. The larger slots are sized for H:MM:SS and never shrink: on the Lock Screen a shrink factor scaled
+  /// short times too whenever the banner had no full-width row (a "0:45" drawn at 0.8 under "Allowing…").
+  var minimumScale: CGFloat = 1
+
+  /// The expanded island's and the banner's time slot: wide enough for "1:02:14" in `ActivityType.timer`.
+  static let timerSlot: CGFloat = 64
 
   var body: some View {
+    // Every sign sits in one fixed, trailing-aligned slot, so the island keeps its width when the time turns into
+    // the ellipsis, a check or the count. A timer's text is greedy and the system sizes regions from ideal widths,
+    // so the slot is a fixed width (never fixedSize: expo/expo#51863).
+    switch trailing {
+    case .none:
+      EmptyView()
+    default:
+      sign.frame(width: maxWidth, alignment: .trailing)
+    }
+  }
+
+  @ViewBuilder
+  private var sign: some View {
     switch trailing {
     case let .timer(start, end, color):
       Text(timerInterval: start...end, countsDown: false)
@@ -294,10 +368,7 @@ struct LiveActivityTrailingView: View {
         .foregroundStyle(color)
         .multilineTextAlignment(.trailing)
         .lineLimit(1)
-        .minimumScaleFactor(0.7)
-        // A timer's text is greedy and the system sizes regions from ideal widths, so the slot is
-        // a fixed, trailing-aligned width (never fixedSize: expo/expo#51863).
-        .frame(width: maxWidth, alignment: .trailing)
+        .minimumScaleFactor(minimumScale)
     case let .count(value):
       Text("\(value)")
         .font(font)
@@ -311,26 +382,61 @@ struct LiveActivityTrailingView: View {
         .foregroundStyle(color)
         .liveActivitySymbolTransition()
         .accessibilityLabel(label)
+    case let .progress(completed, total):
+      ActivityProgressRing(completed: completed, total: total)
     case .none:
       EmptyView()
     }
   }
 }
 
+/// Who, plus who else waits: with a decision on screen the overflow row has no room, so up to two more marks
+/// stand behind the leading one, at its shoulder and clear of its dot.
+struct LiveActivityLeadingMark: View {
+  let model: LiveActivityModel
+  let slot: CGFloat
+  let ring: Color
+
+  var body: some View {
+    HStack(alignment: .top, spacing: -6) {
+      ActivityMark(
+        identity: model.snapshot.identity, slot: slot, showsDot: model.showsDot, ring: ring, dimmed: model.isStale,
+        itemGlyph: model.itemGlyph, inkOnLeadingEdge: true
+      )
+      .zIndex(1)
+      if model.showsOverflowMarks {
+        ForEach(Array((model.snapshot.overflowIdentities ?? []).prefix(2).enumerated()), id: \.offset) { _, identity in
+          // Behind reads as recessed: the others stand dimmed, so the Session asking now still leads.
+          ActivityMark(identity: identity, slot: 16, showsDot: false, ring: ring, dimmed: true)
+            .offset(x: -slot * 0.14)
+        }
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(model.accessibilitySummary)
+  }
+}
+
 // MARK: - Title, state line, reading text
 
-struct LiveActivityHeading: View {
+struct LiveActivityHeading<Accessory: View>: View {
   let model: LiveActivityModel
   var titleFont: Font = ActivityType.title
   var lineFont: Font = ActivityType.stateLine
   var lineSpacing: CGFloat = 2
+  /// Sits on the title's baseline (the banner's timer), so the state line runs the full width beneath it.
+  @ViewBuilder var accessory: () -> Accessory
 
   var body: some View {
     VStack(alignment: .leading, spacing: lineSpacing) {
-      Text(model.title)
-        .font(titleFont)
-        .foregroundStyle(ActivityInk.primary)
-        .lineLimit(1)
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(model.title)
+          .font(titleFont)
+          .foregroundStyle(ActivityInk.primary)
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        accessory()
+      }
       if !model.stateWord.isEmpty || !(model.snapshot.subtitle ?? "").isEmpty {
         stateLine
           .font(lineFont)
@@ -345,6 +451,12 @@ struct LiveActivityHeading: View {
     guard let context = model.snapshot.subtitle, !context.isEmpty else { return word }
     if model.stateWord.isEmpty { return Text(context).foregroundColor(ActivityInk.secondary) }
     return word + Text(" · \(context)").foregroundColor(ActivityInk.secondary)
+  }
+}
+
+extension LiveActivityHeading where Accessory == EmptyView {
+  init(model: LiveActivityModel, lineSpacing: CGFloat = 2) {
+    self.init(model: model, lineSpacing: lineSpacing) { EmptyView() }
   }
 }
 
@@ -375,9 +487,9 @@ struct LiveActivityButtonLabel: View {
   }
 
   // Night StandBy and Always-On turn fills into strokes; the shape keeps the meaning.
-  private var fill: Color {
-    if isLuminanceReduced { return .clear }
-    return primary ? ActivityInk.primary : ActivityInk.secondaryFill
+  private var fill: AnyShapeStyle {
+    if isLuminanceReduced { return AnyShapeStyle(Color.clear) }
+    return primary ? AnyShapeStyle(ActivityInk.primaryFill) : AnyShapeStyle(ActivityInk.secondaryFill)
   }
 
   private var stroke: Color {
@@ -464,7 +576,7 @@ struct LiveActivityQuestionRow: View {
       if let reply = model.snapshot.ask?.replyTarget {
         let label = liveActivityString("liveActivity.reply")
         LiveActivityIntentButton(activityName: model.activityName, target: reply, kind: .opensApp, accessibilityLabel: label) {
-          LiveActivityButtonLabel(text: label, symbol: "arrowshape.turn.up.left.fill", primary: true, height: height).fixedSize()
+          LiveActivityButtonLabel(text: label, symbol: "arrowshape.turn.up.left", primary: true, height: height).fixedSize()
         }
       }
     }
@@ -491,7 +603,7 @@ struct LiveActivityPendingRow: View {
       Label {
         Text(label)
       } icon: {
-        Image(systemName: "checkmark").font(ActivityType.glyph)
+        Image(systemName: model.resolvedSymbol).font(ActivityType.glyph)
       }
       .font(ActivityType.reading)
       .foregroundStyle(ActivityInk.primary)
@@ -566,27 +678,38 @@ struct LiveActivityExpandedBody: View {
   let model: LiveActivityModel
   let buttonHeight: CGFloat
 
+  /// The island never grows past 160 pt, so its text stops at the largest size where a decision still fits
+  /// (XXXL clips the buttons). The Lock Screen banner keeps scaling to accessibility1.
+  static let largestType = DynamicTypeSize.xxLarge
+
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       LiveActivityHeading(model: model, lineSpacing: 1)
+      if let progress = model.itemProgress {
+        ActivityProgressBar(completed: progress.completed, total: progress.total)
+          .padding(.top, 8)
+      }
       if let reading = model.readingText {
-        // Under a decision row the island keeps the ask to one line to stay within its cap;
-        // the Lock Screen banner gives it two.
-        ActivityReadingText(text: reading, isAsk: model.readingIsAsk, lineLimit: LiveActivityActions.hasContent(model) ? 1 : 2)
-          .padding(.top, 2)
+        // Under a decision row or the "more need you" row the island keeps the reading to one line to stay
+        // within its cap; the Lock Screen banner gives it two.
+        ActivityReadingText(
+          text: reading, isAsk: model.readingIsAsk,
+          lineLimit: LiveActivityActions.hasContent(model) || model.overflowLabel != nil ? 1 : 2
+        )
+          .padding(.top, 6)
       }
       if LiveActivityActions.hasContent(model) {
         LiveActivityActions(model: model, buttonHeight: buttonHeight)
-          .padding(.top, 6)
+          .padding(.top, 4)
       }
-      // Within the 160 pt cap the decision wins; the compact count still says how many wait.
+      // Within the 160 pt cap the decision wins; who else waits then stands behind the leading mark.
       if !LiveActivityActions.hasContent(model) {
         LiveActivityOverflowRow(model: model)
           .padding(.top, model.overflowLabel != nil ? 8 : 0)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    .dynamicTypeSize(...Self.largestType)
   }
 }
 
@@ -626,22 +749,22 @@ struct LiveActivityBanner: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .top, spacing: 12) {
-        ActivityMark(
-          identity: model.snapshot.identity,
-          slot: isFullscreen ? 40 : 28,
-          showsDot: model.showsDot,
-          ring: isFullscreen ? ActivityInk.island : ActivityInk.planeSolid,
-          dimmed: model.isStale,
-          itemGlyph: model.itemGlyph
-        )
-        .accessibilityLabel(model.accessibilitySummary)
-        LiveActivityHeading(model: model)
-        Spacer(minLength: 8)
-        LiveActivityTrailingView(
-          trailing: model.expandedTrailing,
-          font: isFullscreen ? ActivityType.standByTimer : ActivityType.timer,
-          maxWidth: isFullscreen ? 128 : 56
-        )
+        LiveActivityLeadingMark(model: model, slot: isFullscreen ? 40 : 28, ring: isFullscreen ? ActivityInk.island : ActivityInk.planeSolid)
+        if isFullscreen {
+          // StandBy's 34 pt time is a column of its own beside the words.
+          LiveActivityHeading(model: model)
+          Spacer(minLength: 8)
+          LiveActivityTrailingView(trailing: model.expandedTrailing, font: ActivityType.standByTimer, maxWidth: 128)
+        } else {
+          // The time rides the title's line, so the state line runs the full width under it.
+          LiveActivityHeading(model: model) {
+            LiveActivityTrailingView(trailing: model.expandedTrailing, font: ActivityType.timer, maxWidth: LiveActivityTrailingView.timerSlot)
+          }
+        }
+      }
+      if let progress = model.itemProgress {
+        ActivityProgressBar(completed: progress.completed, total: progress.total)
+          .padding(.top, 10)
       }
       if let reading = model.readingText {
         ActivityReadingText(text: reading, isAsk: model.readingIsAsk)
@@ -661,7 +784,7 @@ struct LiveActivityBanner: View {
     .opensItem(model)
     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     // StandBy draws on black, so the plane goes; everywhere else the banner is the ink plane.
-    .activityBackgroundTint(isFullscreen ? Color.clear : ActivityInk.plane)
+    .activityBackgroundTint(isFullscreen ? Color.clear : ActivityInk.planeSolid)
     .activitySystemActionForegroundColor(ActivityInk.primary)
   }
 }
@@ -687,7 +810,7 @@ struct LiveActivitySmallView: View {
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 8)
-    .activityBackgroundTint(ActivityInk.plane)
+    .activityBackgroundTint(ActivityInk.planeSolid)
   }
 
   private var smallLine: Text {

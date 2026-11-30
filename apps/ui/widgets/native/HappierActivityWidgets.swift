@@ -22,6 +22,8 @@ struct WidgetSurfaceSession: Decodable, Hashable, Identifiable {
   let contextLine: String?
   let previewText: String?
   let statusText: String?
+  /// The work-status owner's word as a LiveActivity.xcstrings key; it wins over `statusText` when present.
+  let statusLabelKey: String?
   let route: String?
   let work: ActivityWork?
   let identity: ActivityIdentity?
@@ -72,13 +74,17 @@ struct WidgetSurfaceItemSnapshot: Decodable, Hashable {
   let sessionsBefore: Int?
 
   var row: WidgetSurfaceSession {
-    WidgetSurfaceSession(
+    // Under status only the snapshot's title is the state word; the kind names the row instead, as on the island.
+    let kindTitle = ActivityItemGlyph(glyph)?.name
+    let titleIsState = (title ?? "").isEmpty || title?.caseInsensitiveCompare(workStatus?.word ?? "") == .orderedSame
+    return WidgetSurfaceSession(
       sessionId: key,
-      title: title,
+      title: titleIsState ? kindTitle ?? title : title,
       subtitle: nil,
       contextLine: progressLabel ?? subtitle,
       previewText: nil,
       statusText: workStatus?.word,
+      statusLabelKey: nil,
       route: nil,
       work: ActivityWork(bucket: workStatus?.bucket, tone: workStatus?.tone),
       identity: nil,
@@ -190,7 +196,7 @@ struct WidgetSurfaceModel {
   /// row keeps its last words without colour.
   func stateWord(_ session: WidgetSurfaceSession) -> String {
     if isStale, session.sessionId == primary?.sessionId, let stale = staleLabel { return stale }
-    let word = session.statusText ?? ""
+    let word = session.statusLabelKey.flatMap { $0.isEmpty ? nil : liveActivityString($0) } ?? session.statusText ?? ""
     // Under status_only the title is the state word itself (resolveViewModelTitle); say it once.
     if let title = session.title, !word.isEmpty, title.caseInsensitiveCompare(word) == .orderedSame { return "" }
     return word
@@ -440,6 +446,7 @@ struct WidgetSessionMark: View {
   let model: WidgetSurfaceModel
   let session: WidgetSurfaceSession
   let slot: CGFloat
+  var inkOnLeadingEdge: Bool = false
 
   var body: some View {
     ActivityMark(
@@ -449,7 +456,8 @@ struct WidgetSessionMark: View {
       ring: model.fullColor ? ActivityInk.planeSolid : Color.clear,
       dimmed: model.isStale,
       fullColor: model.fullColor,
-      itemGlyph: session.itemGlyph
+      itemGlyph: session.itemGlyph,
+      inkOnLeadingEdge: inkOnLeadingEdge
     )
   }
 }
@@ -483,7 +491,7 @@ struct WidgetHeaderRow: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
-      WidgetSessionMark(model: model, session: session, slot: slot)
+      WidgetSessionMark(model: model, session: session, slot: slot, inkOnLeadingEdge: true)
       VStack(alignment: .leading, spacing: 2) {
         Text(session.title ?? "")
           .font(ActivityType.title)
@@ -505,8 +513,10 @@ struct WidgetSessionRow: View {
   let session: WidgetSurfaceSession
 
   var body: some View {
-    let row = HStack(alignment: .center, spacing: 10) {
-      WidgetSessionMark(model: model, session: session, slot: 24)
+    let row = HStack(alignment: .center, spacing: 12) {
+      // The lead's 28 pt mark column, so every title in the card starts on one edge.
+      WidgetSessionMark(model: model, session: session, slot: 24, inkOnLeadingEdge: true)
+        .frame(width: 28, alignment: .leading)
       VStack(alignment: .leading, spacing: 1) {
         Text(session.title ?? "")
           .font(ActivityType.rowTitle)
@@ -569,7 +579,7 @@ struct WidgetItemActionButton: View {
           .foregroundStyle(model.fullColor ? ActivityInk.onPrimary : Color.primary)
           .padding(.horizontal, 14)
           .frame(height: 30)
-          .background(Capsule().fill(model.fullColor ? ActivityInk.primary : Color.primary.opacity(0.2)))
+          .background(Capsule().fill(model.fullColor ? AnyShapeStyle(ActivityInk.primaryFill) : AnyShapeStyle(Color.primary.opacity(0.2))))
       }
       .buttonStyle(.plain)
       .widgetAccentable()

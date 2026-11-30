@@ -188,6 +188,142 @@
         "zh-Hant": { "stringUnit": { "state": "translated", "value": "僅允許一次" } }
       }
     },
+    "liveActivity.allowedOnce": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Allowed once" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Permès una vegada" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einmal erlaubt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Permitido una vez" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autorisé une fois" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Consentito una volta" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "一度だけ許可しました" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zezwolono raz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Permitido uma vez" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разрешено один раз" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已允许一次" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已允許一次" } }
+      }
+    },
+    "liveActivity.allowing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Allowing…" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "S’està permetent…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wird erlaubt…" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Permitiendo…" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autorisation…" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Consenso in corso…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "許可しています…" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zezwalanie…" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "A permitir…" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разрешение…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在允许…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在允許…" } }
+      }
+    },
+    "liveActivity.alwaysAllowed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Always allowed here" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Sempre permès aquí" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Hier immer erlaubt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Siempre permitido aquí" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Toujours autorisé ici" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Sempre consentito qui" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ここでは常に許可" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zawsze dozwolone tutaj" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Sempre permitido aqui" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Всегда разрешено здесь" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此处始终允许" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "此處一律允許" } }
+      }
+    },
+    "liveActivity.couldNotAllow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t allow · Open" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "No s’ha pogut permetre · Obre" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Erlauben fehlgeschlagen · Öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "No se pudo permitir · Abrir" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autorisation impossible · Ouvrir" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Impossibile consentire · Apri" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "許可できませんでした · 開く" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nie udało się zezwolić · Otwórz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Não foi possível permitir · Abrir" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Не удалось разрешить · Открыть" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法允许 · 打开" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "無法允許 · 打開" } }
+      }
+    },
+    "liveActivity.couldNotDeny": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t deny · Open" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "No s’ha pogut denegar · Obre" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ablehnen fehlgeschlagen · Öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "No se pudo denegar · Abrir" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Refus impossible · Ouvrir" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Impossibile negare · Apri" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "拒否できませんでした · 開く" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nie udało się odmówić · Otwórz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Não foi possível negar · Abrir" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Не удалось отклонить · Открыть" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法拒绝 · 打开" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "無法拒絕 · 打開" } }
+      }
+    },
+    "liveActivity.denied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Denied" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Denegat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Abgelehnt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Denegado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Refusé" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Negato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "拒否しました" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odmówiono" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Negado" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отклонено" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已拒绝" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已拒絕" } }
+      }
+    },
+    "liveActivity.denying": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Denying…" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "S’està denegant…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wird abgelehnt…" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Denegando…" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Refus…" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Rifiuto in corso…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "拒否しています…" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odmawianie…" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "A negar…" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отклонение…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在拒绝…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在拒絕…" } }
+      }
+    },
+    "liveActivity.progress": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld of %lld" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "%lld de %lld" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%lld von %lld" } },
+        "es": { "stringUnit": { "state": "translated", "value": "%lld de %lld" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "%lld sur %lld" } },
+        "it": { "stringUnit": { "state": "translated", "value": "%lld di %lld" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%lld/%lld" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "%lld z %lld" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "%lld de %lld" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "%lld из %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld/%lld" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%lld/%lld" } }
+      }
+    },
     "liveActivity.deny": {
       "extractionState": "manual",
       "localizations": {
@@ -203,23 +339,6 @@
         "ru": { "stringUnit": { "state": "translated", "value": "Отклонить" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "拒绝" } },
         "zh-Hant": { "stringUnit": { "state": "translated", "value": "拒絕" } }
-      }
-    },
-    "liveActivity.done": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Done" } },
-        "ca": { "stringUnit": { "state": "translated", "value": "Fet" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Erledigt" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Hecho" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Terminé" } },
-        "it": { "stringUnit": { "state": "translated", "value": "Fatto" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "完了" } },
-        "pl": { "stringUnit": { "state": "translated", "value": "Gotowe" } },
-        "pt": { "stringUnit": { "state": "translated", "value": "Feito" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Готово" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "完成" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "完成" } }
       }
     },
     "liveActivity.failed": {
@@ -327,7 +446,7 @@
     "liveActivity.moreNeedYou": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "More need you (%lld)" } },
+        "en": { "variations": { "plural": { "one": { "stringUnit": { "state": "translated", "value": "%lld more needs you" } }, "other": { "stringUnit": { "state": "translated", "value": "%lld more need you" } } } } },
         "ca": { "stringUnit": { "state": "translated", "value": "Més sessions et necessiten (%lld)" } },
         "de": { "stringUnit": { "state": "translated", "value": "Weitere Sitzungen brauchen dich (%lld)" } },
         "es": { "stringUnit": { "state": "translated", "value": "Más sesiones te necesitan (%lld)" } },
@@ -424,23 +543,6 @@
         "ru": { "stringUnit": { "state": "translated", "value": "Ответить" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "回复" } },
         "zh-Hant": { "stringUnit": { "state": "translated", "value": "回覆" } }
-      }
-    },
-    "liveActivity.sending": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Sending…" } },
-        "ca": { "stringUnit": { "state": "translated", "value": "S’està enviant…" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Wird gesendet…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Enviando…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Envoi…" } },
-        "it": { "stringUnit": { "state": "translated", "value": "Invio…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "送信中…" } },
-        "pl": { "stringUnit": { "state": "translated", "value": "Wysyłanie…" } },
-        "pt": { "stringUnit": { "state": "translated", "value": "A enviar…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Отправка…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在发送…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在傳送…" } }
       }
     },
     "liveActivity.stale": {

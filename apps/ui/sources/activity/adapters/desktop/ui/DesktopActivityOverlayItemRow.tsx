@@ -3,10 +3,10 @@ import { View } from 'react-native';
 import { HappierProgress } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { ActivityItemGlyph } from '@/activity/attention/activityAttentionTypes';
+import { ACTIVITY_ITEM_GLYPH_ICON } from '@/activity/presentation/activityItemGlyphIcon';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
 import type { DesktopActivityOverlayItemRowModel } from '../presentation/model/desktopActivityOverlayModelTypes';
@@ -19,14 +19,6 @@ import {
 } from './DesktopActivityOverlaySessionRow';
 import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverlayVisualMode } from './shared/desktopActivityOverlaySelectors';
 import type { DesktopActivityOverlayActionHandler } from './shared/desktopActivityOverlayUiModel';
-
-/** The glyph each kind of work draws in the row's identity slot: the same glyphs as its own destination. */
-const ITEM_GLYPH_ICON: Readonly<Record<ActivityItemGlyph, IconName>> =
-  Object.freeze({
-    workflow: 'tree-structure',
-    review: 'eye',
-    triage: 'git-pull-request',
-  });
 
 /**
  * A Workflow Run, Review or Triage item on the island, in the Session row's anatomy so the list reads as one:
@@ -78,7 +70,7 @@ export function DesktopActivityOverlayItemRow(
           >
             {/* Primary ink, as the Agent marks in the same column draw (their catalog icon keeps its own ink). */}
             <Icon
-              name={ITEM_GLYPH_ICON[item.glyph]}
+              name={ACTIVITY_ITEM_GLYPH_ICON[item.glyph]}
               size={DESKTOP_ACTIVITY_OVERLAY_AGENT_MARK_SIZE}
               color={theme.colors.text.primary}
             />
