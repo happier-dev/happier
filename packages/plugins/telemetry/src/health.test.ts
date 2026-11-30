@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as database from '@happier-dev/database-protocol';
@@ -227,10 +227,13 @@ describe('published selected key-flow reads', () => {
         const config = { environmentId: 'env', serviceName: 'checkout', serviceVersion: 'v1', windowMs: 1000,
             measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' },
             threshold: { operator: 'above', value: 50 } };
-        const healthChecks = { readSource: async () => ({ v: 1,
-            subject: { kind: 'environment', environmentId: sourceEnvironmentId }, checks: [{ checkId: 'flow',
+        const readSource = vi.fn(async ({ sourceInstanceId }: { sourceInstanceId: string }) => {
+            if (sourceInstanceId !== 'health:environment:env') throw new PluginError({ code: 'source_access_denied' });
+            return { v: 1, subject: { kind: 'environment', environmentId: sourceEnvironmentId }, checks: [{ checkId: 'flow',
                 kind: { pluginId: 'happier.telemetry', localId: 'key-flow' }, binding: { kind: 'healthCheck' },
-                config, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 }] }) } as unknown as PluginServices['healthChecks'];
+                config, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 }] };
+        });
+        const healthChecks = { readSource } as unknown as PluginServices['healthChecks'];
         const capabilities = () => resolveDeploymentTelemetryCapabilitiesV1({ metrics: metricsEnabled });
         const deploymentTelemetry = { readAssignments: async () => [{ environmentId: 'env', tokenHash: null,
             capabilities: capabilities() }] } as unknown as PluginServices['deploymentTelemetry'];
@@ -286,10 +289,16 @@ describe('published selected key-flow reads', () => {
             expect(await host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source }))
                 .toMatchObject({ ok: true, source, coverage: { lostObservations: 0 } });
             vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(2000);
-            const check = () => host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1),
-                { sourceInstanceId: 'health:environment:env', checkId: 'flow' }, { chosenMachine: { machineId: 'collector', installationId: 'installed' } });
+            const check = (sourceInstanceId = 'health:environment:env') => host.invokeAction(
+                database.databaseActionLocalIdV1(database.TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1),
+                { sourceInstanceId, checkId: 'flow' }, { chosenMachine: { machineId: 'collector', installationId: 'installed' } });
+            await expect(check('')).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+            expect(readSource).not.toHaveBeenCalled();
             expect(await check()).toMatchObject({ status: 'degraded', latencyMs: expect.closeTo(91),
                 measurements: { basis: 'metric_points', p95Ms: expect.closeTo(91), window: { since: 1000, until: 2000 } } });
+            expect(readSource).toHaveBeenCalledTimes(1);
+            await expect(check('health:environment:other-account')).rejects.toMatchObject({ code: 'source_access_denied' });
+            expect(readSource).toHaveBeenCalledTimes(2);
             metricsEnabled = false;
             expect(await check()).toMatchObject({ status: 'unknown', cause: { reason: 'metrics_disabled' } });
             metricsEnabled = true; sourceEnvironmentId = 'other';

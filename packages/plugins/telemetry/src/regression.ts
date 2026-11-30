@@ -1,7 +1,7 @@
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
-import { areDeploymentSourceLabelsEqualV1, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { areDeploymentSourceLabelsEqualV1, projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { compareDatabaseEvidenceWindowsV1 } from '@happier-dev/databases/stats-comparisons';
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
@@ -50,7 +50,8 @@ export const telemetryRegressionActions = {
         ...metadata(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), inputSchema: regressionCompareInputSchema,
         resultSchema: regressionCompareResultSchema,
         async run(value: unknown, context: PluginInvocationContext) {
-            const input = regressionCompareInputSchema.parse(value);
+            // The registered Action has already admitted the operand against inputSchema.
+            const input = value as ProtocolSchemaOutput<typeof regressionCompareInputSchema>;
             const admit = context.services.deploymentDatabases?.admitTelemetryRead;
             if (!admit) throw new PluginError({ code: 'deployment_target_role_unavailable' });
             const admitted = await admit({ serverId: input.serverId, environmentId: input.environmentId });
@@ -100,9 +101,10 @@ export const telemetryRegressionActions = {
             const evidence = { ...basis,
                 before: evaluateKeyFlowWindow(before, undefined, context.invokedAtMs, admitted.collectorMachineId),
                 after: evaluateKeyFlowWindow(after, undefined, context.invokedAtMs, admitted.collectorMachineId) };
-            return regressionCompareResultSchema.parse(projectNativeJsonValueForTransport(comparison.status === 'comparable'
+            const result = (comparison.status === 'comparable'
                 ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent }
-                : { ...evidence, ...comparison }));
+                : { ...evidence, ...comparison }) satisfies ProtocolSchemaOutput<typeof regressionCompareResultSchema>;
+            return projectNativeJsonValueForTransport(result) as typeof result;
         },
     },
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1)]: {

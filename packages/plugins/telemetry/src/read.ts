@@ -40,7 +40,8 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
             before = { at: last.at, id: last.id };
         }
     }
-    async function worktreeQueryRepetitions(worktree: string, traceId: string, pageSize: number, queries: readonly DatabaseExecutionEvidence[]) {
+    async function worktreeQueryRepetitions(worktree: string, traceId: string, spans: readonly RequestSpanEvidence[],
+        queries: readonly DatabaseExecutionEvidence[]) {
         if (!queries.some(query => query.source === 'wire')) return [];
         const keys = await store.traceWorktreeMemberKeys(worktree, traceId);
         const byMember = new Map<string, DatabaseExecutionEvidence[]>();
@@ -52,8 +53,6 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
             else byMember.set(key, [query]);
         }
         if (byMember.size === 0) return [];
-        // Use the same private ancestry and selected wire observations as the finite database read.
-        const spans = await store.requestSpans(worktree, traceId, pageSize);
         return [...byMember].flatMap(([key, member]) => {
             const databaseTarget = DatabaseWorktreeTargetV1Schema.parse(JSON.parse(key));
             return analyzeRequestQueries(spans, member).map(repetition => ({ ...repetition, databaseTarget }));
@@ -88,7 +87,7 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
                 spanObservationId: log.spanId ? spanObservations.get(log.spanId) ?? null : null,
             }));
             const worktreeRepetitions = input.includeWorktreeRepetitions
-                ? await worktreeQueryRepetitions(worktree, traceId, pageSize, queries) : undefined;
+                ? await worktreeQueryRepetitions(worktree, traceId, spans, queries) : undefined;
             return { worktree: input.worktree, traceId: input.traceId, retained, summaries, repeatedQueries: analyzeRequestQueries(spans, queries),
                 slowChildSpans, logCorrelations, worktreeRepetitions };
         },

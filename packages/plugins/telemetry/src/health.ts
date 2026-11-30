@@ -1,6 +1,6 @@
 import { HealthCheckResultV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema,
     PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { projectNativeJsonValueForTransport, type ProtocolSchemaInput } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport, type ProtocolSchemaInput, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseCaptureCostsReadResultV1Schema, TelemetryMetricsReadResultV1Schema, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1,
@@ -277,7 +277,8 @@ export const telemetryHealthActions: Record<string, PluginActionDefinition> = {
         ...metadata(TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1), inputSchema: SavedHealthCheckSelectorV1ProtocolSchema,
         resultSchema: HealthCheckResultV1ProtocolSchema,
         async run(value: unknown, context: PluginInvocationContext) {
-            const selector = SavedHealthCheckSelectorV1ProtocolSchema.parse(value);
+            // The registered Action has already admitted the selector against inputSchema.
+            const selector = value as ProtocolSchemaOutput<typeof SavedHealthCheckSelectorV1ProtocolSchema>;
             const source = await context.services.healthChecks.readSource({ sourceInstanceId: selector.sourceInstanceId }, { signal: context.signal });
             const check = source.checks.find(item => item.checkId === selector.checkId);
             if (!check || check.kind.pluginId !== context.plugin.id || check.kind.localId !== TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.localId) {
@@ -293,8 +294,8 @@ export const telemetryHealthActions: Record<string, PluginActionDefinition> = {
             const readCollector = context.services.healthChecks.readCollectorTelemetry;
             const remote = !reason && machineId && readCollector ? await readRemoteKeyFlow(input, context, readCollector) : undefined;
             if (remote) {
-                return HealthCheckResultV1ProtocolSchema.parse(projectNativeJsonValueForTransport(
-                    evaluateKeyFlowWindow(remote, config.threshold, context.invokedAtMs, machineId, context.requesterAccount?.accountId, 'outside')));
+                return projectNativeJsonValueForTransport(
+                    evaluateKeyFlowWindow(remote, config.threshold, context.invokedAtMs, machineId, context.requesterAccount?.accountId, 'outside'));
             }
             const assignments = reason ? [] : await context.services.deploymentTelemetry.readAssignments({ signal: context.signal });
             const assignment = assignments.find(item => item.environmentId === config.environmentId);
@@ -303,8 +304,8 @@ export const telemetryHealthActions: Record<string, PluginActionDefinition> = {
             const runtime = localCaptureBackground.readRuntime();
             if (!reason && (!machineId || !runtime)) reason = 'collector_unavailable';
             const selected = reason ? { measurements: unknown(input, reason) } : (await readKeyFlowWindows(runtime!, [input], context))[0]!;
-            return HealthCheckResultV1ProtocolSchema.parse(projectNativeJsonValueForTransport(
-                evaluateKeyFlowWindow(selected, config.threshold, context.invokedAtMs, machineId, context.requesterAccount?.accountId)));
+            return projectNativeJsonValueForTransport(
+                evaluateKeyFlowWindow(selected, config.threshold, context.invokedAtMs, machineId, context.requesterAccount?.accountId));
         },
     },
     [databaseActionLocalIdV1(TELEMETRY_METRICS_READ_ACTION_ID_V1)]: {

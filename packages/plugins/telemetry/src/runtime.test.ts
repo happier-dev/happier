@@ -10,6 +10,7 @@ import { createCanonicalJsonSigningInput, type PluginWorktreeDatabaseMemberV1 } 
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { otlpSchema } from './otlp/schema.js';
 import { createCaptureRuntime } from './runtime.js';
+import { createCaptureReader } from './read.js';
 import { captureMigrations } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
@@ -398,6 +399,7 @@ describe('capture runtime through real HTTP and SQLite', () => {
 
     it.each([false, true])('admits a projected Worktree finding only from retained evidence (cleared = %s)', async cleared => {
         const f = await fixture();
+        const sqlReads = vi.spyOn(f.db, 'query');
         const events: unknown[] = [];
         const publisher = createDatabaseFindingPublisher(f.runtime, {
             signal: new AbortController().signal,
@@ -426,6 +428,11 @@ describe('capture runtime through real HTTP and SQLite', () => {
                     if (cleared) await f.runtime.clear(partition);
                     return selected;
                 },
+            });
+            expect(sqlReads.mock.calls.filter(([sql]) => sql.includes('requestSpanVersions AS'))).toHaveLength(0);
+            await expect(createCaptureReader(f.runtime.store).trace({ worktree: 'another-account', traceId, pageSize: 10,
+                includeWorktreeRepetitions: true })).resolves.toMatchObject({
+                retained: false, summaries: [], worktreeRepetitions: [],
             });
             expect(events).toEqual(cleared ? [] : [
                 expect.objectContaining({ observation: expect.objectContaining({ kind: 'suspected_n_plus_one' }) }),

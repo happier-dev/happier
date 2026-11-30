@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { localCaptureBackground } from './background.js';
@@ -43,8 +43,9 @@ describe('retained regression Actions', () => {
         } } as unknown as PluginServices['actions'];
         let admissions = 0;
         let appLlmCost = true;
-        const deploymentDatabases = { admitTelemetryRead: async () => {
+        const deploymentDatabases = { admitTelemetryRead: async (address: { environmentId: string }) => {
             admissions++;
+            if (address.environmentId !== 'env') throw new PluginError({ code: 'source_access_denied' });
             return { environment: { serverId: 'home', environmentId: 'env', revision: 1 }, collectorMachineId: 'collector',
                 capabilities: { queries: true, traces: true, metrics: false, appLlmCost } };
         } } as unknown as PluginServices['deploymentDatabases'];
@@ -62,8 +63,10 @@ describe('retained regression Actions', () => {
                 { id: 'cost-after', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 2500, serviceName: 'checkout',
                     genAi: { ...genAi, tokens: doubled, tokenCategories: doubled } },
             ]);
-            const compare = () => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId: 'env',
+            const compare = (environmentId = 'env') => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId,
                 serviceName: 'checkout', windowMs: 1000, measure: { kind: 'spend', costMode: 'api_equivalent' } });
+            await expect(compare('')).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+            expect(admissions).toBe(0);
             const comparison = compare();
             try { await vi.waitFor(() => expect(detailIds).toEqual(['live', 'old']), { timeout: 300 }); }
             finally { releaseLive(); await comparison; }
@@ -79,6 +82,10 @@ describe('retained regression Actions', () => {
             expect(admissions).toBe(1);
             expect(calls).toEqual(['deployments.receipts.list', 'deployments.receipts.get', 'deployments.receipts.get',
                 'settings.get', 'usage.prices.get']);
+            calls.length = 0;
+            await expect(compare('other-account-environment')).rejects.toMatchObject({ code: 'source_access_denied' });
+            expect(admissions).toBe(2);
+            expect(calls).toEqual([]);
             appLlmCost = false; calls.length = 0;
             expect(await compare()).toEqual({ status: 'inconclusive', reasons: ['app_llm_cost_disabled'] });
             expect(calls).toEqual([]);
