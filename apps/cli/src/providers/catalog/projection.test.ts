@@ -66,7 +66,7 @@ describe('Provider source discovery', () => {
     const project = (settings: typeof accountEnabled, scoped = true) => {
       const record = resolve(settings);
       const compatibility = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey, agent,
-        endpoints: template.endpointTemplates, model: { id: 'qa-f-ui-tool', name: 'qa-f-ui-tool' } });
+        endpoints: template.endpointTemplates, credential: undefined, model: { id: 'qa-f-ui-tool', name: 'qa-f-ui-tool' } });
       expect(compatibility.result.status).toBe('experimental');
       const assembled = assembleProviderConnectionCatalog({ agentTargetKey, connection: record,
         providerSettings: settings, runtimeState: createEmptyProviderRuntimeStateFileV1(machineId), catalogRuntimeKey: null,
