@@ -154,13 +154,15 @@ export async function preparePluginActionConfirmation(input: Readonly<{
         ...(request.action.description ? { body: request.action.description } : {}),
     };
     const title = readConfirmationText(confirmation.title);
-    const body = confirmation.body ? readConfirmationText(confirmation.body) : title;
+    const body = confirmation.body ? readConfirmationText(confirmation.body) : null;
     const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
     const operands = reviewedInput
         ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText)
             .map(row => `${row.title}: ${row.value}`)
         : [];
-    const message = operands.length ? `${body}\n\n${operands.join('\n')}` : body;
+    // A title-only confirmation is not repeated above its reviewed fields; with neither, the
+    // app-shell confirmation drops a body equal to its title.
+    const message = [body, operands.join('\n')].filter(Boolean).join('\n\n') || title;
     scoped?.dispose();
     return { title, message, ...resolvePluginActionConfirmationDecision(request.action, declaredPresentation, readConfirmationText) };
 }

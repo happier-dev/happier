@@ -444,6 +444,18 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         expect(confirmation?.destructive).toBe(false);
     });
 
+    it('does not repeat a title-only confirmation in its body above the reviewed fields', async () => {
+        const action = PluginProjectedActionV2Schema.parse({
+            pluginId: 'acme.preview', id: 'connect', occurrenceId: 'occurrence-1',
+            title: 'Connect database', dangerLevel: 'writesLocal', scopes: ['global'], surfaces: ['ui'],
+            execution: { target: 'daemon' }, available: true,
+            confirmation: { title: 'Connect this database?', inputFields: [{ path: 'label', title: 'Connection name' }] },
+        });
+        const confirmation = await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input: { label: 'Billing reports' } });
+        expect(confirmation?.title).toBe('Connect this database?');
+        expect(confirmation?.message).toBe('Connection name: Billing reports');
+    });
+
     it('marks a destructive or irreversible Action confirmation destructive', async () => {
         const parse = (extra: Record<string, unknown>) => PluginProjectedActionV2Schema.parse({
             pluginId: 'acme.preview', id: 'clear', occurrenceId: 'occurrence-1', title: 'Clear preview',
