@@ -32,7 +32,7 @@ const queryListProjection = {
   decode({ bytes }: Readonly<{ bytes: Uint8Array }>) {
     const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(new TextDecoder().decode(bytes)));
     if (snapshot.view !== 'queries') throw new Error('Expected the Capture Queries snapshot');
-    return snapshot.result;
+    return snapshot;
   },
 };
 
@@ -114,6 +114,7 @@ export function WorktreeCaptureQueries({ target }: Readonly<{ target: DatabaseWo
  */
 function CaptureQueryList({ selection }: Readonly<{ selection: Selection }>) {
   const { locale } = useSurfaceContext();
+  const t = usePluginTranslation();
   const [openId, setOpenId] = React.useState<string | null>(null);
   const [history, setHistory] = React.useState<Readonly<{
     before: DatabaseCaptureCursorV1;
@@ -128,7 +129,18 @@ function CaptureQueryList({ selection }: Readonly<{ selection: Selection }>) {
       input: projectNativeJsonValueForTransport({ ...selection, page: { limit } }),
     },
   }, queryListProjection, snapshot => snapshot);
-  const baseline = head.value?.ok ? head.value : null;
+  const result = head.value?.result;
+  const baseline = result?.ok ? result : null;
+  const coverage = head.value?.coverage;
+  const gap = coverage && coverage.lostObservations > 0
+    ? [
+      t('plugins.database.capture.lost', '{count} observations were missed',
+        { count: new Intl.NumberFormat(locale).format(coverage.lostObservations) }),
+      coverage.reason === 'store_busy'
+        ? t('plugins.database.capture.lastGapStoreBusy', 'The latest gap occurred while Capture was saving another batch.')
+        : null,
+    ].filter(Boolean).join('. ')
+    : null;
   const newest = baseline?.items ?? emptyQueries;
   // A history page belongs to a contiguous current list. After a full turnover or
   // clear, start paging from the new head so its intervening rows remain reachable.
@@ -154,11 +166,12 @@ function CaptureQueryList({ selection }: Readonly<{ selection: Selection }>) {
   const more = next
     ? { onPress: () => setHistory({ before: next, anchor: held?.anchor ?? newest, items: retained }), busy: false }
     : held && state.kind === 'pending' ? { onPress: () => undefined, busy: true } : null;
-  const failure = head.value && !head.value.ok ? failureDetails(head.value) : head.error?.code;
+  const failure = result && !result.ok ? failureDetails(result) : head.error?.code;
   if (!baseline && (head.error || failure)) {
     return <CaptureReadStatus state={{ kind: 'failed', details: failure }} retry={refresh} />;
   }
   return <Stack gap="medium" grow>
+    {gap ? <Text tone="warning" value={gap} /> : null}
     <CaptureQueries items={items} loading={!baseline} locale={locale} detail={detail} more={more} />
     {head.error ? <CaptureReadStatus state={{ kind: 'failed', details: failure }} retry={refresh} /> : null}
     {held && state.kind === 'failed' ? <CaptureReadStatus state={state} retry={retry} /> : null}

@@ -231,7 +231,8 @@ describe('Database Insights surfaces', () => {
     let refused = false;
     const content = () => {
       const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse({
-        view: 'queries', result: refused ? { ok: false, status: 'unavailable', code: 'target_unavailable', reason: 'capture_source_unavailable' }
+        view: 'queries', coverage: { lostObservations: 2, reason: 'store_busy' },
+        result: refused ? { ok: false, status: 'unavailable', code: 'target_unavailable', reason: 'capture_source_unavailable' }
           : { ok: true, source, items: head, ...(head.length ? { nextCursor: cursor } : {}) },
       });
       const text = JSON.stringify(snapshot);
@@ -305,6 +306,7 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('tab', { name: 'Queries' }));
       await settle();
       expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(0);
+      expect(await page.getByText('2 observations were missed. The latest gap occurred while Capture was saving another batch.')).toBeTruthy();
       const before = { resourceReads, watchOpens, listActions: reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1) };
       const beforeNeighbor = commits.mock.calls.length;
       // The real signed collector emits nothing for this neighboring database. A distinct host
@@ -580,7 +582,8 @@ describe('Database Insights surfaces', () => {
         { key: 'holder', state: 'idle in transaction', shape: 'UPDATE invoices SET status = $1 WHERE id = $2',
           transactionStartedAt: '2026-11-17T13:58:48Z', blockingKeys: [] },
         { key: 'waiter', state: 'active', shape: 'UPDATE invoices SET paid_at = now() WHERE id = $1', waitClass: 'Lock',
-          queryStartedAt: '2026-11-17T14:00:20Z', blockingKeys: ['holder'] },
+          queryStartedAt: '2026-11-17T14:00:20Z', blockingKeys: ['holder'],
+          locks: [{ mode: 'AccessShareLock', granted: false, relation: 'public.invoices' }] },
       ],
     });
     const nativeRead = daemon(statements);
@@ -610,6 +613,7 @@ describe('Database Insights surfaces', () => {
         }),
       },
     };
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'activity-holder', mountNonce: 'activity-holder' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -644,12 +648,16 @@ describe('Database Insights surfaces', () => {
       // Who it holds up leads the line, so a truncated row still says so before its statement.
       expect(names.some(name => name.startsWith('Idle in a transaction, Blocking 1 other · UPDATE invoices'))).toBe(true);
       expect(names).toEqual(expect.arrayContaining([
-        expect.stringMatching(/^Waiting, .*UPDATE invoices SET paid_at/),
+        expect.stringMatching(/^Waiting, lock · public\.invoices · UPDATE invoices SET paid_at/),
       ]));
+      if (coverage === 'complete') {
+        expect(await page.queryByText('lock · public.invoices · UPDATE invoices SET paid_at = now() WHERE id = $1')).toBeTruthy();
+      }
       // The Connections split classifies the waiter the way its row does, not as working.
       expect((await page.queryAllByRole('group')).map(group => group.name))
         .toContain('Connections: 2, 1 waiting · 1 idle in a transaction');
     } finally {
+      width.mockRestore();
       resolveCatalogue({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } });
       await page.dispose();
     }

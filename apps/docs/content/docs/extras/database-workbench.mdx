@@ -64,7 +64,10 @@ MySQL **Activity** shows InnoDB row-lock and table metadata-lock waits, includin
 queries queued behind DDL. If the login cannot read the metadata lock instrument
 or it is off, Activity reports that coverage and still shows available row-lock waits.
 For a worktree with capture enabled, **Queries** shows captured statements. Open
-the associated request to inspect suspected N+1 queries.
+the associated request to inspect suspected N+1 queries. Queries shows a worktree-wide
+gap count when Capture misses observations. If a batch is still being saved,
+the PostgreSQL connection keeps serving queries and Capture can miss the
+observations that arrive during that write.
 
 Use [index suggestions](/organize/projects-and-worktrees#check-for-index-suggestions)
 with a qualifying statement on a direct PostgreSQL 16 or later connection

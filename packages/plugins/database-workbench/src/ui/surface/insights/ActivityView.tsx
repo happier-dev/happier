@@ -119,7 +119,7 @@ function waitText(view: SessionView, translate: PluginTranslate): string {
     case undefined:
     case '':
     case 'Activity':
-      return '—';
+      return view.waiting ? translate('plugins.database.activity.waitRowLock', 'another session') : '—';
     case 'Lock':
       return translate('plugins.database.activity.waitLock', 'a lock');
     case 'LWLock':
@@ -365,14 +365,18 @@ export function ActivityView(props: Readonly<{
       ]
         .filter(Boolean)
         .join(' · ') || null;
+    // The compact Collection row has no Waiting on column. Lead its byline
+    // with the same wait reason before the statement can be truncated.
+    const byline = (view: SessionView) =>
+      [view.waiting ? waitText(view, translate) : null, line(view)].filter(Boolean).join(' · ') || null;
     return {
       glyph: () => null,
       loadingGlyph: false,
       title: (view) => stateWord(view, translate),
       titleSuffix: line,
-      byline: line,
+      byline,
       fields,
-      accessibilityLabel: (view) => [stateWord(view, translate), line(view)].filter(Boolean).join(', '),
+      accessibilityLabel: (view) => [stateWord(view, translate), byline(view)].filter(Boolean).join(', '),
       columnTitles: {
         title: translate('plugins.database.activity.session', 'Session'),
       },

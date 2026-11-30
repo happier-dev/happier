@@ -21,6 +21,7 @@
   "plugins.database.capture.cleared": "Capture cleared for this worktree.",
   "plugins.database.capture.incomplete": "Capture coverage is incomplete ({reason}).",
   "plugins.database.capture.lost": "{count} observations were missed",
+  "plugins.database.capture.lastGapStoreBusy": "The latest gap occurred while Capture was saving another batch.",
   "plugins.database.capture.off": "Capture is off",
   "plugins.database.capture.on": "Capture is on",
   "plugins.database.capture.pending": "Waiting for approval.",
