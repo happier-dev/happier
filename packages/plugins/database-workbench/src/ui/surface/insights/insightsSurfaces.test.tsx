@@ -472,6 +472,9 @@ describe('Database Insights surfaces', () => {
     try {
       await settle();
       expect(await summary()).toHaveLength(1);
+      expect((await page.queryAllByRole('group')).map(group => group.name)).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^Calls: 420.*statements seen both times/i)]),
+      );
       await act(async () => { await page.press(await page.getByRole('button', { name: SLOW })); });
       await settle();
       expect(await page.getByRole('button', { name: 'Check for index suggestions' })).toBeTruthy();

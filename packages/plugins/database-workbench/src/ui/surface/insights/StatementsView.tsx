@@ -85,15 +85,10 @@ function SinceLastLook(
   const summary = summarizeChanges(props.views);
   const top = props.views[0];
   if (!summary || !top) return null;
-  const scope = props.complete
-    ? translate(
-        'plugins.database.insights.sinceLastLook',
-        'since your last look',
-      )
-    : translate(
-        'plugins.database.insights.sinceLastLookShown',
-        'in the statements shown, since your last look',
-      );
+  const scope = translate(
+    'plugins.database.insights.lastLookMatchedStatements',
+    'Statements seen both times',
+  );
   return (
     <Row gap="large" wrap>
       <Metric
