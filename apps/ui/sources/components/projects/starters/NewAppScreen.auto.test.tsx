@@ -966,9 +966,17 @@ it('a run that hit a usage limit opens the runner choice on the Agent that hit i
   expect(other.runnerValue, 'any other failure keeps the stored choice').not.toMatchObject({ modelSelection: expect.anything() });
 });
 
-it('uses the recovery runner on one retry without changing the Account preference', async () => {
+it('uses the exact Team route on one retry without changing the Account preference', async () => {
   const run = terminal(undefined).run;
-  const otherRunner = { ...runner, v: 1 as const, modelSelection: { ...runner.modelSelection, modelId: 'alternate-model' } };
+  const otherRunner = { ...runner, v: 1 as const, modelSelection: {
+    source: 'team_resource' as const,
+    agentTargetKey: runner.modelSelection.agentTargetKey,
+    modelId: 'muse-spark-1.3-contributor',
+    teamId: 'team-b',
+    resourceId: 'muse-share',
+    expectedResourceRevision: 7,
+    deliveryMode: 'brokered' as const,
+  } };
   const started = vi.fn<NonNullable<Ports['executionRunStart']>>(async () =>
     ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
   suggestionBoundary({
@@ -983,6 +991,7 @@ it('uses the recovery runner on one retry without changing the Account preferenc
   try {
     await screen.pressByTestIdAsync('newApp.describeApp');
     await screen.pressByTestIdAsync('newApp.continue');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).toBeTruthy());
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     const { LlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
@@ -992,7 +1001,11 @@ it('uses the recovery runner on one retry without changing the Account preferenc
     await screen.pressByTestIdAsync('newApp.auto.tryAgain');
     await waitForHomeGovernance(() => expect(started).toHaveBeenCalledTimes(2));
     expect(started.mock.calls[0]?.[1]).toMatchObject({ modelSelection: { modelId: 'default' } });
-    expect(started.mock.calls[1]?.[1]).toMatchObject({ modelSelection: { modelId: 'alternate-model' } });
+    const { source: _source, ...teamModel } = otherRunner.modelSelection;
+    expect(started.mock.calls[1]?.[1]).toMatchObject({
+      teamCredentialModel: { kind: 'team_credential_provider_model', ...teamModel },
+    });
+    expect(started.mock.calls[1]?.[1]).not.toHaveProperty('modelSelection');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.tryAgain')).toBeTruthy());
     await screen.pressByTestIdAsync('newApp.auto.tryAgain');
     await waitForHomeGovernance(() => expect(started).toHaveBeenCalledTimes(3));

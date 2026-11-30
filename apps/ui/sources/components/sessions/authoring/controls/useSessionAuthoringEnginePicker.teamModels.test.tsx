@@ -7,7 +7,7 @@ import { sessionModelPickerValueFromRef, sessionModelSelectionKey } from '@/comp
 import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '@/components/workflows/run/WorkflowRunAgentOverrideField';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
-import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { renderHook, renderScreen, standardCleanup, teamSummaryFixture, createRootLayoutFeaturesResponse, createMachineFixture } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
@@ -62,7 +62,16 @@ async function restoreTeamModelContext() {
             content: { t: 'plain', v: { v: 1, definitions: [] } } } },
         '/v1/teams/list': { body: { items: [teamSummaryFixture({ id: 'team-b' })], nextCursor: null } },
         '/v1/teams/credential-resources/entitled/list': { body: { resources: [resource], nextCursor: null } },
-        '/v1/teams/credential-resources/entitled/discover': { body: { resources: [resource], nextCursor: null, failures: [] } },
+        '/v1/teams/credential-resources/entitled/discover': { select: value => {
+            const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(value);
+            const page = (requested?: typeof resource.providerModels[number]['application']) => ({
+                resources: [{ ...resource, providerModels: resource.providerModels.filter(model =>
+                    JSON.stringify(model.application) === JSON.stringify(requested)) }],
+                nextCursor: null,
+            });
+            return { body: { ...page(application), failures: [],
+                ...(applications ? { applicationPages: applications.map(page) } : {}) } };
+        } },
     } });
     const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })[0]!;
     const values = WorkflowStepExecutionSelectionSchema.parse({ agentTarget: { kind: 'agent',
@@ -71,6 +80,29 @@ async function restoreTeamModelContext() {
     });
     return { resource, serverId, entry, values, agentTargetKey };
 }
+
+it('authors the exact Team route when a task runner moves from Auto to a brokered model', async () => {
+    const { resource, serverId, entry, values } = await restoreTeamModelContext();
+    const { LlmTaskRunnerControls } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
+    const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+    const onChange = vi.fn();
+    const screen = await renderScreen(<LlmTaskRunnerControls task="deploy_suggestion"
+        value={{ v: 1, mode: 'auto' }} machineId="machine-a" serverId={serverId} onChange={onChange} facts={{
+            agentPickerContext: { machineId: 'machine-a', serverId, directory: '/repo' },
+            agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: values.agentTarget!, agentId: 'codex',
+                noTools: true, pickerEntry: entry }],
+        }} />);
+    const popover = screen.findAllByType(AgentInputChipPickerPopover)[0];
+    const options: readonly AgentInputChipPickerOption[] = popover?.props.options ?? [];
+    const detail = options.find(option => option.id === entry.backendTargetKey)?.renderDetailContent?.({ onRequestClose: () => {} });
+    if (!React.isValidElement(detail)) throw new Error('missing_runner_model_detail');
+    const modelScreen = await renderScreen(detail);
+    const { kind: _kind, ...ref } = resource.providerModels[0]!.selection;
+    const row = `model-picker-overlay-option:${sessionModelSelectionKey(resource.providerModels[0]!.selection)}`;
+    await vi.waitFor(() => expect(modelScreen.findByTestId(row)?.props.disabled).toBe(false));
+    await modelScreen.pressByTestIdAsync(row);
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0]).toMatchObject({ modelSelection: { source: 'team_resource', ...ref } }));
+});
 
 it('offers a Team provider model on the authored Machine and round-trips its exact application without a native model carrier', async () => {
     const { resource, serverId, entry, values, agentTargetKey } = await restoreTeamModelContext();

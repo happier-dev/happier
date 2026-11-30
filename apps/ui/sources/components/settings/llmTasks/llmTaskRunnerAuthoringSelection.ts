@@ -12,6 +12,7 @@ import type { WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/wo
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 
 const EMPTY_SELECTION: WorkflowSessionAuthoringSelection = Object.freeze({});
 
@@ -52,7 +53,8 @@ export function readLlmTaskRunnerFromAuthoringSelection(
 ): LlmTaskRunnerConfigV1 | null {
     if (!selection.agentTarget) return null;
     const agentTargetKey = buildBackendTargetKeyV2(selection.agentTarget);
-    const ref = selection.modelSelection?.ref.agentTargetKey === agentTargetKey ? selection.modelSelection.ref : null;
+    const model = readAuthoredSessionModelRef(selection);
+    const ref = model?.agentTargetKey === agentTargetKey ? model : null;
     const connectedServices = selection.connectedServices === undefined ? undefined
         : selection.connectedServices === null ? null : ConnectedServiceBindingsV2Schema.safeParse(selection.connectedServices).data;
     return LlmTaskRunnerConfigV1WriteSchema.parse({
