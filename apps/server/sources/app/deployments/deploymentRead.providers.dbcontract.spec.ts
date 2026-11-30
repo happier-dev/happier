@@ -912,7 +912,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
             ...publishedMachine, installationId: randomUUID() } });
         const team = await db.team.create({ data: { name: 'Native links' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
-        await db.machineGrant.createMany({ data: [machine, controller].map(placement => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: custodian.id }), machineId: placement.id })) });
+        await db.machineGrant.createMany({ data: [machine, controller].map(placement => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: custodian.id }), accessLevel: 'view', machineId: placement.id })) });
         async function content(kind: string) {
             const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
                 kind: `v1:other:${kind}`, headerVersion: 1, bodyVersion: 1,

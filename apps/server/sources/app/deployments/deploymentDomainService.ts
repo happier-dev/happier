@@ -645,7 +645,14 @@ export async function prepareDeploymentTeardownDomainsInTx(tx: Tx, actorAccountI
                     accountId: actorAccountId, controller: { machineId: binding.machineId, installationId: binding.installationId },
                     actionOperationId, requestId: binding.requestId } } } });
     }
-    const lastTunnel = captured.findLast(job => job.captures && usesSharedTunnel(job.captures));
+    let lastTunnel: (typeof captured)[number] | undefined;
+    for (let index = captured.length - 1; index >= 0; index -= 1) {
+        const candidate = captured[index];
+        if (candidate.captures && usesSharedTunnel(candidate.captures)) {
+            lastTunnel = candidate;
+            break;
+        }
+    }
     const retainedTunnel = lastTunnel !== undefined && scope.targetLinkId !== undefined
         && await hasRetainedTunnelDomain(tx, loaded.row.id, { targetLinkId: scope.targetLinkId });
     for (const job of jobs) {

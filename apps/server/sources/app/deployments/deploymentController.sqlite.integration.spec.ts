@@ -183,7 +183,7 @@ describe('storage-only Environment controller assignment', () => {
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
             createdByAccountId: owner.id, protection: 'production', purpose: 'standard', deployerMode: 'managers',
             controllerMachineId: first.id, contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId: first.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: first.id } });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const url = `/v1/deployments/environments/${environment.id}/controller`;
             const headers = { 'x-test-user-id': owner.id };
@@ -193,7 +193,7 @@ describe('storage-only Environment controller assignment', () => {
             expect(unavailable.json()).toMatchObject({ ok: false, error: 'machine_unavailable', effectAttempted: false,
                 diagnostic: { reason: 'source_machine_access_missing', requiredFact: 'source_machine_use',
                     remedy: 'share_machine_with_source_owner' } });
-            await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId: next.id } });
+            await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: next.id } });
             expect((await app.inject({ method: 'POST', url, headers, payload: input })).json())
                 .toEqual({ ok: true, environmentId: environment.id, revision: 2 });
             await db.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: next.id, teamId: team.id } });

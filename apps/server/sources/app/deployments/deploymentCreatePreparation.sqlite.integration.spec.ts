@@ -1212,8 +1212,9 @@ describe('reviewed create preparation authority', () => {
                 ref: { kind: 'content', digest: `sha256:${'c'.repeat(64)}` } } } });
         if (!admission || admission.operation !== 'create') throw new Error('Expected catalog admission');
         // The reviewed children Home binds into this catalog Create root at mint.
+        const reviewedChildPlan = selectDeploymentReviewedChildPlanV1({ actionId: f.binding.actionId, deploymentPreparationAdmission: admission });
         const binding = { ...f.binding, deploymentPreparationAdmission: admission,
-            deploymentReviewedChildPlan: selectDeploymentReviewedChildPlanV1({ actionId: f.binding.actionId, deploymentPreparationAdmission: admission }) };
+            ...(reviewedChildPlan ? { deploymentReviewedChildPlan: [...reviewedChildPlan] } : {}) };
         expect(await inTx(tx => isDeploymentPreparationAuthorizedInTx(tx, binding, admission))).toBe(true);
         const content = await f.artifact(f.actor.id);
         const domain = (environmentId: string) => {
@@ -1289,7 +1290,7 @@ describe('reviewed create preparation authority', () => {
         await expect(auth.mintExternalActionExecutionAuthorization(mintInput, { input }))
             .resolves.toMatchObject({ binding: { actionId } });
         // A role-less member stays refused without learning the placement remedy.
-        await expect(auth.mintExternalActionExecutionAuthorization({ ...mintInput, accountId: member.id, custodianAccountId: member.id },
+        await expect(auth.mintExternalActionExecutionAuthorization({ ...mintInput, accountId: member.id },
             { input })).rejects.toMatchObject({ code: 'credential_scope_denied', details: undefined });
     });
 

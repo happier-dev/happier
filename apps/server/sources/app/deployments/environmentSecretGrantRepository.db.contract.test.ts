@@ -251,7 +251,7 @@ describe('Environment installation grants and complete resource captures', () =>
             { id: secondMachineId, installationId: secondInstallationId, accountId: owner.id, ...machineContent },
             { id: buildMachineId, installationId: buildInstallationId, accountId: owner.id, ...machineContent },
         ] });
-        if (team) await db.machineGrant.createMany({ data: [machineId, secondMachineId, buildMachineId].map(id => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId: id })) });
+        if (team) await db.machineGrant.createMany({ data: [machineId, secondMachineId, buildMachineId].map(id => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: id })) });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
             serverId, requestKey: crypto.randomUUID(), name: 'Capture contract', audience: [],
             ...(team ? { owner: { kind: 'team' as const, teamId: team.id } } : {}),
@@ -464,7 +464,7 @@ describe('Environment installation grants and complete resource captures', () =>
             await refuse({ ...input, referencedSavedSecretRevisions: [] });
             if (mode === 'plain') {
                 await refuse({ ...input, grants: grants.filter(row => !(row.kind === 'secret' && row.machineId === secondMachineId)) });
-                await refuse({ ...input, grants: grants.filter(row => !(row.kind === 'environmentValues' && row.binding.grantRef === portGrantRef)) });
+                await refuse({ ...input, grants: grants.filter(row => !(row.kind === 'environmentValues' && 'grantRef' in row.binding && row.binding.grantRef === portGrantRef)) });
                 await refuse({ ...input, grants: [...grants, { v: 1, kind: 'environmentValues', environmentId: environment.environmentId,
                     machineId, installationId, binding: { purpose: 'variable', phase: 'runtime', grantRef: crypto.randomUUID() }, sealedContent: 'unbound' }] });
                 await refuse({ ...input, ...await artifact('deployment-environment.v1', { ...content,
@@ -579,13 +579,13 @@ describe('Environment installation grants and complete resource captures', () =>
             };
             const editedContent = { ...content, bindings: content.bindings.map(row => row.purpose === 'variable' && row.name === 'PORT'
                 ? { ...row, source: { kind: 'value' as const, value: '4000' } } : row) };
-            const editedGrants = grants.map(row => row.kind === 'environmentValues' && row.binding.grantRef === portGrantRef
+            const editedGrants = grants.map(row => row.kind === 'environmentValues' && 'grantRef' in row.binding && row.binding.grantRef === portGrantRef
                 ? { ...row, sealedContent: 'changed-port-definition' } : row);
             await edit(editedContent, editedGrants);
             expect((await snapshot()).grants.filter(row => row.name !== portGrantRef), 'editing one row preserves sibling grants')
                 .toEqual(committed.grants.filter(row => row.name !== portGrantRef));
             await edit({ ...editedContent, bindings: editedContent.bindings.filter(row => row.purpose !== 'variable' || row.name !== 'PORT') },
-                editedGrants.filter(row => row.kind !== 'environmentValues' || row.binding.grantRef !== portGrantRef));
+                editedGrants.filter(row => row.kind !== 'environmentValues' || !('grantRef' in row.binding) || row.binding.grantRef !== portGrantRef));
             const beforeWithdrawal = await snapshot();
             expect(beforeWithdrawal.grants.filter(row => row.name === portGrantRef)).toEqual([]);
             expect(beforeWithdrawal.grants.filter(row => row.name !== portGrantRef)).toEqual(committed.grants.filter(row => row.name !== portGrantRef));

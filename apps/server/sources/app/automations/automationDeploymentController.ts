@@ -90,8 +90,15 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
             assignments: nextAssignments,
             updatedAt,
         };
+        const toPublicationDefinition = (definition: typeof existing) => ({
+            ...definition,
+            triggers: definition.triggers.map(trigger => ({
+                ...trigger,
+                definitionEnvelope: trigger.definitionEnvelope ?? null,
+            })),
+        });
         const cursor = await markAutomationChangedTx(tx, { accountId: row.accountId, automationId: row.id,
-            publication: { previous: existing, current: automation } });
+            publication: { previous: toPublicationDefinition(existing), current: toPublicationDefinition(automation) } });
         emitAutomationAssignmentMutationAfterTx({ tx, accountId: row.accountId, automation, cursor,
             previousAssignments: existing.assignments });
         afterTx(tx, () => {

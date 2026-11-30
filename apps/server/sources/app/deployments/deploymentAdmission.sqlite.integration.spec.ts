@@ -55,7 +55,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
     signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+    ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
@@ -685,7 +685,7 @@ describe('current Source deployment authority', () => {
         const [controller, target, peer] = machines;
         if (!controller || !target || !peer) throw new Error('Expected exact placement fixtures');
         const limitedMachine = writer === 'placedController' ? peer : target;
-        await db.machineGrant.createMany({ data: machines.map(machine => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), machineId: machine.id })) });
+        await db.machineGrant.createMany({ data: machines.map(machine => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), accessLevel: 'admin', machineId: machine.id })) });
         const body = (revision: number) => ({ name: 'Definition writer', retainPreviousDeployments: 1, bindings: [],
             definition: { kind: 'stored', document: `services:\n  app:\n    image: app:${revision}\n`, contentRevision: revision,
                 composeDigest: `sha256:${String(revision).repeat(64)}`, profiles: [], services: ['app'] } });
@@ -776,7 +776,7 @@ describe('current Source deployment authority', () => {
         expect(await db.deploymentEnvironment.count({ where: { projectSourceId: source.source.id } })).toBe(count);
         await db.machineGrant.delete({ where: { principalKind: 'team', machineId_teamId: { machineId: limitedMachine.id, teamId: team.id } } });
         expect(await run()).toMatchObject({ ok: false });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), machineId: limitedMachine.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), accessLevel: 'admin', machineId: limitedMachine.id } });
         // Custody alone cannot replace the separate Source-management requirement.
         expect(await run(custodian.id)).toMatchObject({ ok: false });
         const requesterGrantReads = observeRequesterMachineGrantReads(actor.id);
@@ -969,7 +969,7 @@ describe('current Source deployment authority', () => {
                     recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes })) });
         if (!content.ok) throw new Error(content.error);
         if (team) {
-            await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId: machine.id } });
+            await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: machine.id } });
             await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: content.artifact.id } });
         }
         const input = { serverId, requestKey: crypto.randomUUID(), newProject: { name: `APP-ENTRY ${owner.id}`,
@@ -1044,7 +1044,7 @@ describe('current Source deployment authority', () => {
             id: crypto.randomUUID(), accountId: creator.id, metadata: '{}', installationId: crypto.randomUUID(),
             installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey),
         } })));
-        await db.machineGrant.createMany({ data: [first!, joining!].map(machine => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view' as const, createdByAccountId: creator.id }), machineId: machine.id })) });
+        await db.machineGrant.createMany({ data: [first!, joining!].map(machine => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view' as const, createdByAccountId: creator.id }), accessLevel: 'view', machineId: machine.id })) });
         const artifact = async (kind: string, storedKind: string, content: unknown) => {
             const key = nacl.randomBytes(32);
             const created = await createArtifact({ actorUserId: creator.id, artifactId: crypto.randomUUID(), kind: storedKind,
@@ -1087,7 +1087,7 @@ describe('current Source deployment authority', () => {
         const boundContent = await artifact('deployment-environment.v1', DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
             { name: 'Exact current destinations', retainPreviousDeployments: 1, definition,
                 bindings });
-        const grant = (machine: typeof first): MachineSecretGrantV1 => ({ v: 1, kind: 'secret',
+        const grant = (machine: typeof first) => ({ v: 1 as const, kind: 'secret' as const,
             environmentId: environment.environmentId, machineId: machine!.id, installationId: machine!.installationId!,
             resourceId, resourceRevision: 1, sealedContent: 'opaque-client-sealed-material' });
         // Both uses legitimately start with the same one installation grant:
@@ -1137,7 +1137,7 @@ describe('current Source deployment authority', () => {
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: creator.id,
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             installationId: crypto.randomUUID() } });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), machineId: machine.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: machine.id } });
         const artifact = await createArtifact({ actorUserId: creator.id, artifactId: crypto.randomUUID(),
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'CI custody' })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
@@ -1387,9 +1387,9 @@ describe('current Source deployment authority', () => {
         };
         await unchanged();
         // Prepare through the existing resource grant tables before testing each missing fact independently.
-        for (const machine of [controller!, builder!, edge!, first!, acceptedController!, acceptedBuilder!]) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), machineId: machine.id } });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), machineId: second!.id } });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), machineId: retiring!.id } });
+        for (const machine of [controller!, builder!, edge!, first!, acceptedController!, acceptedBuilder!]) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: machine.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: second!.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: retiring!.id } });
         // Retained detached/retiring link and receipt content must remain readable too.
         for (const content of contents) {
             await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: creator.id }), artifactId: content.contentArtifactId } });
@@ -1406,11 +1406,11 @@ describe('current Source deployment authority', () => {
         } });
         // A detached link can still have a running workload. Its stored configured
         // state is not teardown evidence, so the retained Machine still needs Use.
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), machineId: detached!.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: detached!.id } });
         for (const machine of [controller!, builder!, edge!, first!, second!, retiring!, detached!, acceptedController!, acceptedBuilder!]) {
             await db.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: machine.id, teamId: team.id } });
             await unchanged();
-            await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), machineId: machine.id } });
+            await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: machine.id } });
         }
         for (const content of contents) {
             await db.artifactGrant.deleteMany({ where: { principalKind: 'team', artifactId: content.contentArtifactId, teamId: team.id } });
@@ -1700,7 +1700,7 @@ describe('current Source deployment authority', () => {
         // Owning the Machine personally cannot replace the Source Team grant.
         expect(await inTx(tx => admitDeploymentMachinesInTx(tx, admitted.admission.owner, destinations)))
             .toMatchObject({ ok: false, error: 'machine_unavailable' });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), machineId: machine.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: machine.id } });
         expect(await inTx(tx => admitDeploymentMachinesInTx(tx, admitted.admission.owner, destinations)))
             .toMatchObject({ ok: true, placements: new Map([[machine.id, { machineId: machine.id, installationId: machine.installationId }]]) });
         const resourceId = crypto.randomUUID();
@@ -1871,7 +1871,7 @@ describe('current Source deployment authority', () => {
                 await db.deployment.update({ where: { id: existing[0].id }, data: { state: 'failed', settledAt: new Date() } });
                 deployInput.expectedRevision = receipt.revision;
 
-                const teardownAction = { actionId: DEPLOYMENT_TEARDOWN_ACTION_ID_V1 };
+                const teardownAction = { actionId: DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } as const;
                 const teardown = await mint(teardownAction);
                 const teardownId = teardown.binding.deploymentCandidatePublication?.contentArtifactId;
                 if (!teardownId) throw new Error('Expected a Teardown candidate');
@@ -2056,13 +2056,13 @@ describe('current Source deployment authority', () => {
         const team = await db.team.create({ data: { name: 'Admitted setup target' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: requester.id, role: 'owner' } });
         await db.machine.update({ where: { id: target.id }, data: { accountId: custodian.id } });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), machineId: target.id } });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), machineId: host.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), accessLevel: 'admin', machineId: target.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), accessLevel: 'admin', machineId: host.id } });
         const admission = binding.deploymentPreparationAdmission;
         if (!admission) throw new Error('Expected setup preparation admission');
         const admit = () => inTx(tx => isDeploymentPreparationAuthorizedInTx(tx, binding, admission));
         expect(await admit()).toBe(true);
-        const envelope = { v: 1 as const, requestId: binding.requestId, target: binding.target, input };
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1 as const, requestId: binding.requestId, target: binding.target, input });
         const mintInput = { ...binding, authentication: { kind: 'account' as const, tokenEpoch: requester.tokenEpoch },
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) };
         const authorization = await auth.mintExternalActionExecutionAuthorization(mintInput, { input });
@@ -2100,13 +2100,13 @@ describe('current Source deployment authority', () => {
         await db.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: target.id, teamId: team.id } });
         expect(await admit()).toBe(false);
         await expect(auth.mintExternalActionExecutionAuthorization(mintInput, { input })).rejects.toMatchObject({ code: 'credential_scope_denied' });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: custodian.id }), machineId: target.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: custodian.id }), accessLevel: 'view', machineId: target.id } });
         await expect.soft(auth.mintExternalActionExecutionAuthorization(mintInput, { input }), 'Setup admission requires target Manage')
             .rejects.toMatchObject({ code: 'credential_scope_denied' });
         await db.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: target.id, teamId: team.id } });
         for (const proof of reads) expect.soft(await read(proof), 'admitted setup survives Machine Manage withdrawal').toBe(true);
         expect.soft(await receiverRead()).toMatchObject({ binding: { accountId: requester.id }, setupReceiverMachineId: target.id });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), machineId: target.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), accessLevel: 'admin', machineId: target.id } });
         expect(await inTx(tx => setDeploymentEnvironmentControllerInTx(tx, requester.id, { serverId,
             environmentId: environment.id, expectedRevision: environment.revision, controllerMachineId: target.id })))
             .toMatchObject({ ok: true });

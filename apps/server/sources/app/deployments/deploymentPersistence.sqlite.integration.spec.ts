@@ -366,7 +366,7 @@ describe('deployment storage real SQLite boundary', () => {
         const keys = nacl.sign.keyPair();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, ...plainMachineContent,
             installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
-        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId: machine.id } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: machine.id } });
         const artifactFor = async (kind: string, body: unknown = {}) => {
             const artifact = await createArtifact({ actorUserId: custodian.id, artifactId: crypto.randomUUID(),
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Domain custody' })),
@@ -921,6 +921,7 @@ describe('deployment storage real SQLite boundary', () => {
             const result = DeploymentActionOutputSchemasV1['deployments.rollback'].parse(response.json());
             expect(result).toMatchObject({ ok: true, state: 'queued' });
             if (!result.ok) throw new Error(result.error);
+            if (!('deploymentId' in result)) throw new Error('Expected rollback deploymentId');
             const recovery = await db.deployment.findUniqueOrThrow({ where: { id: result.deploymentId } });
             expect(recovery).toMatchObject({ operation: 'rollback', state: 'queued',
                 rollbackOfDeploymentId: retained.id, predecessorDeploymentId: incumbent.id,

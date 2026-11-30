@@ -70,12 +70,16 @@ export async function accessMachineConnectorSecretGrantInTx(tx: Tx, actorAccount
             return deploymentFailure('deployment_access_denied');
         }
         const grant = await readMachineConnectorSecretGrantInTx(tx, input.subject);
-        return grant ? { ok: true, grant } : { ok: false, error: 'secret_missing' };
+        if (!grant) return { ok: false, error: 'secret_missing' };
+        if (grant.kind !== 'connectorToken') return deploymentFailure('deployment_access_denied');
+        return { ok: true, grant };
     }
     try {
         const grant = await setMachineConnectorSecretGrantInTx(tx, { subject: input.subject,
             grant: input.operation === 'set' ? input.grant : null });
-        return grant ? { ok: true, grant } : { ok: true };
+        if (!grant) return { ok: true };
+        if (grant.kind !== 'connectorToken') return deploymentFailure('deployment_access_denied');
+        return { ok: true, grant };
     } catch (error) {
         if (error && typeof error === 'object' && 'code' in error && error.code === 'secret_missing') return { ok: false, error: 'secret_missing' };
         throw error;

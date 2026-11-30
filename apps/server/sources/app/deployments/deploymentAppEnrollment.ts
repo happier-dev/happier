@@ -39,7 +39,7 @@ export async function admitDeploymentAppEnrollmentInTx(tx: Tx, input: Deployment
     }
     if (continuation.pairingPublicKey && continuation.existingMachineId) return { ok: false as const, error: 'deployment_invalid' as const };
     if (continuation.pairingPublicKey) {
-        let key: Uint8Array;
+        let key: ReturnType<typeof privacyKit.decodeBase64>;
         try { key = privacyKit.decodeBase64(continuation.pairingPublicKey); }
         catch { return { ok: false as const, error: 'deployment_invalid' as const }; }
         if (key.length !== nacl.box.publicKeyLength) return { ok: false as const, error: 'deployment_invalid' as const };

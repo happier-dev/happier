@@ -132,7 +132,7 @@ it('persists the selected restore backup with rollback lineage through receipt r
         const url = `/v1/deployments/environments/${f.environment.id}/rollback`;
         const response = await app.inject({ method: 'POST', url, headers: { 'x-test-user-id': f.owner.id }, payload });
         expect(response.statusCode, response.body).toBe(200);
-        const result = response.json<{ deploymentId: string }>();
+        const result: { deploymentId: string } = response.json();
         expect(await db.deployment.findUniqueOrThrow({ where: { id: result.deploymentId } }))
             .toMatchObject({ restoreBackupId: payload.restoreBackupId, predecessorDeploymentId: retained.id,
                 rollbackOfDeploymentId: retained.id });

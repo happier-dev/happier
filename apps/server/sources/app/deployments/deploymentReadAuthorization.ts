@@ -129,12 +129,15 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                     || !loaded.admission.canManage) return { ok: false, code: 'source_access_denied' };
                 const row = loaded.row;
                 const policy = await readDeploymentDatabasePolicyInTx(tx, row);
-                if (!policy) return { ok: false, code: 'source_access_denied' };
+                const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
+                if (!policy || !agentLevel.success || (row.purpose !== 'preview' && row.purpose !== 'standard')) {
+                    return { ok: false, code: 'source_access_denied' };
+                }
                 const previewTemplateEnvironmentId = readDeploymentPreviewTemplateEnvironmentId(row);
                 return { ok: true, artifactIds: [], deploymentTelemetryRead: [{
                     environmentId, revision: row.revision, capabilities: { metrics: row.telemetryMetricsEnabled,
                         appLlmCost: row.telemetryAppLlmCostEnabled, exceptions: row.telemetryExceptionsEnabled },
-                    clearApproval: { purpose: row.purpose, dataAgentAccess: policy.dataAgentAccess,
+                    clearApproval: { purpose: row.purpose, dataAgentAccess: agentLevel.data,
                         ...(previewTemplateEnvironmentId ? { previewTemplateEnvironmentId } : {}),
                         ...(row.previewCompanionOfEnvironmentId ? { previewCompanionOfEnvironmentId: row.previewCompanionOfEnvironmentId } : {}) },
                 }] };

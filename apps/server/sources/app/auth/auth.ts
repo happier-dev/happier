@@ -850,7 +850,7 @@ class AuthModule {
                 || !await db.deployment.findFirst({ where: { id: deploymentStopReceipt.deploymentId,
                     environmentId: metadataEnvironmentId, acceptedControllerMachineId: input.machineId,
                     acceptedControllerInstallationId: machine.installationId }, select: { id: true } }))) {
-                throw refuse('stop_receipt_controller', 'machine_unavailable');
+                throw refuse('stop_receipt_controller', 'target_unavailable');
             }
         }
         const environmentId = metadataEnvironmentId

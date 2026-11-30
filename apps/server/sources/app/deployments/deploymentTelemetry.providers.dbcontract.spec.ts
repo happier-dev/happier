@@ -313,14 +313,18 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                 operation: 'deploy', state: 'running', acceptedControllerMachineId: f.controller.id,
                 acceptedControllerInstallationId: f.controller.installationId, ...await f.createReference('deployment-receipt.v1') } });
             const hash = createHash('sha256').update('delivered-test-token').digest('hex');
+            if (!receipt.contentArtifactId || receipt.contentHeaderVersion === null || receipt.contentBodyVersion === null) {
+                throw new Error('Expected receipt content reference');
+            }
+            const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = receipt;
             const body = { kind: 'settle' as const, serverId, environmentId: f.environment.id, deploymentId: receipt.id,
                 actionOperationId: receipt.actionOperationId, expectedRevision: 1, machineId: f.controller.id,
                 installationId: f.controller.installationId!, state: 'succeeded' as const,
                 expectedTargetLinkRevision: 1, telemetryMachineId: f.oldCollector.id, telemetryTokenHash: hash,
-                contentArtifactId: receipt.contentArtifactId, contentHeaderVersion: receipt.contentHeaderVersion,
-                contentBodyVersion: receipt.contentBodyVersion, contentUpdate: {
+                contentArtifactId, contentHeaderVersion,
+                contentBodyVersion, contentUpdate: {
                     body: encodePlainArtifactStoredContent({ body: JSON.stringify({ steps: ['collector activation'] }) }),
-                    expectedBodyVersion: receipt.contentBodyVersion,
+                    expectedBodyVersion: contentBodyVersion,
                 } };
             const proof = signMachineInstallationProof({ payload: { version: 1, machineId: f.controller.id,
                 installationId: f.controller.installationId!, accountId: f.owner.id, deploymentTransition: {
@@ -344,8 +348,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             expect(duplicate.json()).toEqual({ ok: false, error: 'deployment_conflict' });
             expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } }))
                 .toMatchObject({ revision: 1, state: 'running' });
-            expect((await db.artifact.findUniqueOrThrow({ where: { id: receipt.contentArtifactId } })).bodyVersion)
-                .toBe(receipt.contentBodyVersion);
+            expect((await db.artifact.findUniqueOrThrow({ where: { id: contentArtifactId } })).bodyVersion)
+                .toBe(contentBodyVersion);
             // Detach, keep running reserves the live assignment until Environment deletion.
             await db.deploymentEnvironment.update({ where: { id: other.id }, data: { runtimeTargetLinkId: null } });
             const detachedAssignments = (await assignments()).json();
@@ -354,8 +358,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             await db.deploymentEnvironment.update({ where: { id: other.id }, data: { deletedAt: new Date() } });
             const settle = await settleReceipt();
             expect(settle.statusCode, settle.body).toBe(200);
-            expect((await db.artifact.findUniqueOrThrow({ where: { id: receipt.contentArtifactId } })).bodyVersion)
-                .toBe(receipt.contentBodyVersion + 1);
+            expect((await db.artifact.findUniqueOrThrow({ where: { id: contentArtifactId } })).bodyVersion)
+                .toBe(contentBodyVersion + 1);
             expect((await assignments()).json()).toEqual({ ok: true,
                 assignments: [{ environmentId: f.environment.id, tokenHash: hash, capabilities: selected }] });
             const publication = await db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,

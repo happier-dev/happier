@@ -60,7 +60,7 @@ export async function prepareDeploymentAppMachineRevocationInTx(tx: Tx, input: R
         ...input.publicationAccountIds, ...audiences.flatMap(audience => audience.accountIds), ...[...telemetryAudience.values()].flat(),
         ...input.contentArtifactId ? await resolveArtifactAudienceInTx(tx, input.contentArtifactId) : [],
         ...input.environmentRemoval ? await listAuthorizedAccountIdsForResourcesInTx(tx, input.environmentRemoval.savedSecretResourceIds) : [],
-    ], { intent: input.contentArtifactId ? resolveArtifactPublicationAdmissionIntent() : 'content' });
+    ], { intent: input.contentArtifactId ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content' });
     return async () => {
         for (const machine of machines) await revokeMachineInTx(tx, { accountId: machine.accountId, machineId: machine.id });
     };

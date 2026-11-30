@@ -483,7 +483,7 @@ describe('current runtime membership replacement', () => {
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             installationPublicKey: new Uint8Array(keys.publicKey),
         } }) : first;
-        if (team) await db.machineGrant.createMany({ data: [...members, builder].map(machine => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: machine.accountId }), machineId: machine.id })) });
+        if (team) await db.machineGrant.createMany({ data: [...members, builder].map(machine => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: machine.accountId }), accessLevel: 'view', machineId: machine.id })) });
         async function artifact(kind: string, value: unknown) {
             const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Joining proof' })),
@@ -706,7 +706,7 @@ describe('current runtime membership replacement', () => {
                         await db.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: signer.id, teamId: team.id } });
                         const withdrawn = await signed({ kind: 'stage', state: 'running' });
                         expect(withdrawn.statusCode, 'captured work continues after grant withdrawal').toBe(200);
-                        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: signer.accountId }), machineId: signer.id } });
+                        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: signer.accountId }), accessLevel: 'view', machineId: signer.id } });
                     }
                     const malformedStage = await signed({ kind: 'stage', state: 'failed' });
                     expect(malformedStage.statusCode, malformedStage.body).toBe(400);

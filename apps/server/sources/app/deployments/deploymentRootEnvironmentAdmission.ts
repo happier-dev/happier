@@ -49,7 +49,7 @@ import { readDeploymentPreparationAuthorizationInTx, readDeploymentLinkAdmission
 
 export type DeploymentRootEnvironmentAdmission =
   | Readonly<{ ok: true; source?: Readonly<{ id: string; revision: number }> }>
-  | Readonly<{ ok: false; code?: 'source_changed'; placement?: ActionExecuteFailure;
+  | Readonly<{ ok: false; code?: 'source_changed' | 'source_access_denied'; placement?: ActionExecuteFailure;
       /** Private refusing branch for the mint's server diagnostic; never a public code. */
       phase?: string }>;
 

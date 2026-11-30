@@ -15,6 +15,8 @@ import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecuti
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRequestV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createDeploymentEnvironmentV1, createDeploymentV1 } from '@happier-dev/deployments/testing/v1';
@@ -82,7 +84,7 @@ describe('protected deployment pending storage', () => {
                 : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineContentKey,
                     recipientPublicKey: accountKey.publicKey, randomBytes: nacl.randomBytes })), installationId,
             installationPublicKey: new Uint8Array(installationKey.publicKey) } });
-        if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId } });
+        if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId } });
         if (replayActor) {
             const ownerEnvelope = machine.dataEncryptionKey;
             if (!ownerEnvelope) throw new Error('Expected encrypted Machine owner envelope');
@@ -127,7 +129,8 @@ describe('protected deployment pending storage', () => {
         };
         const environment = createDeploymentEnvironmentV1();
         if (environment.content.t !== 'plain') throw new Error('Expected the public plain Environment fixture');
-        const environmentContent = await content('deployment-environment.v1', environment.content.v);
+        const plainEnvironmentContent = environment.content.v;
+        const environmentContent = await content('deployment-environment.v1', plainEnvironmentContent);
         const admittedApp = createAuthenticatedTestApp({ authentication: 'real' });
         registerExternalActionRoutes(admittedApp, { dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }) });
         registerDeploymentRoutes(admittedApp);
@@ -431,7 +434,7 @@ describe('protected deployment pending storage', () => {
             const replacementController = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
                 metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
                 installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
-            if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId: replacementController.id } });
+            if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: replacementController.id } });
             const transferred = await app.inject({ method: 'POST', url: `${base}/controller`, headers, payload: {
                 serverId, environmentId, expectedRevision: replaced.json().revision, controllerMachineId: replacementController.id,
             } });
@@ -604,7 +607,7 @@ describe('protected deployment pending storage', () => {
                 serverId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(),
                 protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
                 controllerMachineId: machineId, buildMachineId: machineId,
-                ...await content('deployment-environment.v1', environment.content.v),
+                ...await content('deployment-environment.v1', plainEnvironmentContent),
             } });
             expect(pushEnvironment.statusCode, pushEnvironment.body).toBe(200);
             const pushEnvironmentId: string = pushEnvironment.json().environmentId;
@@ -623,8 +626,8 @@ describe('protected deployment pending storage', () => {
             expect(busyPush.statusCode, busyPush.body).toBe(200);
             const automation = await db.automation.create({ data: { accountId: owner.id, name: 'Deploy on push',
                 deploymentEnvironmentId: pushEnvironmentId, templateCiphertext: '{}' } });
-            const triggerId = crypto.randomUUID();
-            const sourceSelectorId = crypto.randomUUID();
+            const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+            const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
             const busyRevision: number = busyPush.json().revision;
             let pushRevision = busyRevision;
             const now = Date.now();

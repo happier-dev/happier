@@ -208,7 +208,7 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
         ...await resolveArtifactAudienceInTx(tx, reference.contentArtifactId),
         ...await resolveProjectSourceAudienceInTx(tx, [custody.source]),
         ...otherPublicationAccountIds,
-    ], { includeSingleAccount: true, intent: resolveArtifactPublicationAdmissionIntent() });
+    ], { includeSingleAccount: true, intent: await resolveArtifactPublicationAdmissionIntent(tx) });
     const result = await updateArtifactTx(tx, {
         actorUserId: actorAccountId, artifactId: reference.contentArtifactId,
         expectedRevision: { headerVersion: reference.contentHeaderVersion, bodyVersion: reference.contentBodyVersion },

@@ -241,6 +241,7 @@ export function deploymentAccountPurgeCases() {
             requestedAt: rollbackRequestedAt, settledAt, ...content, contentArtifactId: receiptArtifact.id } });
         const source = sourceFromRow(f.source);
         if (!source.success) throw source.error;
+        const sourceData = source.data;
         async function retireOwnServer() {
             // Native settlement records absence; Environment deletion spends that proof.
             const now = new Date(Math.max(Date.now(), settledAt.getTime() + 1));
@@ -250,7 +251,7 @@ export function deploymentAccountPurgeCases() {
             } });
             await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: null, revision: 2 } });
             await inTx(tx => removeAdmittedDeploymentEnvironmentInTx(tx, {
-                environment: f.environment, source: source.data, now,
+                environment: f.environment, source: sourceData, now,
             }));
             await db.projectSource.update({ where: { id: f.source.id }, data: { audience: [], deletedAt: now } });
         }

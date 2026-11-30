@@ -766,7 +766,7 @@ describe('deployment detail admission cost', () => {
         const target = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
             createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
             targetKind: 'ownServer', state: 'configured', ...await content('deployment-target-link.v1') } });
-        const created = [];
+        const created: { contentArtifactId: string }[] = [];
         for (const id of ['dom-a', 'dom-b', 'dom-c', 'dom-d']) {
             created.push(await db.deploymentDomain.create({ data: { id, environmentId: environment.id,
                 targetLinkId: target.id, createdByAccountId: owner.id, state: 'active', ...await content('deployment-domain.v1') } }));
@@ -775,17 +775,18 @@ describe('deployment detail admission cost', () => {
             { serverId, domainIds: ['dom-d', 'dom-b'], limit: 1 } as never));
         expect(first).toMatchObject({ ok: true, items: [{ domain: { id: 'dom-b' } }], nextCursor: expect.any(String) });
         if (!first.ok || !first.nextCursor) throw new Error('Expected scoped Domain continuation');
+        const nextCursor = first.nextCursor;
         expect(first.artifacts.some(item => item.id === created[0]!.contentArtifactId)).toBe(false);
         expect(first.artifacts.some(item => item.id === created[2]!.contentArtifactId)).toBe(false);
         // Same set in different order is canonicalized to the same cursor scope.
         const second = await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
-            { serverId, domainIds: ['dom-b', 'dom-d'], limit: 1, cursor: first.nextCursor } as never));
+            { serverId, domainIds: ['dom-b', 'dom-d'], limit: 1, cursor: nextCursor } as never));
         expect(second).toMatchObject({ ok: true, items: [{ domain: { id: 'dom-d' } }], nextCursor: null });
         // Cursor from a scoped query cannot be replayed on an unscoped query or a different domainIds set.
-        expect(await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id, { serverId, cursor: first.nextCursor })))
+        expect(await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id, { serverId, cursor: nextCursor })))
             .toMatchObject({ ok: false, error: 'deployment_invalid' });
         expect(await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
-            { serverId, domainIds: ['dom-a', 'dom-b'], cursor: first.nextCursor } as never)))
+            { serverId, domainIds: ['dom-a', 'dom-b'], cursor: nextCursor } as never)))
             .toMatchObject({ ok: false, error: 'deployment_invalid' });
         // An un-admitted foreign probeId alongside an ownedId with limit=1 must neither hide ownedId nor leak existence via nextCursor.
         const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });

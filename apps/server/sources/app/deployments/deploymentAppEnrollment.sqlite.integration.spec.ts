@@ -176,7 +176,7 @@ describe('deployment App enrollment through ordinary registration', () => {
             const claimed = await app.inject({ method: 'POST', url: '/v1/auth/request/claim', payload: { publicKey: pairingPublicKey, claimSecret } });
             expect(claimed.statusCode, claimed.body).toBe(200);
             const terminalBearer = claimed.json().token as string;
-            const pairingRequest = await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: privacyKit.encodeHex(pairing.publicKey) } });
+            const pairingRequest = await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: privacyKit.encodeHex(Uint8Array.from(pairing.publicKey)) } });
             const preMarkerBearer = await auth.createToken(requester.id, { session: pairingRequest.id },
                 { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             await app.listen({ port: 0, host: '127.0.0.1' });
@@ -251,7 +251,7 @@ describe('deployment App enrollment through ordinary registration', () => {
             const otherChildId = randomUUID();
             expect((await register(requester.id, terminalBearer, otherChildId, randomUUID())).statusCode).toBe(409);
             expect(await db.machine.findUnique({ where: { id: otherChildId } })).toBeNull();
-            await db.terminalAuthRequest.deleteMany({ where: { publicKey: privacyKit.encodeHex(pairing.publicKey) } });
+            await db.terminalAuthRequest.deleteMany({ where: { publicKey: privacyKit.encodeHex(Uint8Array.from(pairing.publicKey)) } });
             await db.deployment.update({ where: { id: receipt.id }, data: { state: 'succeeded' } });
             expect((await register(requester.id, terminalBearer)).statusCode).toBe(200);
             // Existing Home volumes predate the durable selector. Retention must not

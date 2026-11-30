@@ -7,7 +7,7 @@ import {
     signMachineInstallationProof,
 } from '@happier-dev/protocol';
 import { REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
-import { PROJECT_READINESS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
+import { PROJECT_READINESS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
 import {
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
     DEPLOYMENT_PREPARE_ACTION_ID_V1,
@@ -54,7 +54,7 @@ async function withQueryCounter<T>(run: (tx: Tx, helpers: {
     reset: () => void;
     countReads: (model: string) => number;
     countRaw: () => number;
-}) => Promise<T>): Promise<T> {
+}) => Promise<T>) {
     const requests: PrismaReq[] = [];
     const stop = observePrismaRequests(db, { before: request => { requests.push(request as PrismaReq); } });
     const reset = () => { requests.length = 0; };
@@ -163,14 +163,14 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
             reset();
             const readinessEnvs = envs.filter(e => e.projectSourceId === s1.source.id);
             const readinessRes = await readDeploymentReadAuthorizationInTx(tx, {
-                actionId: PROJECT_READINESS_READ_ACTION_ID_V1,
+                actionId: PROJECT_READINESS_ACTION_IDS_V1[0],
                 accountId: owner.id,
                 serverIdentityId: serverId,
                 machineId: machine.id,
                 installationId: machine.installationId!,
                 target: { kind: 'machine', machineId: machine.id },
             } as any, {
-                actionId: PROJECT_READINESS_READ_ACTION_ID_V1,
+                actionId: PROJECT_READINESS_ACTION_IDS_V1[0],
                 projectId: s1.source.id,
                 machineId: machine.id,
                 environments: readinessEnvs.map(e => ({ environmentId: e.id, expectedRevision: e.revision })),
@@ -398,7 +398,7 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
             expect(countRaw()).toBeLessThanOrEqual(1);
 
             reset();
-            const purge = await purgeRetiredAccountDeploymentGraphInTx(tx, { accountId: owner.id, now: new Date() });
+            const purge = await purgeRetiredAccountDeploymentGraphInTx(tx, { accountId: owner.id });
             expect(purge).toMatchObject({ status: 'ok' });
             // Only 1 top-level Deployment findFirst (zero per-link Deployment findFirst queries for 4 links; was 5)
             expect(requests.filter(r => r.model === 'Deployment' && r.action === 'findFirst')).toHaveLength(1);
@@ -607,13 +607,20 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
                 environmentId: dstEnv.id,
                 targetLinkId: dstLink.id,
                 expectedRevision: dstEnv.revision,
+                expectedTargetLinkRevision: dstLink.revision,
                 requestKey: randomUUID(),
                 actionOperationId: randomUUID(),
                 sourceEnvironmentId: srcEnv.id,
                 sourceDeploymentId: srcReceipt.id,
+                artifact: 'image',
                 contentArtifactId: receiptArt1.id,
                 contentHeaderVersion: 1,
                 contentBodyVersion: 1,
+                destinationContent: {
+                    contentArtifactId: receiptArt1.id,
+                    contentHeaderVersion: 1,
+                    contentBodyVersion: 1,
+                },
             });
             expect(promoteRes).toBeDefined();
             expect(countReads('ProjectSource')).toBeLessThanOrEqual(1);

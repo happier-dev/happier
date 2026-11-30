@@ -55,7 +55,7 @@ async function fixture(teamOwned = false) {
     const keys = nacl.sign.keyPair();
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
         ...publishedMachine, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
-    if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId: machine.id } });
+    if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: machine.id } });
     const content = async (kind: string) => {
         const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Disposition' })),

@@ -443,7 +443,7 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
 
 /** One relational lookup retains captured placements without reevaluating requester, Team or Source permission. */
 async function readAcceptedDeploymentChildInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
-    routing: Exclude<DeploymentChildRoutingV1, { kind: 'prepare' | 'review' | 'domain' | 'domainDiscover' | 'domainReview' | 'domainDns' | 'dataRole' | 'snapshot' }>,
+    routing: Exclude<DeploymentChildRoutingV1, { kind: 'prepare' | 'review' | 'domain' | 'domainTemporary' | 'domainDiscover' | 'domainReview' | 'domainDns' | 'dataRole' | 'snapshot' }>,
 ): ReturnType<typeof readAcceptedDeploymentReceiptInTx> {
     const member: Prisma.DeploymentTargetLinkWhereInput = { machines: { some: {
         machineId: routing.machineId, installationId: routing.installationId,

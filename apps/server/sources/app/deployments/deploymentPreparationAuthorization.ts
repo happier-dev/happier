@@ -142,7 +142,8 @@ async function readTelemetryPublicCollectorDomainInTx(tx: Tx, admission: Deploym
     if (!reviewed || !admission.collector) return null;
     const machine = await tx.machine.findUnique({ where: { id: admission.collector.machineId },
         select: { id: true, deploymentAppDeploymentId: true, revokedAt: true, replacedByMachineId: true } });
-    const app = machine ? (await readDeploymentAppEnrollmentsForMachinesInTx(tx, { machines: [machine] })).get(machine.id) : undefined;
+    if (!machine) return null;
+    const app = (await readDeploymentAppEnrollmentsForMachinesInTx(tx, { machines: [machine] })).get(machine.id);
     if (!app || app.environmentId !== reviewed.environmentId || app.targetLinkId !== reviewed.targetLinkId) return null;
     const domain = await tx.deploymentDomain.findFirst({ where: { id: reviewed.domainId, environmentId: app.environmentId,
         targetLinkId: app.targetLinkId, deletedAt: null }, select: { capturedPlacements: true } });
@@ -151,7 +152,8 @@ async function readTelemetryPublicCollectorDomainInTx(tx: Tx, admission: Deploym
         && listener === 'privateOrigin' && placement.domainId === reviewed.domainId && placement.environmentId === app.environmentId
         && placement.targetLinkId === app.targetLinkId && placement.machineId === app.controller.machineId
         && placement.installationId === app.controller.installationId
-        && telemetryCollector?.machineId === machine?.id && telemetryCollector.deploymentId === app.deploymentId) : undefined;
+        && telemetryCollector !== undefined
+        && telemetryCollector.machineId === machine.id && telemetryCollector.deploymentId === app.deploymentId) : undefined;
     return origin ? { environmentId: app.environmentId, domainId: reviewed.domainId,
         contentArtifactId: origin.content.contentArtifactId } : null;
 }
