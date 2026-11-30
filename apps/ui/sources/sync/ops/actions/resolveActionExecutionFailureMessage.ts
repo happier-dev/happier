@@ -89,6 +89,7 @@ export function describeMachineNativeFailureCode(code: unknown, details?: unknow
         ?? (wrapped?.kind === 'machineSetup' ? wrapped.failure : undefined));
     if (elevation.success && elevation.data.remedy) return elevation.data.remedy;
     switch (code) {
+        case 'invalid_machine_recipe_inputs': return t('machinePresets.setup.recipeInputsInvalid');
         case 'machine_setup_conflict': return t('machinePresets.setup.sourceConflict');
         case 'native_protocol_invalid': return t('errors.machineNativeProtocolInvalid');
         case 'native_check_unavailable': return t('errors.machineNativeCheckUnavailable');

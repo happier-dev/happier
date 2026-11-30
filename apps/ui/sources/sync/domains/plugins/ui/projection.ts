@@ -998,6 +998,8 @@ export function normalizePluginInstalledUiDeclarations(
     skills?: readonly PluginUiSkillProjection[],
     storeKinds?: readonly PluginUiStoreKindProjection[],
     subjectKinds?: readonly PluginUiSubjectKindProjection[],
+    machineRecipes?: readonly PluginUiMachineRecipeProjection[],
+    machineSetupPresets?: readonly PluginUiMachineSetupPresetProjection[],
 ): PluginUiProjectionModel {
     return normalizePluginUiProjection({
         v: 2, generation: null,
@@ -1011,6 +1013,10 @@ export function normalizePluginInstalledUiDeclarations(
             family: 'storeKinds' as const, entriesById: Object.fromEntries(storeKinds.map(entry => [entry.id, entry])),
         } } : {}), ...(subjectKinds ? { subjectKinds: {
             family: 'subjectKinds' as const, entriesById: Object.fromEntries(subjectKinds.map(entry => [entry.id, entry])),
+        } } : {}), ...(machineRecipes ? { machineRecipes: {
+            family: 'machineRecipes' as const, entriesById: Object.fromEntries(machineRecipes.map(entry => [entry.id, entry])),
+        } } : {}), ...(machineSetupPresets ? { machineSetupPresets: {
+            family: 'machineSetupPresets' as const, entriesById: Object.fromEntries(machineSetupPresets.map(entry => [entry.id, entry])),
         } } : {}) }, diagnostics: [],
     }, platform);
 }

@@ -51,3 +51,29 @@ it('reviews recipe inputs beside an Agent without treating the Agent as a recipe
     const setup = { items: [{ kind: 'agent' as const, agentId: 'acme.coding/reviewer' }, selected] };
     expect(readMachineSetupRecipeInputState(setup, projection)).toMatchObject({ valid: true, rows: [{ index: 1 }] });
 });
+
+it('requires inputs for bundled secure-web-host recipes including nested object and list fields', () => {
+    const sshRef = { pluginId: 'happier.machine.recipes', recipeId: 'ssh-hardening', revision: '1' } as const;
+    const sshRecipe = { id: `${sshRef.pluginId}/${sshRef.recipeId}`, pluginId: sshRef.pluginId, pluginVersion: '1',
+        definition: MachineRecipeV1Schema.parse({
+            id: sshRef.recipeId, revision: sshRef.revision, title: 'SSH hardening',
+            inputSchema: { type: 'object', properties: {
+                administrator: { type: 'object', properties: {
+                    username: { type: 'string', minLength: 1 }, host: { type: 'string', minLength: 1 }, address: { type: 'string', minLength: 1 },
+                }, required: ['username', 'host', 'address'], additionalProperties: false },
+                currentPort: { type: 'integer', minimum: 1, maximum: 65535 },
+                sshServiceUnit: { type: 'string', enum: ['ssh.service', 'sshd.service'] },
+            }, required: ['administrator', 'currentPort', 'sshServiceUnit'], additionalProperties: false },
+            steps: [],
+        }) };
+    const sshProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: { [sshRecipe.id]: sshRecipe } };
+    const emptyState = readMachineSetupRecipeInputState({ items: [{ kind: 'setupRecipe', selection: { ref: sshRef, inputs: {} } }] }, sshProjection);
+    expect(emptyState.valid).toBe(false);
+    expect(emptyState.rows[0]?.fields.map(field => field.path)).toEqual([
+        'administrator', 'currentPort', 'sshServiceUnit',
+    ]);
+    const filledState = readMachineSetupRecipeInputState({ items: [{ kind: 'setupRecipe', selection: { ref: sshRef, inputs: {
+        administrator: { username: 'admin', host: 'server', address: '203.0.113.10' }, currentPort: 22, sshServiceUnit: 'ssh.service',
+    } } }] }, sshProjection);
+    expect(filledState.valid).toBe(true);
+});

@@ -44,6 +44,9 @@ installApprovalCommonModuleMocks({
   router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     router: route, navigation: route, params: () => route.params,
   }).module,
+  modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    renderCustomModals: true,
+  }).module,
 });
 vi.mock('@legendapp/list/react-native', async () => {
   const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
@@ -60,18 +63,24 @@ const { ManagedMachineDetailScreen } = await import('./ManagedMachineDetail');
 const { MachinePageScreen } = await import('@/components/machines/page/MachinePageScreen');
 const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { ModalProvider } = await import('@/modal');
 
 const pluginId = 'happier.machine.recipes';
 const presetId = 'secure-web-host-v1';
+const journalRef = { pluginId, recipeId: 'bounded-journal', revision: '1' } as const;
 const manifest = PluginPortableReleaseManifestV1Schema.parse({
   schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Machine Recipes',
   runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/index.js' },
   hostAccess: { required: [], optional: [] },
   contributes: {
-    machineRecipes: [{ id: 'firewall', revision: '1', title: 'Firewall',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false }, steps: [] }],
+    machineRecipes: [{ id: 'bounded-journal', revision: '1', title: 'Bounded journal',
+      inputSchema: { type: 'object', properties: { maximumUse: { type: 'string', minLength: 1 } },
+        required: ['maximumUse'], additionalProperties: false },
+      inputHints: { fields: [{ path: 'maximumUse', title: 'Maximum disk use', widget: 'text', required: true }] },
+      steps: [] }],
     machineSetupPresets: [{ id: presetId, revision: '1', title: 'Secure web host',
-      description: 'Configure the server firewall', setup: { items: [] } }],
+      description: 'Configure the server firewall',
+      setup: { items: [{ kind: 'setupRecipe', selection: { ref: journalRef, inputs: {} } }] } }],
   },
 });
 const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
@@ -246,11 +255,27 @@ it.each(['eligible', 'already applied', 'non-Linux', 'Use access'] as const)('on
   expect(new URL(creationHref, 'https://arrival.test').searchParams.get('arrival')).toBe('1');
   await createScreen.unmount();
   const direct = { kind: 'direct', setup: {} } as const;
-  const attached = { kind: 'bundledPreset', ref: { pluginId, localId: presetId, revision: '1' }, setup: { items: [] } } as const;
+  const attached = { kind: 'bundledPreset', ref: { pluginId, localId: presetId, revision: '1' },
+    setup: { items: [{ kind: 'setupRecipe', selection: { ref: journalRef, inputs: {} } }] } } as const;
+  const effectsInputs: unknown[] = [];
   const { machine: installed } = await answerExternalActionAccountForHome(harness, serverId, {
     actionId: 'machines.setup.plan', machineId, installationId: 'enrolled-installation', tokenEpoch: 0, requesterInvocation: 'none',
-    execute: () => ({ desiredRevision: 0, sources: arrival === 'already applied' ? [direct, attached] : [direct],
-      exclusions: [], support: [], recipePlans: [] }),
+    execute: input => {
+      const parsed = input as { mode?: string; sources?: Array<{ kind?: string; setup?: { items?: Array<{ selection?: { inputs?: unknown } }> } }> };
+      if (parsed.mode === 'effects') {
+        const bundled = parsed.sources?.find(source => source.kind === 'bundledPreset');
+        const recipeInput = bundled?.setup?.items?.[0]?.selection?.inputs;
+        effectsInputs.push(recipeInput);
+        if (!recipeInput || typeof recipeInput !== 'object' || !('maximumUse' in recipeInput)) {
+          return { ok: false, errorCode: 'invalid_machine_recipe_inputs', error: 'invalid_machine_recipe_inputs' };
+        }
+        return { desiredRevision: 0, sources: parsed.sources ?? [direct], exclusions: [], support: [], recipePlans: [],
+          review: { target: { homeId, machineId }, administratorRequired: false, downtime: 'none',
+            presetUpdateEffects: { toolchain: false, scripts: [] } } };
+      }
+      return { desiredRevision: 0, sources: arrival === 'already applied' ? [direct, attached] : [direct],
+        exclusions: [], support: [], recipePlans: [] };
+    },
   });
   const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId, machine: {
     activeAt: Date.now(), metadata: createMachineMetadataFixture({ platform: arrival === 'non-Linux' ? 'darwin' : 'linux' }),
@@ -299,7 +324,9 @@ it.each(['eligible', 'already applied', 'non-Linux', 'Use access'] as const)('on
   }
   const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
     <AppShellPluginUiProjectionProvider>
-      <MachinesDoorProvider door="rail"><ManagedArrival /></MachinesDoorProvider>
+      <ModalProvider>
+        <MachinesDoorProvider door="rail"><ManagedArrival /></MachinesDoorProvider>
+      </ModalProvider>
     </AppShellPluginUiProjectionProvider>
   </InjectedAuthProvider>);
   await waitForHomeGovernance(() => expect(screen.findByTestId('managed-machine.detail')).not.toBeNull());
@@ -313,6 +340,22 @@ it.each(['eligible', 'already applied', 'non-Linux', 'Use access'] as const)('on
   if (arrival === 'eligible') {
     await waitForHomeGovernance(() => expect({ shown: offer() !== null, checks: planRequests().length }).toEqual({ shown: true, checks: 1 }));
     expect(loadDeclaration).toHaveBeenCalledOnce();
+    // Clicking Review on a fresh arrival (before any daemon contribution registry) must collect required recipe inputs
+    // from the admitted Account declaration instead of sending empty inputs to machines.setup.plan.
+    await screen.pressByTestIdAsync('machine-page.arrival-hardening.review');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-inputs.confirm')).not.toBeNull());
+    expect(screen.findByTestId('machine-setup-inputs.confirm')?.props.disabled).toBe(true);
+    expect(effectsInputs).toEqual([]);
+    const field = screen.tree.findAll(node => node.props?.testID === 'machine-setup-inputs.0.maximumUse'
+      && typeof node.props.onChangeText === 'function')[0];
+    expect(field).toBeDefined();
+    await act(async () => { field!.props.onChangeText('2G'); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-inputs.confirm')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('machine-setup-inputs.confirm');
+    await waitForHomeGovernance(() => expect(effectsInputs).toEqual([{ maximumUse: '2G' }]));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-review-cancel')).not.toBeNull());
+    await screen.pressByTestIdAsync('machine-setup-review-cancel');
+    await waitForHomeGovernance(() => expect(offer()).not.toBeNull());
     await screen.pressByTestIdAsync('machine-page.arrival-hardening.skip');
     expect(offer()).toBeNull();
   } else if (arrival === 'already applied') {

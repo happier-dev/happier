@@ -1100,6 +1100,14 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
             const storeKinds = declaration ? (declaration.contributes?.storeKinds ?? []).map(definition =>
                 projectPluginStoreKindDeclarationV1({ pluginId: materialization.pluginId,
                     pluginVersion: declaration.version, definition })) : [];
+            const machineRecipes = declaration ? (declaration.contributes?.machineRecipes ?? []).map(definition => Object.freeze({
+                id: buildQualifiedPluginContributionKey({ pluginId: materialization.pluginId, localId: definition.id }),
+                pluginId: materialization.pluginId, pluginVersion: declaration.version, definition,
+            })) : [];
+            const machineSetupPresets = declaration ? (declaration.contributes?.machineSetupPresets ?? []).map(definition => Object.freeze({
+                id: buildQualifiedPluginContributionKey({ pluginId: materialization.pluginId, localId: definition.id }),
+                pluginId: materialization.pluginId, pluginVersion: declaration.version, definition,
+            })) : [];
             uiModel = normalizePluginInstalledUiDeclarations(declaredUiEntries ?? {}, undefined, {
                 id: materialization.pluginId,
                 displayName: declaration ? resolvePluginLocalizedStringV2Text(declaration.displayName) : materialization.pluginId,
@@ -1110,7 +1118,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
                 ...(declaration ? { declaredExecution: readManifestDeclaredExecution(declaration) } : {}),
                 ...projectInstalledActionPresentations(contributorDeclaration
                     ? contributorDeclaration.contributes.actions : readBundledActionPresentations(bundle)),
-            }, registrySources, skills, storeKinds, subjectKinds);
+            }, registrySources, skills, storeKinds, subjectKinds, machineRecipes, machineSetupPresets);
             // A new declaration (a full manifest replacing its summary) often
             // carries the same UI facts; keep the incumbent model whole then.
             uiModel = retainIfEqual(incumbent?.uiModel, preparePluginUiProjectionOrigins(uiModel));
@@ -2164,6 +2172,8 @@ function deriveAccountUiProjection(input: Readonly<{
         Object.freeze({ ...input.scope, custodyId, sourceCustody }),
     ] as const));
     const subjectKinds: Record<string, PluginUiProjectionModel['subjectKindsById'][string]> = {};
+    const machineRecipes: Record<string, PluginUiProjectionModel['machineRecipesById'][string]> = {};
+    const machineSetupPresets: Record<string, PluginUiProjectionModel['machineSetupPresetsById'][string]> = {};
     const actions: Record<string, PluginUiActionProjection> = {};
     const resources: Record<string, PluginUiProjectionModel['resourcesById'][string]> = {};
     const workItems: Record<string, PluginUiProjectionModel['workItemsById'][string]> = {};
@@ -2183,6 +2193,14 @@ function deriveAccountUiProjection(input: Readonly<{
         for (const definition of manifest.contributes.subjectKinds) {
             const entry = projectPluginSubjectKindDeclarationV1({ pluginId: manifest.id, pluginVersion: manifest.version, definition });
             subjectKinds[entry.id] = Object.freeze({ ...entry, occurrenceId: custodyId });
+        }
+        for (const definition of manifest.contributes.machineRecipes ?? []) {
+            const id = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id });
+            machineRecipes[id] = Object.freeze({ id, pluginId: manifest.id, pluginVersion: manifest.version, definition });
+        }
+        for (const definition of manifest.contributes.machineSetupPresets ?? []) {
+            const id = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id });
+            machineSetupPresets[id] = Object.freeze({ id, pluginId: manifest.id, pluginVersion: manifest.version, definition });
         }
         const graphs = accountActionArtifactGraphs(selected, candidates);
         const projectAccountArtifact = (contributionId: string, executable: Readonly<{ artifactId: string; exportName: string }>) => {
@@ -2288,9 +2306,12 @@ function deriveAccountUiProjection(input: Readonly<{
     // renderers. Keep its package rows when an update removes the last view.
     const model = bundles.length > 0 || Object.keys(entries).length > 0 || Object.keys(actions).length > 0 || Object.keys(resources).length > 0
         || Object.keys(connectedAccountDescriptors).length > 0 || Object.keys(workItems).length > 0
-        || Object.keys(dragSources).length > 0 || Object.keys(dropTargets).length > 0 ? Object.freeze({ ...projection,
+        || Object.keys(dragSources).length > 0 || Object.keys(dropTargets).length > 0
+        || Object.keys(machineRecipes).length > 0 || Object.keys(machineSetupPresets).length > 0 ? Object.freeze({ ...projection,
         actionsById: Object.freeze(actions),
         subjectKindsById: Object.freeze(subjectKinds),
+        machineRecipesById: Object.freeze(machineRecipes),
+        machineSetupPresetsById: Object.freeze(machineSetupPresets),
         workItemsById: Object.freeze(workItems),
         dragSourcesById: Object.freeze(dragSources),
         dropTargetsById: Object.freeze(dropTargets),
@@ -2322,6 +2343,8 @@ function deriveAccountUiProjection(input: Readonly<{
             || selected.manifest.contributes.actions?.some(action => action.execution.target !== 'daemon')
             || selected.manifest.contributes.workItems?.length || selected.manifest.contributes.dragSources?.length
             || selected.manifest.contributes.dropTargets?.length
+            || (selected.manifest.contributes.machineRecipes?.length ?? 0) > 0
+            || (selected.manifest.contributes.machineSetupPresets?.length ?? 0) > 0
             || (selected.manifest.contributes.connectedAccountDescriptors?.length ?? 0) > 0
             || selected.manifest.contributes.resources?.some(resource => resource.source !== 'dynamic' || resource.execution?.target === 'account'))
             .map(selected => {

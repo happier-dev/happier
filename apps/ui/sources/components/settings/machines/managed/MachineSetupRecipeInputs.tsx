@@ -11,6 +11,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
 import { MachineSetupReviewFooter } from './MachineSetupPlanReview';
@@ -46,7 +47,8 @@ type ReviewParams = Readonly<{ setup: MachineSetupV1; context: ActionExecutorCon
 export async function reviewMachineSetupRecipeInputs(params: ReviewParams): Promise<MachineSetupV1 | null> {
     if (!params.isCurrent() || params.context.signal?.aborted) return null;
     const { serverId, expectedAccountId } = params.context;
-    const scope = typeof serverId === 'string' && typeof expectedAccountId === 'string' ? { serverId, accountId: expectedAccountId } : null;
+    const scope = typeof serverId === 'string' && typeof expectedAccountId === 'string'
+        ? { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: expectedAccountId } : null;
     const projection = readCurrentAppShellPluginUiProjection(scope ? { scope, declarationsOnly: true } : undefined);
     if (readMachineSetupRecipeInputState(params.setup, projection).valid) return params.setup;
     return new Promise(resolve => {
