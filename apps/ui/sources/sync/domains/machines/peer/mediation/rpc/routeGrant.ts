@@ -17,6 +17,11 @@ export function hasWarmMachineRpcDirectRouteGrant(key: string): boolean {
     return cached !== undefined && cached.expiresAt !== null && cached.expiresAt > Date.now();
 }
 
+/** Evicts one cached direct-route grant when a warm read-only call hits a dead/restarted daemon. */
+export function invalidateMachineRpcDirectRouteGrant(key: string): void {
+    admissions.delete(key);
+}
+
 /** Keep socket invalidation independent of the requester/authentication import graph. */
 export function resolveMachineRpcDirectRouteGrant(input: Readonly<{
     key: string;

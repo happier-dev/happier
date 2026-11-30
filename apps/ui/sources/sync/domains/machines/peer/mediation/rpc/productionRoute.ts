@@ -36,7 +36,11 @@ import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDri
 import { readPeerEndpointForServerScope } from '../readPeerEndpointForServerScope';
 import { MachineRpcDirectIdentityError, resolveDirectRpcUrl, type MachineRpcDirectRouteResolution } from './client';
 import { resolveMachineRpcDirectRoutePreflight } from './directRoutePreflight';
-import { hasWarmMachineRpcDirectRouteGrant, resolveMachineRpcDirectRouteGrant } from './routeGrant';
+import {
+    hasWarmMachineRpcDirectRouteGrant,
+    invalidateMachineRpcDirectRouteGrant,
+    resolveMachineRpcDirectRouteGrant,
+} from './routeGrant';
 
 type TargetServer = Readonly<{
     serverId: string;
@@ -466,6 +470,13 @@ export async function resolveProductionMachineRpcDirectRoute(input: Readonly<{
                 },
                 grant,
                 proof,
+                ...(skipWarmReadOnlyProbe ? {
+                    skippedWarmReadOnlyProbe: true,
+                    onWarmDirectFailure: () => {
+                        invalidateMachineRpcDirectRouteGrant(admissionKey);
+                        recordMachineRequestFailed(routeScope);
+                    },
+                } : {}),
                 ...(readLifetime?.isCurrent() && readLifetime.scope.accountId === accountId
                     && areServerProfileIdentifiersEquivalent(readLifetime.scope.serverId, server.serverId)
                     ? { readBinding: {

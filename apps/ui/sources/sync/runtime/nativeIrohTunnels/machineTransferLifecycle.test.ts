@@ -121,6 +121,39 @@ describe('machine Iroh lifecycle availability and application endpoint ownership
         expect(invoke.mock.calls.filter(([cmd]) => cmd === 'iroh_get_availability')).toHaveLength(2);
     });
 
+    it('does not cache transient desktop availability probe errors and discards stale in-flight probes after invalidation', async () => {
+        let shouldThrow = true;
+        let resolveStaleProbe!: (value: { available: boolean }) => void;
+        let probeCalls = 0;
+        const invoke = vi.fn(async (command: string) => {
+            expect(command).toBe('iroh_get_availability');
+            probeCalls += 1;
+            if (probeCalls === 1 && shouldThrow) throw new Error('transient IPC error');
+            if (probeCalls === 2) return { available: true };
+            if (probeCalls === 3) return await new Promise<{ available: boolean }>(resolve => { resolveStaleProbe = resolve; });
+            return { available: false };
+        });
+        (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke };
+        (globalThis as Record<string, unknown>).navigator = { userAgent: 'Tauri/2.0' };
+
+        // Transient error returns false without poisoning the cache.
+        await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(false);
+        shouldThrow = false;
+        await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(true);
+        expect(probeCalls).toBe(2);
+
+        // Invalidate and start an in-flight probe, then invalidate again before it settles.
+        invalidateIrohMachineTransferLifecycleAvailability();
+        const staleProbe = probeIrohMachineTransferLifecycleAvailability();
+        invalidateIrohMachineTransferLifecycleAvailability();
+        resolveStaleProbe({ available: true });
+        await staleProbe;
+        // Stale in-flight probe must not repopulate the cache.
+        expect(isIrohMachineTransferLifecycleAvailable()).toBe(false);
+        await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(false);
+        expect(probeCalls).toBe(4);
+    });
+
     it('reuses an already-resolved mobile applicationEndpoint in startIrohMachineTransferTunnel (1 createEndpoint call)', async () => {
         const native = {
             getAvailability: () => ({ available: true }),

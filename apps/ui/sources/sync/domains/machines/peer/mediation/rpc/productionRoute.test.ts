@@ -328,6 +328,73 @@ describe('production peer mediation machine RPC route adapter', () => {
         }
     });
 
+    it('evicts warm read-only grant and falls back to Home when local daemon dies after skipping OPTIONS', async () => {
+        const now = Date.now();
+        const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+        storageSnapshot.state = { machines: { machine_1: { id: 'machine_1', daemonState: { peerMediation: { loopback: {
+            endpoint: { v: 1, routeKind: 'loopback_direct', url: 'http://127.0.0.1:46011',
+                endpointFingerprint: 'endpoint_1', expiresAt: now + 600_000 },
+        } } } } }, machineListByServerId: {} };
+
+        let daemonAlive = true;
+        let mintCount = 0;
+        const fetchSpy = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+            if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
+            if (String(url).endsWith('/route-grants')) {
+                mintCount += 1;
+                const body = JSON.parse(String(init?.body)) as { ephemeralPublicKeyBase64Url: string };
+                const grant = createDirectRequest().grant;
+                return responseJson({ ok: true, grant: { ...grant, payload: { ...grant.payload,
+                    grantId: `grant-${mintCount}`, iat: Date.now(), exp: Date.now() + 60_000,
+                    ephemeralPublicKeyBase64Url: body.ephemeralPublicKeyBase64Url } } });
+            }
+            if (!daemonAlive) {
+                throw new TypeError('Failed to fetch');
+            }
+            const request = JSON.parse(String(init?.body)) as PeerMachineRpcDirectRequestV2;
+            return responseJson({ v: 2, ok: true, receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded,
+                requestId: request.requestId, method: request.method, routeKind: 'loopback_direct', result: { from: 'loopback' } });
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const route = await import('./productionRoute');
+        const { machineRpcWithPeerMediationRoute } = await import('./client');
+        const { clearMachineRpcDirectRouteGrants } = await import('./routeGrant');
+        clearMachineRpcDirectRouteGrants();
+        try {
+            const serverFallback = vi.fn(async () => ({ from: 'Home' }));
+            // Call 1 (cold): succeeds over direct loopback and warms the grant.
+            await expect(machineRpcWithPeerMediationRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS, payload: {},
+                resolveDirectRoute: route.resolveProductionMachineRpcDirectRoute,
+                postDirect: route.postProductionMachineRpcDirect, serverFallback,
+            })).resolves.toEqual({ from: 'loopback' });
+            expect(mintCount).toBe(1);
+
+            // Local daemon crashes/restarts; Call 2 (warm read-only) skips OPTIONS, POST throws TypeError.
+            daemonAlive = false;
+            await expect(machineRpcWithPeerMediationRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS, payload: {},
+                resolveDirectRoute: route.resolveProductionMachineRpcDirectRoute,
+                postDirect: route.postProductionMachineRpcDirect, serverFallback,
+            })).resolves.toEqual({ from: 'Home' });
+            expect(serverFallback).toHaveBeenCalledTimes(1);
+
+            // Warm grant was evicted: after reachability clears and daemon comes back, Call 3 must re-mint.
+            clearMachineRequestReachabilityForTest();
+            daemonAlive = true;
+            await expect(machineRpcWithPeerMediationRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS, payload: {},
+                resolveDirectRoute: route.resolveProductionMachineRpcDirectRoute,
+                postDirect: route.postProductionMachineRpcDirect, serverFallback,
+            })).resolves.toEqual({ from: 'loopback' });
+            expect(mintCount).toBe(2);
+        } finally {
+            clearMachineRpcDirectRouteGrants();
+            dateNowSpy.mockRestore();
+        }
+    });
+
     it.each([
         { flows: { machine_rpc: { direct: 'disabled' } }, byMachineId: {} },
         { flows: { machine_rpc: { direct: 'enabled' } }, byMachineId: { machine_1: { flows: { machine_rpc: { direct: 'disabled' } } } } },

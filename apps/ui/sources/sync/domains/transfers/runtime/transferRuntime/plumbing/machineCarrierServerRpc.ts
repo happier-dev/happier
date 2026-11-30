@@ -14,6 +14,8 @@ export function createMachineCarrierServerRpcRequester(input: Readonly<{
     machineId: string;
     serverId: string;
     operationId: string;
+    /** Optional late-bound reader used when a server_rpc carrier was pre-acquired before prepare returned the daemon-minted id. */
+    resolveOperationId?: () => string;
     accountLifetime?: ServerAccountScopeLifetime;
 }>): MachineCarrierHttpRequester {
     return async (resource, init) => {
@@ -24,7 +26,8 @@ export function createMachineCarrierServerRpcRequester(input: Readonly<{
         const method = resolvePreparedTransferRpcPhaseV1(url.pathname, httpMethod, body);
         const importing = url.pathname.includes('/imports/');
         const encodedId = url.pathname.split('/')[importing ? 4 : 3];
-        const expectedId = importing ? encodeURIComponent(input.operationId) : encodeBase64(new TextEncoder().encode(input.operationId), 'base64url');
+        const operationId = input.resolveOperationId ? input.resolveOperationId() : input.operationId;
+        const expectedId = importing ? encodeURIComponent(operationId) : encodeBase64(new TextEncoder().encode(operationId), 'base64url');
         if (!method || !encodedId || encodedId !== expectedId || url.search || url.hash) {
             throw new Error('Prepared transfer phase does not match its capability');
         }

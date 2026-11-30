@@ -345,6 +345,9 @@ async function acquirePreparedDirectTransferRoute(params: Readonly<{
                 if (carrier) await Promise.resolve(carrier.release()).catch(() => undefined);
                 return { ok: false, error: 'Direct export prepare returned no bounded size' };
             }
+            if (carrier?.kind === 'server_rpc') {
+                carrier.bindOperationId?.(params.prepare.transferId);
+            }
             if (carrier?.kind === 'native_http') effectiveOrigin = carrier.localOrigin;
         } else if (params.acquirePreparedCarrier) {
             if (typeof params.prepare.sizeBytes !== 'number' || !Number.isSafeInteger(params.prepare.sizeBytes) || params.prepare.sizeBytes < 0) {
@@ -606,6 +609,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
             : await acquirePreparedDirectTransferRoute({
                 prepare,
                 ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
+                ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
                 preacquiredCarrier: outcome.value,
             });
     } else {
@@ -917,6 +921,7 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
             : await acquirePreparedDirectTransferRoute({
                 prepare,
                 ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
+                ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
                 preacquiredCarrier: preacquiredCarrierOutcome.value,
             }))
         : await acquirePreparedDirectTransferRoute({

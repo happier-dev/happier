@@ -337,4 +337,28 @@ describe('openMachineVitalsStream startup concurrency & credential sharing (W3-4
         expect(outcome2).toEqual({ kind: 'closed', reasonCode: 'viewer_closed' });
         expect(mocks.getCredentialsForServerUrl).toHaveBeenCalledTimes(2);
     });
+
+    it('disconnects the relay socket if source admission rejects during parallel startup (no socket leak)', async () => {
+        const disconnect = vi.fn(async () => undefined);
+        mocks.resolveRelaySocket.mockResolvedValue({
+            socketId: 'viewer-socket-leak-check',
+            sendEnvelope: vi.fn(),
+            onSocketIdChange: () => () => undefined,
+            onEnvelope: () => () => undefined,
+            disconnect,
+        });
+        mocks.getReadyServerFeatures.mockResolvedValue(createFeatures());
+        mocks.requestSourceAdmission.mockRejectedValue(new Error('daemon source admission failed'));
+
+        const outcome = await openMachineVitalsStream({
+            serverId: 'server-a',
+            machineId: 'machine-1',
+            view: 'overview',
+            onDispatched: () => undefined,
+            onUpdate: () => undefined,
+        });
+
+        expect(outcome).toEqual({ kind: 'closed', reasonCode: 'live_stream_relay_start_failed' });
+        expect(disconnect).toHaveBeenCalledTimes(1);
+    });
 });

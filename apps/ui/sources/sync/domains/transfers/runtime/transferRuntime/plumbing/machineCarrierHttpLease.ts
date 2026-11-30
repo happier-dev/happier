@@ -66,6 +66,8 @@ export type MachineCarrierHttpLease = Readonly<
         kind: 'server_rpc';
         request: MachineCarrierHttpRequester;
         release: () => Promise<void>;
+        /** Rebinds capability verification to the daemon-minted transferId/uploadId after overlapped prepare. */
+        bindOperationId?: (operationId: string) => void;
     }
 >;
 
@@ -192,8 +194,15 @@ export async function resolveMachineCarrierRoute(machineId: string, serverId?: s
     const acquireHome: Extract<MachineCarrierRoute, { kind: 'server_rpc' }>['acquire'] = async input => {
         input.signal?.throwIfAborted();
         if (input.accountLifetime && !input.accountLifetime.isCurrent()) throw new Error('action_account_scope_changed');
+        let boundOperationId = input.operationId;
         return { kind: 'server_rpc',
-            request: createMachineCarrierServerRpcRequester({ ...input, machineId, serverId: server.serverId }),
+            request: createMachineCarrierServerRpcRequester({
+                ...input,
+                machineId,
+                serverId: server.serverId,
+                resolveOperationId: () => boundOperationId,
+            }),
+            bindOperationId: (operationId: string) => { boundOperationId = operationId; },
             release: async () => {} };
     };
     if (preselection.kind === 'server_rpc') {

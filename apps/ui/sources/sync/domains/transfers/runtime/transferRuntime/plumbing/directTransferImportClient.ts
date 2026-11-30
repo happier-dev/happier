@@ -569,6 +569,9 @@ export async function prepareDirectImportSession(params: Readonly<{
             });
         }
         preparedCarrier = outcome.value;
+        if (preparedCarrier?.kind === 'server_rpc') {
+            preparedCarrier.bindOperationId?.(uploadId);
+        }
     } else if (params.acquirePreparedCarrier) {
         try {
             preparedCarrier = await params.acquirePreparedCarrier({

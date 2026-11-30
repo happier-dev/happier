@@ -187,6 +187,7 @@ async function readLease(
 
 let desktopAvailability: boolean | null = null;
 let desktopAvailabilityHostKind: ReturnType<typeof desktopHostKind> = null;
+let desktopAvailabilityGeneration = 0;
 let desktopAvailabilityProbe: Promise<boolean> | null = null;
 const desktopAvailabilityListeners = new Set<() => void>();
 
@@ -199,8 +200,10 @@ function publishDesktopAvailability(available: boolean): void {
 
 /** Invalidates the settled desktop availability cache on pushed change, error, or endpoint restart (no TTL). */
 export function invalidateIrohMachineTransferLifecycleAvailability(): void {
+    desktopAvailabilityGeneration += 1;
     desktopAvailability = null;
     desktopAvailabilityHostKind = null;
+    desktopAvailabilityProbe = null;
 }
 
 export function subscribeIrohMachineTransferLifecycleAvailability(listener: () => void): () => void {
@@ -228,22 +231,34 @@ export async function probeIrohMachineTransferLifecycleAvailability(): Promise<b
     if (desktopAvailability !== null && desktopAvailabilityHostKind === hostKind) {
         return desktopAvailability;
     }
-    desktopAvailabilityProbe ??= (async () => {
-        let available = false;
-        try {
-            const value = await invokeDesktopHost<unknown>('iroh_get_availability');
-            available = typeof value === 'object'
-                && value !== null
-                && (value as Record<string, unknown>).available === true;
-        } catch {
-            available = false;
-        }
-        desktopAvailabilityHostKind = hostKind;
-        publishDesktopAvailability(available);
-        return available;
-    })().finally(() => {
-        desktopAvailabilityProbe = null;
-    });
+    if (!desktopAvailabilityProbe) {
+        const generation = desktopAvailabilityGeneration;
+        const probe = (async () => {
+            let available = false;
+            let settled = false;
+            try {
+                const value = await invokeDesktopHost<unknown>('iroh_get_availability');
+                settled = true;
+                available = typeof value === 'object'
+                    && value !== null
+                    && (value as Record<string, unknown>).available === true;
+            } catch {
+                // Transient probe errors must not poison the settled cache.
+                available = false;
+            }
+            if (settled && generation === desktopAvailabilityGeneration) {
+                desktopAvailabilityHostKind = hostKind;
+                publishDesktopAvailability(available);
+            }
+            return available;
+        })();
+        desktopAvailabilityProbe = probe;
+        void probe.finally(() => {
+            if (desktopAvailabilityProbe === probe) {
+                desktopAvailabilityProbe = null;
+            }
+        });
+    }
     return await desktopAvailabilityProbe;
 }
 

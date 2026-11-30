@@ -41,7 +41,7 @@ export async function openMachineVitalsStream(input: MachineVitalsReadInput & Re
     const account = captureServerCredentialAccountScopeLifetime(resolution);
     const openCredentials = readBoundServerCredentials(resolution);
     const sourceId = MACHINE_VITALS_STREAM_SOURCES[input.view];
-    const [transport, serverFeatures, sourceAdmissionResult] = await Promise.all([
+    const [transportOutcome, featuresOutcome, sourceAdmissionOutcome] = await Promise.allSettled([
         resolveServerScopedMachineLiveStreamRelaySocket({
             machineId, serverId: account.scope.serverId, accountLifetime: account, signal,
         }),
@@ -58,18 +58,28 @@ export async function openMachineVitalsStream(input: MachineVitalsReadInput & Re
             signal,
         }),
     ]);
+    if (transportOutcome.status === 'rejected') {
+        return { kind: 'closed', reasonCode: signal?.aborted ? 'viewer_closed' : 'live_stream_relay_start_failed' };
+    }
+    const transport = transportOutcome.value;
     const viewerSocketId = transport.socketId;
     if (signal?.aborted || !account.isCurrent() || !viewerSocketId) {
-        await transport.disconnect();
+        await transport.disconnect().catch(() => undefined);
         return { kind: 'closed', reasonCode: 'viewer_closed' };
     }
+    if (sourceAdmissionOutcome.status === 'rejected') {
+        await transport.disconnect().catch(() => undefined);
+        return { kind: 'closed', reasonCode: 'live_stream_relay_start_failed' };
+    }
+    const sourceAdmissionResult = sourceAdmissionOutcome.value;
     if (!sourceAdmissionResult.ok) {
-        await transport.disconnect();
+        await transport.disconnect().catch(() => undefined);
         return {
             kind: isUnsupportedVitalsStreamReason(sourceAdmissionResult.reasonCode) ? 'unsupported' : 'closed',
             reasonCode: sourceAdmissionResult.reasonCode,
         };
     }
+    const serverFeatures = featuresOutcome.status === 'fulfilled' ? featuresOutcome.value : null;
 
     const streamId = randomUUID();
     const send = (message: MachineLiveStreamRelayEnvelopeV1['message']) => transport.sendEnvelope({
