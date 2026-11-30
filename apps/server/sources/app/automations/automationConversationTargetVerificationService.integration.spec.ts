@@ -10,6 +10,7 @@ import {
 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import {
@@ -478,11 +479,10 @@ describe("Automation conversation target verification database boundary", () => 
             },
         });
 
-        await expect(listAutomationConversationTargetsV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: { limit: 100 },
-        })).resolves.toEqual({
+        const { result, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("Automation", () =>
+            listAutomationConversationTargetsV1({ accountId: ACCOUNT_ID, caller, input: { limit: 100 } }));
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        expect(result).toEqual({
             items: [
                 {
                     automationId: "automation-direct-disabled",

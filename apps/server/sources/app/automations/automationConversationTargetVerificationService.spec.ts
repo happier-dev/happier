@@ -22,7 +22,7 @@ vi.mock("@/app/serverIdentity/serverIdentity", () => ({
     getOrCreateServerIdentityId: vi.fn(async () => "server-1"),
 }));
 vi.mock("@/storage/inTx", () => ({
-    inTx: vi.fn(async (operation: (tx: object) => Promise<unknown>) => await operation({
+    inReadSnapshot: vi.fn(async (operation: (tx: object) => Promise<unknown>) => await operation({
         automation: { findMany: mocks.listAutomations },
     })),
 }));
