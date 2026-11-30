@@ -263,6 +263,16 @@ it('shows the mounted execution refusal when a Machine cannot answer discovery',
   await expect(page.getByText('discovery-read-17')).resolves.toBeDefined();
 });
 
+it('shows the no-Machine reason when mounted discovery cannot reach its target', async () => {
+  const page = await mountSettings(createHarness({ discovery: async () => {
+    throw new PluginError({ code: 'unavailable', retryable: false,
+      diagnostics: [{ code: 'target_unavailable', severity: 'error' }] });
+  } }));
+  await expect(page.getByText('No machine answered this read.')).resolves.toBeDefined();
+  await pressControl(page, 'Details');
+  await expect(page.getByText('target_unavailable retryable=false')).resolves.toBeDefined();
+});
+
 afterEach(async () => {
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });

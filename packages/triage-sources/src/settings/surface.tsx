@@ -482,9 +482,7 @@ export function createTriageSourceSettingsSurface(
               <ErrorState
                 layout="line"
                 title={text('plugins.triage.sourceSettings.unreachable.title', '{source} could not be read', { source: sourceDisplayName })}
-                description={state.message ?? (state.failure === null
-                  ? text('plugins.triage.sourceSettings.unreachable.noMachine', 'No machine answered this read.')
-                  : describeTriageSourceFailure(state.failure, text))}
+                description={state.message ?? describeTriageSourceFailure(state.failure, text)}
                 action={<Button title={text('plugins.triage.sourceSettings.tryAgain', 'Try again')} variant="secondary" size="small" onPress={refresh} />}
               />
               <TriageSourceReadFailureDetails failures={[state.failure]} />

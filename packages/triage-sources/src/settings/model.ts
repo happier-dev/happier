@@ -938,9 +938,12 @@ const ENGLISH_TEXT: PluginTranslate = (_key, fallback = '') => fallback;
  * and nothing failed when they did.
  */
 export function describeTriageSourceFailure(
-  failure: TriageSourceFailureV1,
+  failure: TriageSourceFailureV1 | null,
   text: PluginTranslate = ENGLISH_TEXT,
 ): string {
+  if (failure === null || failure.code === 'target_unavailable') {
+    return text('plugins.triage.sourceSettings.unreachable.noMachine', 'No machine answered this read.');
+  }
   const sentence = text(
     TRIAGE_SOURCE_FAILURE_TRANSLATION_KEYS_V1[failure.class],
     TRIAGE_SOURCE_FAILURE_COPY_V1[failure.class],
