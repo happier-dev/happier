@@ -29,7 +29,7 @@ it('shows the labeled selection verb and current shortcut on keyboard focus with
             root.render(<KeyboardShortcutLabelsContext.Provider value={{ 'commandPalette.open': 'Ctrl+K' }}>
                 <HappierSelectionActionBar visible reducedMotion label="2 selected" accessibilityLabel="Selection"
                     colors={{ foreground: '#111', primary: { background: '#111', foreground: '#fff' } }}
-                    host={{ Text, ActionHint: CoreSelectionBarActionHint, OverflowMenu: CoreSelectionBarOverflowMenu, renderGlyph: () => null }}
+                    host={{ Text: (props) => <Text style={props.style as never}>{props.children}</Text>, ActionHint: CoreSelectionBarActionHint, OverflowMenu: CoreSelectionBarOverflowMenu, renderGlyph: () => null }}
                     actions={[{ id: 'copy', label: 'Copy', renderIcon: () => null, onPress: () => {},
                         shortcutCommandId: 'commandPalette.open', testID: 'copy-selection' }]} />
             </KeyboardShortcutLabelsContext.Provider>);

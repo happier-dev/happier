@@ -61,15 +61,16 @@ it('opens selection customization from overflow and persists one list edit witho
         const screen = await renderScreen(<SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.transcript} visible
             actions={[{ id: 'copy', label: 'Copy', renderIcon: () => null, onPress() {} }]} />);
         const menu = screen.root.findAllByType(DropdownMenu).find(node => node.props.items.some((item: { id: string }) => item.id === 'customize-bar'))!;
-        expect(menu.props.items.at(-1).id).toBe('customize-bar');
+        expect(menu.props.items.at(-1)!.id).toBe('customize-bar');
         await act(async () => { menu.props.onSelect('customize-bar'); });
         const config = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+        const props = config.props!;
         expect(config.component).toBe(NavigationPlacementCustomizer);
         // The sheet is titled as a place, not as the menu command that opened it.
-        expect(config.props.title).toBe('navigationPlacement.customizeBarTitle');
-        expect(config.props.surfaceId).toBe('selectionBar:transcript');
-        expect(config.props.renderPreview).toBeTypeOf('function');
-        const editor = await renderScreen(<NavigationPlacementCustomizer {...config.props} onClose={() => {}} />);
+        expect(props.title).toBe('navigationPlacement.customizeBarTitle');
+        expect(props.surfaceId).toBe('selectionBar:transcript');
+        expect(props.renderPreview).toBeTypeOf('function');
+        const editor = await renderScreen(<NavigationPlacementCustomizer {...props} onClose={() => {}} />);
         expect(editor.findHostByTestId('navigation-placement-customizer.preview')).not.toBeNull();
         let publications = 0;
         const unsubscribe = storage.subscribe((next, previous) => {

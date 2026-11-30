@@ -128,7 +128,7 @@ describe('MessageView (native inline action targets)', () => {
         const { renderWithSessionTranscriptSource: renderScreen } = await import('@/dev/testkit/sessionTranscriptSource');
         const { TranscriptMessageSelectionProvider, useTranscriptSelectionActions } = await import('./messageSelection/TranscriptMessageSelectionContext');
         const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
-        let selectMessages = () => { throw new Error('Selection provider has not mounted'); };
+        let selectMessages: () => void = () => { throw new Error('Selection provider has not mounted'); };
         function SelectionProbe() {
             const actions = useTranscriptSelectionActions();
             selectMessages = () => actions.selectAll(['u1', 'a1']);

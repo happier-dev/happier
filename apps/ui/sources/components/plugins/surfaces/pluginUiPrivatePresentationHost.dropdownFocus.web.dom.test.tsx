@@ -785,11 +785,11 @@ it('renders plugin list overflow with the same app glyphs and shortcut labels as
     const root = createRoot(container);
     try {
         await act(async () => { root.render(
-            <KeyboardShortcutLabelsContext.Provider value={{ 'transcript.copy': 'Ctrl+C' }}>
+            <KeyboardShortcutLabelsContext.Provider value={{ 'transcript.selection.copy': 'Ctrl+C' }}>
                 <PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
                     <PluginUiPresentationHostProviderInternal host={host}>
                         <ListMultiSelectionProvider store={store}>
-                            <List.SelectionActionBar actions={[{ id: 'copy', label: 'Copy', glyph: 'copy', placement: 'menu', shortcutCommandId: 'transcript.copy' }]} onAction={() => {}} />
+                            <List.SelectionActionBar actions={[{ id: 'copy', label: 'Copy', glyph: 'copy', placement: 'menu', shortcutCommandId: 'transcript.selection.copy' }]} onAction={() => {}} />
                         </ListMultiSelectionProvider>
                     </PluginUiPresentationHostProviderInternal>
                 </PluginUiProvider>
