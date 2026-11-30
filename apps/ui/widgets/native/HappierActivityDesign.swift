@@ -42,9 +42,11 @@ enum ActivityInk {
   ]
 }
 
-/// The colours a surface draws text and glyphs with. On the ink plane they are ActivityInk; where the
-/// system tints or makes the surface vibrant (accented, clear and Lock Screen widgets) hue is dropped,
-/// so meaning rests on the dot and the words, never on amber or rose alone.
+/// The colours a surface draws text and glyphs with. The island, the banner, StandBy, the Watch and CarPlay
+/// stay on the ink plane (`ink`). Home Screen widgets follow the system appearance (`system`: light in light mode,
+/// with amber and rose deepened to 4.5:1 on white). Where the system tints or makes the surface vibrant (accented,
+/// clear and Lock Screen widgets) hue is dropped (`monochrome`), so meaning rests on the dot and the form, never on
+/// amber or rose alone.
 struct ActivityPalette {
   let primary: Color
   let secondary: Color
@@ -52,6 +54,12 @@ struct ActivityPalette {
   let attention: Color
   let dangerText: Color
   let dangerMark: Color
+  /// The surface the marks stand on: the dot's cut-out ring takes it, so the dot reads as cut from the plane.
+  let plane: Color
+  /// The one filled button and the words on it.
+  let primaryFill: AnyShapeStyle
+  let onPrimary: Color
+  let secondaryFill: Color
 
   static let ink = ActivityPalette(
     primary: ActivityInk.primary,
@@ -59,7 +67,26 @@ struct ActivityPalette {
     tertiary: ActivityInk.tertiary,
     attention: ActivityInk.attention,
     dangerText: ActivityInk.dangerText,
-    dangerMark: ActivityInk.dangerMark
+    dangerMark: ActivityInk.dangerMark,
+    plane: ActivityInk.planeSolid,
+    primaryFill: AnyShapeStyle(ActivityInk.primaryFill),
+    onPrimary: ActivityInk.onPrimary,
+    secondaryFill: ActivityInk.secondaryFill
+  )
+
+  /// Home Screen widgets in the system appearance. Dark keeps the ink values; light uses the system label inks and
+  /// the light amber and rose from the Quiet forms decision (JUDGEMENT §5.1).
+  static let system = ActivityPalette(
+    primary: Color(UIColor.label),
+    secondary: Color(UIColor.secondaryLabel),
+    tertiary: Color(UIColor.tertiaryLabel),
+    attention: dynamic(light: 0x8F4E00, dark: 0xE0B65A),
+    dangerText: dynamic(light: 0xC4241F, dark: 0xF58B89),
+    dangerMark: dynamic(light: 0xC4241F, dark: 0xEE6E6C),
+    plane: dynamic(light: 0xFFFFFF, dark: 0x1C1C1E),
+    primaryFill: AnyShapeStyle(Color(UIColor.label)),
+    onPrimary: Color(UIColor.systemBackground),
+    secondaryFill: Color(UIColor.label).opacity(0.08)
   )
 
   static let monochrome = ActivityPalette(
@@ -68,16 +95,23 @@ struct ActivityPalette {
     tertiary: Color.primary.opacity(0.5),
     attention: .primary,
     dangerText: .primary,
-    dangerMark: .primary
+    dangerMark: .primary,
+    plane: .clear,
+    primaryFill: AnyShapeStyle(Color.primary.opacity(0.2)),
+    onPrimary: .primary,
+    secondaryFill: Color.primary.opacity(0.1)
   )
 
-  /// The state word is coloured only when it asks something of the person: amber needs you, rose failed.
-  func stateColor(for phase: ActivityPhase) -> Color {
-    switch phase {
-    case .needsYou: return attention
-    case .failed: return dangerText
-    default: return secondary
+  private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+    func color(_ hex: UInt32) -> UIColor {
+      UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
     }
+    return Color(UIColor { $0.userInterfaceStyle == .dark ? color(dark) : color(light) })
+  }
+
+  /// Words never carry amber (the dot and the wait already say "needs you"); only failure is said in rose.
+  func stateColor(for phase: ActivityPhase) -> Color {
+    phase == .failed ? dangerText : secondary
   }
 
   /// Settled phases say so with one glyph; live phases keep their time instead.
@@ -112,6 +146,34 @@ enum ActivityType {
   static let rowTitle = Font.system(.subheadline, design: .rounded).weight(.semibold)
   /// The hero count in an empty or Lock Screen widget.
   static let heroNumber = Font.system(.title2, design: .rounded).weight(.semibold)
+  /// The whisper line above an ask: the work's name steps down to it once the question leads.
+  static let whisper = Font.system(.footnote).weight(.medium)
+  /// The ask as the title on the Lock Screen banner, one step over the island's title.
+  static let askTitle = Font.system(.body, design: .rounded).weight(.semibold)
+  /// A unit set beside its number, smaller and in tertiary ink ("3/5", "12 m").
+  static let unit = Font.system(.footnote, design: .rounded).weight(.semibold)
+  /// A widget's hero measure (small family) and StandBy's wait.
+  static let heroMeasure = Font.system(size: 30, weight: .semibold, design: .rounded)
+  static let standByMeasure = Font.system(size: 44, weight: .semibold, design: .rounded)
+}
+
+// MARK: - Preview level
+
+/// How much the surface may say, decided by the snapshot owner (`previewCeiling`) and never re-derived from content.
+/// Decisions appear only at include_preview; below it the next step is "Unlock to answer".
+enum ActivityPreviewLevel {
+  case statusOnly, titleOnly, includePreview
+
+  /// `statusOnlyMarker`: the snapshot already says status only (an empty item title, the `liveActivity.state` key),
+  /// for a snapshot written before the ceiling travelled with it.
+  init(ceiling: String?, statusOnlyMarker: Bool) {
+    switch ceiling {
+    case "status_only": self = .statusOnly
+    case "title_only": self = .titleOnly
+    case "include_preview": self = .includePreview
+    default: self = statusOnlyMarker ? .statusOnly : .includePreview
+    }
+  }
 }
 
 // MARK: - Reading text
@@ -145,6 +207,13 @@ struct ActivityReadingText: View {
 
 func liveActivityString(_ key: String) -> String {
   NSLocalizedString(key, tableName: "LiveActivity", comment: "")
+}
+
+/// Joins a line's parts with " · " and starts it with a capital, whichever part leads ("Step 4 of 5").
+func activitySentence(_ parts: [String]) -> String {
+  let line = parts.filter { !$0.isEmpty }.joined(separator: " · ")
+  guard let first = line.first else { return "" }
+  return first.uppercased() + line.dropFirst()
 }
 
 // MARK: - Shared snapshot facts
@@ -194,40 +263,461 @@ enum ActivityItemGlyph: String {
   var name: String { liveActivityString("liveActivity.item.\(rawValue)") }
 }
 
-/// A run's completed share in the compact island's one sign: a small determinate ring, ink on ink.
-struct ActivityProgressRing: View {
-  let completed: Int
-  let total: Int
+// MARK: - Forms: one per kind of work, held at every size (Quiet forms, the form layer from Shape of the work)
 
-  var body: some View {
-    let fraction = total > 0 ? min(max(Double(completed) / Double(total), 0), 1) : 0
-    ZStack {
-      Circle().stroke(ActivityInk.tertiary.opacity(0.6), lineWidth: 2.5)
-      Circle()
-        .trim(from: 0, to: fraction)
-        .stroke(ActivityInk.secondary, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-        .rotationEffect(.degrees(-90))
+/// The Workflow Run's step facts (`item.workflow`). Indices are zero-based in the Run summary's step order.
+struct ActivityWorkflowFacts: Decodable, Hashable {
+  let stepNames: [String?]?
+  let currentStepIndex: Int?
+  let heldStepIndex: Int?
+  let failedStepIndex: Int?
+}
+
+/// The Review's findings (`item.review`); `verdictOwed` means the person's verdict is what it waits on.
+struct ActivityReviewFacts: Decodable, Hashable {
+  let findingsBySeverity: [String: Int]?
+  let blockingCount: Int?
+  let verdictOwed: Bool?
+}
+
+/// The Triage queue (`item.triage`); tail titles appear from title_only up.
+struct ActivityTriageFacts: Decodable, Hashable {
+  let outstandingCount: Int?
+  let blockingCount: Int?
+  let sourceLabel: String?
+  let tailTitles: [String]?
+}
+
+/// A background Execution run hanging from its parent (`item.executionRun`).
+struct ActivityExecutionRunFacts: Decodable, Hashable {
+  struct Child: Decodable, Hashable { let state: String? }
+  let subagentCount: Int?
+  let waiting: Bool?
+  let stalled: Bool?
+  let lastProgressAt: Double?
+  let children: [Child]?
+}
+
+/// Filled = done or running, half = current, hollow = waiting on you, rose = failed, faint = ahead or stalled.
+/// The grammar works without hue, so tinted, clear and StandBy night lose nothing.
+enum ActivityNodeState: Hashable {
+  case done, current, held, failed, ahead
+}
+
+/// A Workflow Run as a rail of named steps.
+struct ActivityRail: Hashable {
+  let states: [ActivityNodeState]
+  let names: [String?]
+  /// The 1-based step the person reads ("step 4 of 5").
+  let position: Int
+
+  var total: Int { states.count }
+
+  init?(facts: ActivityWorkflowFacts?, completed: Int?, total: Int?, phase: ActivityPhase) {
+    let names = facts?.stepNames ?? []
+    let count = names.isEmpty ? (total ?? 0) : names.count
+    guard count > 0 else { return nil }
+    let current = min(max(facts?.currentStepIndex ?? completed ?? 0, 0), count - 1)
+    let held = facts?.heldStepIndex ?? (phase == .needsYou ? current : nil)
+    let failed = facts?.failedStepIndex ?? (phase == .failed ? current : nil)
+    states = (0..<count).map { index in
+      if phase == .finished { return .done }
+      if index == failed { return .failed }
+      if index == held { return .held }
+      if index < current { return .done }
+      return index == current ? .current : .ahead
     }
-    .frame(width: 15, height: 15)
-    .accessibilityLabel(String.localizedStringWithFormat(liveActivityString("liveActivity.progress"), Int64(completed), Int64(total)))
+    self.names = names.isEmpty ? Array(repeating: nil, count: count) : names
+    position = phase == .finished ? count : min(current + 1, count)
+  }
+
+  /// "Step 4 of 5"; the whisper and VoiceOver say it, the ring and rail draw it.
+  var words: String {
+    String.localizedStringWithFormat(liveActivityString("liveActivity.stepOf"), Int64(position), Int64(total))
+  }
+
+  /// The name of the step the person is on (or held at), for the rail's one bright label.
+  var focusName: String? {
+    let index = states.firstIndex { $0 == .held || $0 == .failed || $0 == .current } ?? (position - 1)
+    return names.indices.contains(index) ? names[index] : nil
   }
 }
 
-/// A run's completed share of its known total: a thin determinate bar under its words, ink on ink.
-struct ActivityProgressBar: View {
-  let completed: Int
-  let total: Int
+/// A Review as a seal: an empty outline while your verdict is owed, a count while it only reports, stamped once given.
+struct ActivitySeal: Hashable {
+  let owed: Bool
+  let stamped: Bool
+  let findings: Int
+  let blocking: Int
+  /// One bar per finding (capped), blocking first: the tally's weight.
+  let tally: [ActivityNodeState]
+
+  init(facts: ActivityReviewFacts?, phase: ActivityPhase) {
+    let severities = facts?.findingsBySeverity ?? [:]
+    let blocking = facts?.blockingCount ?? ((severities["critical"] ?? 0) + (severities["error"] ?? 0))
+    let findings = severities.values.reduce(0, +)
+    owed = facts?.verdictOwed ?? (phase == .needsYou)
+    stamped = !owed && phase == .finished
+    self.findings = max(findings, blocking)
+    self.blocking = blocking
+    let notes = severities["warning"] ?? 0
+    let bars = Array(repeating: ActivityNodeState.failed, count: blocking)
+      + Array(repeating: .current, count: notes)
+      + Array(repeating: .ahead, count: max(self.findings - blocking - notes, 0))
+    tally = Array(bars.prefix(8))
+  }
+
+  var symbol: String { stamped ? "checkmark.seal.fill" : "seal" }
+
+  /// "3 findings, 1 blocking"; nil when the Review reported nothing.
+  var words: String? {
+    guard findings > 0 else { return nil }
+    return blocking > 0
+      ? String.localizedStringWithFormat(liveActivityString("liveActivity.findingsBlocking"), Int64(findings), Int64(blocking))
+      : String.localizedStringWithFormat(liveActivityString("liveActivity.findings"), Int64(findings))
+  }
+}
+
+/// A Triage queue: the head in full ink, the tail receding, the depth as a number.
+struct ActivityQueue: Hashable {
+  let outstanding: Int
+  let blocking: Int
+  let tail: [String]
+  let source: String?
+
+  init?(facts: ActivityTriageFacts?) {
+    guard let outstanding = facts?.outstandingCount else { return nil }
+    self.outstanding = outstanding
+    blocking = facts?.blockingCount ?? 0
+    tail = Array((facts?.tailTitles ?? []).prefix(2))
+    source = facts?.sourceLabel
+  }
+
+  /// "4 in your queue, 1 blocking".
+  var words: String {
+    blocking > 0
+      ? String.localizedStringWithFormat(liveActivityString("liveActivity.queueBlocking"), Int64(outstanding), Int64(blocking))
+      : String.localizedStringWithFormat(liveActivityString("liveActivity.queue"), Int64(outstanding))
+  }
+}
+
+/// A background run orbiting its parent: one node per subagent; a stalled run breaks its orbit and stops its clock.
+struct ActivityOrbit: Hashable {
+  let nodes: [ActivityNodeState]
+  let stalled: Bool
+  let waiting: Bool
+  let lastProgressAt: Date?
+
+  init(facts: ActivityExecutionRunFacts?, phase: ActivityPhase) {
+    stalled = facts?.stalled == true
+    waiting = facts?.waiting == true || phase == .needsYou
+    lastProgressAt = facts?.lastProgressAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+    if let children = facts?.children, !children.isEmpty {
+      nodes = children.prefix(6).map { child in
+        switch child.state {
+        case "done": return .done
+        case "waiting": return .held
+        case "stalled": return .ahead
+        default: return .current
+        }
+      }
+    } else {
+      let count = min(max(facts?.subagentCount ?? 1, 1), 6)
+      let marked: ActivityNodeState = waiting ? .held : stalled ? .ahead : .current
+      nodes = Array(repeating: .current, count: count - 1) + [marked]
+    }
+  }
+}
+
+/// The one form a piece of work takes. A Session's form is its clock (the `ActivityMeasure` timer).
+enum ActivityForm: Hashable {
+  case rail(ActivityRail)
+  case seal(ActivitySeal)
+  case queue(ActivityQueue)
+  case orbit(ActivityOrbit)
+
+  /// Resolves an item's form from its facts. A Workflow without step facts falls back to its progress total;
+  /// a Triage item without a count has no form yet and keeps its glyph alone.
+  static func resolve(
+    kind: String?, glyph: ActivityItemGlyph?, phase: ActivityPhase,
+    workflow: ActivityWorkflowFacts?, review: ActivityReviewFacts?, triage: ActivityTriageFacts?,
+    executionRun: ActivityExecutionRunFacts?, progress: WidgetItemProgress?
+  ) -> ActivityForm? {
+    if kind == "execution_run" || executionRun != nil { return .orbit(ActivityOrbit(facts: executionRun, phase: phase)) }
+    switch glyph {
+    case .workflow:
+      return ActivityRail(facts: workflow, completed: progress?.completed, total: progress?.total, phase: phase).map(ActivityForm.rail)
+    case .review: return .seal(ActivitySeal(facts: review, phase: phase))
+    case .triage: return ActivityQueue(facts: triage).map(ActivityForm.queue)
+    case nil: return nil
+    }
+  }
+
+  /// The form's words for a whisper line or VoiceOver ("Step 4 of 5", "3 findings, 1 blocking", "4 in your queue").
+  var words: String? {
+    switch self {
+    case let .rail(rail): return rail.words
+    case let .seal(seal): return seal.words
+    case let .queue(queue): return queue.words
+    case .orbit: return nil
+    }
+  }
+}
+
+// MARK: - Form drawings
+
+/// The Workflow rail: a node per step on a hairline. Names sit under the nodes (first and last on the content
+/// edges) when the surface may show them; otherwise only the step the person is on is named.
+struct ActivityRailView: View {
+  let rail: ActivityRail
+  var showsNames: Bool = true
+  var palette: ActivityPalette = .ink
+
+  private let node: CGFloat = 10
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      GeometryReader { proxy in
+        let xs = positions(width: proxy.size.width)
+        ZStack(alignment: .topLeading) {
+          ForEach(0..<max(rail.total - 1, 0), id: \.self) { index in
+            connector(index, xs: xs)
+          }
+          ForEach(0..<rail.total, id: \.self) { index in
+            ActivityNodeView(state: rail.states[index], size: node, palette: palette)
+              .offset(x: xs[index] - node / 2)
+          }
+        }
+      }
+      .frame(height: node)
+      if showsNames, rail.names.contains(where: { $0 != nil }) {
+        GeometryReader { proxy in
+          let xs = positions(width: proxy.size.width)
+          ZStack(alignment: .topLeading) {
+            ForEach(0..<rail.total, id: \.self) { index in
+              label(index, xs: xs, width: proxy.size.width)
+            }
+          }
+        }
+        .frame(height: 13)
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(rail.words)
+  }
+
+  /// The hairline into step `index + 1`: travelled in full ink, ahead (and into a held step) faint.
+  private func connector(_ index: Int, xs: [CGFloat]) -> some View {
+    let next = rail.states[index + 1]
+    let travelled = next != .ahead && next != .held
+    let width: CGFloat = max(xs[index + 1] - xs[index] - node - 4, 0)
+    return Capsule()
+      .fill(travelled ? palette.primary : palette.tertiary)
+      .frame(width: width, height: 1.5)
+      .offset(x: xs[index] + node / 2 + 2, y: node / 2 - 0.75)
+  }
+
+  /// A step's name: the first and last sit on the content edges, the rest centre under their nodes. Only the step the
+  /// person is on is lit.
+  private func label(_ index: Int, xs: [CGFloat], width: CGFloat) -> some View {
+    let state = rail.states[index]
+    let lit = state == .current || state == .held || state == .failed
+    let span: CGFloat = rail.total > 1 ? width / CGFloat(rail.total - 1) - 4 : width
+    let isFirst = index == 0
+    let isLast = index == rail.total - 1 && !isFirst
+    let alignment: Alignment = isFirst ? .leading : isLast ? .trailing : .center
+    let x: CGFloat = isFirst ? 0 : isLast ? width - span : xs[index] - span / 2
+    let color: Color = state == .failed ? palette.dangerText : lit ? palette.primary : palette.tertiary
+    return Text(rail.names[index] ?? "")
+      .font(.system(.caption2).weight(lit ? .semibold : .regular))
+      .foregroundStyle(color)
+      .lineLimit(1)
+      .frame(width: span, alignment: alignment)
+      .offset(x: x)
+  }
+
+  private func positions(width: CGFloat) -> [CGFloat] {
+    guard rail.total > 1 else { return [node / 2] }
+    let step = (width - node) / CGFloat(rail.total - 1)
+    return (0..<rail.total).map { node / 2 + CGFloat($0) * step }
+  }
+}
+
+/// One node of a rail or branch in the shared grammar.
+struct ActivityNodeView: View {
+  let state: ActivityNodeState
+  var size: CGFloat = 10
   var palette: ActivityPalette = .ink
 
   var body: some View {
-    let fraction = total > 0 ? min(max(Double(completed) / Double(total), 0), 1) : 0
-    GeometryReader { proxy in
-      ZStack(alignment: .leading) {
-        Capsule().fill(palette.tertiary.opacity(0.45))
-        Capsule().fill(palette.secondary).frame(width: proxy.size.width * fraction)
+    ZStack {
+      switch state {
+      case .done:
+        Circle().fill(palette.primary).frame(width: size * 0.6, height: size * 0.6)
+      case .current:
+        Circle().strokeBorder(palette.primary, lineWidth: 1.5)
+        Circle().fill(palette.primary).frame(width: size * 0.4, height: size * 0.4)
+      case .held:
+        Circle().strokeBorder(palette.primary, lineWidth: 1.5)
+      case .failed:
+        Circle().fill(palette.dangerMark).frame(width: size * 0.7, height: size * 0.7)
+      case .ahead:
+        Circle().strokeBorder(palette.tertiary, lineWidth: 1).frame(width: size * 0.6, height: size * 0.6)
       }
     }
-    .frame(height: 3)
+    .frame(width: size, height: size)
+  }
+}
+
+/// The rail bent into a ring of segments: the only Workflow form that reads at 24–44 pt (compact, minimal,
+/// StandBy, the circular accessory). The held segment is drawn thin (hollow), the current one at half ink.
+struct ActivitySegmentedRing: View {
+  let rail: ActivityRail
+  let size: CGFloat
+  var lineWidth: CGFloat = 2.5
+  var showsNumber: Bool = false
+  var palette: ActivityPalette = .ink
+
+  var body: some View {
+    let count = max(rail.total, 1)
+    let gap = count > 1 ? 0.06 : 0
+    ZStack {
+      ForEach(0..<count, id: \.self) { index in
+        let start = Double(index) / Double(count) + gap / 2
+        let end = Double(index + 1) / Double(count) - gap / 2
+        let state = rail.states.indices.contains(index) ? rail.states[index] : .ahead
+        Circle()
+          .trim(from: start, to: max(end, start))
+          .stroke(color(state), style: StrokeStyle(lineWidth: state == .held ? max(lineWidth * 0.45, 1) : lineWidth, lineCap: .butt))
+          .rotationEffect(.degrees(-90))
+      }
+      if showsNumber {
+        Text("\(rail.position)")
+          .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
+          .monospacedDigit()
+          .foregroundStyle(palette.primary)
+          .minimumScaleFactor(0.5)
+      }
+    }
+    .padding(lineWidth / 2)
+    .frame(width: size, height: size)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(rail.words)
+  }
+
+  private func color(_ state: ActivityNodeState) -> Color {
+    switch state {
+    case .done, .held: return palette.primary
+    case .current: return palette.primary.opacity(0.5)
+    case .failed: return palette.dangerMark
+    case .ahead: return palette.tertiary.opacity(0.7)
+    }
+  }
+}
+
+/// The Review seal: outline while the verdict is owed, the count inside while it only reports, stamped once given.
+struct ActivitySealView: View {
+  let seal: ActivitySeal
+  let size: CGFloat
+  var palette: ActivityPalette = .ink
+
+  var body: some View {
+    ZStack {
+      Image(systemName: seal.symbol)
+        .font(.system(size: size, weight: .regular))
+        .symbolRenderingMode(.monochrome)
+        .foregroundStyle(palette.primary)
+        .liveActivitySymbolReplace()
+      if !seal.owed, !seal.stamped, seal.findings > 0 {
+        Text("\(seal.findings)")
+          .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
+          .monospacedDigit()
+          .foregroundStyle(palette.primary)
+      }
+    }
+    .frame(width: size * 1.15, height: size * 1.15)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(seal.words ?? liveActivityString("liveActivity.item.review"))
+  }
+}
+
+/// The Review's weight: one bar per finding, blocking bars tall and in full ink, notes shorter, nits shortest.
+struct ActivityTallyView: View {
+  let seal: ActivitySeal
+  var height: CGFloat = 11
+  var palette: ActivityPalette = .ink
+
+  var body: some View {
+    HStack(alignment: .bottom, spacing: 2) {
+      ForEach(Array(seal.tally.enumerated()), id: \.offset) { _, state in
+        Capsule()
+          .fill(state == .failed ? palette.primary : state == .current ? palette.secondary : palette.tertiary)
+          .frame(width: 2, height: state == .failed ? height : state == .current ? height * 0.7 : height * 0.45)
+      }
+    }
+    .frame(height: height, alignment: .bottom)
+    .accessibilityHidden(true)
+  }
+}
+
+/// The Triage queue's token: three receding bars, the head the longest and in full ink.
+struct ActivityQueueBars: View {
+  var width: CGFloat = 12
+  var palette: ActivityPalette = .ink
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: width * 0.18) {
+      Capsule().fill(palette.primary).frame(width: width, height: 2)
+      Capsule().fill(palette.secondary).frame(width: width * 0.72, height: 2)
+      Capsule().fill(palette.tertiary).frame(width: width * 0.45, height: 2)
+    }
+    .frame(width: width, alignment: .leading)
+    .accessibilityHidden(true)
+  }
+}
+
+/// The queue's tail under its head: up to two lines, each in a lighter ink with a shorter marker.
+struct ActivityQueueTail: View {
+  let queue: ActivityQueue
+  var limit: Int = 2
+  var palette: ActivityPalette = .ink
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      ForEach(Array(queue.tail.prefix(limit).enumerated()), id: \.offset) { index, title in
+        HStack(spacing: 6) {
+          Capsule().fill(index == 0 ? palette.secondary : palette.tertiary).frame(width: index == 0 ? 8 : 5, height: 1.5)
+          Text(title)
+            .font(ActivityType.stateLine)
+            .foregroundStyle(index == 0 ? palette.secondary : palette.tertiary)
+            .lineLimit(1)
+        }
+      }
+    }
+  }
+}
+
+/// The Execution run's branch: an elbow from the parent's edge and one node per subagent; the waiting node hollow.
+/// A stalled run draws its elbow dashed: it has not failed, so it never turns rose.
+struct ActivityBranchView: View {
+  let orbit: ActivityOrbit
+  var palette: ActivityPalette = .ink
+
+  var body: some View {
+    HStack(spacing: 5) {
+      Path { path in
+        path.move(to: CGPoint(x: 1, y: 0))
+        path.addLine(to: CGPoint(x: 1, y: 6))
+        path.addQuadCurve(to: CGPoint(x: 6, y: 11), control: CGPoint(x: 1, y: 11))
+        path.addLine(to: CGPoint(x: 14, y: 11))
+      }
+      .stroke(palette.tertiary, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: orbit.stalled ? [2, 2.5] : []))
+      .frame(width: 14, height: 12)
+      .offset(y: -5)
+      ForEach(Array(orbit.nodes.enumerated()), id: \.offset) { _, state in
+        ActivityNodeView(state: state, size: 9, palette: palette)
+      }
+    }
     .accessibilityHidden(true)
   }
 }
@@ -249,6 +739,10 @@ struct ActivityMark: View {
   /// Where text starts on the mark's own edge (the banner, the expanded island, a widget's lead and rows), the
   /// mark shifts optically so its ink, not its slot, sits on that edge; the text beside it stays put.
   var inkOnLeadingEdge: Bool = false
+  /// A background run: the parent's mark inside a hairline orbit, broken (dashed) while the run is stalled.
+  var orbit: ActivityOrbit? = nil
+  var palette: ActivityPalette = .ink
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var assetName: String? {
     guard identity?.kind == "agent", let key = identity?.assetKey, !key.isEmpty else { return nil }
@@ -256,8 +750,12 @@ struct ActivityMark: View {
     return UIImage(named: name) == nil ? nil : name
   }
 
-  /// The share of the slot the drawing fills: marks and item glyphs share one box, the planet a touch less.
-  private var inkScale: CGFloat { itemGlyph == nil && assetName == nil ? 0.68 : 0.72 }
+  /// The share of the slot the drawing fills: marks and item glyphs share one box, the planet a touch less; inside an
+  /// orbit the mark steps down so the ring keeps the slot.
+  private var inkScale: CGFloat {
+    let base: CGFloat = itemGlyph == nil && assetName == nil ? 0.68 : 0.72
+    return orbit == nil ? base : base * 0.66
+  }
 
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
@@ -268,14 +766,14 @@ struct ActivityMark: View {
             .renderingMode(.template)
             .resizable()
             .scaledToFit()
-            .foregroundStyle(fullColor ? ActivityInk.primary : Color.primary)
+            .foregroundStyle(fullColor ? palette.primary : Color.primary)
             .frame(width: slot * inkScale, height: slot * inkScale)
         } else if let assetName {
           Image(assetName)
             .renderingMode(.template)
             .resizable()
             .scaledToFit()
-            .foregroundStyle(fullColor ? ActivityInk.primary : Color.primary)
+            .foregroundStyle(fullColor ? palette.primary : Color.primary)
             .frame(width: slot * inkScale, height: slot * inkScale)
         } else {
           ActivityPlanetMark(fullColor: fullColor)
@@ -283,16 +781,24 @@ struct ActivityMark: View {
         }
       }
       .frame(width: slot, height: slot)
+      .overlay {
+        if let orbit {
+          Circle()
+            .stroke(fullColor ? palette.secondary : Color.primary, style: StrokeStyle(lineWidth: 1.2, dash: orbit.stalled ? [2.5, 2.5] : []))
+            .padding(1)
+        }
+      }
       .opacity(dimmed ? 0.6 : 1)
 
       if showsDot {
+        // The one amber sign. It arrives scaling from its own centre and leaves the same way (one update each).
         Circle()
-          .fill(fullColor ? ActivityInk.attention : Color.primary)
+          .fill(fullColor ? palette.attention : Color.primary)
           .frame(width: 8, height: 8)
           .padding(2)
           .background(Circle().fill(ring))
           .widgetAccentable()
-          .transition(.opacity)
+          .transition(reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity))
       }
     }
     .frame(width: slot, height: slot)
@@ -321,6 +827,156 @@ struct ActivityPlanetMark: View {
     } else {
       Circle().strokeBorder(Color.primary, lineWidth: 1.5)
         .overlay(Circle().fill(Color.primary.opacity(0.35)).padding(4))
+    }
+  }
+}
+
+// MARK: - Measure: the one sign in a trailing slot, shared by the island, the banner and the widgets
+
+/// What the work measures itself by, in the trailing slot: a Session's clock, a Workflow's ring or "3/5", a Review's
+/// seal, a Triage count, "+N" when several wait, or one settled glyph.
+enum ActivityMeasure: Hashable {
+  /// `paused`: a stalled run's clock stops where it last moved.
+  case timer(start: Date, end: Date, color: Color, paused: Date?)
+  case ring(ActivityRail)
+  case fraction(ActivityRail)
+  case seal(ActivitySeal)
+  case queue(Int)
+  case more(Int)
+  case glyph(symbol: String, color: Color, label: String)
+  case none
+
+  var isTimer: Bool { if case .timer = self { return true } else { return false } }
+}
+
+struct ActivityMeasureView: View {
+  let measure: ActivityMeasure
+  let font: Font
+  /// The fixed trailing slot. A timer's text is greedy and the system sizes regions from ideal widths, so every sign
+  /// sits in one fixed, trailing-aligned width and the island keeps its width as the sign changes (expo/expo#51863).
+  let slot: CGFloat
+  var minimumScale: CGFloat = 1
+  /// The drawn forms' size in this slot (ring diameter, seal glyph).
+  var formSize: CGFloat = 18
+  var palette: ActivityPalette = .ink
+  /// Trailing in a trailing slot; a widget's hero stands on the content edge.
+  var alignment: Alignment = .trailing
+
+  var body: some View {
+    if measure == .none {
+      EmptyView()
+    } else {
+      sign.frame(width: slot, alignment: alignment)
+    }
+  }
+
+  @ViewBuilder
+  private var sign: some View {
+    switch measure {
+    case let .timer(start, end, color, paused):
+      Text(timerInterval: start...end, pauseTime: paused, countsDown: false)
+        .font(font)
+        .monospacedDigit()
+        .foregroundStyle(color)
+        .multilineTextAlignment(alignment == .leading ? .leading : .trailing)
+        .lineLimit(1)
+        .minimumScaleFactor(minimumScale)
+        .widgetAccentable(color == palette.attention)
+    case let .ring(rail):
+      ActivitySegmentedRing(rail: rail, size: formSize, lineWidth: formSize > 30 ? 6 : 3, showsNumber: formSize > 30, palette: palette)
+        .widgetAccentable()
+    case let .fraction(rail):
+      (Text("\(rail.position)").font(font).foregroundColor(palette.primary)
+        + Text("/\(rail.total)").font(ActivityType.unit).foregroundColor(palette.tertiary))
+        .monospacedDigit()
+        .contentTransition(.numericText())
+        .lineLimit(1)
+        .accessibilityLabel(rail.words)
+    case let .seal(seal):
+      ActivitySealView(seal: seal, size: formSize * 0.9, palette: palette)
+        .widgetAccentable()
+    case let .queue(count):
+      HStack(spacing: 5) {
+        ActivityQueueBars(width: formSize * 0.6, palette: palette)
+        Text("\(count)")
+          .font(font)
+          .monospacedDigit()
+          .foregroundStyle(palette.primary)
+          .contentTransition(.numericText())
+      }
+      .widgetAccentable()
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(String.localizedStringWithFormat(liveActivityString("liveActivity.queue"), Int64(count)))
+    case let .more(count):
+      Text("+\(count)")
+        .font(font)
+        .monospacedDigit()
+        .foregroundStyle(palette.secondary)
+        .contentTransition(.numericText())
+        .accessibilityLabel(String.localizedStringWithFormat(liveActivityString("liveActivity.moreNeedYou"), Int64(count)))
+    case let .glyph(symbol, color, label):
+      ActivitySettledGlyph(symbol: symbol, color: color, label: label)
+    case .none:
+      EmptyView()
+    }
+  }
+}
+
+/// One symbol that changes in place across updates: the sending ellipsis (its dots walking where motion is allowed)
+/// replaced by the check, which lands with one bounce. The same Image identity carries every state, so the system's
+/// Magic Replace plays between two updates; without motion it is a plain swap.
+struct ActivitySettledGlyph: View {
+  let symbol: String
+  let color: Color
+  let label: String
+  var font: Font = ActivityType.glyph
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    Image(systemName: symbol)
+      .font(font)
+      .symbolRenderingMode(.monochrome)
+      .foregroundStyle(color)
+      .liveActivitySymbolReplace()
+      .liveActivitySending(symbol == "ellipsis" && !reduceMotion)
+      .liveActivityBounce(symbol == "checkmark" && !reduceMotion, value: symbol)
+      .accessibilityLabel(label)
+  }
+}
+
+// MARK: - Motion (every transition is a one-shot the system plays between two updates)
+
+extension View {
+  /// Magic Replace between symbols (iOS 18), the plain replace before it.
+  @ViewBuilder
+  func liveActivitySymbolReplace() -> some View {
+    if #available(iOS 18.0, *) {
+      self.contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer), options: .nonRepeating))
+    } else if #available(iOS 17.0, *) {
+      self.contentTransition(.symbolEffect(.replace))
+    } else {
+      self
+    }
+  }
+
+  /// The sending ellipsis walks its dots. A Live Activity may refuse an indefinite effect; the static ellipsis is
+  /// the designed fallback, so nothing depends on it running.
+  @ViewBuilder
+  func liveActivitySending(_ active: Bool) -> some View {
+    if #available(iOS 17.0, *), active {
+      self.symbolEffect(.variableColor.iterative.dimInactiveLayers.nonReversing, options: .repeating)
+    } else {
+      self
+    }
+  }
+
+  /// One bounce when the check lands.
+  @ViewBuilder
+  func liveActivityBounce(_ active: Bool, value: String) -> some View {
+    if #available(iOS 17.0, *), active {
+      self.symbolEffect(.bounce.up, options: .nonRepeating, value: value)
+    } else {
+      self
     }
   }
 }
