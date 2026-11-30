@@ -157,6 +157,37 @@ describe('GitHub triage get', () => {
     expect(GithubIssueOpeningDetailV1Schema.safeParse({ ...opening, overview: { kind: 'overview', kindId: 'another-source' } }).success).toBe(false);
   });
 
+  it('carries complete native pull-request opening data only through the exact get result and respects the envelope limit', async () => {
+    const body = '# Full pull request\n' + 'Complete native PR description.\n'.repeat(200);
+    const { observation } = await runGet({
+      localRef: PULL_REQUEST_REF,
+      respond: request => request.url.endsWith('/pulls/1284')
+        ? { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, body } }
+        : undefined,
+    });
+    expect(observation.kind).toBe('present');
+    if (observation.kind !== 'present') return;
+    const result = toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance);
+    expect(result.kind).toBe('present');
+    if (result.kind !== 'present') return;
+    const opening = GithubIssueOpeningDetailV1Schema.parse(result.detailData);
+    expect(opening.overview).toMatchObject({ kind: 'overview', kindId: 'pull-request', body });
+    expect(opening.capabilities).toMatchObject({ kind: 'capabilities', operations: { pullRequestMerge: { kind: 'available' } } });
+    expect(toTriageObservation(observation)).not.toHaveProperty('detailData');
+    expect(toTriageScanObservation(observation)).not.toHaveProperty('detailData');
+
+    const hugeBody = 'x'.repeat(13_000_000);
+    const oversized = await runGet({
+      localRef: PULL_REQUEST_REF,
+      respond: request => request.url.endsWith('/pulls/1284')
+        ? { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, body: hugeBody } }
+        : undefined,
+    });
+    expect(oversized.observation.kind).toBe('present');
+    if (oversized.observation.kind !== 'present') return;
+    expect(oversized.observation).not.toHaveProperty('detailData');
+  });
+
   it('offers the repository directory as choices on an exact issue read that asks, and only then', async () => {
     const respond = (request: RecordedGithubRequest): StubHttpResponse | undefined => {
       if (request.url.endsWith('/issues/7')) {

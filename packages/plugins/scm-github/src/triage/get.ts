@@ -1,3 +1,4 @@
+import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/plugin-sdk/actions';
 import { projectTriageDisplayTextV1, readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
 import type { SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
 import { GithubMergeMethodV1Schema, type GithubMergeMethodV1 } from './mutations/contracts.js';
@@ -277,19 +278,40 @@ async function readGithubNonAlertTriageGet(
   if (input.localRef.kindId === 'pull-request') {
     const read = await readGithubPullRequest(input.localRef, route, repositories, dependencies);
     if (read.observation.kind !== 'present' || read.facts?.headRevision == null) return read.observation;
+    const currentRoute = parseGithubRoutingToken(read.observation.locator.routingToken) ?? route;
     // The opened detail needs the same head-qualified counts the list shows, not
-    // context pages. Keep this demand out of the shared PR read used by writes.
-    const [checks] = await readGithubChecksConditionBatch([{
-      route, pullRequestNumber: read.facts.number, headSha: read.facts.headRevision, depth: 'counts',
-    }], dependencies);
+    // context pages. Reuse the invocation-local repository reader in parallel so
+    // initial PR detailData carries overview + capabilities without extra serial RTTs.
+    const [[checks], repository] = await Promise.all([
+      readGithubChecksConditionBatch([{
+        route: currentRoute, pullRequestNumber: read.facts.number, headSha: read.facts.headRevision, depth: 'counts',
+      }], dependencies),
+      repositories.read(currentRoute),
+    ]);
     const surface = checks?.surface;
     const facts = buildGithubStateRowFactsV1({
       reviewDecision: null,
       checks: surface == null ? 'unavailable' : projectGithubChecksRowState(surface),
     });
-    return Object.freeze({ ...read.observation, snapshot: Object.freeze({
+    const baseObservation = Object.freeze({ ...read.observation, snapshot: Object.freeze({
       ...read.observation.snapshot, rowFacts: Object.freeze([...read.observation.snapshot.rowFacts, ...facts]),
     }) });
+    if (read.overview === null) return baseObservation;
+    const observedAtMs = dependencies.now();
+    const detailData = Object.freeze({
+      overview: Object.freeze({
+        kind: 'overview' as const,
+        kindId: 'pull-request' as const,
+        observedAtMs: Number.isSafeInteger(observedAtMs) ? observedAtMs : Date.now(),
+        ...read.overview,
+        ...(surface?.reviewDecision === undefined ? {} : { reviewDecision: surface.reviewDecision }),
+      }),
+      capabilities: repository.kind === 'readable'
+        ? Object.freeze({ kind: 'capabilities' as const, ...projectGithubRepositoryCapabilities(repository, 'pull-request') })
+        : Object.freeze({ kind: 'unavailable' as const, failure: repository.failure }),
+    });
+    const complete = Object.freeze({ ...baseObservation, detailData });
+    return isExternalActionResultWithinResponseEnvelopeLimitV1(complete) ? complete : baseObservation;
   }
   if (input.localRef.kindId !== 'issue') return unresolved(input.localRef, { class: 'unsupportedContract', code: 'github_detail_kind_unsupported' }, dependencies.client.requestId);
   const read = await readGithubIssue(input.localRef, route, repositories, dependencies);

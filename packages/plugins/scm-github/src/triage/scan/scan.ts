@@ -36,11 +36,10 @@ import {
   createGithubScanFrontier,
   finishGithubScanLane,
   githubScanFrontierHasOpenLane,
-  githubScanLanePageSize,
   githubScanMaxPagesPerLane,
   readGithubScanWalkHealth,
   splitGithubScanLane,
-  takeNextGithubScanLane,
+  takeNextGithubScanLaneBatch,
   takeGithubSortedScanHead,
   type GithubScanInvocationFrontierV1,
   type GithubScanLaneStateV1,
@@ -345,40 +344,14 @@ export async function runGithubTriageScan(
       }
       if (batch.length === 0) break;
     } else {
-      const first = takeNextGithubScanLane(frontier, buildLaneQuery);
-      if (first === null) break;
-      // The text-query budget is one native page per involvement/repository lane;
-      // preserve the remaining frontier for explicit Load More.
-      if (query && searched.has(first)) break;
-      searched.add(first);
-      const firstPerPage = githubScanLanePageSize(frontier, first);
-      batch.push({ lane: first, perPage: firstPerPage, url: laneSearchUrl(first, firstPerPage) });
-      let availableBudget = frontier.remainingBudget - firstPerPage;
-      const picked = new Set<GithubScanLaneStateV1>([first]);
-      const laneCount = frontier.lanes.length;
-      while (availableBudget > 0 && batch.length < laneCount) {
-        let nextIndex = -1;
-        let nextLane: GithubScanLaneStateV1 | null = null;
-        for (let offset = 0; offset < laneCount; offset += 1) {
-          const index = (frontier.nextLaneIndex + offset) % laneCount;
-          const candidate = frontier.lanes[index];
-          if (candidate !== undefined && !candidate.ended && !picked.has(candidate)) {
-            nextIndex = index;
-            nextLane = candidate;
-            break;
-          }
-        }
-        if (nextLane === null) break;
-        if (query && searched.has(nextLane)) break;
-        const perPage = nextLane.frontier.kind === 'initial'
-          ? frontier.nativePageSize
-          : Number(new URL(nextLane.frontier.nextUrl).searchParams.get('per_page'));
-        if (perPage > availableBudget) break;
-        frontier.nextLaneIndex = (nextIndex + 1) % laneCount;
-        searched.add(nextLane);
-        picked.add(nextLane);
-        availableBudget -= perPage;
-        batch.push({ lane: nextLane, perPage, url: laneSearchUrl(nextLane, perPage) });
+      const selected = takeNextGithubScanLaneBatch(frontier, buildLaneQuery, {
+        searched,
+        singlePagePerLane: Boolean(query),
+      });
+      if (selected.length === 0) break;
+      for (const { lane, perPage } of selected) {
+        searched.add(lane);
+        batch.push({ lane, perPage, url: laneSearchUrl(lane, perPage) });
       }
     }
 

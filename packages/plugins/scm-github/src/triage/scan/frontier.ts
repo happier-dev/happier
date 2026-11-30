@@ -192,6 +192,86 @@ export function splitGithubScanLane(lane: GithubScanLaneStateV1,
   return true;
 }
 
+export type GithubScanLaneBatchEntryV1 = Readonly<{
+  lane: GithubScanLaneStateV1;
+  perPage: number;
+}>;
+
+/**
+ * Selects the next concurrent batch of open lanes that fit `frontier.remainingBudget`.
+ *
+ * Fixed-geometry follow-up pages (`frontier.kind === 'next'`) keep their validated
+ * `per_page` and are admitted only when they fit. Initial lanes share the remaining
+ * budget across all open initial lanes in this batch (capped at `nativePageSize`), so
+ * unsorted scans with `scanLimit <= 100` fan out concurrently instead of serializing
+ * behind `nativePageSize === remainingBudget`.
+ */
+export function takeNextGithubScanLaneBatch(
+  frontier: GithubScanInvocationFrontierV1,
+  buildLaneQuery: (laneId: GithubScanLaneIdV1, repositoryKeys: readonly string[] | null) => string,
+  options?: Readonly<{
+    searched?: ReadonlySet<GithubScanLaneStateV1>;
+    singlePagePerLane?: boolean;
+  }>,
+): readonly GithubScanLaneBatchEntryV1[] {
+  if (frontier.remainingBudget <= 0) return [];
+  if (frontier.lanes.every(lane => lane.ended) && frontier.groupIndex + 1 < frontier.repositoryGroups.length) {
+    const next = createGithubScanFrontier({
+      scanLimit: frontier.scanLimit,
+      buildLaneQuery,
+      repositoryGroups: frontier.repositoryGroups,
+      groupIndex: frontier.groupIndex + 1,
+      scopeKey: frontier.scopeKey,
+    });
+    frontier.groupIndex = next.groupIndex;
+    frontier.lanes = next.lanes;
+    frontier.nextLaneIndex = 0;
+  }
+  const laneCount = frontier.lanes.length;
+  const singlePagePerLane = options?.singlePagePerLane === true;
+  const searched = options?.searched;
+  const picked: Array<{ index: number; lane: GithubScanLaneStateV1; fixedPerPage: number | null }> = [];
+  let reserved = 0;
+  let initialCount = 0;
+
+  for (let offset = 0; offset < laneCount; offset += 1) {
+    const index = (frontier.nextLaneIndex + offset) % laneCount;
+    const lane = frontier.lanes[index];
+    if (lane === undefined || lane.ended) continue;
+    if (singlePagePerLane && searched?.has(lane)) continue;
+    if (lane.frontier.kind === 'next') {
+      const perPage = Number(new URL(lane.frontier.nextUrl).searchParams.get('per_page'));
+      if (perPage > frontier.remainingBudget - reserved) continue;
+      reserved += perPage;
+      picked.push({ index, lane, fixedPerPage: perPage });
+    } else {
+      if (reserved + 1 > frontier.remainingBudget) continue;
+      reserved += 1;
+      initialCount += 1;
+      picked.push({ index, lane, fixedPerPage: null });
+    }
+  }
+  if (picked.length === 0) return [];
+
+  const lastPicked = picked[picked.length - 1]!;
+  frontier.nextLaneIndex = (lastPicked.index + 1) % laneCount;
+
+  const budgetForInitial = frontier.remainingBudget - (reserved - initialCount);
+  const baseShare = initialCount > 0
+    ? Math.min(frontier.nativePageSize, Math.floor(budgetForInitial / initialCount))
+    : 0;
+  let remainder = initialCount > 0
+    ? Math.min(frontier.nativePageSize * initialCount, budgetForInitial) - baseShare * initialCount
+    : 0;
+
+  return picked.map(({ lane, fixedPerPage }) => {
+    if (fixedPerPage !== null) return { lane, perPage: fixedPerPage };
+    const extra = remainder > 0 ? 1 : 0;
+    if (remainder > 0) remainder -= 1;
+    return { lane, perPage: baseShare + extra };
+  });
+}
+
 /**
  * One fitting provider page is consumed from each non-ended lane before any lane
  * deep-pages again. An unstarted lane can use remaining capacity; an issued next

@@ -39,10 +39,11 @@ function viewedState(value: unknown): ScmFileViewedStateV1 | null {
   switch (value) { case 'VIEWED': return 'viewed'; case 'UNVIEWED': return 'unviewed'; case 'DISMISSED': return 'dismissed'; default: return null; }
 }
 
-/** One admitted cursor walk for the complete opened PR map. No partial map is published. */
+/** One admitted cursor walk for the opened PR map (bounded when `limit` is supplied). */
 export async function readGithubFileViewed(input: unknown, context: GithubTriageInvocationContext): Promise<ScmFileViewedReadResultV1> {
   const parsed = GithubFileViewedReadInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT);
+  const limit = parsed.data.limit;
   const admitted = await admitGithubDetailInvocation({ ...parsed.data, admissibleKinds: ['pull-request'] }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
   const files: Array<{ path: string; state: ScmFileViewedStateV1 }> = [];
@@ -67,7 +68,9 @@ export async function readGithubFileViewed(input: unknown, context: GithubTriage
       files.push({ path: row.path, state });
     }
     const page = pr.files.pageInfo;
-    if (!page.hasNextPage) return { kind: 'ready', headOid, files };
+    if (!page.hasNextPage || (limit !== undefined && files.length >= limit)) {
+      return { kind: 'ready', headOid, files: limit === undefined ? files : files.slice(0, limit) };
+    }
     if (typeof page.endCursor !== 'string' || !page.endCursor || page.endCursor === cursor) return unavailable(INVALID_RESPONSE);
     cursor = page.endCursor;
   } while (true);

@@ -270,6 +270,7 @@ describe('GitHub Files panel Viewed marks', () => {
       localId: GITHUB_FILE_VIEWED_ACTION_IDS_V1.set,
     });
     expect(locator?.headOid).toBe(HEAD);
+    expect(locator?.fileViewedActions?.read.input).toMatchObject({ limit: 100 });
   });
 
   it('lists every changed file without mounting the shared review', async () => {

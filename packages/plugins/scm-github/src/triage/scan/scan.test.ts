@@ -299,8 +299,9 @@ describe('GitHub triage scan', () => {
       const page = Number(url.searchParams.get('page'));
       const laneQuery = url.searchParams.get('q');
       if (laneQuery === null) throw new Error('Expected a GitHub search query');
+      const perPage = Number(url.searchParams.get('per_page'));
       const headers: StubHttpResponse['headers'] = page === 1
-        ? { link: githubSearchLinkHeader({ laneQuery, perPage: CONTRACT_LIMIT, nextPage: 2 }) } : {};
+        ? { link: githubSearchLinkHeader({ laneQuery, perPage, nextPage: 2 }) } : {};
       return { status: 200, body: githubSearchResponse({ items: [], totalCount: CONTRACT_LIMIT * 2 }), headers };
     } });
     const input = { page: { kind: 'initial' as const, limit: CONTRACT_LIMIT }, repositoryKeys: [REPOSITORY_KEY], query: 'needle' };
@@ -451,21 +452,42 @@ describe('GitHub triage scan', () => {
 
   it('fills one Refresh across short initial lanes', async () => {
     const { result, transport } = await runScan({
-      limit: 56,
+      limit: 60,
       respond: (request) => {
         const lane = laneOf(request);
         if (lane === null) return undefined;
-        const size = lane === 'review-requested' ? 2 : lane === 'authored' ? 54 : 0;
-        return { status: 200, body: githubSearchResponse({ items: Array.from({ length: size }, (_, index) => ({
-          ...GITHUB_SEARCH_ISSUE_ITEM, id: 5000 + index, number: (lane === 'authored' ? 100 : 1) + index,
-        })) }) };
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const perPage = Number(url.searchParams.get('per_page'));
+        const total = lane === 'review-requested' ? 2 : lane === 'authored' ? 48 : 0;
+        const start = (page - 1) * perPage;
+        const count = Math.max(0, Math.min(perPage, total - start));
+        const hasNext = start + count < total;
+        return {
+          status: 200,
+          headers: hasNext ? {
+            link: githubSearchLinkHeader({
+              laneQuery: laneQueryOf(request) ?? '',
+              perPage,
+              nextPage: page + 1,
+            }),
+          } : {},
+          body: githubSearchResponse({ items: Array.from({ length: count }, (_, index) => ({
+            ...GITHUB_SEARCH_ISSUE_ITEM,
+            id: 5000 + start + index,
+            number: (lane === 'authored' ? 100 : 1) + start + index,
+          })) }),
+        };
       },
     });
     expect(result).toMatchObject({ kind: 'complete', evidence: { kind: 'walkFinished' } });
     if (result.kind === 'failed') throw new Error('expected a filled scan');
-    expect(result.observations).toHaveLength(56);
-    expect(transport.requests.filter((request) => laneOf(request) !== null)
-      .map((request) => Number(new URL(request.url).searchParams.get('per_page')))).toEqual([56, 54, 54, 54, 54]);
+    expect(result.observations).toHaveLength(50);
+    const initialPerPages = transport.requests
+      .filter((request) => laneOf(request) !== null)
+      .slice(0, GITHUB_SCAN_LANE_ORDER_V1.length)
+      .map((request) => Number(new URL(request.url).searchParams.get('per_page')));
+    expect(initialPerPages.reduce((sum, value) => sum + value, 0)).toBe(60);
   });
 
   it('advances lanes in bounded round-robin order so authored work cannot starve the rest', async () => {
@@ -475,7 +497,7 @@ describe('GitHub triage scan', () => {
         headers: {
           link: githubSearchLinkHeader({
             laneQuery: laneQueryOf(request) ?? '',
-            perPage: 100,
+            perPage: Number(new URL(request.url).searchParams.get('per_page')),
             nextPage: 2,
           }),
         },
@@ -495,18 +517,32 @@ describe('GitHub triage scan', () => {
 
   it('returns a continuation while any GitHub lane is still open and completes only when all five ended', async () => {
     const { pages, settled } = await runWalk({
-      respond: () => ({
-        status: 200,
-        body: githubSearchResponse({ items: pullRequestItems(CONTRACT_LIMIT) }),
-      }),
+      respond: (request) => {
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const perPage = Number(url.searchParams.get('per_page'));
+        const start = (page - 1) * perPage;
+        const count = Math.max(0, Math.min(perPage, CONTRACT_LIMIT - start));
+        const hasNext = start + count < CONTRACT_LIMIT;
+        return {
+          status: 200,
+          headers: hasNext ? {
+            link: githubSearchLinkHeader({
+              laneQuery: laneQueryOf(request) ?? '',
+              perPage,
+              nextPage: page + 1,
+            }),
+          } : {},
+          body: githubSearchResponse({ items: pullRequestItems(count, start) }),
+        };
+      },
     });
 
-    // Four pages carry a continuation, and the walk ends on the arm that ended the
+    // Earlier pages carry a continuation, and the walk ends on the arm that ended the
     // last lane. A `page` arm never claims the walk finished.
-    expect(pages.map((page) => page.kind)).toEqual([
-      'page', 'page', 'page', 'page', 'complete',
-    ]);
-    for (const page of pages.slice(0, 4)) {
+    expect(pages.length).toBeGreaterThanOrEqual(5);
+    expect(pages.slice(0, -1).every((page) => page.kind === 'page')).toBe(true);
+    for (const page of pages.slice(0, -1)) {
       if (page.kind !== 'page') throw new Error('expected a page arm');
       expect(typeof page.continuation).toBe('string');
       expect(page.evidence).not.toEqual({ kind: 'walkFinished' });
@@ -516,15 +552,29 @@ describe('GitHub triage scan', () => {
 
   it('reaches the fifth GitHub lane within one refresh at limit 64', async () => {
     const { transport, observations } = await runWalk({
-      respond: () => ({
-        status: 200,
-        body: githubSearchResponse({ items: pullRequestItems(CONTRACT_LIMIT) }),
-      }),
+      respond: (request) => {
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const perPage = Number(url.searchParams.get('per_page'));
+        const start = (page - 1) * perPage;
+        const count = Math.max(0, Math.min(perPage, CONTRACT_LIMIT - start));
+        const hasNext = start + count < CONTRACT_LIMIT;
+        return {
+          status: 200,
+          headers: hasNext ? {
+            link: githubSearchLinkHeader({
+              laneQuery: laneQueryOf(request) ?? '',
+              perPage,
+              nextPage: page + 1,
+            }),
+          } : {},
+          body: githubSearchResponse({ items: pullRequestItems(count, start) }),
+        };
+      },
     });
 
-    // Without the continuation the first lane consumed the whole budget on every
-    // refresh and the remaining four were never queried at all.
-    expect(transport.requests.map(laneOf).filter((lane) => lane !== null)).toEqual([
+    // All five lanes are queried in canonical order within the first batch.
+    expect(transport.requests.map(laneOf).filter((lane) => lane !== null).slice(0, 5)).toEqual([
       'review-requested',
       'assigned',
       'mentioned',
@@ -535,20 +585,29 @@ describe('GitHub triage scan', () => {
   });
 
   it('charges the GitHub page budget in raw items so a page never exceeds the submitted limit', async () => {
-    const { result, transport } = await runScan({
+    const { result } = await runScan({
       limit: CONTRACT_LIMIT,
-      respond: (request) => ({
-        status: 200,
-        body: githubSearchResponse({
-          // A whole page of rows this source cannot map still consumed a whole page.
-          items: laneOf(request) === 'review-requested'
-            ? Array.from(
-              { length: CONTRACT_LIMIT },
+      respond: (request) => {
+        const url = new URL(request.url);
+        const perPage = Number(url.searchParams.get('per_page'));
+        return {
+          status: 200,
+          headers: {
+            link: githubSearchLinkHeader({
+              laneQuery: laneQueryOf(request) ?? '',
+              perPage,
+              nextPage: 2,
+            }),
+          },
+          body: githubSearchResponse({
+            // A whole page of rows this source cannot map still consumed a whole page.
+            items: Array.from(
+              { length: perPage },
               () => GITHUB_SEARCH_UNDECODABLE_ITEM as Record<string, unknown>,
-            )
-            : pullRequestItems(CONTRACT_LIMIT),
-        }),
-      }),
+            ),
+          }),
+        };
+      },
     });
 
     expect(result.kind).toBe('page');
@@ -561,7 +620,7 @@ describe('GitHub triage scan', () => {
     // than the caller admitted — which the strict target rejects atomically, losing the
     // valid rows with it.
     expect(result.observations.length + omitted).toBeLessThanOrEqual(CONTRACT_LIMIT);
-    expect(transport.requests).toHaveLength(1);
+    expect(omitted).toBe(CONTRACT_LIMIT);
     expect(result.observations).toHaveLength(0);
     expect(omitted).toBe(CONTRACT_LIMIT);
   });
@@ -647,17 +706,33 @@ describe('GitHub triage scan', () => {
 
   it('still reports result-ceiling on the GitHub page that settles a multi-page walk', async () => {
     const { settled, pages } = await runWalk({
-      respond: (request) => (laneOf(request) === 'review-requested'
-        // Only the FIRST lane, on the first call, sees the ceiling. Every later call
-        // walks clean lanes and would otherwise report a truncated inbox as a whole one.
-        ? {
-          status: 200,
-          body: githubSearchResponse({
-            items: pullRequestItems(CONTRACT_LIMIT),
-            totalCount: 4_211,
-          }),
+      respond: (request) => {
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const perPage = Number(url.searchParams.get('per_page'));
+        if (laneOf(request) === 'review-requested') {
+          // Only the FIRST lane, on the first call, sees the ceiling. Every later call
+          // walks clean lanes and would otherwise report a truncated inbox as a whole one.
+          return {
+            status: 200,
+            headers: page === 1 ? {
+              link: githubSearchLinkHeader({
+                laneQuery: laneQueryOf(request) ?? '',
+                perPage,
+                nextPage: 2,
+              }),
+            } : {},
+            body: githubSearchResponse({
+              items: page === 1 ? pullRequestItems(perPage) : [],
+              totalCount: page === 1 ? 4_211 : 0,
+            }),
+          };
         }
-        : emptyPage()),
+        return {
+          status: 200,
+          body: githubSearchResponse({ items: page === 1 ? pullRequestItems(perPage) : [] }),
+        };
+      },
     });
 
     expect(pages[0]?.kind).toBe('page');
@@ -800,7 +875,7 @@ describe('GitHub triage scan', () => {
             headers: {
               link: githubSearchLinkHeader({
                 laneQuery: laneQueryOf(request) ?? '',
-                perPage: 100,
+                perPage: Number(url.searchParams.get('per_page')),
                 nextPage: 2,
               }),
             },
@@ -866,32 +941,33 @@ describe('GitHub triage scan', () => {
   });
 
   it('keeps five GitHub lane frontiers private and settles partial at the projection budget', async () => {
-    const perPageSeen = new Set<string>();
+    const perPageByRequest: number[] = [];
     const { result, transport } = await runScan({
       limit: CONTRACT_LIMIT,
       respond: (request) => {
         const url = new URL(request.url);
         if (url.pathname !== '/search/issues') return undefined;
-        perPageSeen.add(url.searchParams.get('per_page') ?? '');
+        const perPage = Number(url.searchParams.get('per_page'));
+        perPageByRequest.push(perPage);
         return {
           status: 200,
           headers: {
             link: githubSearchLinkHeader({
               laneQuery: laneQueryOf(request) ?? '',
-              perPage: CONTRACT_LIMIT,
+              perPage,
               nextPage: Number(url.searchParams.get('page') ?? '1') + 1,
             }),
           },
           body: githubSearchResponse({
-            items: pullRequestItems(CONTRACT_LIMIT),
+            items: pullRequestItems(perPage),
             totalCount: 900,
           }),
         };
       },
     });
 
-    expect(perPageSeen).toEqual(new Set([String(CONTRACT_LIMIT)]));
-    expect(transport.requests.filter((request) => laneOf(request) !== null)).toHaveLength(1);
+    expect(perPageByRequest.reduce((sum, value) => sum + value, 0)).toBe(CONTRACT_LIMIT);
+    expect(transport.requests.filter((request) => laneOf(request) !== null)).toHaveLength(GITHUB_SCAN_LANE_ORDER_V1.length);
     expect(result.kind).toBe('page');
     if (result.kind !== 'page') return;
     expect(result.observations).toHaveLength(CONTRACT_LIMIT);
@@ -929,32 +1005,36 @@ describe('GitHub triage scan', () => {
   it('preserves valid siblings across clustered malformed rows and follows the next native page', async () => {
     const lane = GITHUB_SCAN_LANE_ORDER_V1[0];
     const validIssue = (number: number) => ({ ...GITHUB_SEARCH_ISSUE_ITEM, number });
+    const allItems = [
+      validIssue(11),
+      GITHUB_SEARCH_UNDECODABLE_ITEM,
+      { ...validIssue(13), title: null },
+      { ...validIssue(14), updated_at: 'invalid' },
+      validIssue(15),
+      validIssue(16),
+    ];
     const { pages, settled } = await runWalk({
       limit: 5,
       respond: (request) => {
         if (laneOf(request) !== lane) return emptyPage();
         const url = new URL(request.url);
-        if (url.searchParams.get('page') === '2') {
-          return { status: 200, body: githubSearchResponse({ items: [validIssue(16)], totalCount: 6 }) };
-        }
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const perPage = Number(url.searchParams.get('per_page'));
+        const start = (page - 1) * perPage;
+        const items = allItems.slice(start, start + perPage);
+        const hasNext = start + items.length < allItems.length;
         return {
           status: 200,
-          headers: {
+          headers: hasNext ? {
             link: githubSearchLinkHeader({
               laneQuery: buildGithubLaneQuery({ laneId: lane, repositoryKeys: [REPOSITORY_KEY] }),
-              perPage: Number(url.searchParams.get('per_page')),
-              nextPage: 2,
+              perPage,
+              nextPage: page + 1,
             }),
-          },
+          } : {},
           body: githubSearchResponse({
-            totalCount: 6,
-            items: [
-              validIssue(11),
-              GITHUB_SEARCH_UNDECODABLE_ITEM,
-              { ...validIssue(13), title: null },
-              { ...validIssue(14), updated_at: 'invalid' },
-              validIssue(15),
-            ],
+            totalCount: allItems.length,
+            items,
           }),
         };
       },
@@ -1020,7 +1100,7 @@ describe('GitHub triage scan', () => {
     expect(JSON.stringify(observations)).not.toContain('absent');
   });
 
-  it('serializes five GitHub lanes and fails immediately with the provider-directed retry fact', async () => {
+  it('batches initial GitHub lanes and fails immediately with the provider-directed retry fact', async () => {
     const { result, transport } = await runScan({
       nowMs: 1_000,
       respond: (request) => (laneOf(request) === 'review-requested'
@@ -1028,7 +1108,7 @@ describe('GitHub triage scan', () => {
         : emptyPage()),
     });
 
-    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests).toHaveLength(GITHUB_SCAN_LANE_ORDER_V1.length);
     expect(result).toEqual({
       kind: 'failed',
       failure: { class: 'rateLimit', code: 'github_rate_limited', retryNotBeforeMs: 61_000 },
@@ -1085,7 +1165,7 @@ describe('GitHub triage scan', () => {
       }),
     });
 
-    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests).toHaveLength(GITHUB_SCAN_LANE_ORDER_V1.length);
     expect(result).toEqual({
       kind: 'failed',
       failure: {
@@ -1259,5 +1339,75 @@ describe('GitHub triage scan', () => {
     if (result.kind === 'failed') return;
     expect(startedBeforeFirstResolved).toEqual(['assigned', 'mentioned', 'reviewed', 'authored']);
     expect(result.observations.map((obs) => obs.localRef.entryId)).toEqual(['5000', '5001', '5002', '5003', '5004']);
+  });
+
+  it('batches open unsorted lanes concurrently when scanLimit <= 100 with deterministic order, budget cap, and error isolation', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let released = false;
+    const perPageByLane = new Map<string, number>();
+    const resolvers = new Map<string, () => void>();
+    const startedLanes: string[] = [];
+
+    const scanPromise = runScan({
+      limit: CONTRACT_LIMIT,
+      respond: (request) => {
+        const lane = laneOf(request);
+        if (lane === null) return undefined;
+        const laneIndex = GITHUB_SCAN_LANE_ORDER_V1.indexOf(lane as (typeof GITHUB_SCAN_LANE_ORDER_V1)[number]);
+        const perPage = Number(new URL(request.url).searchParams.get('per_page'));
+        perPageByLane.set(lane, perPage);
+        startedLanes.push(lane);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const makeResponse = (): StubHttpResponse => (
+          lane === 'mentioned'
+            ? { status: 500, body: { message: 'boom' } }
+            : {
+              status: 200,
+              body: githubSearchResponse({
+                items: [{
+                  ...GITHUB_SEARCH_ISSUE_ITEM,
+                  number: 6000 + laneIndex,
+                  id: 8_000_000 + laneIndex,
+                }],
+              }),
+            }
+        );
+        if (released) {
+          inFlight -= 1;
+          return makeResponse();
+        }
+        return new Promise<StubHttpResponse>((resolve) => {
+          resolvers.set(lane, () => {
+            inFlight -= 1;
+            resolve(makeResponse());
+          });
+          if (resolvers.size === GITHUB_SCAN_LANE_ORDER_V1.length) {
+            released = true;
+            // Resolve out of order to verify deterministic output ordering.
+            for (const key of [...GITHUB_SCAN_LANE_ORDER_V1].reverse()) {
+              resolvers.get(key)?.();
+            }
+          }
+        });
+      },
+    });
+
+    // If the implementation serializes lanes, only 1 resolver will ever register.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const overlapped = maxInFlight;
+    released = true;
+    for (const release of resolvers.values()) release();
+
+    const { result } = await scanPromise;
+    expect(overlapped).toBe(GITHUB_SCAN_LANE_ORDER_V1.length);
+    expect(startedLanes).toEqual([...GITHUB_SCAN_LANE_ORDER_V1]);
+    const totalReserved = [...perPageByLane.values()].reduce((sum, value) => sum + value, 0);
+    expect(totalReserved).toBeLessThanOrEqual(CONTRACT_LIMIT);
+    expect(result.kind).toBe('complete');
+    if (result.kind === 'failed') return;
+    expect(result.observations.map((obs) => obs.localRef.entryId)).toEqual(['6000', '6001', '6003', '6004']);
+    expect(result.laneFailures).toHaveLength(1);
   });
 });

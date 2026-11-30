@@ -2616,7 +2616,7 @@ function FilesPanel({
   const { state } = controller;
   const { active } = useTabPanelActivity();
   // GitHub's Viewed marks for this PR and head, from the host's one Viewed owner.
-  const viewed = useGithubFileViewedSource(input, overview);
+  const viewed = useGithubFileViewedSource(input, overview, state.rows.length);
   const viewedCount = useTriageViewedFileCount(viewed);
   // The page's one refresh re-reads the files and their Viewed marks; this panel draws no refresh of its own.
   useTriagePageRefresh(() => { controller.refresh(); void viewed?.refresh(); });
@@ -4580,7 +4580,7 @@ function GithubDetailBody({
   ]);
   const input = launched;
   const openingDetail = React.useMemo(() => {
-    if (kindId !== 'issue' || input.detailData === undefined) return undefined;
+    if ((kindId !== 'issue' && kindId !== 'pull-request') || input.detailData === undefined) return undefined;
     const parsed = GithubIssueOpeningDetailV1Schema.safeParse(input.detailData);
     return parsed.success ? parsed.data : undefined;
   }, [input.detailData, kindId]);

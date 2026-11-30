@@ -463,6 +463,56 @@ describe('registered GitHub detail read dispatch', () => {
     await expect(detail.getByText(requestId)).resolves.toBeDefined();
     expect(document.body.textContent).toContain('The client reconnects in a loop after resume.');
   });
+
+  it('reuses opening PR detailData from get-github-entry without dispatching redundant read-github-overview or read-github-capabilities', async () => {
+    const prBody = 'Initial PR body carried from get-github-entry.';
+    const transport = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/pulls/1284')) {
+        return { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, body: prBody } };
+      }
+      if (path === '/graphql') return githubChecksBatchResponse(request);
+      return undefined;
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    plugins.push(plugin);
+    const opening = launchInput();
+    const result = TriageGetResultV1Schema.parse(await plugin.invokeAction(GITHUB_TRIAGE_ACTION_IDS_V1.get, {
+      v: 1, instance: opening.instance, localRef: { kindId: 'pull-request', collisionScope: `github:${GITHUB_FIXTURE_REPOSITORY_ID}`, entryId: '1284' },
+      lastKnownLocator: { v: 1, routingToken: 'octo-org/example-app' },
+    }, { surface: 'ui' }));
+    expect(result.kind).toBe('present');
+    if (result.kind !== 'present') return;
+    const native = GithubIssueOpeningDetailV1Schema.parse(result.detailData);
+    expect(native.overview).toMatchObject({ kind: 'overview', kindId: 'pull-request', body: prBody });
+
+    const dispatchedActions: string[] = [];
+    const input = TriageDetailSurfaceInputV1Schema.parse({ ...opening, panel: 'overview', detailData: result.detailData,
+      observation: { entryRef: { source: opening.observation.entryRef.source, ...result.localRef },
+        observedAtMs: opening.observation.observedAtMs, locator: result.locator, snapshot: result.snapshot, viewer: result.viewer } });
+    let detail!: PluginUiTestkit;
+    const scope = createTriageEphemeralSharedScopeFixture();
+    await act(async () => {
+      detail = await createPluginUiTestkit({ identity: { instanceId: 'cold-pr-opening', mountNonce: 'cold-pr-opening' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' }, launchInput: input,
+        surface: defineUiSurface(context => <SourcePanelActionsFixture scope={scope}>
+          {renderSurface({ ...context, launchInput: input }) as React.ReactNode}
+        </SourcePanelActionsFixture>), surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { executeAction: async ({ action, input: actionInput, signal }) => {
+          const localId = typeof action === 'string' ? action : action.localId;
+          dispatchedActions.push(localId);
+          if (typeof action === 'string' || actionInput === undefined) throw new Error('Unexpected PR Action');
+          return plugin.invokeAction(action.localId, actionInput, { surface: 'ui', signal });
+        } },
+      });
+    });
+    mounted.push(detail);
+    expect(document.body.textContent).toContain(prBody);
+    expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview)).toHaveLength(0);
+    expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readCapabilities)).toHaveLength(0);
+  });
   it('settles current after the second Unassign through the native completion owner', async () => {
     let assigned = false;
     let writes = 0;

@@ -310,7 +310,8 @@ export function toTriageGetResult(
     routingToken: observation.locator.routingToken,
     revision: observation.snapshot.reviewRevision,
   });
-  return comparisonSource === null ? exact : Object.freeze({ ...exact, comparisonSource });
+  const withDetail = observation.detailData === undefined ? exact : { ...exact, detailData: observation.detailData };
+  return comparisonSource === null ? Object.freeze(withDetail) : Object.freeze({ ...withDetail, comparisonSource });
 }
 
 /**

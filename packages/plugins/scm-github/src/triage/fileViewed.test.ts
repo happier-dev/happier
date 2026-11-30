@@ -205,6 +205,32 @@ describe('GitHub Viewed Actions through production registration and admission', 
     expect(await readGithubFileViewed(input(), stub.context)).toEqual({ kind: 'unavailable', failure: { class: 'unsupportedContract', code: 'github_graphql_response_invalid' } });
   });
 
+  it('bounds read-github-file-viewed to loaded pages when limit is provided on a 3,000-file PR', async () => {
+    const totalFiles = 3_000;
+    const states = ['VIEWED', 'UNVIEWED', 'DISMISSED'];
+    const stub = createStubGithubTransport({ respond(request) {
+      if (!new URL(request.url).pathname.endsWith('/graphql')) return undefined;
+      const body = readRecordedJsonBody(request) as { query: string; variables: { cursor?: string | null } };
+      const offset = Number(body.variables.cursor ?? 0);
+      const end = Math.min(totalFiles, offset + 100);
+      return { status: 200, body: { data: { repository: { pullRequest: { headRefOid: headOid,
+        files: { nodes: Array.from({ length: end - offset }, (_, index) => ({ path: `file-${offset + index}.ts`,
+          viewerViewedState: states[(offset + index) % 3] })), pageInfo: { hasNextPage: end < totalFiles, endCursor: end < totalFiles ? String(end) : null } },
+      } } } } };
+    } });
+    const firstPage = await readGithubFileViewed({ ...input(), limit: 100 }, stub.context);
+    expect(firstPage).toEqual({ kind: 'ready', headOid, files: Array.from({ length: 100 }, (_, index) => ({
+      path: `file-${index}.ts`, state: states[index % 3]?.toLowerCase(),
+    })) });
+    expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/graphql'))).toHaveLength(1);
+
+    const twoPages = await readGithubFileViewed({ ...input(), limit: 200 }, stub.context);
+    expect(twoPages).toMatchObject({ kind: 'ready', headOid });
+    if (twoPages.kind !== 'ready') throw new Error('Expected bounded two-page result');
+    expect(twoPages.files).toHaveLength(200);
+    expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/graphql'))).toHaveLength(3);
+  });
+
   it('declares Direct on every surface while preserving a deliberate Ask setting', async () => {
     const action = PluginActionContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.actions?.find(row => row.id === setId));
     expect(action.dangerLevel).toBe('writesRemote');
