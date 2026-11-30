@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -14,6 +15,10 @@ import {
     type PluginAccountPluginUiArtifactLinkV1,
     type PluginAccountPluginPackageAssetLinkV1,
 } from "@happier-dev/protocol";
+import {
+    digestPluginMachineUiArtifactSetV1,
+    PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+} from "@happier-dev/protocol/plugins/availability/v1";
 import { createFakeRouteApp } from "@/app/api/testkit/routeHarness";
 
 import { registerPluginAvailabilityRoutes } from "./routes";
@@ -21,6 +26,11 @@ import {
     PluginAvailabilityOperationError,
     type PluginAvailabilityOperations,
 } from "./operations";
+
+vi.mock("node:crypto", async (importOriginal) => {
+    const crypto = await importOriginal<typeof import("node:crypto")>();
+    return { ...crypto, hash: vi.fn(crypto.hash) };
+});
 
 const publisherProofMock = vi.hoisted(() => ({
     verify: vi.fn(),
@@ -256,6 +266,49 @@ describe("plugin Availability routes", () => {
             expect(entry, action).toBeDefined();
             expect(entry?.opts.preHandler).toBe(app.authenticate);
         }
+    });
+
+    it("uses native SHA-256 once for repeated materialization slots in the compact census", async () => {
+        const app = createFakeRouteApp();
+        const operations = createOperations();
+        const identity = materializationsReportInput.snapshot;
+        const row = {
+            serverIdentityId: identity.serverIdentityId,
+            machineId: identity.machineId,
+            materializationId: "installed",
+            pluginId: "com.acme.fixture",
+            version: "1.2.3",
+            sourceClass: "bundledFirstParty",
+            portableRelease: false,
+            enabled: true,
+            trustState: "trusted",
+            observedAt: 1,
+            uiArtifacts: [uiArtifactSlot],
+        } as const;
+        const snapshots = [
+            { ...identity, materializations: [row] },
+            { ...identity, machineId: "another-machine", materializations: [
+                { ...row, machineId: "another-machine", uiArtifacts: [{ ...uiArtifactSlot }] },
+            ] },
+        ];
+        vi.mocked(operations.readMaterializations).mockResolvedValueOnce({ availabilityCursor: 1, snapshots });
+        registerPluginAvailabilityRoutes(app as never, { operations });
+        const path = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.materializations.read"];
+        const reply = replyHarness();
+        vi.mocked(hash).mockClear();
+        await app.routes.get(`POST ${path}`)!.handler({
+            userId: "account-present-user",
+            method: "POST",
+            body: {},
+            query: {},
+            headers: { accept: PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE },
+        }, reply);
+
+        expect(hash).toHaveBeenCalledTimes(1);
+        const body = JSON.parse(reply.send.mock.calls[0]![0]);
+        expect(body.uiArtifactSets).toEqual([digestPluginMachineUiArtifactSetV1([uiArtifactSlot])]);
+        expect(body.snapshots.map((snapshot: { materializations: { uiArtifactSet: number }[] }) =>
+            snapshot.materializations[0]?.uiArtifactSet)).toEqual([0, 0]);
     });
 
     it("routes intent listing through the authenticated Account owner", async () => {

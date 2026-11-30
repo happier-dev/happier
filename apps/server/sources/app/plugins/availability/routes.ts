@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import {
@@ -267,6 +268,7 @@ export function registerPluginAvailabilityRoutes(
             const projectionStarted = performance.now();
             let body = encodePluginAccountAvailabilityMaterializationsReadV1(materializations, {
                 compactCensus: request.headers.accept === PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+                sha256Hex: identity => hash('sha256', identity),
             });
             record('projection', performance.now() - projectionStarted);
 

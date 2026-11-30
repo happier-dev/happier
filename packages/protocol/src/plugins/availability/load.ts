@@ -1,6 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PluginManifestV2LoadSchema } from '../manifest/load.js';
@@ -89,9 +88,20 @@ const artifactSlotIdentityFields = [
 ] as const satisfies readonly (keyof PluginMachineUiArtifactV1)[];
 
 /** Set identity is independent of report ordering and JSON object field order. */
-export function digestPluginMachineUiArtifactSetV1(artifacts: readonly PluginMachineUiArtifactV1[]): PluginUiArtifactDigestV1 {
+function artifactSetIdentity(artifacts: readonly PluginMachineUiArtifactV1[]): string {
   const slots = artifacts.map(slot => JSON.stringify(artifactSlotIdentityFields.map(field => slot[field]))).sort();
-  return `sha256:${bytesToHex(sha256(utf8ToBytes(JSON.stringify(slots))))}`;
+  return JSON.stringify(slots);
+}
+
+function digestArtifactSetIdentity(
+  identity: string,
+  sha256Hex: (identity: string) => string = computeSha256HexDigest,
+): PluginUiArtifactDigestV1 {
+  return `sha256:${sha256Hex(identity)}`;
+}
+
+export function digestPluginMachineUiArtifactSetV1(artifacts: readonly PluginMachineUiArtifactV1[]): PluginUiArtifactDigestV1 {
+  return digestArtifactSetIdentity(artifactSetIdentity(artifacts));
 }
 
 function sameOrderedArtifactSlotIdentities(
@@ -152,7 +162,10 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
     portableRelease?: boolean;
     uiArtifacts: readonly PluginMachineUiArtifactV1[];
   }>[] }>[];
-}>>(response: T, options?: Readonly<{ compactCensus: boolean }>): Record<string, unknown> {
+}>>(response: T, options?: Readonly<{
+  compactCensus: boolean;
+  sha256Hex?: (identity: string) => string;
+}>): Record<string, unknown> {
   const uiArtifactSets: (readonly PluginMachineUiArtifactV1[] | PluginUiArtifactDigestV1)[] = [];
   const indexByContent = new Map<string, number>();
   const recentCompactSetByFirstDigest = new Map<PluginUiArtifactDigestV1, Readonly<{
@@ -172,11 +185,12 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
         return Object.assign(materialization, { uiArtifactSet: recent.index });
       }
     }
-    const key = uiArtifacts.length === 0 ? 'slots:[]' : `${defer ? 'digest' : 'slots'}:${JSON.stringify(uiArtifacts)}`;
+    const identity = defer ? artifactSetIdentity(uiArtifacts) : uiArtifacts.length === 0 ? '[]' : JSON.stringify(uiArtifacts);
+    const key = `${defer ? 'digest' : 'slots'}:${identity}`;
     let uiArtifactSet = indexByContent.get(key);
     if (uiArtifactSet === undefined) {
       uiArtifactSet = uiArtifactSets.length;
-      uiArtifactSets.push(defer ? digestPluginMachineUiArtifactSetV1(uiArtifacts) : uiArtifacts);
+      uiArtifactSets.push(defer ? digestArtifactSetIdentity(identity, options?.sha256Hex) : uiArtifacts);
       indexByContent.set(key, uiArtifactSet);
     }
     if (firstDigest !== undefined) recentCompactSetByFirstDigest.set(firstDigest, { slots: uiArtifacts, index: uiArtifactSet });

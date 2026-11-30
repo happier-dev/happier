@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -941,7 +942,9 @@ describe('Plugin Account availability v1', () => {
       try {
         const encoded = availability.encodePluginAccountAvailabilityMaterializationsReadV1(
           { availabilityCursor: 1, snapshots: [snapshot] }, { compactCensus: true });
-        expect(serialize.mock.calls.filter(([input]) => lists.includes(input))).toHaveLength(3);
+        expect(serialize.mock.calls.filter(([input]) => lists.includes(input))).toHaveLength(0);
+        expect(serialize.mock.calls.filter(([input]) => Array.isArray(input)
+          && typeof input[0] === 'string' && input[0].startsWith('["panel","panel-ui",'))).toHaveLength(3);
         return encoded;
       } finally {
         serialize.mockRestore();
@@ -953,6 +956,46 @@ describe('Plugin Account availability v1', () => {
     expect(materializations.map(({ uiArtifactSetDigest }) => uiArtifactSetDigest)).toEqual([
       undefined, undefined, originalDigest, originalDigest, changedDigest, changedDigest, originalDigest,
     ]);
+  });
+
+  it('hashes each canonical compact slot set once per response with the platform SHA-256', () => {
+    const first = {
+      contributionId: 'panel', artifactId: 'panel-ui', tier: 'hostedWeb', platform: 'web',
+      artifactDigest: `sha256:${'a'.repeat(64)}`, hostUiApiRange: '^1.0.0',
+    } as const;
+    const second = { ...first, contributionId: 'toolbar', artifactId: 'toolbar-ui', platform: 'ios' as const };
+    const changed = { ...second, hostUiApiRange: '^2.0.0' };
+    const firstSet = [first, second];
+    const changedSet = [first, changed];
+    const lists = [firstSet, [{ ...second }, { ...first }], changedSet, [{ ...changed }, first], firstSet];
+    const identity = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
+    const rows = lists.map((uiArtifacts, index) => ({ ...identity,
+      materializationId: `installation-${index}`, pluginId: 'com.acme.fixture', version: '1.2.3',
+      sourceClass: 'bundledFirstParty' as const, portableRelease: false, enabled: true,
+      trustState: 'trusted' as const, observedAt: 1, uiArtifacts,
+    }));
+    const response = { availabilityCursor: 1, snapshots: [{ ...identity, materializations: rows }] };
+    const nativeSha256Hex = vi.fn((identity: string) => createHash('sha256').update(identity).digest('hex'));
+
+    const portable = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, { compactCensus: true });
+    const options = { compactCensus: true, sha256Hex: nativeSha256Hex };
+    const native = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, options);
+    expect(nativeSha256Hex).toHaveBeenCalledTimes(2);
+    expect(native).toEqual(portable);
+    const originalDigest = availability.digestPluginMachineUiArtifactSetV1(firstSet);
+    const changedDigest = availability.digestPluginMachineUiArtifactSetV1(changedSet);
+    expect(changedDigest).not.toBe(originalDigest);
+    expect(native.uiArtifactSets).toEqual([originalDigest, changedDigest]);
+    const nativeDigest = (identity: string) => `sha256:${createHash('sha256').update(identity).digest('hex')}`;
+    expect(nativeSha256Hex.mock.calls.map(([identity]) => nativeDigest(identity))).toEqual([originalDigest, changedDigest]);
+    const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
+    expect(schema.parse(native).snapshots[0]?.materializations.map(row => row.uiArtifactSetDigest))
+      .toEqual([originalDigest, originalDigest, changedDigest, changedDigest, originalDigest]);
+
+    availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, { ...options, compactCensus: false });
+    expect(nativeSha256Hex).toHaveBeenCalledTimes(2);
+    availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, options);
+    expect(nativeSha256Hex).toHaveBeenCalledTimes(4);
   });
 
   it('does not publish a URL-bearing hosted-frame selection contract', () => {

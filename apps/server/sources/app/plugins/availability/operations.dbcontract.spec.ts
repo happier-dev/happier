@@ -23,6 +23,10 @@ import {
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
     ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,
 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
+import {
+    digestPluginMachineUiArtifactSetV1,
+    PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+} from "@happier-dev/protocol/plugins/availability/v1";
 import { encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { PluginAvailabilityIntentSetActionInputV1, PluginAvailabilityReleasePublishActionInputV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { decodeBase64 } from "privacy-kit";
@@ -94,6 +98,10 @@ describe("plugin Availability report transaction contract", () => {
         activeAccountId = accountId;
         const serverIdentityId = "srv_materializationContract";
         const pluginId = "com.acme.selected";
+        const uiArtifacts = [{
+            contributionId: "panel", artifactId: "panel", tier: "hostedWeb", platform: "web",
+            artifactDigest: `sha256:${"d".repeat(64)}`, hostUiApiRange: "^1.0.0",
+        }] as const;
         const [first, second, empty, revoked] = ["a", "b", "empty", "revoked"].map(suffix => `${accountId}-${suffix}`);
         await db.account.create({ data: { id: accountId } });
         await db.machine.createMany({ data: [first!, second!, empty!, revoked!].map(id => ({
@@ -104,7 +112,7 @@ describe("plugin Availability report transaction contract", () => {
             [pluginId, "com.acme.other"].map(id => ({
                 accountId, serverIdentityId, machineId, pluginId: id, materializationId: id, version: "1.0.0",
                 sourceClass: "bundledFirstParty", portableRelease: false, enabled: true, trustState: "trusted",
-                observedAt: new Date(1), uiArtifacts: [],
+                observedAt: new Date(1), uiArtifacts: id === pluginId ? [...uiArtifacts] : [],
             }))) });
         const statements: string[] = [];
         const client = await createDbMaintenanceClient("postgres", undefined, {
@@ -118,9 +126,9 @@ describe("plugin Availability report transaction contract", () => {
             const operations = createPluginAvailabilityOperations({ resolveServerIdentityId: async () => serverIdentityId });
             await withAuthenticatedTestApp(app => registerPluginAvailabilityRoutes(app, { operations }), async app => {
                 const path = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.materializations.read"];
-                const post = (url: string) => app.inject({
+                const post = (url: string, accept = "application/json") => app.inject({
                     method: "POST", url,
-                    headers: { "x-test-user-id": accountId },
+                    headers: { "x-test-user-id": accountId, accept },
                     payload: { pluginIds: [pluginId] },
                 });
                 const response = await post(path);
@@ -137,6 +145,19 @@ describe("plugin Availability report transaction contract", () => {
                 expect(reads).toHaveLength(3);
                 expect(reads.filter(sql => /"PluginMachineMaterialization"/.test(sql))).toHaveLength(1);
                 expect(reads.some(sql => /JOIN LATERAL|JSONB_AGG/i.test(sql))).toBe(false);
+
+                const compact = await post(path, PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE);
+                expect(compact.statusCode, compact.body).toBe(200);
+                const digest = digestPluginMachineUiArtifactSetV1(uiArtifacts);
+                expect(compact.json().uiArtifactSets).toEqual([digest]);
+                expect(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(compact.json())).toEqual({
+                    ...result,
+                    snapshots: result.snapshots.map(snapshot => ({ ...snapshot,
+                        materializations: snapshot.materializations.map(row => ({
+                            ...row, uiArtifacts: [], uiArtifactSetDigest: digest,
+                        })),
+                    })),
+                });
 
                 const combined = await post(`${path}?includeIntentCensus=1`);
                 expect(combined.statusCode, combined.body).toBe(200);
